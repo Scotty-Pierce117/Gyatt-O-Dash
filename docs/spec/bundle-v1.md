@@ -57,8 +57,8 @@ tune, no database, no network.
 | `exporter` | `{app, version}` of whatever wrote the file. Shown in import errors and the app's about screen. |
 | `source.ini_file` | Basename only, for humans. Never a path. |
 | `source.ini_signature` | The definition signature the channels were extracted from. Compared at connect time. |
-| `viewport.aspect` | Width ÷ height, e.g. `2.1667` for 19.5:9 landscape. The designer's phone frame. |
-| `viewport.safe_insets` | Fractions of width/height to keep clear (notch, rounded corners). All `0` when unknown. |
+| `viewport.aspect` | Width ÷ height, e.g. `2.1667` for 19.5:9 landscape — the Galaxy S26 Ultra reference device (`docs/spec/devices.md`). The designer's phone frame. **A hint only: the app lays out against its real window.** |
+| `viewport.safe_insets` | Fractions of width/height to keep clear (notch, rounded corners). All `0` when unknown. **A preview hint only** — the app applies the real `WindowInsets` at runtime. |
 | `orientation` | `"landscape" \| "portrait" \| "sensor"`. A hint the user can override per dashboard. |
 
 ## `dash` and `gauges`
