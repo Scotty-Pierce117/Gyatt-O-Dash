@@ -2,6 +2,7 @@
   "kind": "gydash",
   "format_version": 1,
   "min_reader": 1,
+  "dashboard_id": "format-fixture",
   "exported_at": "2026-12-07T00:00:00Z",
   "exporter": {
     "app": "gydash-fixture-builder",
@@ -255,7 +256,7 @@
   ],
   "channels": {
     "envelope": "msEnvelope_1.0",
-    "byte_order": "big",
+    "byte_order": "little",
     "block_size": 2268,
     "has_status_byte": true,
     "crc": "crc32-ieee",

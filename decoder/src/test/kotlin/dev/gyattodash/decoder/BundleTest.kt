@@ -23,6 +23,8 @@ class BundleTest {
 
         assertEquals(1, bundle.formatVersion)
         assertEquals(1, bundle.minReader)
+        assertEquals("format-fixture", bundle.dashboardId)
+        assertEquals("landscape", bundle.orientation)
         assertEquals(7, bundle.gaugesJson.size, "fixture carries seven gauges")
         assertNotNull(bundle.dashJson)
         assertNotNull(bundle.iniSignature)
@@ -31,6 +33,19 @@ class BundleTest {
         assertEquals(10, bundle.channels.entries.size)
         assertEquals(2, bundle.channels.entries.count { it.source == EntrySource.expression })
         assertTrue(bundle.channels.blockSize > 0)
+    }
+
+    @Test
+    fun `an identity that could escape the app's storage is refused`() {
+        val missing = formatFixture().replaceFirst("\"dashboard_id\": \"format-fixture\",", "")
+        assertFailsWith<BundleException> { Bundle.parse(missing) }
+
+        // The id becomes a file name, so a path separator must never parse.
+        for (bad in listOf("a/b", "../x", "", ".hidden", "x".repeat(65))) {
+            val text = formatFixture()
+                .replaceFirst("\"dashboard_id\": \"format-fixture\"", "\"dashboard_id\": \"$bad\"")
+            assertFailsWith<BundleException>("accepted '$bad'") { Bundle.parse(text) }
+        }
     }
 
     @Test

@@ -63,6 +63,8 @@ data class ChannelManifest(
 class Bundle(
     val formatVersion: Int,
     val minReader: Int,
+    val dashboardId: String,
+    val orientation: String,
     val channels: ChannelManifest,
     val dashJson: String?,
     val gaugesJson: List<String>,
@@ -74,6 +76,8 @@ class Bundle(
             ignoreUnknownKeys = true
             classDiscriminator = "k"
         }
+
+        private val ID_PATTERN = Regex("^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 
         fun parse(text: String, readerVersion: Int = CURRENT_READER): Bundle {
             val probe = try {
@@ -107,6 +111,19 @@ class Bundle(
                 )
             }
 
+            // Identity lives in the envelope: `dash` has no id of its own, and
+            // the desktop's library filename is what "the same dashboard" means.
+            val dashboardId = (obj["dashboard_id"] as? kotlinx.serialization.json.JsonPrimitive)
+                ?.content?.takeIf { it.isNotBlank() }
+                ?: throw BundleException("missing `dashboard_id`")
+            // The id becomes a file name, so it is constrained rather than
+            // sanitised: two different ids must never collide on disk.
+            if (!ID_PATTERN.matches(dashboardId)) {
+                throw BundleException(
+                    "dashboard_id '$dashboardId' must be 1-64 characters of [A-Za-z0-9._-] and start alphanumeric",
+                )
+            }
+
             val channels = try {
                 json.decodeFromString<ChannelManifest>(obj["channels"].toString())
             } catch (e: Exception) {
@@ -118,12 +135,18 @@ class Bundle(
                 ?.get("ini_signature")
                 ?.let { (it as? kotlinx.serialization.json.JsonPrimitive)?.content }
 
+            val orientation = (obj["orientation"] as? kotlinx.serialization.json.JsonPrimitive)
+                ?.content?.takeIf { it in setOf("landscape", "portrait", "sensor") }
+                ?: "sensor"
+
             val gauges = (obj["gauges"] as? kotlinx.serialization.json.JsonArray)
                 ?.map { it.toString() } ?: emptyList()
 
             return Bundle(
                 formatVersion = formatVersion,
                 minReader = minReader,
+                dashboardId = dashboardId,
+                orientation = orientation,
                 channels = channels,
                 dashJson = obj["dash"]?.toString(),
                 gaugesJson = gauges,

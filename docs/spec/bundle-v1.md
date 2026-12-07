@@ -31,6 +31,7 @@ tune, no database, no network.
   "kind": "gydash",
   "format_version": 1,
   "min_reader": 1,
+  "dashboard_id": "libre-z31",
   "exported_at": "2026-12-07T00:00:00Z",
   "exporter": { "app": "LibreTune", "version": "0.9.0" },
   "source": { "ini_file": "ms3pro.ini", "ini_signature": "MS3 Format 0569.00P" },
@@ -51,6 +52,7 @@ tune, no database, no network.
 
 | Field | Meaning |
 |---|---|
+| `dashboard_id` | **Stable identity**, required. The dashboard's name in LibreTune's library, slugged — `DashFile` carries no id of its own, and the library filename is what the desktop already treats as identity. Re-exporting the same dashboard keeps the value, which is what makes "re-import replaces in place" work. |
 | `exported_at` | ISO-8601 UTC. Advisory: used for "newer bundle?" prompts and logs, never for correctness. |
 | `exporter` | `{app, version}` of whatever wrote the file. Shown in import errors and the app's about screen. |
 | `source.ini_file` | Basename only, for humans. Never a path. |
@@ -181,9 +183,10 @@ What the phone *sends* is not part of the manifest — it is transport policy ow
    reader's version. Each refusal names what it found and what it needs.
 3. Every `gauge_ref` must resolve. Refuse otherwise — a dashboard with holes is worse
    than no dashboard.
-4. Identity is `dash.id`. Re-importing the same id **replaces** the stored copy and
-   keeps the phone's own settings for it (frame rate, orientation override, last-opened
-   position). The desktop remains the single source of truth.
+4. Identity is **`dashboard_id`** (required; `dash` carries no id). Re-importing the same
+   id **replaces** the stored copy and keeps the phone's own settings for it (frame rate,
+   orientation override, last-opened position). The desktop remains the single source of
+   truth.
 5. Render a first-page thumbnail at import and cache it.
 6. Record `source.ini_signature`; at connect time a mismatch **warns and allows override**,
    naming both signatures.
@@ -228,8 +231,8 @@ node docs/spec/fixtures/build-fixture.mjs <path-to-open-INI>
 It is built from LibreTune's open `demo.ini` (rusEFI), because MS3 definition files are
 not ours to redistribute. It exercises: a signed type with a fractional scale, a
 float32 with translate, a bitfield channel, a threshold lamp, a boolean-expression lamp,
-an arithmetic expression channel, and expression ordering. Its `block_size` (2268) comes
-from that INI; an MS3 export would carry 512.
+an arithmetic expression channel, and expression ordering. Its `block_size` (2268) and
+`byte_order` (little) come from that INI; an MS3 export would carry 512 and big-endian.
 
 The fixture is a **format** fixture. Proving the decoder against real bytes is the job of
 the golden vectors above, whose expected values come from LibreTune itself.

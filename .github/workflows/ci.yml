@@ -23,3 +23,30 @@ jobs:
       # generated on Windows is not reliable in the index.
       - name: Test the decoder against the golden vectors
         run: sh ./gradlew :decoder:test --console=plain
+
+  app:
+    name: app
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - uses: android-actions/setup-android@v3
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Install the SDK packages the app compiles against
+        run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Build the debug APK
+        run: sh ./gradlew :app:assembleDebug --console=plain
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gyatt-o-dash-debug
+          path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error

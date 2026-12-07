@@ -280,6 +280,8 @@ const bundle = {
   kind: 'gydash',
   format_version: 1,
   min_reader: 1,
+  // Identity is the library filename, slugged: DashFile has no id of its own.
+  dashboard_id: 'format-fixture',
   exported_at: '2026-12-07T00:00:00Z',
   exporter: { app: 'gydash-fixture-builder', version: '1' },
   source: {
@@ -292,7 +294,9 @@ const bundle = {
   gauges,
   channels: {
     envelope: 'msEnvelope_1.0',
-    byte_order: 'big',
+    // Taken from the INI, like block_size: the fixture must be internally
+    // consistent, and LibreTune already defaults to little when unspecified.
+    byte_order: (ini.match(/^\s*endianness\s*=\s*(\w+)/m)?.[1] ?? 'little').toLowerCase(),
     block_size: Number(ini.match(/^\s*ochBlockSize\s*=\s*(\d+)/m)?.[1] ?? 0),
     has_status_byte: true,
     crc: 'crc32-ieee',
