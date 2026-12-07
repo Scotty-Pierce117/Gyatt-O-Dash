@@ -73,6 +73,10 @@ class LibraryStore(private val root: File) {
     fun load(entry: LibraryEntry): Bundle? =
         runCatching { Bundle.parse(bundleFile(entry.id).readText()) }.getOrNull()
 
+    /** The bundle exactly as imported, for the surface that renders it. */
+    fun bundleText(id: String): String? =
+        bundleFile(id).takeIf { it.isFile }?.let { runCatching { it.readText() }.getOrNull() }
+
     fun markOpened(id: String) {
         writeIndex(readIndex().copy(lastUsed = id))
     }

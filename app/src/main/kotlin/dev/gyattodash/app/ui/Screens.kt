@@ -1,6 +1,11 @@
 package dev.gyattodash.app
 
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import android.graphics.BitmapFactory
+import android.view.WindowManager
+import android.webkit.WebView
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -16,31 +21,38 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import dev.gyattodash.app.ui.GaugeSurface
+import dev.gyattodash.app.ui.captureThumbnail
 import dev.gyattodash.decoder.Bundle
 import dev.gyattodash.decoder.Bundles
 import java.io.File
@@ -59,7 +71,9 @@ fun LibraryScreen(
         topBar = {
             TopAppBar(
                 title = { Text("Dashboards") },
-                actions = { Button(onClick = onImport, modifier = Modifier.padding(end = 12.dp)) { Text("Import") } },
+                actions = {
+                    Button(onClick = onImport, modifier = Modifier.padding(end = 12.dp)) { Text("Import") }
+                },
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = MaterialTheme.colorScheme.background,
                 ),
@@ -116,7 +130,7 @@ private fun EmptyState(onImport: () -> Unit) {
         Button(onClick = onImport) { Text("Import a bundle") }
         Spacer(Modifier.height(12.dp))
         Text(
-            "Import, storage and orientation work today. The gauge surface and the ECU link arrive next.",
+            "A dashboard runs a test signal until an ECU is connected.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -143,14 +157,14 @@ private fun EntryCard(entry: LibraryEntry, thumbnailFor: (String) -> File?, onOp
 }
 
 /**
- * A rendered first page when one has been cached, otherwise a deterministic
- * placeholder. `#8` writes `<id>.png` at import time; until then the tile is
- * honest about being a placeholder rather than pretending to be a render.
+ * A rendered first page once the surface has cached one, otherwise a
+ * deterministic placeholder. The PNG is written by [DashboardScreen] after the
+ * first successful render.
  */
 @Composable
 private fun Thumbnail(id: String, name: String, thumbnailFor: (String) -> File?) {
     val file = remember(id) { thumbnailFor(id) }
-    val bitmap = remember(file) {
+    val bitmap = remember(file, file?.lastModified()) {
         file?.let { runCatching { BitmapFactory.decodeFile(it.path) }.getOrNull() }
     }
     val shape = RoundedCornerShape(8.dp)
@@ -184,89 +198,121 @@ private fun Thumbnail(id: String, name: String, thumbnailFor: (String) -> File?)
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DashboardScreen(
     entry: LibraryEntry,
     bundle: Bundle?,
+    bundleJson: String?,
+    store: LibraryStore,
     onBack: () -> Unit,
     onOrientation: (String) -> Unit,
 ) {
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text(entry.name) },
-                navigationIcon = {
-                    OutlinedButton(onClick = onBack, modifier = Modifier.padding(start = 8.dp)) {
-                        Text("Back")
+    var error by remember { mutableStateOf<String?>(null) }
+    var webView by remember { mutableStateOf<WebView?>(null) }
+    var captured by remember(entry.id) { mutableStateOf(store.thumbnail(entry.id) != null) }
+
+    DashboardWindowEffects()
+
+    Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
+        if (bundleJson == null || bundle == null) {
+            Text(
+                "This bundle could not be read.",
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.align(Alignment.Center),
+            )
+        } else {
+            GaugeSurface(
+                modifier = Modifier.fillMaxSize(),
+                bundleJson = bundleJson,
+                onLoaded = {
+                    val view = webView
+                    if (view != null && !captured) {
+                        // Let the first frames settle before keeping a picture.
+                        view.postDelayed({
+                            if (!captured) {
+                                captured = captureThumbnail(view, store.thumbFile(entry.id))
+                            }
+                        }, 1_500)
                     }
                 },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.background,
-                ),
+                onError = { error = it },
+                onViewReady = { webView = it },
             )
-        },
-    ) { padding ->
-        Column(
+        }
+
+        Row(
             modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
-                .verticalScroll(rememberScrollState())
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+                .fillMaxWidth()
+                .align(Alignment.TopCenter)
+                .background(Color(0x66000000))
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (bundle == null) {
-                Text("This bundle could not be read.", color = MaterialTheme.colorScheme.error)
-                return@Column
-            }
-
+            TextButton(onClick = onBack) { Text("Back") }
             Text(
-                "${entry.pages} page${if (entry.pages == 1) "" else "s"} · " +
-                    "${entry.instances} placement${if (entry.instances == 1) "" else "s"} · " +
-                    "${bundle.channels.entries.size} channels",
-                style = MaterialTheme.typography.bodyMedium,
+                entry.name,
+                modifier = Modifier.weight(1f),
+                style = MaterialTheme.typography.titleSmall,
             )
-
-            bundle.iniSignature?.let { signature ->
-                Text(
-                    "Exported against $signature",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+            TextButton(onClick = { onOrientation(nextOrientation(entry.orientation)) }) {
+                Text(orientationLabel(entry.orientation))
             }
+        }
 
-            Spacer(Modifier.height(4.dp))
-            Text("Orientation", style = MaterialTheme.typography.titleSmall)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf("landscape" to "Landscape", "portrait" to "Portrait", "sensor" to "Sensor").forEach { (value, label) ->
-                    FilterChip(
-                        selected = entry.orientation == value,
-                        onClick = { onOrientation(value) },
-                        label = { Text(label) },
-                    )
-                }
-            }
+        error?.let { message ->
+            Text(
+                message,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .background(Color(0xCC140000))
+                    .padding(10.dp),
+                color = MaterialTheme.colorScheme.error,
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
+    }
+}
 
-            Spacer(Modifier.height(4.dp))
-            Text("Channels this dashboard needs", style = MaterialTheme.typography.titleSmall)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Bundles.channels(bundle).take(3).forEach { AssistChip(onClick = {}, label = { Text(it) }) }
-            }
-
-            Spacer(Modifier.height(12.dp))
-            Card {
-                Column(Modifier.padding(16.dp)) {
-                    Text("Live rendering is not in this build yet.", style = MaterialTheme.typography.titleSmall)
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        "Import, storage and orientation are done. The gauge surface — gauge-core in a " +
-                            "WebView, driven by the decoder — lands with the viewer ticket, followed by the " +
-                            "USB link.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
+/** Hides the system bars and keeps the screen on — only while a dash is open. */
+@Composable
+private fun DashboardWindowEffects() {
+    val context = LocalContext.current
+    DisposableEffect(Unit) {
+        val activity = context.findActivity()
+        val window = activity?.window
+        if (window == null) {
+            onDispose { }
+        } else {
+            WindowCompat.setDecorFitsSystemWindows(window, false)
+            val controller = WindowInsetsControllerCompat(window, window.decorView)
+            controller.hide(WindowInsetsCompat.Type.systemBars())
+            controller.systemBarsBehavior =
+                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            onDispose {
+                window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                controller.show(WindowInsetsCompat.Type.systemBars())
+                WindowCompat.setDecorFitsSystemWindows(window, true)
             }
         }
     }
+}
+
+private fun nextOrientation(current: String): String = when (current) {
+    "landscape" -> "portrait"
+    "portrait" -> "sensor"
+    else -> "landscape"
+}
+
+private fun orientationLabel(current: String): String = when (current) {
+    "landscape" -> "Landscape"
+    "portrait" -> "Portrait"
+    else -> "Sensor"
+}
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
 }

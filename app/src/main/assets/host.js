@@ -1,0 +1,262 @@
+/**
+ * The WebView side of the gauge surface.
+ *
+ * Contract with Kotlin:
+ *   - the bundle is fetched from `/bundle.gydash` (intercepted on the native side),
+ *   - `GyattBridge.report(message)` surfaces anything that went wrong, on screen
+ *     as well as in logcat, because a phone in a car has no adb,
+ *   - `GyattBridge.loaded(pageCount)` tells Kotlin the surface is live, which is
+ *     when it captures the thumbnail.
+ *
+ * Everything under `window.GyattHost` is the seam #9 uses to push channel values
+ * instead of the test signal.
+ */
+(function () {
+  'use strict';
+
+  var MAX_DPR = 2;            // ADR 0001: memory beats sharpness past 2x
+  var TEST_PERIOD_MS = 6000;
+
+  var state = {
+    bundle: null,
+    pages: [],                // [{ wrap, hosts: [{ host, box }] }]
+    page: 0,
+    clock: 0,
+    startedAt: 0,
+    values: {},               // lowercased channel name -> number (channels mode)
+    mode: 'test',
+    ready: false,
+  };
+
+  function report(kind, message) {
+    var text = kind + ': ' + message;
+    try {
+      if (window.GyattBridge && window.GyattBridge.report) window.GyattBridge.report(text);
+    } catch (e) { /* bridge unavailable in a plain browser */ }
+    if (kind === 'error') {
+      var box = document.getElementById('error');
+      if (box) { box.style.display = 'block'; box.textContent += text + '\n'; }
+    }
+    return false;
+  }
+
+  function el(tag, cls) {
+    var node = document.createElement(tag);
+    if (cls) node.className = cls;
+    return node;
+  }
+
+  function dpr() {
+    return Math.min(window.devicePixelRatio || 1, MAX_DPR);
+  }
+
+  function rangeOf(gauge) {
+    var r = gauge && gauge.data && gauge.data.range;
+    if (!r || typeof r.min !== 'number' || typeof r.max !== 'number') return { min: 0, max: 1 };
+    return r;
+  }
+
+  function makeValueProvider(gauge) {
+    if (state.mode === 'channels') return null;
+    var range = rangeOf(gauge);
+    var signal = GaugeCore.createTestSignal('sweep', range.min, range.max, { periodMs: TEST_PERIOD_MS });
+    return function () { return signal(state.clock); };
+  }
+
+  function makeInputProvider(gauge) {
+    if (state.mode === 'channels') return null;
+    var inputs = (gauge.data && gauge.data.inputs) || {};
+    var signals = {};
+    Object.keys(inputs).forEach(function (name) {
+      var r = inputs[name] && inputs[name].range;
+      if (r && typeof r.min === 'number' && typeof r.max === 'number') {
+        signals[name] = GaugeCore.createTestSignal('ramp', r.min, r.max, { periodMs: TEST_PERIOD_MS * 1.5 });
+      }
+    });
+    return function (name) {
+      var s = signals[name];
+      return s ? s(state.clock) : undefined;
+    };
+  }
+
+  function channelSource() {
+    return {
+      getValue: function (name) {
+        var v = state.values[String(name).toLowerCase()];
+        return typeof v === 'number' ? v : undefined;
+      },
+    };
+  }
+
+  function buildHosts(bundle) {
+    var stage = document.getElementById('stage');
+    stage.innerHTML = '';
+    state.pages = [];
+    state.page = 0;
+
+    var gauges = {};
+    (bundle.gauges || []).forEach(function (g) { gauges[g.id] = g; });
+
+    var pages = (bundle.dash && bundle.dash.pages) || [];
+    var dots = document.getElementById('dots');
+    dots.innerHTML = '';
+
+    pages.forEach(function (page, index) {
+      var wrap = el('div', 'page');
+      wrap.style.display = index === 0 ? 'block' : 'none';
+      stage.appendChild(wrap);
+
+      var dot = el('span');
+      if (index === 0) dot.className = 'on';
+      dots.appendChild(dot);
+
+      var hosts = [];
+      (page.items || []).forEach(function (item) {
+        var gauge = gauges[item.gauge_ref];
+        var box = el('div', 'gauge');
+        var l = item.layout || { x: 0, y: 0, w: 1, h: 1 };
+        box.style.left = (l.x * 100) + '%';
+        box.style.top = (l.y * 100) + '%';
+        box.style.width = (l.w * 100) + '%';
+        box.style.height = (l.h * 100) + '%';
+        wrap.appendChild(box);
+
+        if (!gauge) {
+          box.textContent = 'missing gauge: ' + item.gauge_ref;
+          box.style.color = '#f88';
+          box.style.font = '12px monospace';
+          report('error', 'instance references missing gauge ' + item.gauge_ref);
+          return;
+        }
+
+        var canvas = document.createElement('canvas');
+        box.appendChild(canvas);
+
+        try {
+          var host = new GaugeCore.GaugeHost({
+            canvas: canvas,
+            gauge: gauge,
+            dashboardDefaults: (bundle.dash && bundle.dash.defaults) || null,
+            instance: item,
+            valueProvider: makeValueProvider(gauge),
+            inputValueProvider: makeInputProvider(gauge),
+            channelSource: channelSource(),
+            createStaticCanvas: function (w, h) {
+              var c = document.createElement('canvas');
+              c.width = w;
+              c.height = h;
+              return c;
+            },
+          });
+          host.resize(box.clientWidth || 1, box.clientHeight || 1, dpr());
+          hosts.push({ host: host, box: box });
+        } catch (e) {
+          report('error', 'gauge ' + item.gauge_ref + ': ' + (e && e.message ? e.message : e));
+        }
+      });
+
+      state.pages.push({ wrap: wrap, hosts: hosts });
+    });
+
+    if (pages.length === 0) report('error', 'the bundle has no pages');
+  }
+
+  function resizeAll() {
+    state.pages.forEach(function (page) {
+      page.hosts.forEach(function (h) {
+        var w = h.box.clientWidth;
+        var ht = h.box.clientHeight;
+        if (w > 0 && ht > 0) h.host.resize(w, ht, dpr());
+      });
+    });
+  }
+
+  function frame(now) {
+    if (!state.startedAt) state.startedAt = now;
+    state.clock = now - state.startedAt;
+
+    var page = state.pages[state.page];
+    if (page) {
+      page.hosts.forEach(function (h) {
+        try { h.host.render(state.clock); } catch (e) { report('error', 'render: ' + e.message); }
+      });
+    }
+    window.requestAnimationFrame(frame);
+  }
+
+  function setPage(index) {
+    if (!state.pages.length) return;
+    var next = ((index % state.pages.length) + state.pages.length) % state.pages.length;
+    state.pages.forEach(function (p, i) { p.wrap.style.display = i === next ? 'block' : 'none'; });
+    var dots = document.getElementById('dots');
+    for (var i = 0; i < dots.children.length; i += 1) {
+      dots.children[i].className = i === next ? 'on' : '';
+    }
+    state.page = next;
+    resizeAll();
+  }
+
+  function bindInput() {
+    // Tap advances a page; with one page it is a no-op. Swipe and fullscreen
+    // controls belong to the Kotlin shell.
+    document.getElementById('stage').addEventListener('click', function () {
+      if (state.pages.length > 1) setPage(state.page + 1);
+    });
+    window.addEventListener('resize', resizeAll);
+  }
+
+  function boot() {
+    fetch('/bundle.gydash', { cache: 'no-store' })
+      .then(function (r) {
+        if (!r.ok) throw new Error('bundle fetch failed: HTTP ' + r.status);
+        return r.json();
+      })
+      .then(function (bundle) {
+        state.bundle = bundle;
+        buildHosts(bundle);
+        bindInput();
+        resizeAll();
+        try {
+          if (window.GyattBridge && window.GyattBridge.loaded) {
+            window.GyattBridge.loaded(state.pages.length);
+          }
+        } catch (e) { /* ignore */ }
+        state.ready = true;
+        window.requestAnimationFrame(frame);
+      })
+      .catch(function (e) { report('error', e && e.message ? e.message : String(e)); });
+  }
+
+  // The seam #9 uses: replace the test signal with real decoded values.
+  window.GyattHost = {
+    isReady: function () { return state.ready; },
+    pageCount: function () { return state.pages.length; },
+    setPage: setPage,
+    setMode: function (mode) {
+      if (mode !== 'test' && mode !== 'channels') return;
+      state.mode = mode;
+      if (state.bundle) { buildHosts(state.bundle); resizeAll(); }
+    },
+    /** JSON object of channel name -> number; names are matched case-insensitively. */
+    pushValues: function (values) {
+      if (!values) return;
+      Object.keys(values).forEach(function (k) {
+        state.values[String(k).toLowerCase()] = values[k];
+      });
+    },
+    replaceValues: function (values) {
+      state.values = {};
+      if (values) {
+        Object.keys(values).forEach(function (k) {
+          state.values[String(k).toLowerCase()] = values[k];
+        });
+      }
+    },
+  };
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', boot);
+  } else {
+    boot();
+  }
+})();

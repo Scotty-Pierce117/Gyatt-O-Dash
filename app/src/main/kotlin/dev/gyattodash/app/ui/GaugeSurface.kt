@@ -1,0 +1,123 @@
+package dev.gyattodash.app.ui
+
+import android.annotation.SuppressLint
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.webkit.JavascriptInterface
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.webkit.WebViewAssetLoader
+import java.io.ByteArrayInputStream
+import java.io.File
+
+/**
+ * The gauge surface: `gauge-core` running in a WebView, one canvas per instance.
+ *
+ * The bundle is *served* rather than injected as a JS string: `evaluateJavascript`
+ * with a 350 KB JSON literal is slow and escapes badly, so the page fetches
+ * `/bundle.gydash` and this client answers it.
+ *
+ * Everything the page needs to reach the engine lives under `WebViewAssetLoader`
+ * (`https://appassets.androidplatform.net`), which is the only origin where
+ * workers and modules behave — `file://` does not.
+ */
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+fun GaugeSurface(
+    modifier: Modifier,
+    bundleJson: String,
+    onLoaded: () -> Unit,
+    onError: (String) -> Unit,
+    onViewReady: (WebView) -> Unit = {},
+) {
+    val latestBundle = rememberUpdatedState(bundleJson)
+    val latestLoaded = rememberUpdatedState(onLoaded)
+    val latestError = rememberUpdatedState(onError)
+
+    AndroidView(
+        modifier = modifier,
+        factory = { context ->
+            val assetLoader = WebViewAssetLoader.Builder()
+                .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(context))
+                .build()
+
+            WebView(context).apply {
+                setBackgroundColor(android.graphics.Color.BLACK)
+                settings.javaScriptEnabled = true
+                settings.domStorageEnabled = true
+                // A local file is the one thing this page never needs to touch.
+                settings.allowFileAccess = false
+                settings.allowContentAccess = false
+                settings.mediaPlaybackRequiresUserGesture = false
+                isVerticalScrollBarEnabled = false
+                isHorizontalScrollBarEnabled = false
+                overScrollMode = WebView.OVER_SCROLL_NEVER
+
+                addJavascriptInterface(
+                    object {
+                        @JavascriptInterface
+                        fun loaded(pages: Int) {
+                            this@apply.post { latestLoaded.value() }
+                        }
+
+                        @JavascriptInterface
+                        fun report(message: String) {
+                            this@apply.post { latestError.value(message) }
+                        }
+                    },
+                    "GyattBridge",
+                )
+
+                webViewClient = object : WebViewClient() {
+                    override fun shouldInterceptRequest(
+                        view: WebView,
+                        request: WebResourceRequest,
+                    ): WebResourceResponse? {
+                        if (request.url.path?.endsWith("/bundle.gydash") == true) {
+                            return WebResourceResponse(
+                                "application/json",
+                                "utf-8",
+                                ByteArrayInputStream(latestBundle.value.toByteArray()),
+                            )
+                        }
+                        return assetLoader.shouldInterceptRequest(request.url)
+                    }
+                }
+
+                loadUrl("https://appassets.androidplatform.net/assets/host.html")
+                onViewReady(this)
+            }
+        },
+    )
+}
+
+/**
+ * Captures the current surface into [target] as a PNG.
+ *
+ * Runs the WebView's software draw, so it must be called on the UI thread with
+ * the view attached and laid out. Returns false when the view has no size yet.
+ */
+fun captureThumbnail(webView: WebView, target: File, width: Int = 640): Boolean {
+    if (webView.width <= 0 || webView.height <= 0) return false
+    val height = (width * webView.height / webView.width.toFloat()).toInt().coerceAtLeast(1)
+    val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+    val canvas = Canvas(bitmap)
+    canvas.scale(width / webView.width.toFloat(), height / webView.height.toFloat())
+    webView.draw(canvas)
+
+    return try {
+        target.parentFile?.mkdirs()
+        target.outputStream().use { out -> bitmap.compress(Bitmap.CompressFormat.PNG, 90, out) }
+        true
+    } catch (e: Exception) {
+        false
+    } finally {
+        bitmap.recycle()
+    }
+}

@@ -92,7 +92,13 @@ fun App(store: LibraryStore, activity: ComponentActivity) {
         DashboardScreen(
             entry = open,
             bundle = remember(open.id) { store.load(open) },
-            onBack = { openId = null },
+            bundleJson = remember(open.id) { store.bundleText(open.id) },
+            store = store,
+            onBack = {
+                openId = null
+                // The surface may have cached a thumbnail while it was open.
+                entries = store.entries()
+            },
             onOrientation = { orientation ->
                 entries = entries.map { if (it.id == open.id) it.copy(orientation = orientation) else it }
                 scope.launch(Dispatchers.IO) { store.setOrientation(open.id, orientation) }

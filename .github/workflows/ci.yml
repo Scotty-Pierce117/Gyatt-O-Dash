@@ -49,6 +49,9 @@ jobs:
       - name: Build the debug APK
         run: sh ./gradlew :app:assembleDebug --console=plain
 
+      - name: Prove the shipped engine renders the fixture
+        run: node tools/verify-host.mjs
+
       - uses: actions/upload-artifact@v4
         with:
           name: gyatt-o-dash-debug
