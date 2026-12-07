@@ -103,6 +103,10 @@ fun App(store: LibraryStore, activity: ComponentActivity) {
                 entries = entries.map { if (it.id == open.id) it.copy(orientation = orientation) else it }
                 scope.launch(Dispatchers.IO) { store.setOrientation(open.id, orientation) }
             },
+            onScale = { scale ->
+                entries = entries.map { if (it.id == open.id) it.copy(scale = scale) else it }
+                scope.launch(Dispatchers.IO) { store.setScale(open.id, scale) }
+            },
         )
     }
 

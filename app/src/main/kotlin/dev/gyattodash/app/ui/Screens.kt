@@ -208,6 +208,7 @@ fun DashboardScreen(
     store: LibraryStore,
     onBack: () -> Unit,
     onOrientation: (String) -> Unit,
+    onScale: (String) -> Unit,
 ) {
     var error by remember { mutableStateOf<String?>(null) }
     var webView by remember { mutableStateOf<WebView?>(null) }
@@ -236,6 +237,7 @@ fun DashboardScreen(
             GaugeSurface(
                 modifier = Modifier.fillMaxSize(),
                 bundleJson = bundleJson,
+                scaleMode = entry.scale,
                 onLoaded = {
                     val view = webView
                     if (view != null && !captured) {
@@ -270,6 +272,9 @@ fun DashboardScreen(
                 )
                 TextButton(onClick = { onOrientation(nextOrientation(entry.orientation)) }) {
                     Text(orientationLabel(entry.orientation))
+                }
+                TextButton(onClick = { onScale(if (entry.scale == "fill") "fit" else "fill") }) {
+                    Text(if (entry.scale == "fill") "Fill" else "Fit")
                 }
             }
         }

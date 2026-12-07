@@ -22,6 +22,8 @@ data class LibraryEntry(
     val instances: Int = 0,
     /** `landscape` | `portrait` | `sensor`; starts as the bundle's hint. */
     val orientation: String = "sensor",
+    /** `fill` stretches the dash to the screen, `fit` letterboxes it. */
+    val scale: String = "fill",
     val signature: String? = null,
 )
 
@@ -87,6 +89,17 @@ class LibraryStore(private val root: File) {
             index.copy(
                 entries = index.entries.map {
                     if (it.id == id) it.copy(orientation = orientation) else it
+                },
+            ),
+        )
+    }
+
+    fun setScale(id: String, scale: String) {
+        val index = readIndex()
+        writeIndex(
+            index.copy(
+                entries = index.entries.map {
+                    if (it.id == id) it.copy(scale = scale) else it
                 },
             ),
         )

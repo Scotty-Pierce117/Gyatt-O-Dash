@@ -9,6 +9,9 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.AndroidView
@@ -32,6 +35,7 @@ import java.io.File
 fun GaugeSurface(
     modifier: Modifier,
     bundleJson: String,
+    scaleMode: String,
     onLoaded: () -> Unit,
     onError: (String) -> Unit,
     onShowChrome: () -> Unit = {},
@@ -41,6 +45,17 @@ fun GaugeSurface(
     val latestLoaded = rememberUpdatedState(onLoaded)
     val latestError = rememberUpdatedState(onError)
     val latestShowChrome = rememberUpdatedState(onShowChrome)
+    val latestScale = rememberUpdatedState(scaleMode)
+    val webViewRef = remember { mutableStateOf<WebView?>(null) }
+
+    // The page owns the geometry, so scale is applied there, on change and again
+    // once the page is live (a change before `loaded` would be lost).
+    LaunchedEffect(scaleMode) {
+        webViewRef.value?.evaluateJavascript(
+            "window.GyattHost && GyattHost.setScale('$scaleMode')",
+            null,
+        )
+    }
 
     AndroidView(
         modifier = modifier,
@@ -65,7 +80,13 @@ fun GaugeSurface(
                     object {
                         @JavascriptInterface
                         fun loaded(pages: Int) {
-                            this@apply.post { latestLoaded.value() }
+                            this@apply.post {
+                                webViewRef.value?.evaluateJavascript(
+                                    "window.GyattHost && GyattHost.setScale('${latestScale.value}')",
+                                    null,
+                                )
+                                latestLoaded.value()
+                            }
                         }
 
                         @JavascriptInterface
@@ -98,6 +119,7 @@ fun GaugeSurface(
                 }
 
                 loadUrl("https://appassets.androidplatform.net/assets/host.html")
+                webViewRef.value = this
                 onViewReady(this)
             }
         },
