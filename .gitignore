@@ -1,0 +1,16 @@
+# Android / Gradle
+.gradle/
+build/
+local.properties
+*.iml
+.idea/
+captures/
+.externalNativeBuild/
+.cxx/
+
+# Node (gauge-core bundle build)
+node_modules/
+
+# OS
+.DS_Store
+Thumbs.db
