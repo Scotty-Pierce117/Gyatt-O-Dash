@@ -59,7 +59,15 @@
   function makeValueProvider(gauge) {
     if (state.mode === 'channels') return null;
     var range = rangeOf(gauge);
-    var signal = GaugeCore.createTestSignal('sweep', range.min, range.max, { periodMs: TEST_PERIOD_MS });
+    // A lamp reads its channel as a threshold, so a sweep would light it for
+    // half a cycle at most. A step signal makes every bound lamp toggle.
+    var isLamp = gauge.renderer && gauge.renderer.id === 'led';
+    var signal = GaugeCore.createTestSignal(
+      isLamp ? 'step' : 'sweep',
+      range.min,
+      range.max,
+      { periodMs: isLamp ? 2400 : TEST_PERIOD_MS },
+    );
     return function () { return signal(state.clock); };
   }
 
@@ -150,17 +158,12 @@
     (bundle.gauges || []).forEach(function (g) { gauges[g.id] = g; });
 
     var pages = (bundle.dash && bundle.dash.pages) || [];
-    var dots = document.getElementById('dots');
-    dots.innerHTML = '';
 
     pages.forEach(function (page, index) {
       var wrap = el('div', 'page');
       wrap.style.display = index === 0 ? 'block' : 'none';
       stage.appendChild(wrap);
-
-      var dot = el('span');
-      if (index === 0) dot.className = 'on';
-      dots.appendChild(dot);
+      centerPage(wrap, page);
 
       var hosts = [];
       (page.items || []).forEach(function (item) {
@@ -241,20 +244,70 @@
     if (!state.pages.length) return;
     var next = ((index % state.pages.length) + state.pages.length) % state.pages.length;
     state.pages.forEach(function (p, i) { p.wrap.style.display = i === next ? 'block' : 'none'; });
-    var dots = document.getElementById('dots');
-    for (var i = 0; i < dots.children.length; i += 1) {
-      dots.children[i].className = i === next ? 'on' : '';
-    }
     state.page = next;
     resizeAll();
   }
 
-  function bindInput() {
-    // Tap advances a page; with one page it is a no-op. Swipe and fullscreen
-    // controls belong to the Kotlin shell.
-    document.getElementById('stage').addEventListener('click', function () {
-      if (state.pages.length > 1) setPage(state.page + 1);
+  /**
+   * Vertically centre the drawn content.
+   *
+   * The artwork of a cluster is often a band: the shell gauge spans the whole
+   * page but draws its binnacle in the upper part, so a page can sit top-heavy
+   * on a phone. The content box is the union of the items that are *not*
+   * full-page backgrounds; shifting the whole page so that box is centred
+   * moves the shell's artwork with it.
+   */
+  function centerPage(wrap, page) {
+    var minY = 1;
+    var maxY = 0;
+    var any = false;
+    (page.items || []).forEach(function (item) {
+      var l = item.layout || {};
+      var h = typeof l.h === 'number' ? l.h : 0;
+      var w = typeof l.w === 'number' ? l.w : 0;
+      if (w >= 0.99 && h >= 0.99) return; // background / shell: spans the page
+      minY = Math.min(minY, typeof l.y === 'number' ? l.y : 0);
+      maxY = Math.max(maxY, (typeof l.y === 'number' ? l.y : 0) + h);
+      any = true;
     });
+    if (!any) return;
+    var height = Math.max(0, Math.min(1, maxY - minY));
+    var shift = (1 - height) / 2 - minY;
+    if (Math.abs(shift) > 0.005) {
+      // Percentages in translateY resolve against the element's own height.
+      wrap.style.transform = 'translateY(' + (shift * 100).toFixed(3) + '%)';
+    }
+  }
+
+  function bindInput() {
+    var stage = document.getElementById('stage');
+    var start = null;
+
+    stage.addEventListener('pointerdown', function (e) {
+      start = { x: e.clientX, y: e.clientY };
+    });
+    stage.addEventListener('pointercancel', function () { start = null; });
+
+    stage.addEventListener('pointerup', function (e) {
+      if (!start) return;
+      var dx = e.clientX - start.x;
+      var dy = e.clientY - start.y;
+      start = null;
+
+      // Swipe down asks the shell to reveal its chrome (Back, name, orientation).
+      if (dy > 48 && Math.abs(dy) > Math.abs(dx) * 1.5) {
+        try {
+          if (window.GyattBridge && window.GyattBridge.showChrome) window.GyattBridge.showChrome();
+        } catch (err) { /* no bridge in a plain browser */ }
+        return;
+      }
+
+      // A tap advances a page; with one page it does nothing.
+      if (Math.abs(dx) < 16 && Math.abs(dy) < 16 && state.pages.length > 1) {
+        setPage(state.page + 1);
+      }
+    });
+
     window.addEventListener('resize', resizeAll);
   }
 

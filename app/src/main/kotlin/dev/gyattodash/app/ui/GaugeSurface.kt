@@ -34,11 +34,13 @@ fun GaugeSurface(
     bundleJson: String,
     onLoaded: () -> Unit,
     onError: (String) -> Unit,
+    onShowChrome: () -> Unit = {},
     onViewReady: (WebView) -> Unit = {},
 ) {
     val latestBundle = rememberUpdatedState(bundleJson)
     val latestLoaded = rememberUpdatedState(onLoaded)
     val latestError = rememberUpdatedState(onError)
+    val latestShowChrome = rememberUpdatedState(onShowChrome)
 
     AndroidView(
         modifier = modifier,
@@ -69,6 +71,11 @@ fun GaugeSurface(
                         @JavascriptInterface
                         fun report(message: String) {
                             this@apply.post { latestError.value(message) }
+                        }
+
+                        @JavascriptInterface
+                        fun showChrome() {
+                            this@apply.post { latestShowChrome.value() }
                         }
                     },
                     "GyattBridge",

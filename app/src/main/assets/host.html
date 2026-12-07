@@ -6,19 +6,10 @@
   <title>Gyatt-O-Dash</title>
   <style>
     html, body { margin: 0; padding: 0; height: 100%; background: #000; overflow: hidden; }
-    #stage { position: fixed; inset: 0; }
-    .page { position: absolute; inset: 0; }
+    #stage { position: fixed; inset: 0; touch-action: none; }
+    .page { position: absolute; inset: 0; will-change: transform; }
     .gauge { position: absolute; }
     .gauge canvas { display: block; width: 100%; height: 100%; }
-    #dots {
-      position: fixed; left: 0; right: 0; bottom: 6px;
-      display: flex; gap: 8px; justify-content: center; pointer-events: none;
-    }
-    #dots span {
-      width: 8px; height: 8px; border-radius: 50%;
-      background: rgba(124, 255, 178, 0.25);
-    }
-    #dots span.on { background: rgba(124, 255, 178, 0.9); }
     #error {
       position: fixed; inset: 0; display: none; padding: 16px;
       font: 12px/1.4 monospace; color: #ff8a80; background: #140000;
@@ -28,7 +19,6 @@
 </head>
 <body>
   <div id="stage"></div>
-  <div id="dots"></div>
   <pre id="error"></pre>
   <script src="gauge-core.js"></script>
   <script src="host.js"></script>

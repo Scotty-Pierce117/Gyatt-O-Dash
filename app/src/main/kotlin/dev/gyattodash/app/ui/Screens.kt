@@ -34,6 +34,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -55,6 +56,7 @@ import dev.gyattodash.app.ui.GaugeSurface
 import dev.gyattodash.app.ui.captureThumbnail
 import dev.gyattodash.decoder.Bundle
 import dev.gyattodash.decoder.Bundles
+import kotlinx.coroutines.delay
 import java.io.File
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -210,6 +212,16 @@ fun DashboardScreen(
     var error by remember { mutableStateOf<String?>(null) }
     var webView by remember { mutableStateOf<WebView?>(null) }
     var captured by remember(entry.id) { mutableStateOf(store.thumbnail(entry.id) != null) }
+    var chromeVisible by remember { mutableStateOf(false) }
+
+    // The bar is not on screen while driving: a swipe down reveals it, and it
+    // puts itself away again so a stray touch cannot leave chrome on the dash.
+    LaunchedEffect(chromeVisible) {
+        if (chromeVisible) {
+            delay(4_000)
+            chromeVisible = false
+        }
+    }
 
     DashboardWindowEffects()
 
@@ -236,26 +248,29 @@ fun DashboardScreen(
                     }
                 },
                 onError = { error = it },
+                onShowChrome = { chromeVisible = true },
                 onViewReady = { webView = it },
             )
         }
 
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .align(Alignment.TopCenter)
-                .background(Color(0x66000000))
-                .padding(horizontal = 8.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            TextButton(onClick = onBack) { Text("Back") }
-            Text(
-                entry.name,
-                modifier = Modifier.weight(1f),
-                style = MaterialTheme.typography.titleSmall,
-            )
-            TextButton(onClick = { onOrientation(nextOrientation(entry.orientation)) }) {
-                Text(orientationLabel(entry.orientation))
+        if (chromeVisible) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .align(Alignment.TopCenter)
+                    .background(Color(0xCC000000))
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                TextButton(onClick = onBack) { Text("Back") }
+                Text(
+                    entry.name,
+                    modifier = Modifier.weight(1f),
+                    style = MaterialTheme.typography.titleSmall,
+                )
+                TextButton(onClick = { onOrientation(nextOrientation(entry.orientation)) }) {
+                    Text(orientationLabel(entry.orientation))
+                }
             }
         }
 
