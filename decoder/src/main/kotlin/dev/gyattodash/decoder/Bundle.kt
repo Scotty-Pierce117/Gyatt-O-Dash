@@ -1,0 +1,136 @@
+/**
+ * The `.gydash` bundle as far as the decoder cares about it.
+ *
+ * The dashboard and gauges are carried verbatim and are *not* modelled here:
+ * the renderer runs in the WebView and reads them itself. The decoder only needs
+ * the channel manifest, plus the envelope-level facts that decide whether the
+ * file is one this reader understands.
+ */
+package dev.gyattodash.decoder
+
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+
+/** Reader version this build implements (`format_version` it accepts). */
+const val CURRENT_READER: Int = 1
+
+@Serializable
+enum class ByteOrder { big, little }
+
+@Serializable
+enum class EntrySource { raw, expression }
+
+@Serializable
+data class RawSpec(
+    val offset: Int,
+    val type: String,
+)
+
+@Serializable
+data class BitsSpec(
+    val position: Int,
+    val count: Int = 1,
+)
+
+@Serializable
+data class ChannelEntry(
+    val name: String,
+    val source: EntrySource,
+    val raw: RawSpec? = null,
+    val bits: BitsSpec? = null,
+    val scale: Double = 1.0,
+    val translate: Double = 0.0,
+    val units: String? = null,
+    val expression: Expr? = null,
+)
+
+@Serializable
+data class ChannelManifest(
+    val envelope: String = "msEnvelope_1.0",
+    @SerialName("byte_order") val byteOrder: ByteOrder = ByteOrder.big,
+    @SerialName("block_size") val blockSize: Int,
+    @SerialName("has_status_byte") val hasStatusByte: Boolean = true,
+    val crc: String = "crc32-ieee",
+    val entries: List<ChannelEntry>,
+)
+
+/**
+ * A parsed bundle. `dash` and `gauges` stay as raw JSON so that a newer
+ * desktop's fields survive untouched — the phone ignores what it does not know
+ * (spec: "unknown fields are ignored").
+ */
+class Bundle(
+    val formatVersion: Int,
+    val minReader: Int,
+    val channels: ChannelManifest,
+    val dashJson: String?,
+    val gaugesJson: List<String>,
+    val iniSignature: String?,
+) {
+    companion object {
+        /** Strict enough to refuse the wrong file, permissive inside the documents. */
+        private val json = Json {
+            ignoreUnknownKeys = true
+            classDiscriminator = "k"
+        }
+
+        fun parse(text: String, readerVersion: Int = CURRENT_READER): Bundle {
+            val probe = try {
+                json.parseToJsonElement(text)
+            } catch (e: Exception) {
+                throw BundleException("not valid JSON: ${e.message}")
+            }
+            val obj = probe as? kotlinx.serialization.json.JsonObject
+                ?: throw BundleException("not a JSON object")
+
+            val kind = obj["kind"]?.let { (it as? kotlinx.serialization.json.JsonPrimitive)?.content }
+                ?: throw BundleException("missing `kind`")
+            if (kind != "gydash") {
+                throw BundleException("not a Gyatt-O-Dash bundle (kind = \"$kind\")")
+            }
+
+            val formatVersion = (obj["format_version"] as? kotlinx.serialization.json.JsonPrimitive)
+                ?.content?.toIntOrNull()
+                ?: throw BundleException("missing `format_version`")
+            if (formatVersion != CURRENT_READER) {
+                throw BundleException(
+                    "bundle format_version $formatVersion, this build reads $CURRENT_READER",
+                )
+            }
+
+            val minReader = (obj["min_reader"] as? kotlinx.serialization.json.JsonPrimitive)
+                ?.content?.toIntOrNull() ?: 1
+            if (minReader > readerVersion) {
+                throw BundleException(
+                    "bundle needs a reader of format $minReader or newer; this build is $readerVersion",
+                )
+            }
+
+            val channels = try {
+                json.decodeFromString<ChannelManifest>(obj["channels"].toString())
+            } catch (e: Exception) {
+                throw BundleException("channel manifest is unusable: ${e.message}")
+            }
+
+            val signature = obj["source"]
+                ?.let { it as? kotlinx.serialization.json.JsonObject }
+                ?.get("ini_signature")
+                ?.let { (it as? kotlinx.serialization.json.JsonPrimitive)?.content }
+
+            val gauges = (obj["gauges"] as? kotlinx.serialization.json.JsonArray)
+                ?.map { it.toString() } ?: emptyList()
+
+            return Bundle(
+                formatVersion = formatVersion,
+                minReader = minReader,
+                channels = channels,
+                dashJson = obj["dash"]?.toString(),
+                gaugesJson = gauges,
+                iniSignature = signature,
+            )
+        }
+    }
+}
+
+class BundleException(message: String) : Exception(message)

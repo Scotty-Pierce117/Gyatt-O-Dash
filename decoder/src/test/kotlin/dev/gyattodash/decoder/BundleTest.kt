@@ -1,0 +1,189 @@
+﻿package dev.gyattodash.decoder
+
+import java.io.File
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+/** The bundle-reading rules from `docs/spec/bundle-v1.md`. */
+class BundleTest {
+
+    private fun fixtures(): File =
+        File(System.getProperty("gydash.fixtures") ?: "../docs/spec/fixtures")
+
+    private fun formatFixture(): String =
+        fixtures().resolve("format-fixture.gydash").readText()
+
+    @Test
+    fun `the committed format fixture parses`() {
+        val bundle = Bundle.parse(formatFixture())
+
+        assertEquals(1, bundle.formatVersion)
+        assertEquals(1, bundle.minReader)
+        assertEquals(7, bundle.gaugesJson.size, "fixture carries seven gauges")
+        assertNotNull(bundle.dashJson)
+        assertNotNull(bundle.iniSignature)
+
+        // Closure, not a dump: ten entries out of an INI with >1,000 channels.
+        assertEquals(10, bundle.channels.entries.size)
+        assertEquals(2, bundle.channels.entries.count { it.source == EntrySource.expression })
+        assertTrue(bundle.channels.blockSize > 0)
+    }
+
+    @Test
+    fun `plain channels precede the expressions that read them`() {
+        val entries = Bundle.parse(formatFixture()).channels.entries
+        val seen = HashSet<String>()
+        for (entry in entries) {
+            if (entry.source == EntrySource.expression) {
+                val vars = variablesOf(entry.expression!!)
+                for (name in vars) {
+                    assertTrue(
+                        seen.contains(name.lowercase()),
+                        "'${entry.name}' reads '$name' before it is defined",
+                    )
+                }
+            }
+            seen.add(entry.name.lowercase())
+        }
+    }
+
+    @Test
+    fun `unknown fields are ignored`() {
+        // Forward compatibility: a newer desktop's extra keys must not fail.
+        val text = formatFixture().replaceFirst(
+            "\"kind\": \"gydash\"",
+            "\"kind\": \"gydash\", \"something_new\": { \"a\": 1 }",
+        )
+        val bundle = Bundle.parse(text)
+        assertEquals(10, bundle.channels.entries.size)
+    }
+
+    @Test
+    fun `a newer min_reader is refused by name`() {
+        val text = formatFixture().replaceFirst("\"min_reader\": 1", "\"min_reader\": 2")
+        val error = assertFailsWith<BundleException> { Bundle.parse(text, readerVersion = 1) }
+        assertTrue(error.message!!.contains("format 2"), error.message!!)
+    }
+
+    @Test
+    fun `a foreign file is refused`() {
+        assertFailsWith<BundleException> {
+            Bundle.parse("""{"kind":"ltdashbundle","format_version":2}""")
+        }
+        assertFailsWith<BundleException> { Bundle.parse("""{"format_version":1}""") }
+        assertFailsWith<BundleException> { Bundle.parse("not json") }
+    }
+
+    @Test
+    fun `a later format version is refused`() {
+        val text = formatFixture().replaceFirst("\"format_version\": 1", "\"format_version\": 2")
+        assertFailsWith<BundleException> { Bundle.parse(text) }
+    }
+
+    private fun variablesOf(expr: Expr): Set<String> = when (expr) {
+        is Expr.Num -> emptySet()
+        is Expr.Var -> setOf(expr.name)
+        is Expr.Un -> variablesOf(expr.a)
+        is Expr.Bin -> variablesOf(expr.a) + variablesOf(expr.b)
+        is Expr.Tern -> variablesOf(expr.c) + variablesOf(expr.t) + variablesOf(expr.f)
+        is Expr.Call -> expr.args.flatMap { variablesOf(it) }.toSet()
+    }
+}
+
+/** Behaviours the golden vectors pin only indirectly. */
+private fun bytes(vararg v: Int) = ByteArray(v.size) { v[it].toByte() }
+
+class DecoderBehaviourTest {
+
+    private fun manifest(vararg entries: ChannelEntry, hasStatusByte: Boolean = true) =
+        ChannelManifest(
+            blockSize = 8,
+            hasStatusByte = hasStatusByte,
+            byteOrder = ByteOrder.big,
+            entries = entries.toList(),
+        )
+
+    private fun raw(name: String, offset: Int, type: String, bits: BitsSpec? = null) =
+        ChannelEntry(name = name, source = EntrySource.raw, raw = RawSpec(offset, type), bits = bits)
+
+    @Test
+    fun `a status byte is stripped from a payload but not from a block`() {
+        val decoder = ChannelDecoder(manifest(raw("rpm", 0, "u16")))
+        val block = bytes(0x03, 0xE8) + ByteArray(6) // 1000
+        val payload = bytes(0x00) + block
+
+        assertEquals(1000.0, decoder.decodeBlock(block).value("rpm"))
+        assertEquals(1000.0, decoder.decodePayload(payload).value("rpm"))
+        // A short block is a framing bug, not a missing channel: it must not
+        // quietly decode to blanks the driver would read as "no data".
+        assertFailsWith<IllegalArgumentException> { decoder.decodeBlock(ByteArray(1)) }
+    }
+
+    @Test
+    fun `channel lookup is case-insensitive like the desktop`() {
+        val values = ChannelDecoder(manifest(raw("RPMValue", 0, "u16")))
+            .decodeBlock(bytes(0x03, 0xE8) + ByteArray(6))
+        assertEquals(1000.0, values.value("rpmvalue"))
+        assertEquals(1000.0, values.value("RPMVALUE"))
+        assertNull(values.value("rpm"), "an entry that is absent stays absent")
+    }
+
+    @Test
+    fun `duplicate names are rejected`() {
+        assertFailsWith<BundleException> {
+            ChannelDecoder(manifest(raw("rpm", 0, "u16"), raw("RPM", 2, "u16")))
+        }
+    }
+
+    @Test
+    fun `a signed backing word keeps its two's-complement bits`() {
+        // bits, S16, [14:12] with the word at 0xFFFF reads 7, exactly as the
+        // vectors show for vec_bits_signed.
+        val entry = raw("f", 0, "i16", BitsSpec(position = 12, count = 3))
+        val values = ChannelDecoder(manifest(entry))
+            .decodeBlock(bytes(0xFF, 0xFF) + ByteArray(6))
+        assertEquals(7.0, values.value("f"))
+    }
+
+    @Test
+    fun `a failing expression drops the channel instead of inventing a value`() {
+        val entries = listOf(
+            raw("rpm", 0, "u16"),
+            ChannelEntry(
+                name = "broken",
+                source = EntrySource.expression,
+                expression = Expr.Call("frobnicate", listOf(Expr.Var("rpm"))),
+            ),
+        )
+        val values = ChannelDecoder(manifest(*entries.toTypedArray()))
+            .decodeBlock(bytes(0x03, 0xE8) + ByteArray(6))
+        assertEquals(1000.0, values.value("rpm"))
+        assertNull(values.value("broken"))
+    }
+
+    @Test
+    fun `expression order is the manifest order`() {
+        val entries = listOf(
+            raw("rpm", 0, "u16"),
+            ChannelEntry(
+                name = "half",
+                source = EntrySource.expression,
+                expression = Expr.Bin("/", Expr.Var("rpm"), Expr.Num(2.0)),
+            ),
+            ChannelEntry(
+                name = "halfplus",
+                source = EntrySource.expression,
+                expression = Expr.Bin("+", Expr.Var("half"), Expr.Num(10.0)),
+            ),
+        )
+        val values = ChannelDecoder(manifest(*entries.toTypedArray()))
+            .decodeBlock(bytes(0x03, 0xE8) + ByteArray(6))
+        assertEquals(500.0, values.value("half"))
+        assertEquals(510.0, values.value("halfplus"))
+    }
+}
+

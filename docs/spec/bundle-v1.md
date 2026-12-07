@@ -107,10 +107,13 @@ Each entry is either raw or computed:
 - **`entries` is the evaluation order.** Plain entries first; an expression appears only
   after every channel it reads. A reader evaluates the array front to back, once per
   frame, and never sorts or re-resolves.
-- **Names are exact.** There is no alias table: the exporter emits an entry for every
-  name the dashboard may ask for, including fallbacks. A name with no entry resolves to
-  **undefined** (the renderer hides the element; never `0`), which is how a missing
-  channel behaves on the desktop too.
+- **Names are matched case-insensitively**, exactly as the desktop resolves them: `rpm`,
+  `RPM` and `RpmValue`-style spellings all find the same entry, and the manifest must not
+  contain two entries that differ only in case (a malformed bundle, refused at load).
+  There is still no alias table — the exporter emits an entry for every name the dashboard
+  may ask for, fallbacks included. A name with no entry resolves to **undefined** (the
+  renderer hides the element; never `0`), which is how a missing channel behaves on the
+  desktop too.
 
 ## Expression AST v1
 
@@ -124,8 +127,9 @@ Expr = { "k": "num",  "v": number }
 ```
 
 - **`bin` ops:** `+ - * / %`, `< <= > >= == !=`, `&& ||`, `& | ^ << >>`.
-- **`call` functions:** `abs round floor ceil sqrt log exp sin cos tan atan pow min max`
-  (`min`/`max` are variadic; `pow` takes two arguments).
+- **`call` functions:** `abs round floor ceil sqrt log exp sin cos tan asin acos atan`
+  (one argument); `pow atan2` (two); `min max` (**two or more**).
+  `log` is the natural logarithm, as in the desktop.
 
 ### Semantics (parity rules — these were settled by the golden vectors, not guessed)
 
@@ -135,6 +139,9 @@ either rule on its own:
 
 - Arithmetic is f64. Comparisons and logical ops yield `1.0` / `0.0`; truthiness is
   "non-zero and not NaN".
+- **`round` is ties-away-from-zero** (`round(-2.5) = -3`), as in Rust. Kotlin's `round`
+  and Java's `Math.round` both differ on that input, so an implementation must not use
+  them directly — the vectors pin both halves.
 - **Division or modulo by zero yields `0.0`** — not `Infinity`/`NaN`.
 - Bitwise operands are truncated toward zero to `i64`; a shift count outside `0..64`
   yields `0`.
