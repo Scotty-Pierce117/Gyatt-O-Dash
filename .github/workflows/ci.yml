@@ -36,6 +36,10 @@ jobs:
           java-version: '21'
 
       - uses: android-actions/setup-android@v3
+        with:
+          # The action's default package list includes `tools`, which no longer
+          # exists in the SDK repository and fails the install.
+          packages: 'platform-tools'
 
       - uses: gradle/actions/setup-gradle@v4
 

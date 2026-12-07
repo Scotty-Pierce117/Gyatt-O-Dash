@@ -10,6 +10,9 @@ plugins {
 android {
     namespace = "dev.gyattodash.app"
     compileSdk = 35
+    // Pinned: AGP's default (34.0.0) would otherwise be auto-installed on top of
+    // the build-tools the CI step installs.
+    buildToolsVersion = "35.0.0"
 
     defaultConfig {
         applicationId = "dev.gyattodash.app"
