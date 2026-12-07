@@ -18,8 +18,8 @@ android {
         applicationId = "dev.gyattodash.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 4
-        versionName = "0.1.3"
+        versionCode = 5
+        versionName = "0.1.4"
     }
 
     buildTypes {
@@ -64,6 +64,7 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
     implementation("androidx.webkit:webkit:1.12.0")
     implementation("androidx.core:core-ktx:1.13.1")
+    implementation("com.github.mik3y:usb-serial-for-android:3.9.0")
 
     debugImplementation("androidx.compose.ui:ui-tooling")
 
@@ -74,6 +75,7 @@ dependencies {
 tasks.withType<Test>().configureEach {
     systemProperty("gydash.fixtures", rootProject.file("docs/spec/fixtures").absolutePath)
 }
+
 
 
 

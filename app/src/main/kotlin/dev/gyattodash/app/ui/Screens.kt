@@ -38,6 +38,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -54,9 +55,13 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import dev.gyattodash.app.ui.GaugeSurface
 import dev.gyattodash.app.ui.captureThumbnail
+import dev.gyattodash.app.transport.DashboardConnection
+import dev.gyattodash.app.transport.LinkState
+import dev.gyattodash.app.transport.UsbSerialLink
 import dev.gyattodash.decoder.Bundle
 import dev.gyattodash.decoder.Bundles
 import kotlinx.coroutines.delay
+import org.json.JSONObject
 import java.io.File
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -211,9 +216,91 @@ fun DashboardScreen(
     onScale: (String) -> Unit,
 ) {
     var error by remember { mutableStateOf<String?>(null) }
-    var webView by remember { mutableStateOf<WebView?>(null) }
+    val webViewRef = remember { mutableStateOf<WebView?>(null) }
     var captured by remember(entry.id) { mutableStateOf(store.thumbnail(entry.id) != null) }
     var chromeVisible by remember { mutableStateOf(false) }
+    var linkState by remember { mutableStateOf<LinkState>(LinkState.Idle) }
+    var channelsMode by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+
+    // The connection owns a background loop; it is rebuilt only if the dashboard
+    // changes, and it reads the WebView through a ref so a callback never holds a
+    // stale view.
+    val connection = remember(entry.id, bundle) {
+        bundle?.let { loaded ->
+            DashboardConnection(
+                context = context,
+                bundle = loaded,
+                onState = { state ->
+                    linkState = state
+                    val view = webViewRef.value
+                    when (state) {
+                        is LinkState.Live -> {
+                            if (!channelsMode) {
+                                channelsMode = true
+                                view?.post {
+                                    view.evaluateJavascript(
+                                        "window.GyattHost && GyattHost.setMode('channels')",
+                                        null,
+                                    )
+                                }
+                            }
+                        }
+                        is LinkState.Failed -> {
+                            error = state.message
+                            if (channelsMode) {
+                                channelsMode = false
+                                view?.post {
+                                    view.evaluateJavascript(
+                                        "window.GyattHost && GyattHost.setMode('test')",
+                                        null,
+                                    )
+                                }
+                            }
+                        }
+                        LinkState.Idle -> {
+                            if (channelsMode) {
+                                channelsMode = false
+                                view?.post {
+                                    view.evaluateJavascript(
+                                        "window.GyattHost && GyattHost.setMode('test')",
+                                        null,
+                                    )
+                                }
+                            }
+                        }
+                        LinkState.Connecting -> Unit
+                    }
+                },
+                onValues = { values ->
+                    val view = webViewRef.value ?: return@DashboardConnection
+                    val json = JSONObject(values as Map<*, *>).toString()
+                    view.post {
+                        view.evaluateJavascript(
+                            "window.GyattHost && GyattHost.replaceValues($json)",
+                            null,
+                        )
+                    }
+                },
+            )
+        }
+    }
+
+    DisposableEffect(connection) {
+        onDispose { connection?.stop() }
+    }
+
+    // In the car the cable is already in when the dash opens: connect without a
+    // tap. Android only asks for USB permission once per device until it is
+    // unplugged, so this is a dialog on the first plug after a reconnect.
+    LaunchedEffect(connection) {
+        if (connection == null) return@LaunchedEffect
+        val attached = runCatching { UsbSerialLink(context).attached() }.getOrDefault(emptyList())
+        if (attached.isNotEmpty() && !connection.isRunning) {
+            connection.start(scope)
+        }
+    }
 
     // The bar is not on screen while driving: a swipe down reveals it, and it
     // puts itself away again so a stray touch cannot leave chrome on the dash.
@@ -239,7 +326,7 @@ fun DashboardScreen(
                 bundleJson = bundleJson,
                 scaleMode = entry.scale,
                 onLoaded = {
-                    val view = webView
+                    val view = webViewRef.value
                     if (view != null && !captured) {
                         // Let the first frames settle before keeping a picture.
                         view.postDelayed({
@@ -251,7 +338,7 @@ fun DashboardScreen(
                 },
                 onError = { error = it },
                 onShowChrome = { chromeVisible = true },
-                onViewReady = { webView = it },
+                onViewReady = { webViewRef.value = it },
             )
         }
 
@@ -275,6 +362,28 @@ fun DashboardScreen(
                 }
                 TextButton(onClick = { onScale(if (entry.scale == "fill") "fit" else "fill") }) {
                     Text(if (entry.scale == "fill") "Fill" else "Fit")
+                }
+                Text(
+                    linkLabel(linkState),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (linkState is LinkState.Failed) {
+                        MaterialTheme.colorScheme.error
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                )
+                TextButton(
+                    enabled = connection != null,
+                    onClick = {
+                        if (connection?.isRunning == true) {
+                            connection.stop()
+                        } else {
+                            error = null
+                            connection?.start(scope)
+                        }
+                    },
+                ) {
+                    Text(if (connection?.isRunning == true) "Disconnect" else "Connect")
                 }
             }
         }
@@ -323,6 +432,13 @@ private fun nextOrientation(current: String): String = when (current) {
     "landscape" -> "portrait"
     "portrait" -> "sensor"
     else -> "landscape"
+}
+
+private fun linkLabel(state: LinkState): String = when (state) {
+    LinkState.Idle -> "test signal"
+    LinkState.Connecting -> "connecting…"
+    is LinkState.Live -> "${state.hz.toInt()} Hz · ${state.frames} frames"
+    is LinkState.Failed -> "link failed"
 }
 
 private fun orientationLabel(current: String): String = when (current) {
