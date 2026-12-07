@@ -24,3 +24,12 @@ drift within a month.
   timeout as the desktop, so a dashboard looks the same in both places.
 - The app needs a WebView host layer: asset loader, one canvas per **instance**, and a
   channel bridge.
+- Frame rate is a user setting, from 30 fps up to the display's maximum refresh, and
+  render dpr is capped at 2. A painter forces a redraw every frame, so a painter-heavy
+  dash at 120 Hz costs about 4× its 30 fps cost — the setting is where that trade is
+  made. Measured: 0.25 ms per frame of JS for 24 gauges; GPU compositing, not the
+  engine, is the bottleneck.
+- Host invariants: load through `WebViewAssetLoader` (`file://` blocks workers and
+  modules), push one JSON channel snapshot per poll tick instead of per-frame bridge
+  calls, read `ChannelSource.getValue` from a JS map, and load fonts before the first
+  static-layer paint.
