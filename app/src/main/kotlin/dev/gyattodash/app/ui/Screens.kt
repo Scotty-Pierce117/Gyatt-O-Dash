@@ -1,9 +1,13 @@
 package dev.gyattodash.app
 
 import android.app.Activity
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.BitmapFactory
+import android.hardware.usb.UsbManager
 import android.view.WindowManager
 import android.webkit.WebView
 import androidx.compose.foundation.Image
@@ -53,6 +57,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.core.content.ContextCompat
 import dev.gyattodash.app.ui.GaugeSurface
 import dev.gyattodash.app.ui.captureThumbnail
 import dev.gyattodash.app.transport.DashboardConnection
@@ -299,6 +304,35 @@ fun DashboardScreen(
         val attached = runCatching { UsbSerialLink(context).attached() }.getOrDefault(emptyList())
         if (attached.isNotEmpty() && !connection.isRunning) {
             connection.start(scope)
+        }
+    }
+
+    // Plugging the cable in while the dash is open connects; pulling it stops.
+    DisposableEffect(connection, context) {
+        if (connection == null) {
+            onDispose { }
+        } else {
+            val receiver = object : BroadcastReceiver() {
+                override fun onReceive(receiverContext: Context, intent: Intent) {
+                    when (intent.action) {
+                        UsbManager.ACTION_USB_DEVICE_ATTACHED ->
+                            if (!connection.isRunning) connection.start(scope)
+                        UsbManager.ACTION_USB_DEVICE_DETACHED ->
+                            if (connection.isRunning) connection.stop()
+                    }
+                }
+            }
+            val filter = IntentFilter().apply {
+                addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED)
+                addAction(UsbManager.ACTION_USB_DEVICE_DETACHED)
+            }
+            ContextCompat.registerReceiver(
+                context,
+                receiver,
+                filter,
+                ContextCompat.RECEIVER_NOT_EXPORTED,
+            )
+            onDispose { runCatching { context.unregisterReceiver(receiver) } }
         }
     }
 

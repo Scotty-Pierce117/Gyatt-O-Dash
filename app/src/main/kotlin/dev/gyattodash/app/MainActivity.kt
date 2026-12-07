@@ -57,9 +57,16 @@ fun GyattTheme(content: @Composable () -> Unit) {
 fun App(store: LibraryStore, activity: ComponentActivity) {
     var entries by remember { mutableStateOf(store.entries()) }
     var openId by rememberSaveable { mutableStateOf(store.lastUsed()?.id) }
-    var message by remember { mutableStateOf<String?>(null) }
-    val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    // A crash in the car has no adb: show the previous one until dismissed.
+    var message by remember {
+        mutableStateOf(
+            CrashLog.read(context)?.let { report ->
+                "The last run crashed:\n" + report.lineSequence().take(6).joinToString("\n")
+            },
+        )
+    }
+    val scope = rememberCoroutineScope()
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
@@ -81,7 +88,10 @@ fun App(store: LibraryStore, activity: ComponentActivity) {
             entries = entries,
             message = message,
             thumbnailFor = { id -> store.thumbnail(id) },
-            onDismissMessage = { message = null },
+            onDismissMessage = {
+                message = null
+                CrashLog.clear(context)
+            },
             onImport = { picker.launch(arrayOf("application/json", "application/octet-stream", "text/plain", "*/*")) },
             onOpen = { entry ->
                 openId = entry.id

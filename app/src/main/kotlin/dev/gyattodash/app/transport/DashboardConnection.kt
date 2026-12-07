@@ -44,9 +44,29 @@ class DashboardConnection(
         job = scope.launch(Dispatchers.IO) {
             try {
                 run()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                // This is the coroutine boundary: an exception that escapes it
+                // reaches the default handler and kills the process. Plugging
+                // the cable in used to do exactly that, because `open()` can
+                // throw for a dozen ordinary reasons (permission refused, no
+                // driver, device held by another app, unplugged mid-open).
+                onState(LinkState.Failed(describe(e)))
             } finally {
                 link.close()
             }
+        }
+    }
+
+    /** A failure the user can act on, not a stack-trace class name. */
+    private fun describe(e: Throwable): String {
+        val detail = e.message?.takeIf { it.isNotBlank() } ?: e::class.java.simpleName
+        return when (e) {
+            is SecurityException -> "Android refused USB access: $detail"
+            is java.io.IOException -> "The USB link dropped: $detail"
+            is NoClassDefFoundError -> "The USB serial driver is missing from this build: $detail"
+            else -> detail
         }
     }
 
