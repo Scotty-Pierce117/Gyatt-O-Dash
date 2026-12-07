@@ -315,7 +315,7 @@ size and how much of the block is sent.
 - 7 bytes more than bare `A` (size, status, CRC), and the only cost is the
   CRC check.
 
-### 4.3 Framed `r` (read `outpc`) - what TunerStudio actually polls
+### 4.3 Framed `r` (read `outpc`) - the uniform path
 
 ```
 -> 00 07 72 00 07 00 00 02 00 66 8D A0 EE
@@ -326,9 +326,10 @@ size and how much of the block is sent.
 - `r` is the generic read command: `r <canid> <table> <offset:u16> <count:u16>`.
   Table `0x07` is `outpc`/`datax`, i.e. the realtime block.
 - The captured response had status `0x00` and a valid CRC; total 519 bytes.
-- This is the path TunerStudio uses when the INI's `CAN_COMMANDS` branch is
-  active (`ochGetCommand = "r$tsCanId\x07%2o%2c"`), and the path LibreTune
-  uses once the framed handshake succeeds.
+- This is the INI's `ochGetCommand` when the `CAN_COMMANDS` branch is active
+  (`ochGetCommand = "r$tsCanId\x07%2o%2c"`). TunerStudio uses it for the
+  initial full `outpc` read and then switches to `g` for continuous polling;
+  LibreTune uses it for every tick once the framed handshake succeeds.
 - **Because `r` takes an offset and count, it can fetch a slice.** A dash that
   needs only the first 128 bytes can ask for `r 00 07 0000 0080` and get a
   135-byte frame instead of 519. That is the main lever for a higher frame
