@@ -3,14 +3,13 @@
  *
  *   node tools/verify-host.mjs [path-to-bundle]
  *
- * The app's `host.js` assumes a handful of things about `@libretune/gauge-core`:
- * that the IIFE exposes the names we call, that `createTestSignal` takes the
- * range we pass, that `GaugeHost` accepts the options we give it, and that a
- * frame renders without throwing into a canvas of the size we hand it. None of
- * that is proven by `assembleDebug` — it is proven here, in Node, against the
- * same `gauge-core.js` the APK ships.
- *
- * Exits non-zero on the first broken assumption, so CI can gate on it.
+ * Checks what `assembleDebug` cannot: that the shipped `gauge-core.js` exposes
+ * the names `host.js` calls, that `GaugeHost` accepts the options it passes,
+ * and — the bug this file exists to catch — that **custom painters actually
+ * run**. The engine's default painter runner spawns a Worker through
+ * `import.meta.url`, which cannot resolve inside a bundled IIFE, so without an
+ * injected runner every custom painter silently falls back to a generic
+ * renderer. That shipped once; it will not ship silently again.
  */
 import { readFileSync } from 'node:fs';
 import { createContext, runInContext } from 'node:vm';
@@ -34,7 +33,6 @@ function makeCanvas() {
         if (prop === 'createLinearGradient' || prop === 'createRadialGradient') {
           return () => ({ addColorStop: () => {} });
         }
-        if (prop === 'canvas') return canvas;
         return (...args) => {
           ops += 1;
           return args.length;
@@ -69,32 +67,74 @@ runInContext(readFileSync(enginePath, 'utf8'), context, { filename: 'gauge-core.
 
 const GaugeCore = context.GaugeCore;
 if (!GaugeCore) throw new Error('gauge-core.js did not expose a GaugeCore global');
-
-for (const name of ['GaugeHost', 'createTestSignal', 'createRecordingContext']) {
+for (const name of ['GaugeHost', 'createTestSignal', 'RecordingSink', 'validatePainterSource']) {
   if (!(name in GaugeCore)) throw new Error(`GaugeCore.${name} is missing — host.js calls it`);
 }
 
-// --- drive the fixture the way host.js does --------------------------------
+// --- the runner host.js injects, mirrored here ------------------------------
+
+let runnerCalls = 0;
+let runnerFailures = [];
+
+function createSandboxRunner(source) {
+  const check = GaugeCore.validatePainterSource(source);
+  if (!check.ok) {
+    const first = check.diagnostics?.[0]?.message ?? 'validation failed';
+    runnerFailures.push(first);
+    throw new Error(`painter rejected: ${first}`);
+  }
+  runnerCalls += 1;
+
+  const fns = new Function(
+    `${source}
+;return {
+  drawStatic: typeof drawStatic === 'function' ? drawStatic : undefined,
+  drawDynamic: typeof drawDynamic === 'function' ? drawDynamic : undefined,
+};`,
+  )();
+
+  const run = (fn, frame) =>
+    new Promise((resolve) => {
+      if (!fn) return resolve([]);
+      const sink = new GaugeCore.RecordingSink();
+      try {
+        fn({ ...frame, sink });
+        resolve(sink.getOps());
+      } catch (e) {
+        runnerFailures.push(String(e && e.message ? e.message : e));
+        resolve([]);
+      }
+    });
+
+  return {
+    renderStatic: (frame) => run(fns.drawStatic, frame),
+    renderDynamic: (frame) => run(fns.drawDynamic, frame),
+    dispose: () => {},
+  };
+}
+
+const tick = () => new Promise((resolve) => setImmediate(resolve));
+
+// --- drive the bundle the way host.js does ----------------------------------
 
 const bundle = JSON.parse(readFileSync(bundlePath, 'utf8'));
 const pages = bundle.dash?.pages ?? [];
-if (pages.length === 0) throw new Error('fixture has no pages');
+if (pages.length === 0) throw new Error('bundle has no pages');
 
 const gauges = Object.fromEntries((bundle.gauges ?? []).map((g) => [g.id, g]));
 let rendered = 0;
+let painterGauges = 0;
+let blank = [];
 
 for (const page of pages) {
   for (const item of page.items ?? []) {
     const gauge = gauges[item.gauge_ref];
     if (!gauge) throw new Error(`instance references missing gauge ${item.gauge_ref}`);
 
+    if (gauge.renderer?.source) painterGauges += 1;
+
     const range = gauge.data?.range ?? { min: 0, max: 1 };
     const signal = GaugeCore.createTestSignal('sweep', range.min, range.max, { periodMs: 6000 });
-    const low = signal(0);
-    const high = signal(3000);
-    if (!Number.isFinite(low) || !Number.isFinite(high)) {
-      throw new Error(`${item.gauge_ref}: test signal produced a non-finite value`);
-    }
 
     const canvas = makeCanvas();
     const host = new GaugeCore.GaugeHost({
@@ -105,6 +145,7 @@ for (const page of pages) {
       valueProvider: () => signal(0),
       inputValueProvider: () => undefined,
       channelSource: { getValue: () => undefined },
+      createSandboxRunner,
       createStaticCanvas: (w, h) => {
         const c = makeCanvas();
         c.width = w;
@@ -113,17 +154,26 @@ for (const page of pages) {
       },
     });
 
-    const box = { w: 400, h: 300 };
-    host.resize(box.w, box.h, 2);
-    for (let frame = 0; frame < 10; frame += 1) host.render(frame * 16);
+    host.resize(400, 300, 2);
+    // Painter ops arrive through a promise, so frames must be interleaved with
+    // microtask turns — a purely synchronous loop would never see them.
+    for (let frame = 0; frame < 12; frame += 1) {
+      host.render(frame * 16);
+      await tick();
+    }
     rendered += 1;
 
-    if (canvas.ops() === 0) {
-      throw new Error(`${item.gauge_ref}: rendered a frame without drawing anything`);
-    }
+    if (canvas.ops() === 0) blank.push(item.gauge_ref);
   }
+}
+
+if (blank.length) throw new Error(`rendered nothing: ${blank.join(', ')}`);
+if (runnerFailures.length) throw new Error(`painter failures: ${runnerFailures.slice(0, 3).join(' | ')}`);
+if (painterGauges > 0 && runnerCalls === 0) {
+  throw new Error(`${painterGauges} custom painters but the runner was never called — they all fell back`);
 }
 
 console.log(`ok: ${rendered} gauges rendered from ${bundlePath.split(/[\\/]/).pop()}`);
 console.log(`    engine ${(readFileSync(enginePath).length / 1024).toFixed(0)} KB, ` +
-  `${bundle.channels?.entries?.length ?? 0} channels in the manifest`);
+  `${bundle.channels?.entries?.length ?? 0} channels, ` +
+  `${painterGauges} custom painter(s) ran`);

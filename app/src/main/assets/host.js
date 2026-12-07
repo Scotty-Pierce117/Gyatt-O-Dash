@@ -88,6 +88,58 @@
     };
   }
 
+  /**
+   * Runs a custom painter in-process.
+   *
+   * The engine's default runner spawns a Worker from `import.meta.url`, which
+   * cannot exist in a bundled IIFE — every custom painter silently fell back to
+   * the generic renderer, which is why the Z31 shell, lamps and tach graph drew
+   * as text and boxes. Painters draw into a RecordingSink; the host replays the
+   * ops onto the canvas.
+   */
+  function createSandboxRunner(source) {
+    if (window.GaugeCore && GaugeCore.validatePainterSource) {
+      var check = GaugeCore.validatePainterSource(source);
+      if (!check.ok) {
+        var first = (check.diagnostics && check.diagnostics[0]) || {};
+        report('error', 'painter rejected: ' + (first.message || 'validation failed'));
+        throw new Error('painter rejected by the sandbox validator');
+      }
+    }
+
+    var fns = new Function(
+      source +
+        '\n;return {' +
+        ' drawStatic: typeof drawStatic === "function" ? drawStatic : undefined,' +
+        ' drawDynamic: typeof drawDynamic === "function" ? drawDynamic : undefined' +
+        ' };',
+    )();
+    if (!fns.drawStatic && !fns.drawDynamic) {
+      throw new Error('painter defines neither drawStatic nor drawDynamic');
+    }
+
+    function run(fn, frame) {
+      return new Promise(function (resolve) {
+        if (!fn) return resolve([]);
+        var sink = new GaugeCore.RecordingSink();
+        try {
+          // Same ctx shape the worker hands a painter: frame fields + sink.
+          fn(Object.assign({}, frame, { sink: sink }));
+          resolve(sink.getOps());
+        } catch (e) {
+          report('error', 'painter: ' + (e && e.message ? e.message : e));
+          resolve([]);
+        }
+      });
+    }
+
+    return {
+      renderStatic: function (frame) { return run(fns.drawStatic, frame); },
+      renderDynamic: function (frame) { return run(fns.drawDynamic, frame); },
+      dispose: function () {},
+    };
+  }
+
   function buildHosts(bundle) {
     var stage = document.getElementById('stage');
     stage.innerHTML = '';
@@ -141,6 +193,7 @@
             valueProvider: makeValueProvider(gauge),
             inputValueProvider: makeInputProvider(gauge),
             channelSource: channelSource(),
+            createSandboxRunner: createSandboxRunner,
             createStaticCanvas: function (w, h) {
               var c = document.createElement('canvas');
               c.width = w;
