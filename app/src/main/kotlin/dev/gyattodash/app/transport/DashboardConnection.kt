@@ -55,6 +55,7 @@ class DashboardConnection(
     private val onValues: (Map<String, Double>) -> Unit,
 ) {
     private val link = UsbSerialLink(context)
+    private var bytesRead = 0L
     private var job: Job? = null
 
     val isRunning: Boolean get() = job?.isActive == true
@@ -212,11 +213,12 @@ class DashboardConnection(
                 Diag.event(
                     "stats",
                     "hz=%.1f frames=%d decodes=%d gap=%dms bytes=%d mode=%s%s"
-                        .format(hz, frames, decodes, maxGapMs, bytes, mode.label,
+                        .format(hz, frames, decodes, maxGapMs, bytesRead, mode.label,
                             if (useSlices) " ${slices.size}x" else " full"),
                 )
                 windowFrames = 0
                 windowStart = now
+                bytesRead = 0
             }
 
             if (frames > 0 && now - lastStateAt > 500) {
@@ -232,7 +234,7 @@ class DashboardConnection(
             }
 
             if (misses >= 30) {
-                val failure = buildFailure(bytes, frames, decodes, decodeError, sample)
+                val failure = buildFailure(bytesRead, frames, decodes, decodeError, sample)
                 Diag.event("link", "giving up: $failure")
                 throw IllegalStateException(failure)
             }
@@ -254,11 +256,12 @@ class DashboardConnection(
         val payload = Ms3.ochPayload(slice.offset, slice.count)
         link.write(if (mode == Mode.Framed) Ms3.frame(payload) else payload)
 
-        val deadline = System.currentTimeMillis() + 60
+        val deadline = System.currentTimeMillis() + 120
         if (mode == Mode.Framed) {
             val parser = Ms3.Parser(expectPayload = slice.count + statusBytes)
             while (System.currentTimeMillis() < deadline) {
                 val read = link.read(readBuffer, 8)
+                if (read > 0) bytesRead += read
                 if (read <= 0) continue
                 for (frame in parser.feed(readBuffer, read)) {
                     if (frame.size < statusBytes + slice.count) return false
@@ -273,6 +276,7 @@ class DashboardConnection(
         var got = 0
         while (System.currentTimeMillis() < deadline && got < slice.count) {
             val read = link.read(readBuffer, 8)
+            if (read > 0) bytesRead += read
             if (read <= 0) continue
             val take = minOf(read, slice.count - got)
             System.arraycopy(readBuffer, 0, into, slice.offset + got, take)
@@ -301,6 +305,7 @@ class DashboardConnection(
             val parser = Ms3.Parser(expectPayload = blockSize + statusBytes)
             while (System.currentTimeMillis() < deadline) {
                 val read = link.read(readBuffer, 8)
+                if (read > 0) bytesRead += read
                 if (read <= 0) continue
                 for (frame in parser.feed(readBuffer, read)) {
                     if (frame.size < statusBytes + blockSize) return false
@@ -314,6 +319,7 @@ class DashboardConnection(
         link.write(byteArrayOf(0x41)) // 'A'
         while (System.currentTimeMillis() < deadline && collected < blockSize) {
             val read = link.read(readBuffer, 8)
+            if (read > 0) bytesRead += read
             if (read <= 0) continue
             val take = minOf(read, blockSize - collected)
             System.arraycopy(readBuffer, 0, block, collected, take)
@@ -394,5 +400,6 @@ class DashboardConnection(
         val QUERY_PAYLOAD = byteArrayOf(0x72, 0x00, 0x0f, 0x00, 0x00, 0x00, 0x14)
     }
 }
+
 
 

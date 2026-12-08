@@ -6,6 +6,7 @@ import android.content.Context
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
 import androidx.core.content.ContextCompat
+import com.hoho.android.usbserial.driver.FtdiSerialDriver
 import com.hoho.android.usbserial.driver.UsbSerialPort
 import com.hoho.android.usbserial.driver.UsbSerialProber
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -73,6 +74,19 @@ class UsbSerialLink(private val context: Context) {
         val opened = driver.ports.first()
         opened.open(connection)
         opened.setParameters(baud, 8, UsbSerialPort.STOPBITS_1, UsbSerialPort.PARITY_NONE)
+
+        // FTDI batches received bytes for its latency timer (16 ms by default)
+        // before handing them to us. With four small requests per poll that is
+        // 64 ms of pure waiting per cycle — the difference between 15 Hz and the
+        // wire's ceiling. The library exposes no API for it, so set the vendor
+        // register directly: bRequest 9 = SET_LATENCY_TIMER, 1 ms.
+        if (driver is FtdiSerialDriver) {
+            val set = runCatching {
+                connection.controlTransfer(0x40, 0x09, 1, 0, null, 0, 1_000)
+            }
+            Diag.event("usb", "ftdi latency timer -> 1ms (${if (set.isSuccess) "ok" else "failed: ${set.exceptionOrNull()?.message}"})")
+        }
+
         // Harmless on FTDI; some CDC adapters need them de-asserted to send.
         runCatching {
             opened.dtr = true
