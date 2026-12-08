@@ -23,6 +23,8 @@ sealed interface LinkState {
         val decodes: Long,
         val signature: String?,
         val frameBytes: Int,
+        /** Longest gap between successful polls in the last second, in ms. */
+        val maxGapMs: Long,
     ) : LinkState
 
     data class Failed(val message: String) : LinkState
@@ -128,49 +130,60 @@ class DashboardConnection(
         var hz = 0.0
         var lastStateAt = 0L
         var frameBytes = 0
+        var previousFrameAt = 0L
+        var maxGapMs = 0L
+        var emptyCycles = 0
+        var lastPushAt = 0L
 
         while (currentCoroutineContext().isActive) {
             var complete = false
 
             if (useSlices) {
-                java.util.Arrays.fill(block, 0)
-                var all = true
+                // No zero-fill: a slice that misses keeps its previous bytes, so
+                // one dropped reply costs that slice a cycle instead of blanking
+                // the dash or aborting the poll.
+                var anyOk = false
                 for (slice in slices) {
-                    if (!readSlice(slice, block, mode, statusBytes, readBuffer)) {
-                        all = false
-                        break
+                    if (readSlice(slice, block, mode, statusBytes, readBuffer)) {
+                        anyOk = true
                     }
                 }
-                complete = all
+                complete = anyOk
                 if (complete) frameBytes = slices.sumOf { it.count }
-            }
-
-            if (!useSlices || !complete) {
-                val full = readFullBlock(mode, statusBytes, readBuffer, block)
-                if (full) {
-                    complete = true
-                    frameBytes = manifest.blockSize
-                } else if (useSlices) {
-                    // Slices got no answer: this firmware may only speak the
-                    // whole-block command. Fall back rather than fail.
+                emptyCycles = if (anyOk) 0 else emptyCycles + 1
+                if (emptyCycles >= 5) {
+                    // Nothing is answering the sliced requests at all; this
+                    // firmware only speaks whole blocks.
                     useSlices = false
                     modeSince = System.currentTimeMillis()
-                    continue
+                    emptyCycles = 0
                 }
+            }
+
+            if (!useSlices) {
+                complete = readFullBlock(mode, statusBytes, readBuffer, block)
+                if (complete) frameBytes = manifest.blockSize
             }
 
             val now = System.currentTimeMillis()
             if (complete) {
+                if (previousFrameAt > 0) maxGapMs = maxOf(maxGapMs, now - previousFrameAt)
+                previousFrameAt = now
                 frames += 1
                 windowFrames += 1
                 lastFrameAt = now
                 misses = 0
-                val values = runCatching { decoder.decodeBlock(block) }
-                    .onFailure { decodeError = it.message ?: it::class.java.simpleName }
-                    .getOrNull()
-                if (values != null) {
-                    decodes += 1
-                    push(values)
+                // Decoding is cheap; pushing 50 times a second into the WebView
+                // is not. 40 Hz is already faster than the screen.
+                if (now - lastPushAt >= 25) {
+                    lastPushAt = now
+                    val values = runCatching { decoder.decodeBlock(block) }
+                        .onFailure { decodeError = it.message ?: it::class.java.simpleName }
+                        .getOrNull()
+                    if (values != null) {
+                        decodes += 1
+                        push(values)
+                    }
                 }
             } else {
                 misses += 1
@@ -196,9 +209,10 @@ class DashboardConnection(
                     LinkState.Live(
                         device, frames, hz,
                         if (useSlices) "${mode.label} ${slices.size}x" else "${mode.label} full",
-                        decodes, signature, frameBytes,
+                        decodes, signature, frameBytes, maxGapMs,
                     ),
                 )
+                maxGapMs = 0
             }
 
             if (misses >= 30) {
@@ -221,7 +235,7 @@ class DashboardConnection(
         val payload = Ms3.ochPayload(slice.offset, slice.count)
         link.write(if (mode == Mode.Framed) Ms3.frame(payload) else payload)
 
-        val deadline = System.currentTimeMillis() + 150
+        val deadline = System.currentTimeMillis() + 60
         if (mode == Mode.Framed) {
             val parser = Ms3.Parser(expectPayload = slice.count + statusBytes)
             while (System.currentTimeMillis() < deadline) {
@@ -255,7 +269,7 @@ class DashboardConnection(
         block: ByteArray,
     ): Boolean {
         val blockSize = block.size
-        val deadline = System.currentTimeMillis() + 400
+        val deadline = System.currentTimeMillis() + 250
         var collected = 0
 
         if (mode == Mode.Framed) {
@@ -356,3 +370,4 @@ class DashboardConnection(
         val QUERY_PAYLOAD = byteArrayOf(0x72, 0x00, 0x0f, 0x00, 0x00, 0x00, 0x14)
     }
 }
+

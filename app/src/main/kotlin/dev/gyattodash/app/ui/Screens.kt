@@ -472,8 +472,10 @@ private fun linkLabel(state: LinkState, expectedSignature: String?): String = wh
     LinkState.Idle -> "test signal"
     LinkState.Connecting -> "connecting…"
     is LinkState.Live -> {
-        val base = "${state.hz.toInt()} Hz · ${state.mode} ${state.frameBytes}B · ${state.frames} frames"
-        if (signatureMismatch(state.signature, expectedSignature)) "$base · different INI" else base
+        val base = "${state.hz.toInt()} Hz · ${state.mode} · ${state.frames} frames"
+        val gap = if (state.maxGapMs > 250) " · gap ${state.maxGapMs} ms" else ""
+        val mismatch = if (signatureMismatch(state.signature, expectedSignature)) " · different INI" else ""
+        base + gap + mismatch
     }
     is LinkState.Failed -> "link failed"
 }
