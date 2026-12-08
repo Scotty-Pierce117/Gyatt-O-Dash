@@ -58,6 +58,8 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.LifecycleResumeEffect
+import dev.gyattodash.app.sensors.DeviceSensors
 import dev.gyattodash.app.ui.GaugeSurface
 import dev.gyattodash.app.ui.captureThumbnail
 import dev.gyattodash.app.transport.DashboardConnection
@@ -65,6 +67,7 @@ import dev.gyattodash.app.transport.LinkState
 import dev.gyattodash.app.transport.UsbSerialLink
 import dev.gyattodash.decoder.Bundle
 import dev.gyattodash.decoder.Bundles
+import dev.gyattodash.decoder.deviceChannels
 import kotlinx.coroutines.delay
 import org.json.JSONObject
 import java.io.File
@@ -228,6 +231,7 @@ fun DashboardScreen(
     var chromeVisible by remember { mutableStateOf(false) }
     var linkState by remember { mutableStateOf<LinkState>(LinkState.Idle) }
     var channelsMode by remember { mutableStateOf(false) }
+    var sensorHint by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
 
@@ -296,6 +300,38 @@ fun DashboardScreen(
 
     DisposableEffect(connection) {
         onDispose { connection?.stop() }
+    }
+
+    // The phone's own instruments: a compass bearing and a G-meter, for gauges
+    // whose channels no ECU publishes. Started only when the bundle asks for
+    // them, and only while the dash is on screen.
+    val sensors = remember(entry.id, bundle) {
+        val wanted = bundle?.deviceChannels().orEmpty()
+        if (wanted.isEmpty()) {
+            null
+        } else {
+            DeviceSensors(
+                context = context,
+                channels = wanted,
+                displayRotation = { screenRotation(context) },
+                onValues = { values ->
+                    val view = webViewRef.value ?: return@DeviceSensors
+                    val json = JSONObject(values as Map<*, *>).toString()
+                    view.post {
+                        view.evaluateJavascript(
+                            "window.GyattHost && GyattHost.setDeviceValues($json)",
+                            null,
+                        )
+                    }
+                },
+                onHint = { sensorHint = it },
+            )
+        }
+    }
+
+    LifecycleResumeEffect(sensors) {
+        sensors?.start()
+        onPauseOrDispose { sensors?.stop() }
     }
 
     // In the car the cable is already in when the dash opens: connect without a
@@ -424,17 +460,33 @@ fun DashboardScreen(
             }
         }
 
-        error?.let { message ->
-            Text(
-                message,
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .background(Color(0xCC140000))
-                    .padding(10.dp),
-                color = MaterialTheme.colorScheme.error,
-                style = MaterialTheme.typography.bodySmall,
-            )
+        Column(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth(),
+        ) {
+            sensorHint?.let { hint ->
+                Text(
+                    hint,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(Color(0xCC0A1400))
+                        .padding(10.dp),
+                    color = Color(0xFFB8FFD0),
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+            error?.let { message ->
+                Text(
+                    message,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(Color(0xCC140000))
+                        .padding(10.dp),
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
         }
     }
 }
@@ -468,6 +520,20 @@ private fun nextOrientation(current: String): String = when (current) {
     "landscape" -> "portrait"
     "portrait" -> "sensor"
     else -> "landscape"
+}
+
+/**
+ * The display rotation right now (`Surface.ROTATION_*`).
+ *
+ * The compass and the G-meter both need the screen's axes, not the device's
+ * natural ones, so a landscape dash measures across the screen.
+ */
+private fun screenRotation(context: Context): Int {
+    val windowManager = context.getSystemService(WindowManager::class.java) ?: return 0
+    @Suppress("DEPRECATION")
+    val display = windowManager.defaultDisplay ?: return 0
+    @Suppress("DEPRECATION")
+    return display.rotation
 }
 
 private fun linkLabel(state: LinkState, expectedSignature: String?): String = when (state) {

@@ -28,7 +28,8 @@
     page: 0,
     clock: 0,
     startedAt: 0,
-    values: {},               // lowercased channel name -> number (channels mode)
+    values: {},               // lowercased channel name -> number (ECU channels)
+    deviceValues: {},         // lowercased channel name -> number (phone sensors)
     mode: 'test',
     scale: 'fill',            // 'fill' stretches to the screen, 'fit' letterboxes
     ready: false,
@@ -79,7 +80,12 @@
       range.max,
       { periodMs: isLamp ? LAMP_PERIOD_MS : TEST_PERIOD_MS },
     );
-    return function () { return signal(state.clock); };
+    // A live value wins even in test mode: the phone's own sensors (compass,
+    // G-meter) animate while every ECU channel sweeps.
+    return function () {
+      var live = channelValue(gauge.data && gauge.data.channel);
+      return typeof live === 'number' ? live : signal(state.clock);
+    };
   }
 
   function makeInputProvider(gauge) {
@@ -93,16 +99,27 @@
       }
     });
     return function (name) {
+      var def = inputs[name];
+      var live = def ? channelValue(def.channel) : undefined;
+      if (typeof live === 'number') return live;
       var s = signals[name];
       return s ? s(state.clock) : undefined;
     };
   }
 
+  /** A live channel value from the ECU, or from a device sensor, or undefined. */
+  function channelValue(name) {
+    var key = String(name == null ? '' : name).toLowerCase();
+    var v = state.values[key];
+    if (typeof v === 'number') return v;
+    var d = state.deviceValues[key];
+    return typeof d === 'number' ? d : undefined;
+  }
+
   function channelSource() {
     return {
       getValue: function (name) {
-        var v = state.values[String(name).toLowerCase()];
-        return typeof v === 'number' ? v : undefined;
+        return channelValue(name);
       },
     };
   }
@@ -426,6 +443,19 @@
       if (values) {
         Object.keys(values).forEach(function (k) {
           state.values[String(k).toLowerCase()] = values[k];
+        });
+      }
+    },
+    /**
+     * Device-sensor channels (compass bearing, G-meter). Kept apart from the
+     * ECU stream so an ECU tick's replaceValues never wipes them, and so the
+     * sensors can animate while the link is down.
+     */
+    setDeviceValues: function (values) {
+      state.deviceValues = {};
+      if (values) {
+        Object.keys(values).forEach(function (k) {
+          state.deviceValues[String(k).toLowerCase()] = values[k];
         });
       }
     },

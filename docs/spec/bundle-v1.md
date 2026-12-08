@@ -117,6 +117,34 @@ Each entry is either raw or computed:
   renderer hides the element; never `0`), which is how a missing channel behaves on the
   desktop too.
 
+## Device channels
+
+Some gauges ask for a quantity no ECU publishes: a compass bearing, a lateral
+G-meter. The exporter cannot resolve them, so they are **absent from
+`entries`** and appear in its unresolved list. The viewer supplies them from
+the device itself, and the gauge binds by name exactly as it would to a decoded
+channel.
+
+| Channel names | Meaning | Source |
+|---|---|---|
+| `compassHeading`, `heading` | Compass bearing, 0–360°, 0 = north, 90 = east, tilt-compensated | rotation vector (magnetometer) |
+| `gForce`, `accel`, `lateralG` | Acceleration along the screen's horizontal axis, in g, positive to the right | linear acceleration, gravity removed |
+
+Rules:
+
+- **A decoded channel always wins.** A device channel is supplied only when no
+  manifest entry has that name; a bundle that decodes its own `heading` keeps
+  the ECU's.
+- **Absence is not zero.** A device with no such sensor (or no rotation vector,
+  which the G-meter needs for the screen's axes) supplies nothing, and the
+  gauge stays unbound — `undefined`, exactly as a missing channel behaves.
+- **An uncalibrated magnetometer supplies nothing**, and the viewer may prompt
+  once for the figure-eight calibration. A game rotation vector (no north)
+  supplies no bearing, though it still gives the G-meter its axes.
+- **Names match case-insensitively**, like every other channel.
+- The exporter needs no change for v1: the names are the contract, and a
+  viewer that does not know them simply leaves those gauges unbound.
+
 ## Expression AST v1
 
 ```text

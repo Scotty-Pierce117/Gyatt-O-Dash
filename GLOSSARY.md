@@ -39,6 +39,12 @@ _Avoid_: export, package, project
 The part of a **bundle** that says how this ECU's frames become **channels**.
 _Avoid_: definition, channel list, INI copy
 
+**Device channel**:
+A **channel** the phone supplies itself rather than decoding from the ECU —
+the compass bearing and the lateral G-meter. A **gauge** binds to one by name;
+with no such sensor it stays unbound.
+_Avoid_: sensor channel, virtual channel, pseudo channel
+
 **Signature**:
 The string an ECU reports to identify the definition it speaks; a **bundle** records
 the one it was exported against.
