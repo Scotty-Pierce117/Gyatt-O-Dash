@@ -1,5 +1,7 @@
 ﻿package dev.gyattodash.app.transport
 
+import dev.gyattodash.app.Diag
+
 import android.content.Context
 import dev.gyattodash.decoder.Bundle
 import dev.gyattodash.decoder.ChannelDecoder
@@ -105,9 +107,16 @@ class DashboardConnection(
         val readBuffer = ByteArray(8192)
 
         val device = link.open()
+        Diag.event("usb", "opened $device")
 
         // An MS3 expects to be asked who it is before it will stream.
         val signature = handshake(readBuffer)
+        Diag.event(
+            "link",
+            "handshake signature=${signature ?: "none"} · block=${manifest.blockSize} " +
+                "· statusByte=$statusBytes · slices=" +
+                (if (slices.isEmpty()) "none" else slices.joinToString(",") { "${it.offset}+${it.count}" }),
+        )
 
         // Drop whatever the handshake left in the pipe.
         val drainUntil = System.currentTimeMillis() + 60
@@ -195,10 +204,17 @@ class DashboardConnection(
                 useSlices = slices.isNotEmpty()
                 modeSince = now
                 lastFrameAt = now
+                Diag.event("link", "mode switch -> ${mode.label} slices=$useSlices")
             }
 
             if (now - windowStart >= 1000) {
                 hz = windowFrames * 1000.0 / (now - windowStart)
+                Diag.event(
+                    "stats",
+                    "hz=%.1f frames=%d decodes=%d gap=%dms bytes=%d mode=%s%s"
+                        .format(hz, frames, decodes, maxGapMs, bytes, mode.label,
+                            if (useSlices) " ${slices.size}x" else " full"),
+                )
                 windowFrames = 0
                 windowStart = now
             }
@@ -216,7 +232,9 @@ class DashboardConnection(
             }
 
             if (misses >= 30) {
-                throw IllegalStateException(buildFailure(bytes, frames, decodes, decodeError, sample))
+                val failure = buildFailure(bytes, frames, decodes, decodeError, sample)
+                Diag.event("link", "giving up: $failure")
+                throw IllegalStateException(failure)
             }
         }
     }
@@ -232,6 +250,7 @@ class DashboardConnection(
         statusBytes: Int,
         readBuffer: ByteArray,
     ): Boolean {
+        val started = System.currentTimeMillis()
         val payload = Ms3.ochPayload(slice.offset, slice.count)
         link.write(if (mode == Mode.Framed) Ms3.frame(payload) else payload)
 
@@ -247,6 +266,7 @@ class DashboardConnection(
                     return true
                 }
             }
+            Diag.event("slice", "miss ${slice.offset}+${slice.count} (${mode.label}) after ${System.currentTimeMillis() - started}ms")
             return false
         }
 
@@ -258,7 +278,11 @@ class DashboardConnection(
             System.arraycopy(readBuffer, 0, into, slice.offset + got, take)
             got += take
         }
-        return got == slice.count
+        if (got < slice.count) {
+            Diag.event("slice", "miss ${slice.offset}+${slice.count} (${mode.label}) got $got after ${System.currentTimeMillis() - started}ms")
+            return false
+        }
+        return true
     }
 
     /** Whole-block fallback: framed OCH, or the bare `A` byte legacy firmware knows. */
@@ -370,4 +394,5 @@ class DashboardConnection(
         val QUERY_PAYLOAD = byteArrayOf(0x72, 0x00, 0x0f, 0x00, 0x00, 0x00, 0x14)
     }
 }
+
 

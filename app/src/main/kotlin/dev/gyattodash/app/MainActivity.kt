@@ -1,8 +1,10 @@
 package dev.gyattodash.app
 
 import android.os.Bundle
+import android.content.Intent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.core.content.FileProvider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
@@ -96,6 +98,27 @@ fun App(store: LibraryStore, activity: ComponentActivity) {
             onOpen = { entry ->
                 openId = entry.id
                 scope.launch(Dispatchers.IO) { store.markOpened(entry.id) }
+            },
+            onShareLog = {
+                val file = Diag.file(context)
+                if (!file.isFile || file.length() == 0L) {
+                    message = "No diagnostics yet — connect once, then share."
+                } else {
+                    runCatching {
+                        val uri = FileProvider.getUriForFile(
+                            context,
+                            "${context.packageName}.files",
+                            file,
+                        )
+                        val send = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_STREAM, uri)
+                            putExtra(Intent.EXTRA_SUBJECT, "Gyatt-O-Dash diagnostics")
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        }
+                        context.startActivity(Intent.createChooser(send, "Send diagnostics"))
+                    }.onFailure { message = "Could not share the log: ${it.message}" }
+                }
             },
         )
     } else {

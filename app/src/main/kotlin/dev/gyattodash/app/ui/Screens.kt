@@ -78,12 +78,14 @@ fun LibraryScreen(
     onDismissMessage: () -> Unit,
     onImport: () -> Unit,
     onOpen: (LibraryEntry) -> Unit,
+    onShareLog: () -> Unit,
 ) {
     Scaffold(
         topBar = {
             TopAppBar(
                 title = { Text("Dashboards") },
                 actions = {
+                    TextButton(onClick = onShareLog) { Text("Log") }
                     Button(onClick = onImport, modifier = Modifier.padding(end = 12.dp)) { Text("Import") }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(

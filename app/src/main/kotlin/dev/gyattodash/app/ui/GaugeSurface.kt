@@ -1,4 +1,6 @@
-package dev.gyattodash.app.ui
+﻿package dev.gyattodash.app.ui
+
+import dev.gyattodash.app.Diag
 
 import android.annotation.SuppressLint
 import android.graphics.Bitmap
@@ -28,7 +30,7 @@ import java.io.File
  *
  * Everything the page needs to reach the engine lives under `WebViewAssetLoader`
  * (`https://appassets.androidplatform.net`), which is the only origin where
- * workers and modules behave — `file://` does not.
+ * workers and modules behave â€” `file://` does not.
  */
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
@@ -91,6 +93,7 @@ fun GaugeSurface(
 
                         @JavascriptInterface
                         fun report(message: String) {
+                            Diag.event("js", message)
                             this@apply.post { latestError.value(message) }
                         }
 
@@ -150,3 +153,4 @@ fun captureThumbnail(webView: WebView, target: File, width: Int = 640): Boolean 
         bitmap.recycle()
     }
 }
+

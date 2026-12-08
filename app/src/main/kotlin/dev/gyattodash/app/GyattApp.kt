@@ -8,5 +8,6 @@ class GyattApp : Application() {
         // Installed before anything else runs, so a crash during startup is
         // captured too — that is exactly the class of crash with no adb.
         CrashLog.install(this)
+        Diag.start(this)
     }
 }

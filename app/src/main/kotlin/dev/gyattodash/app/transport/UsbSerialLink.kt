@@ -1,4 +1,6 @@
-package dev.gyattodash.app.transport
+﻿package dev.gyattodash.app.transport
+
+import dev.gyattodash.app.Diag
 
 import android.content.Context
 import android.hardware.usb.UsbDevice
@@ -22,8 +24,8 @@ import android.os.Build
  * covers; `UsbSerialProber.getDefaultProber()` also finds CDC-ACM, CH34x, CP21xx
  * and PL2303, so a different adapter on the bench is not a code change.
  *
- * The permission grant lasts until the device is unplugged — Android remembers it
- * per app per device — so re-plugging during a drive reconnects without a dialog.
+ * The permission grant lasts until the device is unplugged â€” Android remembers it
+ * per app per device â€” so re-plugging during a drive reconnects without a dialog.
  */
 class UsbSerialLink(private val context: Context) {
 
@@ -46,7 +48,7 @@ class UsbSerialLink(private val context: Context) {
         val driver = drivers.firstOrNull()
             ?: throw IllegalStateException(
                 if (manager.deviceList.isEmpty()) {
-                    "No USB device attached — check the cable is an OTG data cable."
+                    "No USB device attached â€” check the cable is an OTG data cable."
                 } else {
                     "The attached device is not a serial adapter Android can drive."
                 },
@@ -55,11 +57,13 @@ class UsbSerialLink(private val context: Context) {
         if (!manager.hasPermission(driver.device)) {
             // A permission dialog the user ignores must not leave the button
             // stuck on "connecting" for ever.
+            Diag.event("usb", "permission not held; asking")
             val granted = withTimeoutOrNull(30_000) {
                 awaitPermission(manager, driver.device)
             } ?: false
+            Diag.event("usb", "permission granted=$granted")
             if (!granted) {
-                throw IllegalStateException("USB permission was refused or timed out — tap Connect again.")
+                throw IllegalStateException("USB permission was refused or timed out â€” tap Connect again.")
             }
         }
 
@@ -78,6 +82,12 @@ class UsbSerialLink(private val context: Context) {
 
         val name = runCatching { driver.device.productName }.getOrNull()
             ?: driver.device.deviceName
+        Diag.event(
+            "usb",
+            "opened $name vid=%04x pid=%04x driver=%s baud=$baud"
+                .format(driver.device.vendorId, driver.device.productId,
+                    driver.javaClass.simpleName),
+        )
         return "$name @ $baud"
     }
 
@@ -132,3 +142,4 @@ class UsbSerialLink(private val context: Context) {
         private const val ACTION_PERMISSION = "dev.gyattodash.app.USB_PERMISSION"
     }
 }
+

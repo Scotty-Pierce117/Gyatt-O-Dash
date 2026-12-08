@@ -25,9 +25,10 @@ object CrashLog {
             runCatching {
                 val writer = StringWriter()
                 error.printStackTrace(PrintWriter(writer))
-                file(app).writeText(
-                    "${Instant.now()}\n${thread.name}\n\n${writer}",
-                )
+                val report = "${Instant.now()}\n${thread.name}\n\n$writer"
+                file(app).writeText(report)
+                // Same trace in the rolling log, so one shared file has it all.
+                Diag.event("crash", report.take(4_000))
             }
             previous?.uncaughtException(thread, error)
         }
