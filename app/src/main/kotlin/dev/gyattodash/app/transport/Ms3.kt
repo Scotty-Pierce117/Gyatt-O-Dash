@@ -16,11 +16,16 @@ import java.util.zip.CRC32
 object Ms3 {
 
     /** `r 00 07 0000 0200` — payload only; [frame] adds the envelope. */
-    val REALTIME_PAYLOAD: ByteArray = byteArrayOf(
+    val REALTIME_PAYLOAD: ByteArray = ochPayload(0, 512)
+
+    /** `r <canid> 0x07 <offset> <count>` — the INI's ochGetCommand, as bytes. */
+    fun ochPayload(offset: Int, count: Int): ByteArray = byteArrayOf(
         0x72, // 'r'
-        0x00, 0x07, // CAN id
-        0x00, 0x00, // offset
-        0x02, 0x00, // count: 512
+        0x00, 0x07, // can id, read command
+        ((offset ushr 8) and 0xFF).toByte(),
+        (offset and 0xFF).toByte(),
+        ((count ushr 8) and 0xFF).toByte(),
+        (count and 0xFF).toByte(),
     )
 
     /** Envelope the controller: `size(2) || payload || crc32(4)`, big-endian. */

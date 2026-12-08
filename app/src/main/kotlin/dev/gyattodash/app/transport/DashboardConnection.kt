@@ -3,6 +3,7 @@
 import android.content.Context
 import dev.gyattodash.decoder.Bundle
 import dev.gyattodash.decoder.ChannelDecoder
+import dev.gyattodash.decoder.ChannelValues
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -30,17 +31,18 @@ sealed interface LinkState {
 /**
  * Polls the ECU and decodes frames into named channels.
  *
+ * The poll reads **only the bytes the dashboard needs**: the protocol takes an
+ * offset and a count, so the Z31 dash's channels cost 44 bytes across four
+ * requests instead of the whole 512-byte block. That is 3.8 ms of wire time
+ * against 44, which is what makes the gauges feel live rather than sampled.
+ *
  * Two request shapes are probed, because which one answers depends on firmware
  * mode rather than on the INI:
  *
- *  - **framed** â€” `msEnvelope_1.0` request (`r`, can id, `0x07`, offset, count),
- *    which is what an ECU in new-comms mode expects;
- *  - **burst** â€” the bare `A` byte the INI's second `ochGetCommand` names, with
- *    the block read raw and no status byte, which is what legacy mode expects.
- *
- * The loop alternates if a mode stops answering, and the diagnostics in the
- * failure message say which one got how far â€” bytes, frames, rejects, decodes.
- * Guessing at a silent wire is how the first three attempts went.
+ *  - **framed** — `msEnvelope_1.0`, what an ECU in new-comms mode expects;
+ *  - **burst** — raw commands, what legacy MegaSquirt firmware expects. It
+ *    answers the same offset/count request unframed, and falls back to the bare
+ *    `A` byte (whole block) if slices get no answer.
  */
 class DashboardConnection(
     private val context: Context,
@@ -94,18 +96,13 @@ class DashboardConnection(
         onState(LinkState.Connecting)
 
         val manifest = bundle.channels
-        val framedDecoder = ChannelDecoder(manifest)
-        // A legacy burst reply is the block with no status byte in front; a
-        // new-comms reply is a framed payload that carries one. Which one
-        // arrives is decided from the bytes, below.
-        val burstDecoder = ChannelDecoder(manifest.copy(hasStatusByte = false))
-        val expectedFramed = manifest.blockSize + if (manifest.hasStatusByte) 1 else 0
-        val parser = Ms3.Parser(expectPayload = expectedFramed)
-        val framedRequest = Ms3.frame(Ms3.REALTIME_PAYLOAD)
-        val burstRequest = byteArrayOf(0x41) // 'A'
+        val decoder = ChannelDecoder(manifest)
+        val statusBytes = if (manifest.hasStatusByte) 1 else 0
+        val slices = Slices.forManifest(manifest.entries)
+        val block = ByteArray(manifest.blockSize)
+        val readBuffer = ByteArray(8192)
 
         val device = link.open()
-        val readBuffer = ByteArray(8192)
 
         // An MS3 expects to be asked who it is before it will stream.
         val signature = handshake(readBuffer)
@@ -117,6 +114,7 @@ class DashboardConnection(
         }
 
         var mode = if (signature != null) Mode.Framed else Mode.Burst
+        var useSlices = slices.isNotEmpty()
         var modeSince = System.currentTimeMillis()
         var lastFrameAt = modeSince
         var bytes = 0L
@@ -124,7 +122,6 @@ class DashboardConnection(
         var decodes = 0L
         var decodeError: String? = null
         var sample: ByteArray = ByteArray(0)
-        var burstBuffer = ByteArray(0)
         var misses = 0
         var windowStart = System.currentTimeMillis()
         var windowFrames = 0
@@ -133,92 +130,48 @@ class DashboardConnection(
         var frameBytes = 0
 
         while (currentCoroutineContext().isActive) {
-            // Each request is independent: start every cycle empty. Carrying a
-            // partial block into the next response is what made values jump -
-            // one short read shifted every later block by however many bytes it
-            // missed.
-            burstBuffer = ByteArray(0)
-            parser.reset()
+            var complete = false
 
-            val outbound = if (mode == Mode.Framed) framedRequest else burstRequest
-            link.write(outbound)
-
-            val deadline = System.currentTimeMillis() + 400
-            var gotFrame = false
-            var lastByteAt = 0L
-
-            while (!gotFrame && System.currentTimeMillis() < deadline) {
-                // Short timeouts: a long one is spent waiting even when bytes
-                // are already buffered, which is where 3 Hz came from.
-                val read = link.read(readBuffer, 10)
-                if (read <= 0) continue
-                bytes += read
-                lastByteAt = System.currentTimeMillis()
-                if (sample.isEmpty()) {
-                    sample = readBuffer.copyOfRange(0, minOf(read, 32))
+            if (useSlices) {
+                java.util.Arrays.fill(block, 0)
+                var all = true
+                for (slice in slices) {
+                    if (!readSlice(slice, block, mode, statusBytes, readBuffer)) {
+                        all = false
+                        break
+                    }
                 }
+                complete = all
+                if (complete) frameBytes = slices.sumOf { it.count }
+            }
 
-                if (mode == Mode.Framed) {
-                    for (payload in parser.feed(readBuffer, read)) {
-                        gotFrame = true
-                        frames += 1
-                        windowFrames += 1
-                        val values = runCatching { framedDecoder.decodePayload(payload) }
-                            .onFailure { decodeError = it.message ?: it::class.java.simpleName }
-                            .getOrNull()
-                        if (values != null) {
-                            decodes += 1
-                            frameBytes = payload.size
-                            push(values)
-                        }
-                    }
-                } else {
-                    burstBuffer += readBuffer.copyOf(read)
-                    val blockSize = manifest.blockSize
-                    // Decide from the leading size field, not from timing: a
-                    // framed reply announces its payload length (block + status)
-                    // and is `payload + 6` bytes long; a raw one is exactly the
-                    // block. Timing heuristics misfire on FTDI's 16 ms batching.
-                    val looksFramed = burstBuffer.size >= 2 &&
-                        (((burstBuffer[0].toInt() and 0xFF) shl 8) or
-                            (burstBuffer[1].toInt() and 0xFF)) == expectedFramed
-                    val needed = if (looksFramed) expectedFramed + 6 else blockSize
-                    val quiet = burstBuffer.size >= blockSize &&
-                        System.currentTimeMillis() - lastByteAt >= 60
-                    if (burstBuffer.size >= needed || quiet) {
-                        gotFrame = true
-                        frames += 1
-                        windowFrames += 1
-                        val values = runCatching {
-                            val framed = if (looksFramed) {
-                                Ms3.Parser(expectPayload = expectedFramed)
-                                    .feed(burstBuffer, burstBuffer.size)
-                            } else {
-                                emptyList()
-                            }
-                            if (framed.isNotEmpty()) {
-                                frameBytes = framed[0].size
-                                framedDecoder.decodePayload(framed[0])
-                            } else {
-                                frameBytes = blockSize
-                                burstDecoder.decodeBlock(
-                                    burstBuffer.copyOfRange(0, blockSize),
-                                )
-                            }
-                        }.onFailure { decodeError = it.message ?: it::class.java.simpleName }
-                            .getOrNull()
-                        if (values != null) {
-                            decodes += 1
-                            push(values)
-                        }
-                    }
+            if (!useSlices || !complete) {
+                val full = readFullBlock(mode, statusBytes, readBuffer, block)
+                if (full) {
+                    complete = true
+                    frameBytes = manifest.blockSize
+                } else if (useSlices) {
+                    // Slices got no answer: this firmware may only speak the
+                    // whole-block command. Fall back rather than fail.
+                    useSlices = false
+                    modeSince = System.currentTimeMillis()
+                    continue
                 }
             }
 
             val now = System.currentTimeMillis()
-            if (gotFrame) {
+            if (complete) {
+                frames += 1
+                windowFrames += 1
                 lastFrameAt = now
                 misses = 0
+                val values = runCatching { decoder.decodeBlock(block) }
+                    .onFailure { decodeError = it.message ?: it::class.java.simpleName }
+                    .getOrNull()
+                if (values != null) {
+                    decodes += 1
+                    push(values)
+                }
             } else {
                 misses += 1
             }
@@ -226,10 +179,9 @@ class DashboardConnection(
             // A mode that has gone quiet for 1.5 s hands over to the other one.
             if (now - lastFrameAt > 1_500 && now - modeSince > 1_500) {
                 mode = if (mode == Mode.Framed) Mode.Burst else Mode.Framed
+                useSlices = slices.isNotEmpty()
                 modeSince = now
                 lastFrameAt = now
-                parser.reset()
-                burstBuffer = ByteArray(0)
             }
 
             if (now - windowStart >= 1000) {
@@ -240,13 +192,96 @@ class DashboardConnection(
 
             if (frames > 0 && now - lastStateAt > 500) {
                 lastStateAt = now
-                onState(LinkState.Live(device, frames, hz, mode.label, decodes, signature, frameBytes))
+                onState(
+                    LinkState.Live(
+                        device, frames, hz,
+                        if (useSlices) "${mode.label} ${slices.size}x" else "${mode.label} full",
+                        decodes, signature, frameBytes,
+                    ),
+                )
             }
 
             if (misses >= 30) {
                 throw IllegalStateException(buildFailure(bytes, frames, decodes, decodeError, sample))
             }
         }
+    }
+
+    /**
+     * One offset/count request. Framed replies carry a status byte in front of
+     * the data; legacy replies are the raw bytes.
+     */
+    private suspend fun readSlice(
+        slice: Slice,
+        into: ByteArray,
+        mode: Mode,
+        statusBytes: Int,
+        readBuffer: ByteArray,
+    ): Boolean {
+        val payload = Ms3.ochPayload(slice.offset, slice.count)
+        link.write(if (mode == Mode.Framed) Ms3.frame(payload) else payload)
+
+        val deadline = System.currentTimeMillis() + 150
+        if (mode == Mode.Framed) {
+            val parser = Ms3.Parser(expectPayload = slice.count + statusBytes)
+            while (System.currentTimeMillis() < deadline) {
+                val read = link.read(readBuffer, 8)
+                if (read <= 0) continue
+                for (frame in parser.feed(readBuffer, read)) {
+                    if (frame.size < statusBytes + slice.count) return false
+                    System.arraycopy(frame, statusBytes, into, slice.offset, slice.count)
+                    return true
+                }
+            }
+            return false
+        }
+
+        var got = 0
+        while (System.currentTimeMillis() < deadline && got < slice.count) {
+            val read = link.read(readBuffer, 8)
+            if (read <= 0) continue
+            val take = minOf(read, slice.count - got)
+            System.arraycopy(readBuffer, 0, into, slice.offset + got, take)
+            got += take
+        }
+        return got == slice.count
+    }
+
+    /** Whole-block fallback: framed OCH, or the bare `A` byte legacy firmware knows. */
+    private suspend fun readFullBlock(
+        mode: Mode,
+        statusBytes: Int,
+        readBuffer: ByteArray,
+        block: ByteArray,
+    ): Boolean {
+        val blockSize = block.size
+        val deadline = System.currentTimeMillis() + 400
+        var collected = 0
+
+        if (mode == Mode.Framed) {
+            link.write(Ms3.frame(Ms3.ochPayload(0, blockSize)))
+            val parser = Ms3.Parser(expectPayload = blockSize + statusBytes)
+            while (System.currentTimeMillis() < deadline) {
+                val read = link.read(readBuffer, 8)
+                if (read <= 0) continue
+                for (frame in parser.feed(readBuffer, read)) {
+                    if (frame.size < statusBytes + blockSize) return false
+                    System.arraycopy(frame, statusBytes, block, 0, blockSize)
+                    return true
+                }
+            }
+            return false
+        }
+
+        link.write(byteArrayOf(0x41)) // 'A'
+        while (System.currentTimeMillis() < deadline && collected < blockSize) {
+            val read = link.read(readBuffer, 8)
+            if (read <= 0) continue
+            val take = minOf(read, blockSize - collected)
+            System.arraycopy(readBuffer, 0, block, collected, take)
+            collected += take
+        }
+        return collected == blockSize
     }
 
     private fun buildFailure(
@@ -262,16 +297,16 @@ class DashboardConnection(
                 "The adapter accepted the request but the ECU sent nothing back. Check the " +
                     "ignition is on and no other app holds the port."
             frames == 0L ->
-                "$bytes bytes came back but none was a valid frame. First bytes: $hex"
+                "$bytes bytes came back but no complete block. First bytes: $hex"
             decodes == 0L ->
-                "$frames frames arrived but none decoded â€” $decodeError"
+                "$frames blocks arrived but none decoded — $decodeError"
             else ->
-                "$frames frames, $decodes decoded, then it went quiet."
+                "$frames blocks, $decodes decoded, then it went quiet."
         }
         return "No reply from the ECU. $diagnosis"
     }
 
-    private fun push(values: dev.gyattodash.decoder.ChannelValues) {
+    private fun push(values: ChannelValues) {
         val map = values.names()
             .mapNotNull { name -> values.value(name)?.let { name to it } }
             .toMap()
@@ -279,12 +314,8 @@ class DashboardConnection(
     }
 
     /**
-     * Asks the ECU for its signature.
-     *
-     * Tries the framed query first (new-comms), then the bare `Q` byte that
-     * legacy MegaSquirt firmware answers with 20 raw bytes. A lenient parser is
-     * used here on purpose: the reply is not a realtime block, so the strict
-     * payload size does not apply.
+     * Asks the ECU for its signature: the framed query first (new-comms), then
+     * the bare `r` byte this INI's queryCommand starts with (legacy).
      */
     private suspend fun handshake(readBuffer: ByteArray): String? {
         val lenient = Ms3.Parser()
@@ -299,10 +330,6 @@ class DashboardConnection(
             }
         }
 
-        // Legacy: the INI's queryCommand starts with 'r', and legacy firmware
-        // answers that single byte with the signature as raw ASCII. Sending 'Q'
-        // here (the first build did) gets silence, which is why the link fell
-        // through to burst without ever identifying the ECU.
         link.write(byteArrayOf(0x72))
         val legacyDeadline = System.currentTimeMillis() + 1_200
         var collected = ByteArray(0)
@@ -315,7 +342,6 @@ class DashboardConnection(
         return null
     }
 
-    /** The printable run inside a payload, if it looks like a signature. */
     private fun asciiOf(bytes: ByteArray): String? {
         val text = bytes
             .filter { it.toInt() in 32..126 }
@@ -326,8 +352,7 @@ class DashboardConnection(
     }
 
     private companion object {
-        /** `r <canid> 0x0f 00 00 00 0x14` â€” the MS3 queryCommand. */
+        /** `r <canid> 0x0f 00 00 00 0x14` — the MS3 queryCommand. */
         val QUERY_PAYLOAD = byteArrayOf(0x72, 0x00, 0x0f, 0x00, 0x00, 0x00, 0x14)
     }
 }
-
