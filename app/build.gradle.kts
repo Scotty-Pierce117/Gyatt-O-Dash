@@ -18,8 +18,8 @@ android {
         applicationId = "dev.gyattodash.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 6
-        versionName = "0.1.5"
+        versionCode = 7
+        versionName = "0.1.6"
     }
 
     buildTypes {
@@ -75,6 +75,7 @@ dependencies {
 tasks.withType<Test>().configureEach {
     systemProperty("gydash.fixtures", rootProject.file("docs/spec/fixtures").absolutePath)
 }
+
 
 
 

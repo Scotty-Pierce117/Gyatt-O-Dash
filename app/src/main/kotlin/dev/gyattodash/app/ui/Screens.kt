@@ -398,7 +398,7 @@ fun DashboardScreen(
                     Text(if (entry.scale == "fill") "Fill" else "Fit")
                 }
                 Text(
-                    linkLabel(linkState),
+                    linkLabel(linkState, bundle?.iniSignature),
                     style = MaterialTheme.typography.labelSmall,
                     color = if (linkState is LinkState.Failed) {
                         MaterialTheme.colorScheme.error
@@ -468,11 +468,26 @@ private fun nextOrientation(current: String): String = when (current) {
     else -> "landscape"
 }
 
-private fun linkLabel(state: LinkState): String = when (state) {
+private fun linkLabel(state: LinkState, expectedSignature: String?): String = when (state) {
     LinkState.Idle -> "test signal"
     LinkState.Connecting -> "connecting…"
-    is LinkState.Live -> "${state.hz.toInt()} Hz · ${state.frames} frames"
+    is LinkState.Live -> {
+        val base = "${state.hz.toInt()} Hz · ${state.mode} · ${state.frames} frames"
+        if (signatureMismatch(state.signature, expectedSignature)) "$base · different INI" else base
+    }
     is LinkState.Failed -> "link failed"
+}
+
+/**
+ * The bundle records the definition it was exported against. A mismatch is a
+ * warning, never a refusal — the offsets are usually identical across firmware
+ * revisions of the same family, and a dark dash at the roadside is worse.
+ */
+private fun signatureMismatch(actual: String?, expected: String?): Boolean {
+    if (actual.isNullOrBlank() || expected.isNullOrBlank()) return false
+    val a = actual.trim().lowercase()
+    val b = expected.trim().lowercase()
+    return !a.contains(b) && !b.contains(a)
 }
 
 private fun orientationLabel(current: String): String = when (current) {
