@@ -115,6 +115,171 @@ function createSandboxRunner(source) {
 
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 
+// --- load host.js itself with a recording GaugeHost -------------------------
+
+function makeElement() {
+  return {
+    style: {},
+    children: [],
+    className: '',
+    textContent: '',
+    clientWidth: 400,
+    clientHeight: 300,
+    appendChild(child) {
+      this.children.push(child);
+      return child;
+    },
+    addEventListener() {},
+    set innerHTML(value) {
+      this.children.length = 0;
+    },
+    get innerHTML() {
+      return '';
+    },
+  };
+}
+
+async function loadHost(bundle) {
+  const hosts = [];
+  class RecordingHost {
+    constructor(options) {
+      this.options = options;
+      this.gauge = options.gauge;
+      hosts.push(this);
+    }
+    resize() {}
+    render() {}
+    dispose() {}
+  }
+
+  let frame = null;
+  const stage = makeElement();
+  const sandbox = {
+    console,
+    document: {
+      readyState: 'complete',
+      createElement: () => makeElement(),
+      getElementById: (id) => (id === 'stage' ? stage : null),
+      addEventListener() {},
+    },
+    GaugeCore: {
+      GaugeHost: RecordingHost,
+      validatePainterSource: () => ({ ok: true, diagnostics: [] }),
+      RecordingSink: class {
+        getOps() {
+          return [];
+        }
+      },
+    },
+    fetch: () => Promise.resolve({ ok: true, json: () => Promise.resolve(bundle) }),
+    requestAnimationFrame: (fn) => {
+      frame = fn;
+      return 1;
+    },
+    addEventListener() {},
+    devicePixelRatio: 2,
+  };
+  sandbox.window = sandbox;
+  sandbox.globalThis = sandbox;
+
+  const hostPath = fileURLToPath(new URL('app/src/main/assets/host.js', root));
+  runInContext(readFileSync(hostPath, 'utf8'), createContext(sandbox), { filename: 'host.js' });
+
+  for (let i = 0; i < 12; i += 1) await tick();
+  if (!sandbox.GyattHost) throw new Error('host.js did not expose window.GyattHost');
+  if (!frame) throw new Error('host.js did not start its frame loop');
+
+  return {
+    host: sandbox.GyattHost,
+    hosts,
+    frameAt(ms) {
+      // A real rAF timestamp is never 0; host.js uses 0 as "not started yet".
+      frame(1000 + ms);
+    },
+  };
+}
+
+function hostFor(hosts, gaugeId) {
+  const matches = hosts.filter((host) => host.gauge?.id === gaugeId);
+  if (matches.length === 0) throw new Error(`no host built for gauge ${gaugeId}`);
+  return matches[matches.length - 1];
+}
+
+/** The fixture may already have a shared-channel pair; add one when it does not. */
+function addSharedChannelPair(bundle) {
+  const byChannel = new Map();
+  for (const gauge of bundle.gauges ?? []) {
+    const key = String(gauge.data?.channel ?? '').trim().toLowerCase();
+    if (!key) continue;
+    if (!byChannel.has(key)) byChannel.set(key, []);
+    byChannel.get(key).push(gauge);
+  }
+  for (const gauges of byChannel.values()) {
+    if (gauges.length >= 2) return { a: gauges[0].id, b: gauges[1].id };
+  }
+
+  const original = (bundle.gauges ?? []).find(
+    (gauge) => gauge.renderer?.id !== 'led' && gauge.data?.channel,
+  );
+  const page = bundle.dash?.pages?.[0];
+  const item = page?.items?.find((entry) => entry.gauge_ref === original?.id);
+  if (!original || !item) throw new Error('fixture has no gauge to pair for the shared-channel check');
+
+  const clone = JSON.parse(JSON.stringify(original));
+  clone.id = `${original.id}-pair`;
+  clone.name = `${original.name} pair`;
+  clone.data.range = {
+    min: original.data.range.min,
+    max: original.data.range.max + 1000,
+  };
+  bundle.gauges.push(clone);
+  page.items.push({ ...item, gauge_ref: clone.id });
+  return { a: original.id, b: clone.id };
+}
+
+async function verifyTestSignal(bundle) {
+  const signalBundle = JSON.parse(JSON.stringify(bundle));
+  const pair = addSharedChannelPair(signalBundle);
+  const harness = await loadHost(signalBundle);
+
+  const providerA = hostFor(harness.hosts, pair.a).options.valueProvider;
+  const providerB = hostFor(harness.hosts, pair.b).options.valueProvider;
+  if (typeof providerA !== 'function' || typeof providerB !== 'function') {
+    throw new Error('shared-channel gauges did not receive test-signal providers');
+  }
+
+  const values = [];
+  for (const ms of [0, 400, 2000, 4000, 6000, 7999]) {
+    harness.frameAt(ms);
+    const a = providerA();
+    const b = providerB();
+    if (a !== b) throw new Error(`gauges sharing a channel disagree at ${ms} ms: ${a} vs ${b}`);
+    values.push(a);
+  }
+  if (new Set(values).size < 2) throw new Error('the shared-channel pair did not sweep');
+
+  const lamps = (signalBundle.gauges ?? []).filter(
+    (gauge) => gauge.renderer?.id === 'led' && gauge.data?.channel,
+  );
+  if (lamps.length === 0) throw new Error('fixture has no lamp channel to verify');
+
+  for (const lamp of lamps) {
+    const read = hostFor(harness.hosts, lamp.id).options.valueProvider;
+    if (typeof read !== 'function') throw new Error(`lamp ${lamp.id} has no test-signal provider`);
+
+    harness.frameAt(0);
+    const first = read();
+    harness.frameAt(1800);
+    const half = read();
+    harness.frameAt(3600);
+    const full = read();
+    if (first === half) throw new Error(`lamp ${lamp.id} did not toggle after half a switch period`);
+    if (full !== first) throw new Error(`lamp ${lamp.id} did not repeat after one switch period`);
+  }
+
+  return { pair: [pair.a, pair.b], lamps: lamps.length };
+}
+
 // --- drive the bundle the way host.js does ----------------------------------
 
 const bundle = JSON.parse(readFileSync(bundlePath, 'utf8'));
@@ -173,7 +338,11 @@ if (painterGauges > 0 && runnerCalls === 0) {
   throw new Error(`${painterGauges} custom painters but the runner was never called — they all fell back`);
 }
 
+const testSignal = await verifyTestSignal(bundle);
+
 console.log(`ok: ${rendered} gauges rendered from ${bundlePath.split(/[\\/]/).pop()}`);
 console.log(`    engine ${(readFileSync(enginePath).length / 1024).toFixed(0)} KB, ` +
   `${bundle.channels?.entries?.length ?? 0} channels, ` +
   `${painterGauges} custom painter(s) ran`);
+console.log(`    test signal: ${testSignal.pair.join(' + ')} agree, ` +
+  `${testSignal.lamps} lamp channel(s) switch`);

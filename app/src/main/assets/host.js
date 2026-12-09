@@ -17,8 +17,10 @@
   'use strict';
 
   var MAX_DPR = 2;            // ADR 0001: memory beats sharpness past 2x
-  var TEST_PERIOD_MS = 6000;
-  var LAMP_PERIOD_MS = 2400;
+  var SWEEP_PERIOD_MS = 8000; // one full min -> max -> min sweep
+  var SWITCH_PERIOD_MS = 3600; // one on state plus one off state
+  var SWEEP_DWELL = 0.12;     // fraction of the sweep resting at each end
+  var GOLDEN = 0.6180339887498949; // spaces switch phases evenly
   var MIN_SCALE = 0.25;
   var MAX_SCALE = 4;
 
@@ -31,6 +33,7 @@
     values: {},               // lowercased channel name -> number (ECU channels)
     deviceValues: {},         // lowercased channel name -> number (phone sensors)
     mode: 'test',
+    testSignal: true,         // user toggle; ignored while the link is Live
     scale: 'fill',            // 'fill' stretches to the screen, 'fit' letterboxes
     ready: false,
   };
@@ -68,48 +71,281 @@
     return (l.w || 0) >= 0.99 && (l.h || 0) >= 0.99;
   }
 
-  function makeValueProvider(gauge) {
-    if (state.mode === 'channels') return null;
+  /** Channel lookup is case-insensitive and trims, matching the desktop. */
+  function normalizeChannel(name) {
+    return String(name == null ? '' : name).trim().toLowerCase();
+  }
+
+  /** Every name one channel reference accepts, primary first, without repeats. */
+  function channelNames(channel, fallbacks) {
+    var names = [channel].concat(fallbacks || []).map(normalizeChannel);
+    return names.filter(function (name, index) {
+      return name.length > 0 && names.indexOf(name) === index;
+    });
+  }
+
+  function isIndicator(gauge) {
+    return !!(gauge.renderer && gauge.renderer.id === 'led');
+  }
+
+  function finiteNumber(value) {
+    return typeof value === 'number' && isFinite(value);
+  }
+
+  /** The host's lamp rule, reproduced so the demo can pick two opposing values. */
+  function matchesRule(raw, rule) {
+    var threshold = rule.value ?? 0;
+    var base;
+    switch (rule.op) {
+      case 'truthy': base = raw !== 0; break;
+      case 'gt': base = raw > threshold; break;
+      case 'gte': base = raw >= threshold; break;
+      case 'lt': base = raw < threshold; break;
+      case 'lte': base = raw <= threshold; break;
+      case 'eq': base = raw === threshold; break;
+      case 'neq': base = raw !== threshold; break;
+      default: base = raw !== 0;
+    }
+    return rule.invert === true ? !base : base;
+  }
+
+  /**
+   * Two values that put a lamp into opposite states.
+   *
+   * A switch (`truthy`) alternates 0/1. A threshold lamp uses the range ends
+   * whenever the threshold sits between them; a rule that no value in range
+   * can flip is stepped just past its threshold instead.
+   */
+  function switchLevels(gauge) {
     var range = rangeOf(gauge);
-    // A lamp reads its channel as a threshold, so a sweep would light it for
-    // half a cycle at most. A step signal makes every lamp visibly toggle.
-    var isLamp = gauge.renderer && gauge.renderer.id === 'led';
-    var signal = GaugeCore.createTestSignal(
-      isLamp ? 'step' : 'sweep',
-      range.min,
-      range.max,
-      { periodMs: isLamp ? LAMP_PERIOD_MS : TEST_PERIOD_MS },
-    );
-    // A live value wins even in test mode: the phone's own sensors (compass,
-    // G-meter) animate while every ECU channel sweeps.
-    return function () {
-      var live = channelValue(gauge.data && gauge.data.channel);
-      return typeof live === 'number' ? live : signal(state.clock);
+    var lo = range.min;
+    var hi = range.max;
+    var rule = gauge.data && gauge.data.on_when;
+
+    // No rule keeps the host's historical behaviour: lit above the midpoint.
+    if (!rule) return { on: hi, off: lo };
+    if (rule.op === 'truthy') return rule.invert ? { on: 0, off: 1 } : { on: 1, off: 0 };
+
+    var span = Math.abs(hi - lo) || Math.max(Math.abs(rule.value ?? 0), 1);
+    var margin = Math.max(span * 0.1, 0.5);
+    var threshold = rule.value ?? 0;
+
+    if (rule.op === 'eq' || rule.op === 'neq') {
+      // A sweep would only graze an exact equality for a frame or two; step
+      // off it instead, so the lamp has two visible states.
+      var offThreshold = threshold === hi ? hi - margin : threshold + margin;
+      var lit = rule.op === 'eq' ? threshold : offThreshold;
+      var dark = rule.op === 'eq' ? offThreshold : threshold;
+      return rule.invert ? { on: dark, off: lit } : { on: lit, off: dark };
+    }
+
+    var atLo = matchesRule(lo, rule);
+    var atHi = matchesRule(hi, rule);
+    if (atLo !== atHi) return atLo ? { on: lo, off: hi } : { on: hi, off: lo };
+
+    var above = threshold + margin;
+    var below = threshold - margin;
+    var on = matchesRule(above, rule) ? above : below;
+    return { on: on, off: on === above ? below : above };
+  }
+
+  /** One gauge's interest in a channel: its primary binding or one of its inputs. */
+  function channelMember(gauge, range, indicator) {
+    return { gauge: gauge, range: range || rangeOf(gauge), indicator: !!indicator };
+  }
+
+  /**
+   * Build one plan per channel group.
+   *
+   * Only an all-indicator channel alternates as a switch; as soon as one gauge
+   * displays the channel, the value sweeps the union of the displayed ranges,
+   * so two gauges on one channel always read the same number.
+   */
+  function planChannel(members, phaseMs) {
+    var displays = members.filter(function (member) { return !member.indicator; });
+
+    if (displays.length === 0) {
+      // One rule drives every lamp on the channel; the first is representative.
+      var levels = switchLevels(members[0].gauge);
+      return { kind: 'switch', on: levels.on, off: levels.off, phaseMs: phaseMs };
+    }
+
+    var min = Infinity;
+    var max = -Infinity;
+    displays.forEach(function (member) {
+      var range = member.range || {};
+      if (!finiteNumber(range.min) || !finiteNumber(range.max)) return;
+      if (range.min < min) min = range.min;
+      if (range.max > max) max = range.max;
+    });
+
+    // A degenerate range cannot sweep; hold the only value there is.
+    if (!finiteNumber(min) || !finiteNumber(max) || max <= min) {
+      return { kind: 'constant', value: finiteNumber(min) ? min : 0 };
+    }
+    return { kind: 'sweep', min: min, max: max };
+  }
+
+  /** Where the sweep sits (0 = min, 1 = max) at a 0..1 position in the cycle. */
+  function sweepPosition(phase) {
+    var travel = 0.5 - SWEEP_DWELL;
+    if (phase < SWEEP_DWELL) return 0;
+    if (phase < 0.5) return (phase - SWEEP_DWELL) / travel;
+    if (phase < 0.5 + SWEEP_DWELL) return 1;
+    return 1 - (phase - 0.5 - SWEEP_DWELL) / travel;
+  }
+
+  /** Sample a plan at the host clock, deterministically. */
+  function samplePlan(plan, nowMs) {
+    var t = finiteNumber(nowMs) && nowMs > 0 ? nowMs : 0;
+
+    if (plan.kind === 'constant') return plan.value;
+    if (plan.kind === 'sweep') {
+      var phase = (t % SWEEP_PERIOD_MS) / SWEEP_PERIOD_MS;
+      return plan.min + sweepPosition(phase) * (plan.max - plan.min);
+    }
+    var switchPhase = (t + plan.phaseMs) % SWITCH_PERIOD_MS;
+    return switchPhase < SWITCH_PERIOD_MS / 2 ? plan.on : plan.off;
+  }
+
+  /**
+   * Union-find over channel names plus fallbacks, so "the same quantity under
+   * a different name" ends up in one plan. Each channel reference (the primary
+   * binding and each named input) is unioned separately: a gauge's primary and
+   * its RPM input are different quantities even though they share a gauge.
+   */
+  function createTestPlans(gauges) {
+    var parent = Object.create(null);
+    var groups = Object.create(null);
+    var roots = [];
+    var plans = Object.create(null);
+
+    function find(name) {
+      var root = name;
+      while (parent[root] !== undefined && parent[root] !== root) root = parent[root];
+      var cursor = name;
+      while (parent[cursor] !== undefined && parent[cursor] !== root) {
+        var next = parent[cursor];
+        parent[cursor] = root;
+        cursor = next;
+      }
+      return root;
+    }
+
+    function union(a, b) {
+      var rootA = find(a);
+      var rootB = find(b);
+      if (rootA !== rootB) parent[rootB] = rootA;
+    }
+
+    function ensure(name) {
+      if (parent[name] === undefined) parent[name] = name;
+    }
+
+    gauges.forEach(function (gauge) {
+      var data = gauge.data || {};
+      var refs = [channelNames(data.channel, data.fallbacks)];
+      var inputs = data.inputs || {};
+      Object.keys(inputs).forEach(function (name) {
+        var input = inputs[name] || {};
+        refs.push(channelNames(input.channel, input.fallbacks));
+      });
+      refs.forEach(function (names) {
+        if (!names.length) return;
+        names.forEach(ensure);
+        for (var i = 1; i < names.length; i += 1) union(names[0], names[i]);
+      });
+    });
+
+    function addMember(name, member) {
+      if (!name) return;
+      var root = find(name);
+      if (!groups[root]) {
+        groups[root] = [];
+        roots.push(root);
+      }
+      groups[root].push(member);
+    }
+
+    gauges.forEach(function (gauge) {
+      var data = gauge.data || {};
+      var key = normalizeChannel(data.channel);
+      if (key) addMember(key, channelMember(gauge, data.range, isIndicator(gauge)));
+
+      var inputs = data.inputs || {};
+      Object.keys(inputs).forEach(function (name) {
+        var input = inputs[name] || {};
+        var inputKey = normalizeChannel(input.channel);
+        if (inputKey) addMember(inputKey, channelMember(gauge, input.range, false));
+      });
+    });
+
+    var index = 0;
+    roots.forEach(function (root) {
+      var phaseMs = Math.floor(((index * GOLDEN) % 1) * SWITCH_PERIOD_MS);
+      plans[root] = planChannel(groups[root], phaseMs);
+      index += 1;
+    });
+
+    return {
+      primary: function (gauge) {
+        var key = normalizeChannel(gauge.data && gauge.data.channel);
+        return key ? plans[find(key)] : undefined;
+      },
+      input: function (gauge, name) {
+        var input = gauge.data && gauge.data.inputs && gauge.data.inputs[name];
+        var key = input ? normalizeChannel(input.channel) : '';
+        return key ? plans[find(key)] : undefined;
+      },
+      names: channelNames,
     };
   }
 
-  function makeInputProvider(gauge) {
-    if (state.mode === 'channels') return null;
+  /** The first live value among a set of names (ECU first, then device sensors). */
+  function liveChannelValue(names) {
+    for (var i = 0; i < names.length; i += 1) {
+      var value = channelValue(names[i]);
+      if (typeof value === 'number') return value;
+    }
+    return undefined;
+  }
+
+  function makeValueProvider(gauge, plans) {
+    if (state.mode === 'channels' || !state.testSignal) return null;
+    var data = gauge.data || {};
+    var plan = plans.primary(gauge);
+    var names = plans.names(data.channel, data.fallbacks);
+    // A live value wins even in test mode: the phone's own sensors (compass,
+    // G-meter) animate while every ECU channel sweeps.
+    return function () {
+      var live = liveChannelValue(names);
+      if (typeof live === 'number') return live;
+      return plan ? samplePlan(plan, state.clock) : undefined;
+    };
+  }
+
+  function makeInputProvider(gauge, plans) {
+    if (state.mode === 'channels' || !state.testSignal) return null;
     var inputs = (gauge.data && gauge.data.inputs) || {};
     var signals = {};
+    var names = {};
     Object.keys(inputs).forEach(function (name) {
-      var r = inputs[name] && inputs[name].range;
-      if (r && typeof r.min === 'number' && typeof r.max === 'number') {
-        signals[name] = GaugeCore.createTestSignal('ramp', r.min, r.max, { periodMs: TEST_PERIOD_MS * 1.5 });
-      }
+      var def = inputs[name] || {};
+      var plan = plans.input(gauge, name);
+      if (plan) signals[name] = plan;
+      names[name] = plans.names(def.channel, def.fallbacks);
     });
     return function (name) {
-      var def = inputs[name];
-      var live = def ? channelValue(def.channel) : undefined;
+      var live = liveChannelValue(names[name] || []);
       if (typeof live === 'number') return live;
-      var s = signals[name];
-      return s ? s(state.clock) : undefined;
+      var plan = signals[name];
+      return plan ? samplePlan(plan, state.clock) : undefined;
     };
   }
 
   /** A live channel value from the ECU, or from a device sensor, or undefined. */
   function channelValue(name) {
-    var key = String(name == null ? '' : name).toLowerCase();
+    var key = normalizeChannel(name);
     var v = state.values[key];
     if (typeof v === 'number') return v;
     var d = state.deviceValues[key];
@@ -274,6 +510,7 @@
 
     var gauges = {};
     (bundle.gauges || []).forEach(function (g) { gauges[g.id] = g; });
+    var plans = createTestPlans(bundle.gauges || []);
 
     var pages = (bundle.dash && bundle.dash.pages) || [];
 
@@ -309,8 +546,8 @@
             gauge: gauge,
             dashboardDefaults: (bundle.dash && bundle.dash.defaults) || null,
             instance: item,
-            valueProvider: makeValueProvider(gauge),
-            inputValueProvider: makeInputProvider(gauge),
+            valueProvider: makeValueProvider(gauge, plans),
+            inputValueProvider: makeInputProvider(gauge, plans),
             channelSource: channelSource(),
             createSandboxRunner: createSandboxRunner,
             createStaticCanvas: function (w, h) {
@@ -424,6 +661,16 @@
       if (mode !== 'test' && mode !== 'channels') return;
       state.mode = mode;
       if (state.bundle) { buildHosts(state.bundle); }
+    },
+    /**
+     * Turns the synthetic test signal on or off. Off leaves gauges unbound,
+     * so the engine parks them at their range minimum; live values still win.
+     */
+    setTestSignal: function (on) {
+      var next = !!on;
+      if (state.testSignal === next) return;
+      state.testSignal = next;
+      if (state.bundle && state.mode === 'test') { buildHosts(state.bundle); }
     },
     /** 'fill' stretches the content to the screen; 'fit' letterboxes it. */
     setScale: function (mode) {
