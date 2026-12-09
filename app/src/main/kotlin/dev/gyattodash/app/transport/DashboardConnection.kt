@@ -29,6 +29,9 @@ sealed interface LinkState {
         val maxGapMs: Long,
     ) : LinkState
 
+    /** A Live link was lost; the supervisor is retrying, this is the try count. */
+    data class Reconnecting(val attempt: Int) : LinkState
+
     data class Failed(val message: String) : LinkState
 }
 
@@ -59,6 +62,14 @@ class DashboardConnection(
     private var job: Job? = null
 
     val isRunning: Boolean get() = job?.isActive == true
+
+    /**
+     * When the poll last completed a frame, for the supervisor's silence
+     * watchdog. Zero until the first frame arrives.
+     */
+    @Volatile
+    var lastFrameAtMs: Long = 0L
+        private set
 
     fun start(scope: CoroutineScope) {
         if (job?.isActive == true) return
@@ -182,6 +193,7 @@ class DashboardConnection(
                 frames += 1
                 windowFrames += 1
                 lastFrameAt = now
+                lastFrameAtMs = now
                 misses = 0
                 // Decoding is cheap; pushing 50 times a second into the WebView
                 // is not. 40 Hz is already faster than the screen.
