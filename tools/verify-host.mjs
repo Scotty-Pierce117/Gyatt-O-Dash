@@ -139,29 +139,90 @@ function makeElement() {
   };
 }
 
-async function loadHost(bundle) {
+async function loadHost(bundle, options = {}) {
   const hosts = [];
+  const events = [];
+  const reports = [];
+  const faces = [];
+  const rejectFamilies = new Set(options.rejectFontFamilies ?? []);
+
   class RecordingHost {
     constructor(options) {
       this.options = options;
       this.gauge = options.gauge;
       hosts.push(this);
+      // The first paint follows host construction: the static layer is drawn
+      // through `resize`, and its ops are recorded here in order.
+      events.push({ type: 'host', id: this.gauge?.id });
     }
-    resize() {}
+    resize() {
+      events.push({ type: 'static', id: this.gauge?.id });
+    }
     render() {}
     dispose() {}
+    invalidateStatic() {
+      events.push({ type: 'invalidate', id: this.gauge?.id });
+    }
   }
+
+  // A FontFace that never decodes anything, but resolves or rejects on cue.
+  // `load()` is memoized so `document.fonts.ready` does not replay events.
+  class FontFaceShim {
+    constructor(family, source, descriptors) {
+      this.family = family;
+      this.source = source;
+      this.weight = descriptors?.weight;
+      this.style = descriptors?.style;
+      this.status = 'unloaded';
+    }
+    load() {
+      if (this.pending) return this.pending;
+      this.pending = Promise.resolve().then(() => {
+        if (rejectFamilies.has(this.family)) {
+          this.status = 'error';
+          events.push({ type: 'font', family: this.family, ok: false });
+          throw new Error(`no decoder for ${this.family}`);
+        }
+        this.status = 'loaded';
+        events.push({ type: 'font', family: this.family, ok: true });
+        return this;
+      });
+      return this.pending;
+    }
+  }
+
+  const fontSet = {
+    add(face) {
+      faces.push(face);
+      events.push({ type: 'font:add', family: face.family });
+    },
+    get ready() {
+      return Promise.all(faces.map((face) => face.load().catch(() => undefined))).then(
+        () => undefined,
+      );
+    },
+  };
 
   let frame = null;
   const stage = makeElement();
   const sandbox = {
     console,
+    FontFace: FontFaceShim,
+    GyattBridge: {
+      report(message) {
+        reports.push(message);
+      },
+    },
     document: {
       readyState: 'complete',
+      fonts: fontSet,
       createElement: () => makeElement(),
       getElementById: (id) => (id === 'stage' ? stage : null),
       addEventListener() {},
     },
+    // The decode guard is the dash's own safety net, not something to wait on.
+    setTimeout: () => 0,
+    clearTimeout: () => {},
     GaugeCore: {
       GaugeHost: RecordingHost,
       validatePainterSource: () => ({ ok: true, diagnostics: [] }),
@@ -192,6 +253,9 @@ async function loadHost(bundle) {
   return {
     host: sandbox.GyattHost,
     hosts,
+    events,
+    reports,
+    faces,
     frameAt(ms) {
       // A real rAF timestamp is never 0; host.js uses 0 as "not started yet".
       frame(1000 + ms);
@@ -280,6 +344,89 @@ async function verifyTestSignal(bundle) {
   return { pair: [pair.a, pair.b], lamps: lamps.length };
 }
 
+// --- embedded fonts ---------------------------------------------------------
+
+const FONT_OK = 'Dash Sans';
+const FONT_BAD = 'Broken Mono';
+const FONT_BYTES = 'AAECAwQFBgc='; // arbitrary: the sandbox has no font decoder
+
+/**
+ * The format fixture is pinned by the decoder tests, so the font-carrying gauge
+ * is built here, in memory: one resolving face and one that rejects.
+ */
+function addEmbeddedFonts(bundle) {
+  const copy = JSON.parse(JSON.stringify(bundle));
+  const gauge = (copy.gauges ?? [])[0];
+  if (!gauge) throw new Error('fixture has no gauge to carry embedded fonts');
+  gauge.assets = {
+    ...(gauge.assets ?? {}),
+    fonts: [
+      { family: FONT_OK, weight: 400, italic: false, data: FONT_BYTES },
+      { family: FONT_BAD, weight: 700, italic: true, data: FONT_BYTES },
+    ],
+  };
+  return copy;
+}
+
+async function verifyFonts(bundle) {
+  const fontBundle = addEmbeddedFonts(bundle);
+  const harness = await loadHost(fontBundle, { rejectFontFamilies: [FONT_BAD] });
+
+  // (a) The faces are registered and decoded before the first static op.
+  const firstHost = harness.events.findIndex((event) => event.type === 'host');
+  const firstStatic = harness.events.findIndex((event) => event.type === 'static');
+  if (firstHost === -1 || firstStatic === -1) {
+    throw new Error('an embedded font stopped the surface being built and painted');
+  }
+
+  const settled = harness.events.filter((event) => event.type === 'font');
+  if (settled.length !== harness.faces.length) {
+    throw new Error(`${harness.faces.length} faces registered but ${settled.length} settled`);
+  }
+  const lastIndex = (type) =>
+    harness.events.reduce((last, event, index) => (event.type === type ? index : last), -1);
+  if (lastIndex('font:add') > firstHost) {
+    throw new Error('a face was registered after the first host was built');
+  }
+  if (lastIndex('font') > firstStatic) {
+    throw new Error('the static layer painted before the embedded faces settled');
+  }
+
+  const good = harness.faces.find((face) => face.family === FONT_OK);
+  if (!good) throw new Error(`the resolving face ${FONT_OK} was never registered`);
+  if (!String(good.source).startsWith('data:font/ttf;base64,')) {
+    throw new Error(`the face did not carry its embedded bytes: ${good.source}`);
+  }
+  if (good.weight !== '400' || good.style !== 'normal') {
+    throw new Error(`the resolving face got weight/style ${good.weight}/${good.style}`);
+  }
+  const bad = harness.faces.find((face) => face.family === FONT_BAD);
+  if (!bad || bad.weight !== '700' || bad.style !== 'italic') {
+    throw new Error('the italic face did not reach FontFace as weight 700 italic');
+  }
+
+  // (b) A face that will not decode still lets the dash paint (fail open).
+  if (!harness.host.isReady()) throw new Error('the rejecting face left the surface unready');
+  const ids = new Set((fontBundle.gauges ?? []).map((gauge) => gauge.id));
+  const expected = (fontBundle.dash?.pages ?? []).reduce(
+    (count, page) => count + (page.items ?? []).filter((item) => ids.has(item.gauge_ref)).length,
+    0,
+  );
+  if (harness.hosts.length !== expected) {
+    throw new Error(`${expected} gauges expected but ${harness.hosts.length} hosts built`);
+  }
+  if (harness.host.pageCount() === 0) throw new Error('the rejecting face left the dash empty');
+
+  // (c) The rejection went out through the bridge seam, naming the family.
+  const failure = harness.reports.find((message) => message.includes(FONT_BAD));
+  if (!failure) throw new Error(`the rejected face ${FONT_BAD} was never reported`);
+  if (harness.reports.some((message) => message.includes(FONT_OK))) {
+    throw new Error('the resolving face was reported as a failure');
+  }
+
+  return { faces: harness.faces.length, rejected: FONT_BAD, hosts: harness.hosts.length };
+}
+
 // --- drive the bundle the way host.js does ----------------------------------
 
 const bundle = JSON.parse(readFileSync(bundlePath, 'utf8'));
@@ -339,6 +486,7 @@ if (painterGauges > 0 && runnerCalls === 0) {
 }
 
 const testSignal = await verifyTestSignal(bundle);
+const fonts = await verifyFonts(bundle);
 
 console.log(`ok: ${rendered} gauges rendered from ${bundlePath.split(/[\\/]/).pop()}`);
 console.log(`    engine ${(readFileSync(enginePath).length / 1024).toFixed(0)} KB, ` +
@@ -346,3 +494,5 @@ console.log(`    engine ${(readFileSync(enginePath).length / 1024).toFixed(0)} K
   `${painterGauges} custom painter(s) ran`);
 console.log(`    test signal: ${testSignal.pair.join(' + ')} agree, ` +
   `${testSignal.lamps} lamp channel(s) switch`);
+console.log(`    fonts: ${fonts.faces} face(s) decoded before the static paint, ` +
+  `${fonts.rejected} rejected and reported`);
