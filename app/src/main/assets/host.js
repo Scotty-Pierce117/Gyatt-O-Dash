@@ -2,7 +2,7 @@
  * The WebView side of the gauge surface.
  *
  * Contract with Kotlin:
- *   - the bundle is fetched from `/bundle.gydash` (intercepted on the native side),
+ *   - the bundle is fetched from `/bundle.gdash` (intercepted on the native side),
  *   - `GyattBridge.report(message)` surfaces anything that went wrong, on screen
  *     as well as in logcat, because a phone in a car has no adb,
  *   - `GyattBridge.loaded(pageCount)` tells Kotlin the surface is live, which is
@@ -739,7 +739,7 @@
   }
 
   function boot() {
-    fetch('/bundle.gydash', { cache: 'no-store' })
+    fetch('/bundle.gdash', { cache: 'no-store' })
       .then(function (r) {
         if (!r.ok) throw new Error('bundle fetch failed: HTTP ' + r.status);
         return r.json();

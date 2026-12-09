@@ -30,7 +30,7 @@ tasks.test {
     useJUnitPlatform()
     // The golden vectors live in the spec, not in a copy under src/test —
     // one source of truth, and a stale copy cannot pass by accident.
-    systemProperty("gydash.fixtures", rootProject.file("docs/spec/fixtures").absolutePath)
+    systemProperty("gdash.fixtures", rootProject.file("docs/spec/fixtures").absolutePath)
     testLogging {
         events("failed")
         exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL

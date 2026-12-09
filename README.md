@@ -2,7 +2,7 @@
 
 An Android dashboard viewer for [LibreTune](https://github.com/Scotty-Pierce117/LibreTune) gauge clusters.
 
-You design the dash on the desktop, export it as a `.gydash` bundle, copy it to the
+You design the dash on the desktop, export it as a `.gdash` bundle, copy it to the
 phone, and the phone renders it live from an ECU connected over USB-OTG serial or a
 Bluetooth SPP adapter.
 
@@ -13,7 +13,7 @@ Bluetooth SPP adapter.
 ## How it fits together
 
 ```
-LibreTune (desktop)  ──export──▶  .gydash bundle  ──import──▶  Gyatt-O-Dash (phone)
+LibreTune (desktop)  ──export──▶  .gdash bundle  ──import──▶  Gyatt-O-Dash (phone)
                                                                       │
                                                           USB-OTG / BT SPP
                                                                       ▼

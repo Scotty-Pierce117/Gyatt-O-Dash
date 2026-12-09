@@ -26,7 +26,7 @@ import java.io.File
  *
  * The bundle is *served* rather than injected as a JS string: `evaluateJavascript`
  * with a 350 KB JSON literal is slow and escapes badly, so the page fetches
- * `/bundle.gydash` and this client answers it.
+ * `/bundle.gdash` and this client answers it.
  *
  * Everything the page needs to reach the engine lives under `WebViewAssetLoader`
  * (`https://appassets.androidplatform.net`), which is the only origin where
@@ -124,7 +124,7 @@ fun GaugeSurface(
                         view: WebView,
                         request: WebResourceRequest,
                     ): WebResourceResponse? {
-                        if (request.url.path?.endsWith("/bundle.gydash") == true) {
+                        if (request.url.path?.endsWith("/bundle.gdash") == true) {
                             return WebResourceResponse(
                                 "application/json",
                                 "utf-8",

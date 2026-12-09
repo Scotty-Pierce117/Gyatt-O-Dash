@@ -10,7 +10,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
 /**
- * The install rules from `docs/spec/bundle-v1.md` § Import rules, exercised
+ * The install rules from `docs/spec/bundle-v2.md` § Import rules, exercised
  * against a real bundle on a real (temporary) filesystem.
  */
 class LibraryStoreTest {
@@ -19,8 +19,8 @@ class LibraryStoreTest {
     val tmp = TemporaryFolder()
 
     private fun fixtureText(): String =
-        File(System.getProperty("gydash.fixtures") ?: "../docs/spec/fixtures")
-            .resolve("format-fixture.gydash")
+        File(System.getProperty("gdash.fixtures") ?: "../docs/spec/fixtures")
+            .resolve("format-fixture.gdash")
             .readText()
 
     private fun newStore() = LibraryStore(tmp.newFolder("library"))
@@ -80,6 +80,24 @@ class LibraryStoreTest {
             val result = store.importText(text)
             assertTrue("accepted '$text'", result is ImportResult.Failed)
         }
+        assertEquals(0, store.entries().size)
+    }
+
+    @Test
+    fun `a v1 bundle is refused with the re-export message`() {
+        val store = newStore()
+        val v1 = fixtureText()
+            .replaceFirst("\"kind\": \"gdash\"", "\"kind\": \"gydash\"")
+            .replaceFirst("\"format_version\": 2", "\"format_version\": 1")
+            .replaceFirst("\"min_reader\": 2", "\"min_reader\": 1")
+
+        val result = store.importText(v1)
+
+        assertTrue(result is ImportResult.Failed)
+        assertEquals(
+            "This is a v1 `.gydash` bundle. Re-export it from LibreTune as a `.gdash` v2 bundle.",
+            (result as ImportResult.Failed).message,
+        )
         assertEquals(0, store.entries().size)
     }
 

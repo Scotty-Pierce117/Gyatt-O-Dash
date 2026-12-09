@@ -9,17 +9,17 @@ import kotlin.test.assertTrue
 class DeviceChannelsTest {
 
     private fun fixture(): Bundle {
-        val path = File(System.getProperty("gydash.fixtures") ?: "../docs/spec/fixtures")
-            .resolve("format-fixture.gydash")
+        val path = File(System.getProperty("gdash.fixtures") ?: "../docs/spec/fixtures")
+            .resolve("format-fixture.gdash")
         return Bundle.parse(path.readText())
     }
 
     private fun bundleWith(gauges: String): Bundle {
         val text = """
             {
-              "kind": "gydash",
-              "format_version": 1,
-              "min_reader": 1,
+              "kind": "gdash",
+              "format_version": 2,
+              "min_reader": 2,
               "dashboard_id": "device-channels",
               "channels": {
                 "block_size": 512,

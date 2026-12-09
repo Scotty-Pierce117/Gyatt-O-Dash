@@ -1,13 +1,15 @@
 /**
- * Builds the format fixture for the `.gydash` v1 spec.
+ * Builds the format fixture for the `.gdash` v2 spec.
  *
  *   node build-fixture.mjs <path-to-open-INI> [outfile]
  *
  * The dashboard and gauges below are hand-authored; every channel entry is
  * extracted from the INI you pass in, so offsets, types, scales and bit spans
- * are real rather than invented. The manifest is the *closure* of what the
- * gauges reference — plus whatever their expressions read — which is the
+ * are real rather than invented. `channels.entries` is the *closure* of what
+ * the gauges reference — plus whatever their expressions read — which is the
  * rule the spec states (a dash uses ~20 channels, not the INI's 1,100).
+ * `channels.catalogue` is the v2 dump: every output channel the INI publishes,
+ * for the phone's remap picker.
  *
  * LibreTune's own `demo.ini` (rusEFI) is the reference input, because it is
  * open source, unlike the MS3 definition files people actually tune with:
@@ -27,7 +29,7 @@ if (!iniPath) {
   console.error('usage: node build-fixture.mjs <path-to-ini> [outfile]');
   process.exit(2);
 }
-const outPath = process.argv[3] ?? fileURLToPath(new URL('./format-fixture.gydash', import.meta.url));
+const outPath = process.argv[3] ?? fileURLToPath(new URL('./format-fixture.gdash', import.meta.url));
 
 const ini = readFileSync(iniPath, 'utf8');
 
@@ -272,18 +274,31 @@ const entries = [...wanted].map((name) => {
   };
 });
 
+// The v2 catalogue is the dump, not the closure: every output channel the INI
+// publishes, in evaluation order. `time = { timeNow }` is omitted because
+// `timeNow` is not expressible in v2 (spec: catalogue rules).
+const catalogue = [
+  ...[...channels.keys()].map(plainEntry),
+  ...expressions.map((expr) => ({
+    name: expr.name,
+    source: 'expression',
+    expression: expr.expression,
+    ...(expr.units ? { units: expr.units } : {}),
+  })),
+];
+
 // --- bundle -----------------------------------------------------------------
 
 const signature = ini.match(/^\s*signature\s*=\s*"([^"]+)"/m)?.[1];
 
 const bundle = {
-  kind: 'gydash',
-  format_version: 1,
-  min_reader: 1,
+  kind: 'gdash',
+  format_version: 2,
+  min_reader: 2,
   // Identity is the library filename, slugged: DashFile has no id of its own.
   dashboard_id: 'format-fixture',
   exported_at: '2026-12-07T00:00:00Z',
-  exporter: { app: 'gydash-fixture-builder', version: '1' },
+  exporter: { app: 'gdash-fixture-builder', version: '1' },
   source: {
     ini_file: basename(iniPath),
     ...(signature ? { ini_signature: signature } : {}),
@@ -301,6 +316,7 @@ const bundle = {
     has_status_byte: true,
     crc: 'crc32-ieee',
     entries,
+    catalogue,
   },
 };
 
@@ -339,6 +355,16 @@ for (const e of entries) {
 }
 // Closure, not the whole INI.
 if (entries.length > 40) problems.push(`manifest has ${entries.length} entries — the closure rule is not being applied`);
+// The catalogue is a dump, and the closure must be a subset of it.
+const catalogueNames = new Set();
+for (const e of catalogue) {
+  const key = e.name.toLowerCase();
+  if (catalogueNames.has(key)) problems.push(`catalogue has two entries named ${e.name}`);
+  catalogueNames.add(key);
+}
+for (const e of entries) {
+  if (!catalogueNames.has(e.name.toLowerCase())) problems.push(`entry ${e.name} is missing from the catalogue`);
+}
 
 if (problems.length) {
   console.error(problems.join('\n'));

@@ -73,7 +73,7 @@ dependencies {
 
 // The fixtures live in the spec, not in a copy under the app.
 tasks.withType<Test>().configureEach {
-    systemProperty("gydash.fixtures", rootProject.file("docs/spec/fixtures").absolutePath)
+    systemProperty("gdash.fixtures", rootProject.file("docs/spec/fixtures").absolutePath)
 }
 
 

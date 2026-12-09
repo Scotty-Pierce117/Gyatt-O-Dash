@@ -8,21 +8,21 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
-/** The bundle-reading rules from `docs/spec/bundle-v1.md`. */
+/** The bundle-reading rules from `docs/spec/bundle-v2.md`. */
 class BundleTest {
 
     private fun fixtures(): File =
-        File(System.getProperty("gydash.fixtures") ?: "../docs/spec/fixtures")
+        File(System.getProperty("gdash.fixtures") ?: "../docs/spec/fixtures")
 
     private fun formatFixture(): String =
-        fixtures().resolve("format-fixture.gydash").readText()
+        fixtures().resolve("format-fixture.gdash").readText()
 
     @Test
     fun `the committed format fixture parses`() {
         val bundle = Bundle.parse(formatFixture())
 
-        assertEquals(1, bundle.formatVersion)
-        assertEquals(1, bundle.minReader)
+        assertEquals(2, bundle.formatVersion)
+        assertEquals(2, bundle.minReader)
         assertEquals("format-fixture", bundle.dashboardId)
         assertEquals("landscape", bundle.orientation)
         assertEquals(7, bundle.gaugesJson.size, "fixture carries seven gauges")
@@ -70,8 +70,8 @@ class BundleTest {
     fun `unknown fields are ignored`() {
         // Forward compatibility: a newer desktop's extra keys must not fail.
         val text = formatFixture().replaceFirst(
-            "\"kind\": \"gydash\"",
-            "\"kind\": \"gydash\", \"something_new\": { \"a\": 1 }",
+            "\"kind\": \"gdash\"",
+            "\"kind\": \"gdash\", \"something_new\": { \"a\": 1 }",
         )
         val bundle = Bundle.parse(text)
         assertEquals(10, bundle.channels.entries.size)
@@ -79,9 +79,22 @@ class BundleTest {
 
     @Test
     fun `a newer min_reader is refused by name`() {
-        val text = formatFixture().replaceFirst("\"min_reader\": 1", "\"min_reader\": 2")
-        val error = assertFailsWith<BundleException> { Bundle.parse(text, readerVersion = 1) }
-        assertTrue(error.message!!.contains("format 2"), error.message!!)
+        val text = formatFixture().replaceFirst("\"min_reader\": 2", "\"min_reader\": 3")
+        val error = assertFailsWith<BundleException> { Bundle.parse(text, readerVersion = 2) }
+        assertTrue(error.message!!.contains("format 3"), error.message!!)
+    }
+
+    @Test
+    fun `a v1 bundle is refused with the re-export message`() {
+        val expected =
+            "This is a v1 `.gydash` bundle. Re-export it from LibreTune as a `.gdash` v2 bundle."
+        val v1Kind = formatFixture().replaceFirst("\"kind\": \"gdash\"", "\"kind\": \"gydash\"")
+        val v1Format = formatFixture().replaceFirst("\"format_version\": 2", "\"format_version\": 1")
+
+        for (text in listOf(v1Kind, v1Format)) {
+            val error = assertFailsWith<BundleException> { Bundle.parse(text) }
+            assertEquals(expected, error.message)
+        }
     }
 
     @Test
@@ -95,7 +108,7 @@ class BundleTest {
 
     @Test
     fun `a later format version is refused`() {
-        val text = formatFixture().replaceFirst("\"format_version\": 1", "\"format_version\": 2")
+        val text = formatFixture().replaceFirst("\"format_version\": 2", "\"format_version\": 3")
         assertFailsWith<BundleException> { Bundle.parse(text) }
     }
 

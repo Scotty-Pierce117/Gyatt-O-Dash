@@ -16,7 +16,7 @@ import { createContext, runInContext } from 'node:vm';
 import { fileURLToPath } from 'node:url';
 
 const root = new URL('..', import.meta.url);
-const bundlePath = process.argv[2] ?? fileURLToPath(new URL('docs/spec/fixtures/format-fixture.gydash', root));
+const bundlePath = process.argv[2] ?? fileURLToPath(new URL('docs/spec/fixtures/format-fixture.gdash', root));
 const enginePath = fileURLToPath(new URL('app/src/main/assets/gauge-core.js', root));
 
 // --- a canvas that records that something was drawn -------------------------

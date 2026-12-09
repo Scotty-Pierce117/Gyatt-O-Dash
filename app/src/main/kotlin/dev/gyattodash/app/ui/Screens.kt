@@ -143,7 +143,7 @@ private fun EmptyState(onImport: () -> Unit) {
         Text("No dashboards yet", style = MaterialTheme.typography.headlineSmall)
         Spacer(Modifier.height(8.dp))
         Text(
-            "Design the dash in LibreTune, export it as a .gydash bundle, then bring the file here. " +
+            "Design the dash in LibreTune, export it as a .gdash bundle, then bring the file here. " +
                 "The viewer only displays — it never writes to the ECU.",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,

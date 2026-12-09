@@ -10,8 +10,8 @@ import kotlin.test.assertTrue
 class BundlesTest {
 
     private fun fixture(): Bundle {
-        val path = File(System.getProperty("gydash.fixtures") ?: "../docs/spec/fixtures")
-            .resolve("format-fixture.gydash")
+        val path = File(System.getProperty("gdash.fixtures") ?: "../docs/spec/fixtures")
+            .resolve("format-fixture.gdash")
         return Bundle.parse(path.readText())
     }
 
@@ -31,8 +31,8 @@ class BundlesTest {
 
     @Test
     fun `a dangling gauge reference is refused by name`() {
-        val text = File(System.getProperty("gydash.fixtures") ?: "../docs/spec/fixtures")
-            .resolve("format-fixture.gydash").readText()
+        val text = File(System.getProperty("gdash.fixtures") ?: "../docs/spec/fixtures")
+            .resolve("format-fixture.gdash").readText()
             .replaceFirst("\"fixture-tach\"", "\"fixture-does-not-exist\"")
         val error = assertFailsWith<BundleException> {
             Bundles.validateReferences(Bundle.parse(text))

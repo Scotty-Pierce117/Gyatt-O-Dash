@@ -1,5 +1,5 @@
 /**
- * The `.gydash` bundle as far as the decoder cares about it.
+ * The `.gdash` bundle as far as the decoder cares about it.
  *
  * The dashboard and gauges are carried verbatim and are *not* modelled here:
  * the renderer runs in the WebView and reads them itself. The decoder only needs
@@ -13,7 +13,14 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
 /** Reader version this build implements (`format_version` it accepts). */
-const val CURRENT_READER: Int = 1
+const val CURRENT_READER: Int = 2
+
+/**
+ * A v1 bundle has no compatibility path: the identity rename is a clean break
+ * (spec: import rule 2). The wording is pinned by `docs/spec/bundle-v2.md`.
+ */
+private const val V1_REFUSAL =
+    "This is a v1 `.gydash` bundle. Re-export it from LibreTune as a `.gdash` v2 bundle."
 
 @Serializable
 enum class ByteOrder { big, little }
@@ -90,13 +97,15 @@ class Bundle(
 
             val kind = obj["kind"]?.let { (it as? kotlinx.serialization.json.JsonPrimitive)?.content }
                 ?: throw BundleException("missing `kind`")
-            if (kind != "gydash") {
+            if (kind == "gydash") throw BundleException(V1_REFUSAL)
+            if (kind != "gdash") {
                 throw BundleException("not a Gyatt-O-Dash bundle (kind = \"$kind\")")
             }
 
             val formatVersion = (obj["format_version"] as? kotlinx.serialization.json.JsonPrimitive)
                 ?.content?.toIntOrNull()
                 ?: throw BundleException("missing `format_version`")
+            if (formatVersion == 1) throw BundleException(V1_REFUSAL)
             if (formatVersion != CURRENT_READER) {
                 throw BundleException(
                     "bundle format_version $formatVersion, this build reads $CURRENT_READER",
@@ -104,7 +113,7 @@ class Bundle(
             }
 
             val minReader = (obj["min_reader"] as? kotlinx.serialization.json.JsonPrimitive)
-                ?.content?.toIntOrNull() ?: 1
+                ?.content?.toIntOrNull() ?: CURRENT_READER
             if (minReader > readerVersion) {
                 throw BundleException(
                     "bundle needs a reader of format $minReader or newer; this build is $readerVersion",

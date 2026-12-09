@@ -169,7 +169,7 @@ class LibraryStore(private val root: File) {
         return ImportResult.Ok(entry, replaced = previous != null)
     }
 
-    private fun bundleFile(id: String) = File(root, "$id.gydash")
+    private fun bundleFile(id: String) = File(root, "$id.gdash")
 
     private fun readIndex(): LibraryIndex = try {
         if (indexFile.isFile) json.decodeFromString<LibraryIndex>(indexFile.readText())

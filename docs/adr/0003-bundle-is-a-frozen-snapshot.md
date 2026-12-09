@@ -1,6 +1,6 @@
 # The bundle is a frozen, self-contained snapshot
 
-A `.gydash` file carries the dashboard, its gauges, the artwork, and a manifest of the
+A `.gdash` file carries the dashboard, its gauges, the artwork, and a manifest of the
 channels the dashboard needs — with tune constants already folded to literals and the
 channel table reduced to the set the gauges can reach. The phone therefore holds no tune,
 parses no INI, and needs no network: it can render a dashboard from one file plus a
