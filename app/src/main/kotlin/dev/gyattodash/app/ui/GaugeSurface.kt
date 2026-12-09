@@ -38,6 +38,7 @@ fun GaugeSurface(
     modifier: Modifier,
     bundleJson: String,
     scaleMode: String,
+    testSignalOn: Boolean,
     onLoaded: () -> Unit,
     onError: (String) -> Unit,
     onShowChrome: () -> Unit = {},
@@ -48,6 +49,7 @@ fun GaugeSurface(
     val latestError = rememberUpdatedState(onError)
     val latestShowChrome = rememberUpdatedState(onShowChrome)
     val latestScale = rememberUpdatedState(scaleMode)
+    val latestTestSignal = rememberUpdatedState(testSignalOn)
     val webViewRef = remember { mutableStateOf<WebView?>(null) }
 
     // The page owns the geometry, so scale is applied there, on change and again
@@ -55,6 +57,14 @@ fun GaugeSurface(
     LaunchedEffect(scaleMode) {
         webViewRef.value?.evaluateJavascript(
             "window.GyattHost && GyattHost.setScale('$scaleMode')",
+            null,
+        )
+    }
+
+    // The test-signal toggle is session state, pushed the same way.
+    LaunchedEffect(testSignalOn) {
+        webViewRef.value?.evaluateJavascript(
+            "window.GyattHost && GyattHost.setTestSignal($testSignalOn)",
             null,
         )
     }
@@ -85,6 +95,10 @@ fun GaugeSurface(
                             this@apply.post {
                                 webViewRef.value?.evaluateJavascript(
                                     "window.GyattHost && GyattHost.setScale('${latestScale.value}')",
+                                    null,
+                                )
+                                webViewRef.value?.evaluateJavascript(
+                                    "window.GyattHost && GyattHost.setTestSignal(${latestTestSignal.value})",
                                     null,
                                 )
                                 latestLoaded.value()

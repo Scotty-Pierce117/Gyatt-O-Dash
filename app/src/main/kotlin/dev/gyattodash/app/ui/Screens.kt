@@ -230,7 +230,8 @@ fun DashboardScreen(
     var captured by remember(entry.id) { mutableStateOf(store.thumbnail(entry.id) != null) }
     var chromeVisible by remember { mutableStateOf(false) }
     var linkState by remember { mutableStateOf<LinkState>(LinkState.Idle) }
-    var channelsMode by remember { mutableStateOf(false) }
+    var testSignalOn by remember { mutableStateOf(true) }
+    var surfaceReady by remember { mutableStateOf(false) }
     var sensorHint by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -245,44 +246,7 @@ fun DashboardScreen(
                 bundle = loaded,
                 onState = { state ->
                     linkState = state
-                    val view = webViewRef.value
-                    when (state) {
-                        is LinkState.Live -> {
-                            if (!channelsMode) {
-                                channelsMode = true
-                                view?.post {
-                                    view.evaluateJavascript(
-                                        "window.GyattHost && GyattHost.setMode('channels')",
-                                        null,
-                                    )
-                                }
-                            }
-                        }
-                        is LinkState.Failed -> {
-                            error = state.message
-                            if (channelsMode) {
-                                channelsMode = false
-                                view?.post {
-                                    view.evaluateJavascript(
-                                        "window.GyattHost && GyattHost.setMode('test')",
-                                        null,
-                                    )
-                                }
-                            }
-                        }
-                        LinkState.Idle -> {
-                            if (channelsMode) {
-                                channelsMode = false
-                                view?.post {
-                                    view.evaluateJavascript(
-                                        "window.GyattHost && GyattHost.setMode('test')",
-                                        null,
-                                    )
-                                }
-                            }
-                        }
-                        LinkState.Connecting -> Unit
-                    }
+                    if (state is LinkState.Failed) error = state.message
                 },
                 onValues = { values ->
                     val view = webViewRef.value ?: return@DashboardConnection
@@ -300,6 +264,18 @@ fun DashboardScreen(
 
     DisposableEffect(connection) {
         onDispose { connection?.stop() }
+    }
+
+    // Live data wins; otherwise the toggle (pushed by GaugeSurface) chooses
+    // between the sweep and the gauges parked at their range minimum.
+    LaunchedEffect(linkState, surfaceReady, webViewRef.value) {
+        val view = webViewRef.value ?: return@LaunchedEffect
+        if (!surfaceReady) return@LaunchedEffect
+        val mode = when (testSignalMode(linkState, testSignalOn)) {
+            TestSignalMode.Live -> "channels"
+            TestSignalMode.Sweep, TestSignalMode.Parked -> "test"
+        }
+        view.evaluateJavascript("window.GyattHost && GyattHost.setMode('$mode')", null)
     }
 
     // The phone's own instruments: a compass bearing and a G-meter, for gauges
@@ -397,7 +373,9 @@ fun DashboardScreen(
                 modifier = Modifier.fillMaxSize(),
                 bundleJson = bundleJson,
                 scaleMode = entry.scale,
+                testSignalOn = testSignalOn,
                 onLoaded = {
+                    surfaceReady = true
                     val view = webViewRef.value
                     if (view != null && !captured) {
                         // Let the first frames settle before keeping a picture.
@@ -434,6 +412,12 @@ fun DashboardScreen(
                 }
                 TextButton(onClick = { onScale(if (entry.scale == "fill") "fit" else "fill") }) {
                     Text(if (entry.scale == "fill") "Fill" else "Fit")
+                }
+                TextButton(
+                    enabled = linkState !is LinkState.Live,
+                    onClick = { testSignalOn = !testSignalOn },
+                ) {
+                    Text(if (testSignalOn) "Test signal on" else "Test signal off")
                 }
                 Text(
                     linkLabel(linkState, bundle?.iniSignature),
