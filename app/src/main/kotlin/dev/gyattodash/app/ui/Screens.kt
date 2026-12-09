@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -39,10 +40,10 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -58,17 +59,21 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import dev.gyattodash.app.sensors.DeviceSensors
 import dev.gyattodash.app.ui.GaugeSurface
 import dev.gyattodash.app.ui.captureThumbnail
-import dev.gyattodash.app.transport.DashboardConnection
 import dev.gyattodash.app.transport.LinkState
+import dev.gyattodash.app.transport.LinkSupervisor
 import dev.gyattodash.app.transport.UsbSerialLink
+import dev.gyattodash.app.transport.lossBannerVisible
+import dev.gyattodash.app.transport.lossDialogVisible
 import dev.gyattodash.decoder.Bundle
 import dev.gyattodash.decoder.Bundles
 import dev.gyattodash.decoder.deviceChannels
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import org.json.JSONObject
 import java.io.File
 
@@ -229,27 +234,23 @@ fun DashboardScreen(
     val webViewRef = remember { mutableStateOf<WebView?>(null) }
     var captured by remember(entry.id) { mutableStateOf(store.thumbnail(entry.id) != null) }
     var chromeVisible by remember { mutableStateOf(false) }
-    var linkState by remember { mutableStateOf<LinkState>(LinkState.Idle) }
+    val idleState = remember { MutableStateFlow<LinkState>(LinkState.Idle) }
+    var serviceStarted by remember { mutableStateOf(false) }
     var testSignalOn by remember { mutableStateOf(true) }
     var surfaceReady by remember { mutableStateOf(false) }
     var sensorHint by remember { mutableStateOf<String?>(null) }
-    val scope = rememberCoroutineScope()
     val context = LocalContext.current
 
-    // The connection owns a background loop; it is rebuilt only if the dashboard
-    // changes, and it reads the WebView through a ref so a callback never holds a
-    // stale view.
-    val connection = remember(entry.id, bundle) {
+    // The supervisor owns the background poll loop and its retries. It is
+    // rebuilt only if the dashboard changes, and it reads the WebView through a
+    // ref so a callback never holds a stale view.
+    val supervisor = remember(entry.id, bundle) {
         bundle?.let { loaded ->
-            DashboardConnection(
+            LinkSupervisor(
                 context = context,
                 bundle = loaded,
-                onState = { state ->
-                    linkState = state
-                    if (state is LinkState.Failed) error = state.message
-                },
                 onValues = { values ->
-                    val view = webViewRef.value ?: return@DashboardConnection
+                    val view = webViewRef.value ?: return@LinkSupervisor
                     val json = JSONObject(values as Map<*, *>).toString()
                     view.post {
                         view.evaluateJavascript(
@@ -261,9 +262,33 @@ fun DashboardScreen(
             )
         }
     }
+    val linkState by (supervisor?.state ?: idleState).collectAsState()
 
-    DisposableEffect(connection) {
-        onDispose { connection?.stop() }
+    DisposableEffect(supervisor) {
+        onDispose { supervisor?.close() }
+    }
+
+    // The stream survives backgrounding once it has been Live. Keep the service
+    // through reconnecting and failed; stop it when the link goes idle or the
+    // dashboard closes.
+    val linkLive = linkState is LinkState.Live
+    val linkIdle = linkState is LinkState.Idle
+    LaunchedEffect(linkLive, linkIdle, supervisor) {
+        if (supervisor == null) return@LaunchedEffect
+        when {
+            linkLive && !serviceStarted -> {
+                LinkService.start(context)
+                serviceStarted = true
+            }
+            linkIdle && serviceStarted -> {
+                LinkService.stop(context)
+                serviceStarted = false
+            }
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose { LinkService.stop(context) }
     }
 
     // Live data wins; otherwise the toggle (pushed by GaugeSurface) chooses
@@ -313,26 +338,24 @@ fun DashboardScreen(
     // In the car the cable is already in when the dash opens: connect without a
     // tap. Android only asks for USB permission once per device until it is
     // unplugged, so this is a dialog on the first plug after a reconnect.
-    LaunchedEffect(connection) {
-        if (connection == null) return@LaunchedEffect
+    LaunchedEffect(supervisor) {
+        if (supervisor == null) return@LaunchedEffect
         val attached = runCatching { UsbSerialLink(context).attached() }.getOrDefault(emptyList())
-        if (attached.isNotEmpty() && !connection.isRunning) {
-            connection.start(scope)
+        if (attached.isNotEmpty()) {
+            supervisor.onAttached()
         }
     }
 
     // Plugging the cable in while the dash is open connects; pulling it stops.
-    DisposableEffect(connection, context) {
-        if (connection == null) {
+    DisposableEffect(supervisor, context) {
+        if (supervisor == null) {
             onDispose { }
         } else {
             val receiver = object : BroadcastReceiver() {
                 override fun onReceive(receiverContext: Context, intent: Intent) {
                     when (intent.action) {
-                        UsbManager.ACTION_USB_DEVICE_ATTACHED ->
-                            if (!connection.isRunning) connection.start(scope)
-                        UsbManager.ACTION_USB_DEVICE_DETACHED ->
-                            if (connection.isRunning) connection.stop()
+                        UsbManager.ACTION_USB_DEVICE_ATTACHED -> supervisor.onAttached()
+                        UsbManager.ACTION_USB_DEVICE_DETACHED -> supervisor.onDetached()
                     }
                 }
             }
@@ -429,17 +452,17 @@ fun DashboardScreen(
                     },
                 )
                 TextButton(
-                    enabled = connection != null,
+                    enabled = supervisor != null,
                     onClick = {
-                        if (connection?.isRunning == true) {
-                            connection.stop()
+                        if (supervisor?.isRunning == true) {
+                            supervisor.stop()
                         } else {
                             error = null
-                            connection?.start(scope)
+                            supervisor?.retry()
                         }
                     },
                 ) {
-                    Text(if (connection?.isRunning == true) "Disconnect" else "Connect")
+                    Text(if (supervisor?.isRunning == true) "Disconnect" else "Connect")
                 }
             }
         }
@@ -460,6 +483,18 @@ fun DashboardScreen(
                     style = MaterialTheme.typography.bodySmall,
                 )
             }
+            if (lossBannerVisible(linkState)) {
+                val attempt = (linkState as LinkState.Reconnecting).attempt
+                Text(
+                    "Reconnecting… (try $attempt)",
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(Color(0xCC1A1200))
+                        .padding(10.dp),
+                    color = Color(0xFFFFD180),
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
             error?.let { message ->
                 Text(
                     message,
@@ -472,6 +507,49 @@ fun DashboardScreen(
                 )
             }
         }
+
+        if (lossDialogVisible(linkState)) {
+            val failure = linkState as LinkState.Failed
+            AlertDialog(
+                onDismissRequest = { },
+                title = { Text("Link failed") },
+                text = { Text(failure.message) },
+                confirmButton = {
+                    TextButton(onClick = { supervisor?.retry() }) { Text("Retry") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { shareDiagnostics(context) }) {
+                        Text("Share diagnostics")
+                    }
+                },
+            )
+        }
+    }
+}
+
+/**
+ * Shares the rolling diagnostics log through the same FileProvider contract the
+ * library screen uses.
+ */
+private fun shareDiagnostics(context: Context) {
+    val file = Diag.file(context)
+    if (!file.isFile || file.length() == 0L) {
+        Diag.event("diag", "share requested with no log yet")
+        return
+    }
+    runCatching {
+        val uri = FileProvider.getUriForFile(
+            context,
+            "${context.packageName}.files",
+            file,
+        )
+        val send = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_STREAM, uri)
+            putExtra(Intent.EXTRA_SUBJECT, "Gyatt-O-Dash diagnostics")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        context.startActivity(Intent.createChooser(send, "Send diagnostics"))
     }
 }
 
@@ -523,6 +601,7 @@ private fun screenRotation(context: Context): Int {
 private fun linkLabel(state: LinkState, expectedSignature: String?): String = when (state) {
     LinkState.Idle -> "test signal"
     LinkState.Connecting -> "connecting…"
+    is LinkState.Reconnecting -> "reconnecting… (try ${state.attempt})"
     is LinkState.Live -> {
         val base = "${state.hz.toInt()} Hz · ${state.mode} · ${state.frames} frames"
         val gap = if (state.maxGapMs > 250) " · gap ${state.maxGapMs} ms" else ""
