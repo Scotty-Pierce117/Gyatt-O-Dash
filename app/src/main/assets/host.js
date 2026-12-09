@@ -500,6 +500,100 @@
     });
   }
 
+  // --- fonts ----------------------------------------------------------------
+
+  /**
+   * ADR 0001: embedded fonts are decoded before the first static paint, or the
+   * first frame is drawn with fallback metrics.
+   *
+   * Every gauge may carry subset faces in `assets.fonts`; a style's FontRef
+   * matches one by family and modulation. Registration is fail-open: a face
+   * that will not decode is reported and the engine falls back to the system
+   * font, and a decode that outlives FONT_TIMEOUT_MS never holds up the dash —
+   * the face is picked up by a static-layer rebuild when it finally lands.
+   */
+  var FONT_TIMEOUT_MS = 3000;
+
+  /** The distinct faces the bundle embeds, in gauge order. */
+  function bundleFonts(bundle) {
+    var seen = Object.create(null);
+    var fonts = [];
+    (bundle.gauges || []).forEach(function (gauge) {
+      var list = (gauge.assets && gauge.assets.fonts) || [];
+      list.forEach(function (asset) {
+        if (!asset || !asset.family) return;
+        if (typeof asset.data !== 'string' || !asset.data) {
+          report('error', 'font ' + asset.family + ': no embedded data');
+          return;
+        }
+        var key = asset.family + '|' +
+          (asset.weight == null ? '' : asset.weight) + '|' +
+          (asset.italic ? 'i' : '');
+        if (seen[key]) return;
+        seen[key] = true;
+        fonts.push(asset);
+      });
+    });
+    return fonts;
+  }
+
+  function faceFailed(family, error) {
+    report('error', 'font ' + family + ': ' + (error && error.message ? error.message : error));
+    return false;
+  }
+
+  /** Builds, registers and loads one face; resolves false when it cannot decode. */
+  function registerFace(asset) {
+    var face;
+    try {
+      face = new FontFace(asset.family, 'data:font/ttf;base64,' + asset.data, {
+        weight: asset.weight == null ? 'normal' : String(asset.weight),
+        style: asset.italic ? 'italic' : 'normal',
+      });
+      document.fonts.add(face);
+    } catch (e) {
+      return Promise.resolve(faceFailed(asset.family, e));
+    }
+    return face.load().then(function () { return true; }, function (e) {
+      return faceFailed(asset.family, e);
+    });
+  }
+
+  /**
+   * Registers every embedded face and resolves once they have settled.
+   * Returns null when there is nothing to load, so a bundle without fonts
+   * keeps the first paint's current timing.
+   */
+  function registerBundleFonts(bundle) {
+    var assets = bundleFonts(bundle);
+    if (assets.length === 0) return null;
+    if (typeof FontFace !== 'function' || !document.fonts || !document.fonts.add) {
+      report('error', 'fonts: FontFace is unavailable; using the system fallback');
+      return null;
+    }
+    return Promise.all(assets.map(registerFace)).then(function () { return true; });
+  }
+
+  /** Resolves 'timeout' when `promise` is still pending after `ms`. */
+  function withTimeout(promise, ms) {
+    return new Promise(function (resolve) {
+      var timer = setTimeout(function () { resolve('timeout'); }, ms);
+      promise.then(function (value) {
+        clearTimeout(timer);
+        resolve(value);
+      });
+    });
+  }
+
+  /** Repaints the static layer so a late face reaches the next frame's metrics. */
+  function invalidateStatics() {
+    state.pages.forEach(function (page) {
+      page.items.forEach(function (entry) {
+        if (entry.host && entry.host.invalidateStatic) entry.host.invalidateStatic();
+      });
+    });
+  }
+
   // --- build ----------------------------------------------------------------
 
   function buildHosts(bundle) {
@@ -631,6 +725,19 @@
 
   // --- boot -----------------------------------------------------------------
 
+  /** Builds the surface and starts the frame loop. */
+  function startSurface(bundle) {
+    buildHosts(bundle);
+    bindInput();
+    try {
+      if (window.GyattBridge && window.GyattBridge.loaded) {
+        window.GyattBridge.loaded(state.pages.length);
+      }
+    } catch (e) { /* ignore */ }
+    state.ready = true;
+    window.requestAnimationFrame(frame);
+  }
+
   function boot() {
     fetch('/bundle.gydash', { cache: 'no-store' })
       .then(function (r) {
@@ -639,15 +746,13 @@
       })
       .then(function (bundle) {
         state.bundle = bundle;
-        buildHosts(bundle);
-        bindInput();
-        try {
-          if (window.GyattBridge && window.GyattBridge.loaded) {
-            window.GyattBridge.loaded(state.pages.length);
-          }
-        } catch (e) { /* ignore */ }
-        state.ready = true;
-        window.requestAnimationFrame(frame);
+        var fonts = registerBundleFonts(bundle);
+        if (!fonts) { startSurface(bundle); return; }
+        return withTimeout(fonts, FONT_TIMEOUT_MS).then(function (outcome) {
+          startSurface(bundle);
+          // The decode outlived the guard: repaint static once it lands.
+          if (outcome === 'timeout') fonts.then(invalidateStatics);
+        });
       })
       .catch(function (e) { report('error', e && e.message ? e.message : String(e)); });
   }
