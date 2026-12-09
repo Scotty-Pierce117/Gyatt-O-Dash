@@ -1,36 +1,70 @@
-# `.gydash` v1 — the bundle format
+# `.gdash` v2 — the bundle format
 
-**Status:** decided ([map #4](https://github.com/Scotty-Pierce117/Gyatt-O-Dash/issues/4)).
-**Producer:** LibreTune, via the exporter in [#12](https://github.com/Scotty-Pierce117/Gyatt-O-Dash/issues/12).
-**Consumer:** the Android app ([#6](https://github.com/Scotty-Pierce117/Gyatt-O-Dash/issues/6)).
-**Fixture:** [`fixtures/format-fixture.gydash`](fixtures/format-fixture.gydash), built by [`fixtures/build-fixture.mjs`](fixtures/build-fixture.mjs).
+**Status:** decided ([Pin the .gdash bundle v2 spec](https://github.com/Scotty-Pierce117/Gyatt-O-Dash/issues/18)).
+**Producer:** LibreTune — [.gdash v2 exporter rename (clean break)](https://github.com/Scotty-Pierce117/LibreTune/issues/63), [Exporter v2: full channel catalogue](https://github.com/Scotty-Pierce117/LibreTune/issues/64).
+**Consumer:** the Android app — [Read .gdash v2 on the phone (clean-break rename)](https://github.com/Scotty-Pierce117/Gyatt-O-Dash/issues/21), [Decoder: bundle catalogue + remap-aware poll slices](https://github.com/Scotty-Pierce117/Gyatt-O-Dash/issues/24).
+**Fixture:** [`fixtures/format-fixture.gdash`](fixtures/format-fixture.gdash), built by [`fixtures/build-fixture.mjs`](fixtures/build-fixture.mjs).
 
-A `.gydash` file is the **entire** interface between the desktop editor and the phone
+A `.gdash` file is the **entire** interface between the desktop editor and the phone
 viewer. The desktop writes it; the phone reads it; nothing else is shared — no INI, no
 tune, no database, no network.
+
+## What changed from v1
+
+1. **Identity rename, clean break.** The extension is `.gdash` and `kind` is
+   `"gdash"` (was `.gydash` / `"gydash"`). A v1 bundle is **refused**, with the
+   message below — there is no compat path.
+2. **`format_version: 2`, `min_reader: 2`** — the format's own numbering, still
+   independent of the dashboard model's `schema_version: 2`. The version bump is
+   the identity change; it carries no other breaking intent.
+3. **`channels.catalogue` is new** — the full list of the INI's output channels
+   (a superset of the dash's closure), so the phone can offer channel remap
+   "based on the ECU definition" and recompute its poll slices.
+4. **Nothing else rides v2.** Fonts, viewport hints (still all-zero
+   `safe_insets`), device channels (still a name contract, no
+   `source: "device"` marker), the expression AST and the realtime envelope are
+   all unchanged from v1.
+
+v1's text lives in git history (`docs/spec/bundle-v1.md` at the last v1 commit).
+
+## Landing the clean break (the pinned runbook)
+
+1. **This spec lands** (this commit).
+2. **LibreTune renames** (its own CI green at its own step): the exporter
+   module/example/tests/env names, `kind: "gdash"`, `format_version: 2`,
+   `min_reader: 2`; the `z31-nb` fixture re-exported as `.gdash`.
+3. **The app renames** (its own CI green at its own step): decoder
+   `CURRENT_READER: 2` + `kind` check, fixture regenerated as `.gdash`, the
+   host's bundle path, the library's file extension.
+4. **Re-export both clusters** and update the delivery folder + `SHA256SUMS`.
+
+No CI couples the two repos, so each step is green when it lands; the only
+"disagreement window" is between steps 2 and 3 for anyone re-exporting
+mid-flight, which the runbook forbids.
 
 ## Invariants
 
 1. **One file, plain UTF-8 JSON.** No compression, no zip, no sidecar. A 56-gauge
-   cluster is ~350 KB; the format fixture is 8 KB.
-2. **`kind: "gydash"`**, `format_version: 1`, `min_reader: 1`. The number is the
+   cluster is ~350 KB; with the v2 catalogue, ~480 KB; the format fixture is 8 KB.
+2. **`kind: "gdash"`**, `format_version: 2`, `min_reader: 2`. The number is the
    *format's* own, independent of the v2 dashboard model's `schema_version`.
 3. **Unknown fields are ignored on read**, except that `min_reader` is honoured: a
    bundle that needs a newer reader is refused with a message naming the exporter.
 4. **Tune constants are frozen at export.** The phone has no tune, so anything an
    expression reads from `[Constants]` is baked to a literal when the bundle is written.
-5. **The manifest is a closure, not a dump.** It carries the channels the dashboard can
-   reach — primary channels, fallbacks, named inputs, and their expressions' inputs,
-   transitively — not the INI's ~1,100 channels.
+5. **`entries` is still a closure, not a dump.** It carries the channels the
+   dashboard can reach — primary channels, fallbacks, named inputs, and their
+   expressions' inputs, transitively. **`catalogue` (new in v2) is the dump**:
+   every output channel the INI publishes, for the remap picker.
 6. **Layout stays normalized.** The bundle never pins pixels; `viewport` is a hint.
 
 ## Shape
 
 ```json
 {
-  "kind": "gydash",
-  "format_version": 1,
-  "min_reader": 1,
+  "kind": "gdash",
+  "format_version": 2,
+  "min_reader": 2,
   "dashboard_id": "libre-z31",
   "exported_at": "2026-12-07T00:00:00Z",
   "exporter": { "app": "LibreTune", "version": "0.9.0" },
@@ -45,7 +79,8 @@ tune, no database, no network.
     "block_size": 512,
     "has_status_byte": true,
     "crc": "crc32-ieee",
-    "entries": [{ "...": "see below" }]
+    "entries": [{ "...": "see below" }],
+    "catalogue": [{ "...": "same entry schemas, every INI output channel" }]
   }
 }
 ```
@@ -79,13 +114,15 @@ Two model facts the phone does rely on:
 
 | Field | Meaning |
 |---|---|
-| `envelope` | Framing. `"msEnvelope_1.0"` is the only value in v1. |
+| `envelope` | Framing. `"msEnvelope_1.0"` is the only value in v2. |
 | `byte_order` | `"big" \| "little"`. Applies to the envelope's size field, the CRC and every multi-byte channel unless the entry overrides it. |
 | `block_size` | Bytes in the realtime block, from the INI's `ochBlockSize` (MS3 1.5.2: 512; the rusEFI fixture: 2268). |
 | `has_status_byte` | When true the first payload byte is a status byte, not channel data; channel offsets are relative to the **block**, after it. |
 | `crc` | `"crc32-ieee"` — over the payload, status byte included. |
+| `entries` | The dash's closure — the channels the dashboard can reach, **in evaluation order**. |
+| `catalogue` | **New in v2.** Every output channel the INI's `[OutputChannels]` publishes, same entry schemas as `entries`. |
 
-Each entry is either raw or computed:
+Each entry (in both `entries` and `catalogue`) is either raw or computed:
 
 ```json
 { "name": "RPMValue", "source": "raw",
@@ -106,24 +143,40 @@ Each entry is either raw or computed:
   `byte_order`; a `bits` read takes the whole backing word first, then shifts by
   `position` and masks `count` bits — never the other way round.
 - **`scale` / `translate`** apply as `raw * scale + translate`, after bit extraction.
-- **`entries` is the evaluation order.** Plain entries first; an expression appears only
-  after every channel it reads. A reader evaluates the array front to back, once per
-  frame, and never sorts or re-resolves.
+- **Both arrays are evaluation order.** Plain entries first; an expression appears only
+  after every channel it reads. A reader evaluates front to back, once per frame, and
+  never sorts or re-resolves.
 - **Names are matched case-insensitively**, exactly as the desktop resolves them: `rpm`,
-  `RPM` and `RpmValue`-style spellings all find the same entry, and the manifest must not
+  `RPM` and `RpmValue`-style spellings all find the same entry, and neither array may
   contain two entries that differ only in case (a malformed bundle, refused at load).
-  There is still no alias table — the exporter emits an entry for every name the dashboard
-  may ask for, fallbacks included. A name with no entry resolves to **undefined** (the
-  renderer hides the element; never `0`), which is how a missing channel behaves on the
-  desktop too.
+  The exporter emits an entry for every name the dashboard may ask for, fallbacks
+  included, and the catalogue resolves each INI name through the same alias machinery
+  the desktop uses. A name with no entry resolves to **undefined** (the renderer hides
+  the element; never `0`), which is how a missing channel behaves on the desktop too.
+
+### `catalogue` rules (new in v2)
+
+- **`entries` ⊆ `catalogue`**, same schemas. `entries` stays the dash's own closure —
+  the phone still boots and renders from it alone; the catalogue exists for the remap
+  picker and for recomputing poll slices after a remap.
+- **Skip-and-report, catalogue only.** A channel the exporter cannot express —
+  string-valued output channels, or expressions using `table()`, `stringValue`,
+  `timeNow` or the stateful helpers — is **omitted from the catalogue and reported
+  by name in the export result**, never fatal. The closure keeps v1's stricter rule:
+  a *placed gauge* that needs an unexpressible channel remains a hard export error,
+  naming the gauge and the function.
+- **Constants still freeze.** A catalogue expression reads only channels and literals,
+  exactly like a closure expression.
+- **Size:** ~1,126 entries on the MS3 INI add ~130 KB to a z31-class bundle — still
+  plain JSON, far under the app's 16 MB import cap.
 
 ## Device channels
 
 Some gauges ask for a quantity no ECU publishes: a compass bearing, a lateral
 G-meter. The exporter cannot resolve them, so they are **absent from
-`entries`** and appear in its unresolved list. The viewer supplies them from
-the device itself, and the gauge binds by name exactly as it would to a decoded
-channel.
+`entries` and `catalogue`** and appear in its unresolved list. The viewer supplies
+them from the device itself, and the gauge binds by name exactly as it would to a
+decoded channel.
 
 | Channel names | Meaning | Source |
 |---|---|---|
@@ -142,8 +195,9 @@ Rules:
   once for the figure-eight calibration. A game rotation vector (no north)
   supplies no bearing, though it still gives the G-meter its axes.
 - **Names match case-insensitively**, like every other channel.
-- The exporter needs no change for v1: the names are the contract, and a
-  viewer that does not know them simply leaves those gauges unbound.
+- **The `source: "device"` marker stays deferred** — not in v2. The name contract
+  above is unchanged from v1 and remains how the phone decides "unresolved means
+  mine".
 
 ## Expression AST v1
 
@@ -180,19 +234,21 @@ either rule on its own:
   hides (see above). The difference is that the expression path must reproduce the
   desktop, while the device-presentation path must not invent a value.
 - **Deferred:** `table()`, `stringValue`, `bitStringValue`, `timeNow` and the stateful
-  helpers (`lastValue`, `maxValue`, …). A string literal is not representable in v1 at
-  all. The exporter must refuse a dashboard whose expressions need any of these, naming
-  the gauge and the function.
+  helpers (`lastValue`, `maxValue`, …). A string literal is not representable in v2 at
+  all. A placed gauge whose expressions need any of these is refused at export, naming
+  the gauge and the function; the same function absent from a *catalogue* channel is
+  skipped and reported instead (see the catalogue rules).
 
 ## Realtime envelope
 
-v1 speaks `msEnvelope_1.0` only: `size(2) || payload || crc32(4)`, where **`size` is the
+v2 speaks `msEnvelope_1.0` only: `size(2) || payload || crc32(4)`, where **`size` is the
 payload length, not the total frame** (total = `size + 6`), and the CRC covers the payload
 including the status byte. This is the MS3/rusEFI family; Speeduino's legacy bare-byte
-burst is **not** in v1.
+burst is **not** in v2.
 
 What the phone *sends* is not part of the manifest — it is transport policy owned by
-[#9](https://github.com/Scotty-Pierce117/Gyatt-O-Dash/issues/9) and recorded in
+[Link hardening: reconnect supervisor, foreground service, loss surfaces that
+clear](https://github.com/Scotty-Pierce117/Gyatt-O-Dash/issues/23) and recorded in
 `docs/research/ms3pro-wire-protocol.md`.
 
 ## Versioning
@@ -202,22 +258,27 @@ What the phone *sends* is not part of the manifest — it is transport policy ow
 - `min_reader` is the oldest reader that understands every field the file uses. A writer
   raises it when it starts emitting a field old readers would misread (not merely ignore).
 - Fields are added, never repurposed. Removing or retyping a field is a
-  `format_version` bump.
+  `format_version` bump. v2's bump is the identity rename.
 
 ## Import rules
 
 1. Parse JSON. Not JSON → refuse with the byte offset.
-2. `kind` must be `gydash`; `format_version` must be `1`; `min_reader` must be ≤ the
-   reader's version. Each refusal names what it found and what it needs.
+2. `kind` must be `gdash`; `format_version` must be `2`; `min_reader` must be ≤ the
+   reader's version (`CURRENT_READER: 2`). Each refusal names what it found and what it
+   needs. **A v1 bundle — `.gydash` extension, `kind: "gydash"`, or `format_version: 1`
+   — is refused as:** "This is a v1 `.gydash` bundle. Re-export it from LibreTune as a
+   `.gdash` v2 bundle."
 3. Every `gauge_ref` must resolve. Refuse otherwise — a dashboard with holes is worse
    than no dashboard.
 4. Identity is **`dashboard_id`** (required; `dash` carries no id). Re-importing the same
-   id **replaces** the stored copy and keeps the phone's own settings for it (frame rate,
-   orientation override, last-opened position). The desktop remains the single source of
-   truth.
+   id **replaces** the stored copy and keeps the phone's own settings and overrides for
+   it (frame rate, orientation override, last-opened position, and the v2 override
+   sidecar). The desktop remains the single source of truth.
 5. Render a first-page thumbnail at import and cache it.
 6. Record `source.ini_signature`; at connect time a mismatch **warns and allows override**,
    naming both signatures.
+7. `catalogue` may be absent (a hand-trimmed bundle) or ignored (a reader that doesn't
+   remap); the dash must render from `entries` alone.
 
 **Warnings, never fatal:** unknown renderer id (draws the engine's fallback), unknown
 channel name (element hides), unknown asset id (draws nothing), unknown fields.
@@ -225,10 +286,12 @@ channel name (element hides), unknown asset id (draws nothing), unknown fields.
 ## Golden vectors
 
 [`fixtures/frames/frames-v1.json`](fixtures/frames/frames-v1.json) is generated by
-LibreTune, not by hand: `crates/libretune-core/tests/gydash_golden_vectors.rs` decodes
-synthetic blocks through the real `Evaluator` and records the results. The Kotlin decoder
-must reproduce every value — [#7](https://github.com/Scotty-Pierce117/Gyatt-O-Dash/issues/7)
-fails its test otherwise.
+LibreTune, not by hand: `crates/libretune-core/tests/gdash_golden_vectors.rs` (renamed
+from `gydash_golden_vectors.rs` in the LibreTune rename step) decodes synthetic blocks
+through the real `Evaluator` and records the results. The Kotlin decoder must reproduce
+every value — the decoder ticket fails its test otherwise. The vectors' own file name and
+`format: "gydash-frames"` marker keep their v1 identity: they pin the *decode*
+contract, which the v2 bump does not touch.
 
 - **`raw_channels`** — one entry per channel: `{name, offset, type, scale, translate, bits?}`
   in exactly the manifest's vocabulary, so a decoder test can build its table from it.
@@ -241,16 +304,17 @@ fails its test otherwise.
 - **`tolerance`** — compare as `|actual - expected| <= tolerance * max(1, |expected|)`.
   f32-derived channels carry f32 rounding (`104.99999986588955`, not `105`).
 
-Regenerate from a LibreTune checkout:
+Regenerate from a LibreTune checkout (after the rename step):
 
 ```bash
-GYDASH_VECTORS_DIR=../Gyatt-O-Dash/docs/spec/fixtures/frames \
-  cargo test -p libretune-core --test gydash_golden_vectors -- --nocapture
+GDASH_VECTORS_DIR=../Gyatt-O-Dash/docs/spec/fixtures/frames \
+  cargo test -p libretune-core --test gdash_golden_vectors -- --nocapture
 ```
 
 ## Fixture
 
-`fixtures/format-fixture.gydash` is committed and regenerable:
+`fixtures/format-fixture.gdash` is committed and regenerable (after the app rename
+step; until then the committed file is still the v1 `format-fixture.gydash`):
 
 ```bash
 node docs/spec/fixtures/build-fixture.mjs <path-to-open-INI>
@@ -261,6 +325,8 @@ not ours to redistribute. It exercises: a signed type with a fractional scale, a
 float32 with translate, a bitfield channel, a threshold lamp, a boolean-expression lamp,
 an arithmetic expression channel, and expression ordering. Its `block_size` (2268) and
 `byte_order` (little) come from that INI; an MS3 export would carry 512 and big-endian.
+The v2 regeneration adds the `catalogue` (from the same INI) and the new identity
+fields.
 
 The fixture is a **format** fixture. Proving the decoder against real bytes is the job of
 the golden vectors above, whose expected values come from LibreTune itself.
@@ -269,7 +335,8 @@ the golden vectors above, whose expected values come from LibreTune itself.
 
 - Partial `r` slices to beat the ~20 Hz full-block poll.
 - `table()` and the stateful expression helpers.
+- The `source: "device"` marker on bundle channel entries.
 - Speeduino legacy burst and other envelopes.
 - Integrity/signing of a bundle (nothing today stops a hand-edited file; the viewer
   never writes to the ECU, so the blast radius is a wrong number on a gauge).
-- Project-level user math channels (only INI channels travel in v1).
+- Project-level user math channels (only INI channels travel in v2).

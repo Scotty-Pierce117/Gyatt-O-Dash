@@ -37,7 +37,7 @@ LibreTune (desktop)  ──export──▶  .gydash bundle  ──import──�
   from an exported manifest rather than sharing LibreTune's Rust core.
 - [ADR 0003](docs/adr/0003-bundle-is-a-frozen-snapshot.md) — the bundle is a frozen,
   self-contained snapshot; the phone holds no tune.
-- The wire format itself: [docs/spec/bundle-v1.md](docs/spec/bundle-v1.md).
+- The wire format itself: [docs/spec/bundle-v2.md](docs/spec/bundle-v2.md).
 - Vocabulary: [GLOSSARY.md](GLOSSARY.md).
 
 ## Layout
