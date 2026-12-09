@@ -22,6 +22,12 @@ One placement of a **gauge** on a **page**, carrying its own position, size and
 optional style or channel overrides.
 _Avoid_: item, tile, copy
 
+**Override**:
+A phone-side patch to one **instance** — position, size, z-order, channel
+binding or motion preset — stored in the phone's **library** beside its
+**bundle**, never inside it. The bundle stays a frozen snapshot.
+_Avoid_: edit, customization, local change
+
 **Renderer**:
 The drawing routine a **gauge** names — built in, or authored through the sandbox.
 _Avoid_: painter, skin, widget type
