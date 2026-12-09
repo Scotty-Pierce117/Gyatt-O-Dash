@@ -852,7 +852,7 @@
       "name": "redline-fault-big"
     }
   ],
-  "generated_by": "libretune-core tests/gydash_golden_vectors.rs",
+  "generated_by": "libretune-core tests/gdash_golden_vectors.rs",
   "ini_file": "demo.ini",
   "ini_signature": "rusEFI 2025062409.2025.06.26.epicECU.2089451084",
   "raw_channels": [
