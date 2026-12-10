@@ -81,148 +81,6 @@ import java.io.File
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun LibraryScreen(
-    entries: List<LibraryEntry>,
-    message: String?,
-    thumbnailFor: (String) -> File?,
-    onDismissMessage: () -> Unit,
-    onImport: () -> Unit,
-    onOpen: (LibraryEntry) -> Unit,
-    onShareLog: () -> Unit,
-) {
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text("Dashboards") },
-                actions = {
-                    TextButton(onClick = onShareLog) { Text("Log") }
-                    Button(onClick = onImport, modifier = Modifier.padding(end = 12.dp)) { Text("Import") }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.background,
-                ),
-            )
-        },
-    ) { padding ->
-        Column(modifier = Modifier.fillMaxSize().padding(padding)) {
-            if (message != null) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(message, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-                    OutlinedButton(onClick = onDismissMessage) { Text("OK") }
-                }
-            }
-
-            if (entries.isEmpty()) {
-                EmptyState(onImport = onImport)
-            } else {
-                LazyColumn(
-                    contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    items(entries, key = { it.id }) { entry ->
-                        EntryCard(
-                            entry = entry,
-                            thumbnailFor = thumbnailFor,
-                            onOpen = { onOpen(entry) },
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun EmptyState(onImport: () -> Unit) {
-    Column(
-        modifier = Modifier.fillMaxSize().padding(32.dp),
-        verticalArrangement = Arrangement.Center,
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Text("No dashboards yet", style = MaterialTheme.typography.headlineSmall)
-        Spacer(Modifier.height(8.dp))
-        Text(
-            "Design the dash in LibreTune, export it as a .gdash bundle, then bring the file here. " +
-                "The viewer only displays — it never writes to the ECU.",
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Spacer(Modifier.height(20.dp))
-        Button(onClick = onImport) { Text("Import a bundle") }
-        Spacer(Modifier.height(12.dp))
-        Text(
-            "A dashboard runs a test signal until an ECU is connected.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-    }
-}
-
-@Composable
-private fun EntryCard(entry: LibraryEntry, thumbnailFor: (String) -> File?, onOpen: () -> Unit) {
-    Card(modifier = Modifier.fillMaxWidth().clickable(onClick = onOpen)) {
-        Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-            Thumbnail(entry.id, entry.name, thumbnailFor)
-            Column(modifier = Modifier.padding(start = 14.dp)) {
-                Text(entry.name, style = MaterialTheme.typography.titleMedium)
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    "${entry.pages} page${if (entry.pages == 1) "" else "s"} · " +
-                        "${entry.gauges} gauge${if (entry.gauges == 1) "" else "s"}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        }
-    }
-}
-
-/**
- * A rendered first page once the surface has cached one, otherwise a
- * deterministic placeholder. The PNG is written by [DashboardScreen] after the
- * first successful render.
- */
-@Composable
-private fun Thumbnail(id: String, name: String, thumbnailFor: (String) -> File?) {
-    val file = remember(id) { thumbnailFor(id) }
-    val bitmap = remember(file, file?.lastModified()) {
-        file?.let { runCatching { BitmapFactory.decodeFile(it.path) }.getOrNull() }
-    }
-    val shape = RoundedCornerShape(8.dp)
-
-    if (bitmap != null) {
-        Image(
-            bitmap = bitmap.asImageBitmap(),
-            contentDescription = null,
-            modifier = Modifier.size(96.dp, 54.dp).clip(shape),
-        )
-        return
-    }
-
-    val hue = remember(name) { (name.hashCode() and 0x7fffffff) % 360 }
-    val start = Color.hsv(hue.toFloat(), 0.35f, 0.22f)
-    val end = Color.hsv(hue.toFloat(), 0.55f, 0.10f)
-    Box(
-        modifier = Modifier
-            .size(96.dp, 54.dp)
-            .clip(shape)
-            .background(Brush.linearGradient(listOf(start, end))),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            name.take(2).uppercase(),
-            style = MaterialTheme.typography.titleLarge,
-            fontFamily = FontFamily.Monospace,
-            fontWeight = FontWeight.Bold,
-            color = Color(0xFFB8FFD0),
-        )
-    }
-}
-
-@Composable
 fun DashboardScreen(
     entry: LibraryEntry,
     bundle: Bundle?,
@@ -624,7 +482,7 @@ fun DashboardScreen(
             if (lossBannerVisible(linkState)) {
                 val attempt = (linkState as LinkState.Reconnecting).attempt
                 Text(
-                    "Reconnecting… (try $attempt)",
+                    "ReconnectingΓÇª (try $attempt)",
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(Color(0xCC1A1200))
@@ -698,7 +556,7 @@ fun DashboardScreen(
                         pendingRemap = PendingRemap(
                             target = target,
                             message = "authored for ${authoredUnits ?: "no units"}, " +
-                                "`${target.name}` is ${target.units ?: "unitless"} — switch anyway?",
+                                "`${target.name}` is ${target.units ?: "unitless"} ΓÇö switch anyway?",
                         )
                     } else {
                         patch(sheetInstance.pageId, sheetInstance.gaugeRef, persist = true) {
@@ -761,7 +619,7 @@ private fun shareDiagnostics(context: Context) {
     }
 }
 
-/** Hides the system bars and keeps the screen on — only while a dash is open. */
+/** Hides the system bars and keeps the screen on ΓÇö only while a dash is open. */
 @Composable
 private fun DashboardWindowEffects() {
     val context = LocalContext.current
@@ -808,12 +666,12 @@ private fun screenRotation(context: Context): Int {
 
 private fun linkLabel(state: LinkState, expectedSignature: String?): String = when (state) {
     LinkState.Idle -> "test signal"
-    LinkState.Connecting -> "connecting…"
-    is LinkState.Reconnecting -> "reconnecting… (try ${state.attempt})"
+    LinkState.Connecting -> "connectingΓÇª"
+    is LinkState.Reconnecting -> "reconnectingΓÇª (try ${state.attempt})"
     is LinkState.Live -> {
-        val base = "${state.hz.toInt()} Hz · ${state.mode} · ${state.frames} frames"
-        val gap = if (state.maxGapMs > 250) " · gap ${state.maxGapMs} ms" else ""
-        val mismatch = if (signatureMismatch(state.signature, expectedSignature)) " · different INI" else ""
+        val base = "${state.hz.toInt()} Hz ┬╖ ${state.mode} ┬╖ ${state.frames} frames"
+        val gap = if (state.maxGapMs > 250) " ┬╖ gap ${state.maxGapMs} ms" else ""
+        val mismatch = if (signatureMismatch(state.signature, expectedSignature)) " ┬╖ different INI" else ""
         base + gap + mismatch
     }
     is LinkState.Failed -> "link failed"
@@ -821,7 +679,7 @@ private fun linkLabel(state: LinkState, expectedSignature: String?): String = wh
 
 /**
  * The bundle records the definition it was exported against. A mismatch is a
- * warning, never a refusal — the offsets are usually identical across firmware
+ * warning, never a refusal ΓÇö the offsets are usually identical across firmware
  * revisions of the same family, and a dark dash at the roadside is worse.
  */
 private fun signatureMismatch(actual: String?, expected: String?): Boolean {
