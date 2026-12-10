@@ -125,6 +125,15 @@ function makeElement() {
     textContent: '',
     clientWidth: 400,
     clientHeight: 300,
+    getBoundingClientRect() {
+      const percent = (value) => parseFloat(String(value ?? '0')) || 0;
+      return {
+        left: (percent(this.style.left) / 100) * 400,
+        top: (percent(this.style.top) / 100) * 300,
+        width: (percent(this.style.width) / 100) * 400,
+        height: (percent(this.style.height) / 100) * 300,
+      };
+    },
     appendChild(child) {
       this.children.push(child);
       return child;
@@ -434,6 +443,28 @@ async function verifyOverrides(bundle) {
     if (otherInstance.motion_overrides?.preset !== undefined) {
       throw new Error(`a motion patch leaked to ${other.gauge_ref}`);
     }
+  }
+
+  // A geometry-only preview must re-lay-out the existing host, not rebuild it
+  // (dragging calls this at touch frequency).
+  const beforeGeometry = harness.host.instances().find(
+    (rect) => rect.gauge_ref === item.gauge_ref,
+  );
+  const moved = JSON.parse(JSON.stringify(patch));
+  moved.pages[page.id][item.gauge_ref].layout = { x: 0.21, y: 0.22, w: 0.23, h: 0.24 };
+  const built = harness.hosts.length;
+  harness.host.applyOverrides(JSON.stringify(moved));
+  if (harness.hosts.length !== built) {
+    throw new Error('a layout-only change rebuilt the GaugeHost');
+  }
+  const afterGeometry = harness.host.instances().find(
+    (rect) => rect.gauge_ref === item.gauge_ref,
+  );
+  if (afterGeometry?.layout.x !== 0.21 || afterGeometry?.layout.y !== 0.22) {
+    throw new Error('a layout-only change did not reach the laid-out instance');
+  }
+  if (beforeGeometry && Math.abs(afterGeometry.screen.w - beforeGeometry.screen.w) < 1e-9) {
+    throw new Error('applyLayout did not move the layout-only instance');
   }
 
   return { gauge: item.gauge_ref, channel: target.name, preset };
