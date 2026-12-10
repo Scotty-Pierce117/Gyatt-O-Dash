@@ -19,16 +19,20 @@
 
     Writes, per density, under app/src/main/res:
       mipmap-<density>/ic_launcher_foreground.png   the 108dp adaptive layer
-      mipmap-<density>/ic_launcher_monochrome.png   the 108dp themed-icon layer
       mipmap-<density>/ic_launcher.png              the 48dp pre-Adaptive-Icon
       mipmap-<density>/ic_launcher_round.png        fallback
 
-    All of them carry the same cutout over the tile colour. The monochrome layer
-    is the silhouette - white, alpha only, because the launcher supplies the tint
-    - with the two gauge faces knocked out so it still reads as the dash at 48dp.
-    The two 48dp PNGs are identical and minSdk 26 makes them nearly unreachable -
-    a launcher on this app's range always takes the mipmap-anydpi-v26 adaptive
-    icon - but they exist so no device ever falls back to a missing icon.
+    and, only with `-Monochrome`, `ic_launcher_monochrome.png`. The themed icon
+    layer is off by default: installing it makes the launcher replace the whole
+    icon with that silhouette flooded in a wallpaper colour the app cannot
+    choose, which is not the look this icon wants. Nothing on the Android side
+    can tint the *colour* layers, so leaving the layer out is the only way to
+    keep the artwork as drawn.
+
+    All of them carry the same cutout over the tile colour. The two 48dp PNGs are
+    identical and minSdk 26 makes them nearly unreachable - a launcher on this
+    app's range always takes the mipmap-anydpi-v26 adaptive icon - but they exist
+    so no device ever falls back to a missing icon.
 
     The draft art is `tools/launcher-icon.png`; replace it and re-run when the
     commissioned icon lands. The 48dp PNGs bake `-Background` in because they
@@ -45,7 +49,8 @@ param(
     [string] $Source,
     [string] $ResRoot,
     [string] $Background = '#1B1D20',
-    [double] $Scale = 0.55
+    [double] $Scale = 0.55,
+    [switch] $Monochrome
 )
 
 $ErrorActionPreference = 'Stop'
@@ -290,11 +295,13 @@ function New-ScaledBitmap {
 }
 
 try {
-    $artBox = Get-ArtBox -Image $image
-
-    # One crisp mask, thresholded once, then scaled per density: the binary pass
-    # is the expensive part and it does not need repeating five times.
-    $monoMask = New-MonochromeMask -Image $image -Size 432 -ArtBox $artBox
+    $monoMask = $null
+    if ($Monochrome) {
+        $artBox = Get-ArtBox -Image $image
+        # One crisp mask, thresholded once, then scaled per density: the binary
+        # pass is the expensive part and it does not need repeating five times.
+        $monoMask = New-MonochromeMask -Image $image -Size 432 -ArtBox $artBox
+    }
 
     foreach ($density in $densities) {
         $directory = Join-Path $ResRoot ('mipmap-' + $density.Name)
@@ -305,10 +312,12 @@ try {
 
         $targets = @(
             @{ File = 'ic_launcher_foreground.png'; Size = $foreground; Fill = [System.Drawing.Color]::Transparent },
-            @{ File = 'ic_launcher_monochrome.png'; Size = $foreground; Monochrome = $true },
             @{ File = 'ic_launcher.png';            Size = $legacy;     Fill = $tile },
             @{ File = 'ic_launcher_round.png';      Size = $legacy;     Fill = $tile }
         )
+        if ($Monochrome) {
+            $targets += @{ File = 'ic_launcher_monochrome.png'; Size = $foreground; Monochrome = $true }
+        }
 
         foreach ($target in $targets) {
             if ($target.Monochrome) {
@@ -323,7 +332,7 @@ try {
         }
     }
 
-    $monoMask.Dispose()
+    if ($monoMask) { $monoMask.Dispose() }
 }
 finally {
     $image.Dispose()

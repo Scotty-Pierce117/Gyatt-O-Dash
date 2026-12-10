@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- The same adaptive icon: `roundIcon` names a mask a launcher may ask for,
      not a different picture. Same solid tile - a transparent adaptive
-     background renders as black - and the same monochrome layer for theming. -->
+     background renders as black - and no <monochrome> layer, so the launcher
+     keeps the colour artwork instead of a tinted silhouette. -->
 <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
     <background android:drawable="@color/ic_launcher_background" />
     <foreground android:drawable="@mipmap/ic_launcher_foreground" />
-    <monochrome android:drawable="@mipmap/ic_launcher_monochrome" />
 </adaptive-icon>
