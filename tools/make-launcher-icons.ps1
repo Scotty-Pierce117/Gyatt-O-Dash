@@ -44,7 +44,7 @@
 param(
     [string] $Source,
     [string] $ResRoot,
-    [string] $Background = '#2C3138',
+    [string] $Background = '#1B1D20',
     [double] $Scale = 0.55
 )
 

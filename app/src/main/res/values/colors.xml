@@ -9,5 +9,5 @@
 
          tools/make-launcher-icons.ps1 bakes the same colour into the legacy
          48dp PNGs, which cannot reference a resource; keep the two equal. -->
-    <color name="ic_launcher_background">#FF2C3138</color>
+    <color name="ic_launcher_background">#FF1B1D20</color>
 </resources>
