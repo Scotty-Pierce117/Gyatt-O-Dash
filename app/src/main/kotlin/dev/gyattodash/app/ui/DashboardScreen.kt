@@ -50,7 +50,6 @@ import dev.gyattodash.decoder.deviceChannels
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.json.JSONObject
-import java.io.File
 
 /**
  * Reads the currently displayed page. The host owns page state and advances it
