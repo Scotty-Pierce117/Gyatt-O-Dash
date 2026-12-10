@@ -397,7 +397,8 @@ async function verifyOverrides(bundle) {
 
   const harness = await loadHost(bundle);
   const before = harness.hosts.length;
-  harness.host.applyOverrides(patch);
+  // Kotlin hands the seam a JSON string, exactly like the stored sidecar.
+  harness.host.applyOverrides(JSON.stringify(patch));
 
   const host = hostFor(harness.hosts, item.gauge_ref);
   const instance = host.options.instance;

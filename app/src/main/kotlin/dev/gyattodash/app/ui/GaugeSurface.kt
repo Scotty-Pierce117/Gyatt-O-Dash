@@ -43,6 +43,9 @@ fun GaugeSurface(
     onError: (String) -> Unit,
     onShowChrome: () -> Unit = {},
     onViewReady: (WebView) -> Unit = {},
+    overridesJson: String = "{}",
+    editMode: Boolean = false,
+    onInstances: (String) -> Unit = {},
 ) {
     val latestBundle = rememberUpdatedState(bundleJson)
     val latestLoaded = rememberUpdatedState(onLoaded)
@@ -50,6 +53,9 @@ fun GaugeSurface(
     val latestShowChrome = rememberUpdatedState(onShowChrome)
     val latestScale = rememberUpdatedState(scaleMode)
     val latestTestSignal = rememberUpdatedState(testSignalOn)
+    val latestOverrides = rememberUpdatedState(overridesJson)
+    val latestEditMode = rememberUpdatedState(editMode)
+    val latestInstances = rememberUpdatedState(onInstances)
     val webViewRef = remember { mutableStateOf<WebView?>(null) }
 
     // The page owns the geometry, so scale is applied there, on change and again
@@ -65,6 +71,18 @@ fun GaugeSurface(
     LaunchedEffect(testSignalOn) {
         webViewRef.value?.evaluateJavascript(
             "window.GyattHost && GyattHost.setTestSignal($testSignalOn)",
+            null,
+        )
+    }
+
+    // Edits are live: every committed patch is pushed as the sparse sidecar.
+    LaunchedEffect(overridesJson) {
+        webViewRef.value?.applyOverrides(overridesJson)
+    }
+
+    LaunchedEffect(editMode) {
+        webViewRef.value?.evaluateJavascript(
+            "window.GyattHost && GyattHost.setEditMode($editMode)",
             null,
         )
     }
@@ -93,6 +111,11 @@ fun GaugeSurface(
                         @JavascriptInterface
                         fun loaded(pages: Int) {
                             this@apply.post {
+                                webViewRef.value?.applyOverrides(latestOverrides.value)
+                                webViewRef.value?.evaluateJavascript(
+                                    "window.GyattHost && GyattHost.setEditMode(${latestEditMode.value})",
+                                    null,
+                                )
                                 webViewRef.value?.evaluateJavascript(
                                     "window.GyattHost && GyattHost.setScale('${latestScale.value}')",
                                     null,
@@ -103,6 +126,11 @@ fun GaugeSurface(
                                 )
                                 latestLoaded.value()
                             }
+                        }
+
+                        @JavascriptInterface
+                        fun instances(json: String) {
+                            this@apply.post { latestInstances.value(json) }
                         }
 
                         @JavascriptInterface
@@ -140,6 +168,14 @@ fun GaugeSurface(
                 onViewReady(this)
             }
         },
+    )
+}
+
+/** The store's JSON is already an object literal; empty means "no patches". */
+private fun WebView.applyOverrides(json: String) {
+    evaluateJavascript(
+        "window.GyattHost && GyattHost.applyOverrides(${json.ifBlank { "{}" }})",
+        null,
     )
 }
 

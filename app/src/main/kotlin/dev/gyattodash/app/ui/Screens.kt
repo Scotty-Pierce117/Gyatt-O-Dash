@@ -16,6 +16,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -239,16 +240,96 @@ fun DashboardScreen(
     var testSignalOn by remember { mutableStateOf(true) }
     var surfaceReady by remember { mutableStateOf(false) }
     var sensorHint by remember { mutableStateOf<String?>(null) }
+    var overrides by remember(entry.id) { mutableStateOf(store.overrides(entry.id)) }
+    var editMode by remember { mutableStateOf(false) }
+    var placed by remember { mutableStateOf<List<PlacedInstance>>(emptyList()) }
+    var selectedKey by remember { mutableStateOf<String?>(null) }
+    var propertiesOpen by remember { mutableStateOf(false) }
+    var pickerOpen by remember { mutableStateOf(false) }
+    var pendingRemap by remember { mutableStateOf<PendingRemap?>(null) }
+    var dirty by remember { mutableStateOf(false) }
+    var manipulating by remember { mutableStateOf(false) }
     val context = LocalContext.current
 
+    val overridesJson = remember(overrides) { overrides.toJson() }
+    val channelOverrides = remember(overrides) { overrides.channelOverrides() }
+    val gauges = remember(bundle) { bundle?.gaugeInfo().orEmpty() }
+    val catalogue = bundle?.channels?.catalogue.orEmpty()
+
+    val selected = placed.firstOrNull { it.key == selectedKey }
+    val selectedGauge = selected?.let { gauges[it.gaugeRef] }
+    val selectedPatch = selected?.let { overrides.patch(it.pageId, it.gaugeRef) }
+    val selectedBinding = selectedPatch?.channel ?: selectedGauge?.channel
+    val selectedPreset = selectedPatch?.motion?.preset ?: selectedGauge?.motionPreset
+    val authoredChannel = selectedGauge?.channel
+    val authoredEntry = authoredChannel?.let { name ->
+        catalogue.firstOrNull { it.name.equals(name, ignoreCase = true) }
+    }
+    val authoredUnits = selectedGauge?.units?.takeIf { it.isNotBlank() } ?: authoredEntry?.units
+    val authoredInCatalogue = authoredEntry != null
+    val deviceNote = if (selected != null && authoredChannel != null && !authoredInCatalogue) {
+        "Authored for `$authoredChannel`, which this catalogue does not carry " +
+            "(a device channel). Binding a catalogue channel here changes what it listens for."
+    } else {
+        null
+    }
+
+    /**
+     * One instance patch, written on commit only. Previews during a drag stay
+     * in memory and are pushed to the surface live.
+     */
+    fun patch(
+        pageId: String,
+        gaugeRef: String,
+        persist: Boolean,
+        transform: (InstanceOverride) -> InstanceOverride,
+    ) {
+        val existing = overrides.patch(pageId, gaugeRef) ?: InstanceOverride()
+        val next = overrides.with(pageId, gaugeRef, transform(existing))
+        overrides = next
+        if (persist) {
+            store.writeOverrides(entry.id, next)
+            dirty = true
+        }
+    }
+
+    fun enterEdit() {
+        chromeVisible = false
+        dirty = false
+        editMode = true
+    }
+
+    fun exitEdit() {
+        editMode = false
+        selectedKey = null
+        propertiesOpen = false
+        pickerOpen = false
+        if (dirty) {
+            // The library's existing first-load capture regenerates it.
+            store.thumbFile(entry.id).delete()
+            captured = false
+            dirty = false
+        }
+    }
+
+    fun leaveDashboard() {
+        if (dirty) {
+            store.thumbFile(entry.id).delete()
+            captured = false
+            dirty = false
+        }
+        onBack()
+    }
+
     // The supervisor owns the background poll loop and its retries. It is
-    // rebuilt only if the dashboard changes, and it reads the WebView through a
-    // ref so a callback never holds a stale view.
-    val supervisor = remember(entry.id, bundle) {
+    // rebuilt only if the dashboard or its remaps change, and it reads the
+    // WebView through a ref so a callback never holds a stale view.
+    val supervisor = remember(entry.id, bundle, channelOverrides) {
         bundle?.let { loaded ->
             LinkSupervisor(
                 context = context,
                 bundle = loaded,
+                overrides = channelOverrides,
                 onValues = { values ->
                     val view = webViewRef.value ?: return@LinkSupervisor
                     val json = JSONObject(values as Map<*, *>).toString()
@@ -412,10 +493,53 @@ fun DashboardScreen(
                 onError = { error = it },
                 onShowChrome = { chromeVisible = true },
                 onViewReady = { webViewRef.value = it },
+                overridesJson = overridesJson,
+                editMode = editMode,
+                onInstances = { json ->
+                    if (editMode && !manipulating) {
+                        placed = parseInstances(json)
+                        if (placed.none { it.key == selectedKey }) selectedKey = null
+                    }
+                },
             )
+
+            if (editMode) {
+                EditOverlay(
+                    modifier = Modifier.fillMaxSize(),
+                    instances = placed,
+                    selectedKey = selectedKey,
+                    onSelect = { selectedKey = it },
+                    onOpenProperties = {
+                        selectedKey = it.key
+                        propertiesOpen = true
+                    },
+                    onManipulating = { manipulating = it },
+                    onLayout = { instance, rect, commit ->
+                        patch(instance.pageId, instance.gaugeRef, persist = commit) {
+                            it.copy(layout = rect)
+                        }
+                        placed = placed.map {
+                            if (it.key == instance.key) it.withLayout(rect) else it
+                        }
+                    },
+                )
+                EditTopBar(
+                    gaugeName = selectedGauge?.name,
+                    canReset = overrides.pages.isNotEmpty(),
+                    onDone = { exitEdit() },
+                    onResetAll = {
+                        overrides = Overrides.EMPTY
+                        store.clearOverrides(entry.id)
+                        dirty = true
+                        selectedKey = null
+                        propertiesOpen = false
+                        pickerOpen = false
+                    },
+                )
+            }
         }
 
-        if (chromeVisible) {
+        if (chromeVisible && !editMode) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -424,7 +548,7 @@ fun DashboardScreen(
                     .padding(horizontal = 8.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                TextButton(onClick = onBack) { Text("Back") }
+                TextButton(onClick = { leaveDashboard() }) { Text("Back") }
                 Text(
                     entry.name,
                     modifier = Modifier.weight(1f),
@@ -435,6 +559,13 @@ fun DashboardScreen(
                 }
                 TextButton(onClick = { onScale(if (entry.scale == "fill") "fit" else "fill") }) {
                     Text(if (entry.scale == "fill") "Fill" else "Fit")
+                }
+                OutlinedButton(
+                    onClick = { enterEdit() },
+                    shape = RoundedCornerShape(50),
+                    contentPadding = PaddingValues(horizontal = 12.dp),
+                ) {
+                    Text("Edit layout")
                 }
                 TextButton(
                     enabled = linkState !is LinkState.Live,
@@ -524,7 +655,77 @@ fun DashboardScreen(
                 },
             )
         }
+
+        val sheetInstance = selected
+        val sheetGauge = selectedGauge
+        if (propertiesOpen && sheetInstance != null && sheetGauge != null) {
+            InstancePropertiesSheet(
+                gauge = sheetGauge,
+                binding = selectedBinding,
+                preset = selectedPreset,
+                onDismiss = { propertiesOpen = false },
+                onPickChannel = { pickerOpen = true },
+                onPreset = { id ->
+                    patch(sheetInstance.pageId, sheetInstance.gaugeRef, persist = true) {
+                        it.copy(motion = MotionOverride(id))
+                    }
+                },
+                onReset = {
+                    overrides = overrides.without(sheetInstance.pageId, sheetInstance.gaugeRef)
+                    store.writeOverrides(entry.id, overrides)
+                    dirty = true
+                    propertiesOpen = false
+                },
+            )
+        }
+
+        if (pickerOpen && sheetInstance != null && sheetGauge != null) {
+            ChannelPicker(
+                gaugeName = sheetGauge.name,
+                channels = catalogue,
+                current = selectedBinding,
+                deviceNote = deviceNote,
+                onDismiss = { pickerOpen = false },
+                onPick = { target ->
+                    if (authoredInCatalogue && !sameUnits(authoredUnits, target.units)) {
+                        pendingRemap = PendingRemap(
+                            target = target,
+                            message = "authored for ${authoredUnits ?: "no units"}, " +
+                                "`${target.name}` is ${target.units ?: "unitless"} — switch anyway?",
+                        )
+                    } else {
+                        patch(sheetInstance.pageId, sheetInstance.gaugeRef, persist = true) {
+                            it.copy(channel = target.name)
+                        }
+                        pickerOpen = false
+                    }
+                },
+            )
+        }
+
+        pendingRemap?.let { pending ->
+            RemapWarningDialog(
+                pending = pending,
+                onConfirm = { target ->
+                    if (sheetInstance != null) {
+                        patch(sheetInstance.pageId, sheetInstance.gaugeRef, persist = true) {
+                            it.copy(channel = target.name)
+                        }
+                    }
+                    pickerOpen = false
+                    pendingRemap = null
+                },
+                onDismiss = { pendingRemap = null },
+            )
+        }
     }
+}
+
+/** Units are compared case-insensitively; absent means "no units" on both sides. */
+private fun sameUnits(a: String?, b: String?): Boolean {
+    val left = a?.trim()?.lowercase().orEmpty()
+    val right = b?.trim()?.lowercase().orEmpty()
+    return left == right
 }
 
 /**

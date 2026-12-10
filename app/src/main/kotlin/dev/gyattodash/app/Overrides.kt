@@ -54,13 +54,25 @@ data class Overrides(
 
     /** Adds a patch; an empty patch removes the entry instead of storing one. */
     fun with(pageId: String, gaugeRef: String, patch: InstanceOverride): Overrides {
-        val normalized = patch.normalized()
         val page = pages[pageId].orEmpty().toMutableMap()
-        if (normalized.isEmpty) page.remove(gaugeRef) else page[gaugeRef] = normalized
+        if (patch.isEmpty) page.remove(gaugeRef) else page[gaugeRef] = patch
         val next = pages.toMutableMap()
         if (page.isEmpty()) next.remove(pageId) else next[pageId] = page
         return Overrides(next)
     }
+
+    /**
+     * The persisted form: every rect snapped to the 1% grid and clamped. Live
+     * drag previews deliberately keep a neighbour-aligned rect so the guide
+     * line and the handle agree until the gesture commits.
+     */
+    fun normalized(): Overrides = Overrides(
+        pages.mapValues { (_, instances) ->
+            instances
+                .mapValues { (_, patch) -> patch.normalized() }
+                .filterValues { !it.isEmpty }
+        }.filterValues { it.isNotEmpty() },
+    )
 
     /** Reset to bundle for one instance. */
     fun without(pageId: String, gaugeRef: String): Overrides {
@@ -105,7 +117,7 @@ fun readOverrides(file: File): Overrides =
 /** Writes the sidecar; an all-reset map becomes `{}` rather than a deleted file. */
 fun writeOverrides(file: File, overrides: Overrides) {
     file.parentFile?.mkdirs()
-    file.writeText(overrides.toJson())
+    file.writeText(overrides.normalized().toJson())
 }
 
 /**

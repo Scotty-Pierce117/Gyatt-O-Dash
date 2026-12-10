@@ -762,6 +762,7 @@
   function buildHosts(bundle) {
     var stage = document.getElementById('stage');
     stage.innerHTML = '';
+    var previousPage = state.page;
     state.pages = [];
     state.page = 0;
 
@@ -843,7 +844,10 @@
 
     if (pages.length === 0) report('error', 'the bundle has no pages');
 
-    applyLayout();
+    // A preset or binding rebuild must not throw the user back to page one.
+    var keep = Math.min(previousPage, Math.max(0, state.pages.length - 1));
+    if (keep > 0) setPage(keep);
+    else applyLayout();
   }
 
   // --- frame loop -----------------------------------------------------------
