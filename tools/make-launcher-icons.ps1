@@ -5,9 +5,13 @@
 .DESCRIPTION
     The artwork *is* the icon: the adaptive foreground is the source picture
     scaled to the density and nothing else. The picture is a cutout - the shorts
-    on transparency - and the app draws nothing behind it: the adaptive
-    background is transparent, so the launcher's mask (circle, squircle, rounded
-    square) is the border and the app applies no background of its own.
+    on transparency - drawn over a solid tile whose shape the launcher's mask
+    decides (circle, squircle, rounded square).
+
+    The tile cannot be transparent: AdaptiveIconDrawable fills its layer bitmap
+    with opaque black before drawing, so an empty background renders as a black
+    square. `-Background` is therefore always a colour, and it is duplicated in
+    `res/values/colors.xml` for the adaptive icon; keep the two equal.
 
     The art is drawn at 55% of the canvas (see `-Scale`): well inside the
     platform's 72dp safe zone, which is what keeps it from reading as zoomed in
@@ -19,18 +23,16 @@
       mipmap-<density>/ic_launcher.png              the 48dp pre-Adaptive-Icon
       mipmap-<density>/ic_launcher_round.png        fallback
 
-    All of them carry the same transparent-background cutout; nothing here paints
-    a tile. The monochrome layer is the silhouette - white, alpha only, because
-    the launcher supplies the tint - with the two gauge faces knocked out so it
-    still reads as the dash at 48dp. The two 48dp PNGs are identical and minSdk
-    26 makes them nearly unreachable - a launcher on this app's range always
-    takes the mipmap-anydpi-v26 adaptive icon - but they exist so no device ever
-    falls back to a missing icon.
+    All of them carry the same cutout over the tile colour. The monochrome layer
+    is the silhouette - white, alpha only, because the launcher supplies the tint
+    - with the two gauge faces knocked out so it still reads as the dash at 48dp.
+    The two 48dp PNGs are identical and minSdk 26 makes them nearly unreachable -
+    a launcher on this app's range always takes the mipmap-anydpi-v26 adaptive
+    icon - but they exist so no device ever falls back to a missing icon.
 
     The draft art is `tools/launcher-icon.png`; replace it and re-run when the
-    commissioned icon lands. `-Background` can paint a tile behind the art
-    (the legacy PNGs would then bake it, since a 48dp PNG cannot reference a
-    colour resource) but it is empty by default: the system owns the border.
+    commissioned icon lands. The 48dp PNGs bake `-Background` in because they
+    cannot reference a colour resource.
 
 .EXAMPLE
     tools/make-launcher-icons.ps1
@@ -42,7 +44,7 @@
 param(
     [string] $Source,
     [string] $ResRoot,
-    [string] $Background = '',
+    [string] $Background = '#2C3138',
     [double] $Scale = 0.55
 )
 

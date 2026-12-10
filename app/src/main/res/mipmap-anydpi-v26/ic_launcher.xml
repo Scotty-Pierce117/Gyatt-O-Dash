@@ -1,17 +1,17 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- The foreground is the artwork as a cutout on transparency, drawn at 55% of
-     the canvas. The background is deliberately empty: the app paints no tile,
-     so the launcher's own mask - circle, squircle, rounded square - is the only
-     border the icon has, and every launcher draws that differently.
+     the canvas; the background is a solid tile.
 
-     The monochrome layer is what makes the icon eligible for Material You
-     themed icons (Android 13+): the launcher floods it with a colour taken from
-     the wallpaper and draws its own background behind it. It is honoured on
-     33+ and ignored below that.
+     The background cannot be transparent: AdaptiveIconDrawable fills its layer
+     bitmap with opaque black first, so a transparent background draws as a black
+     square. When the launcher is theming icons it ignores this layer and paints
+     its own tile behind the tinted monochrome silhouette.
 
-     Regenerate the bitmaps with tools/make-launcher-icons.ps1. -->
+     The monochrome layer is what makes that theming possible (Android 13+); it
+     is ignored below 13. Regenerate the bitmaps with
+     tools/make-launcher-icons.ps1. -->
 <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
-    <background android:drawable="@android:color/transparent" />
+    <background android:drawable="@color/ic_launcher_background" />
     <foreground android:drawable="@mipmap/ic_launcher_foreground" />
     <monochrome android:drawable="@mipmap/ic_launcher_monochrome" />
 </adaptive-icon>
