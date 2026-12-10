@@ -845,9 +845,10 @@
     if (pages.length === 0) report('error', 'the bundle has no pages');
 
     // A preset or binding rebuild must not throw the user back to page one.
+    // Lay out every page first so the kept page has real box styles.
+    applyLayout();
     var keep = Math.min(previousPage, Math.max(0, state.pages.length - 1));
     if (keep > 0) setPage(keep);
-    else applyLayout();
   }
 
   // --- frame loop -----------------------------------------------------------

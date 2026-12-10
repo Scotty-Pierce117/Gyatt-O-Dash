@@ -10,6 +10,7 @@ import android.graphics.BitmapFactory
 import android.hardware.usb.UsbManager
 import android.view.WindowManager
 import android.webkit.WebView
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -464,6 +465,12 @@ fun DashboardScreen(
     }
 
     DashboardWindowEffects()
+
+    // Back leaves editing, not the dashboard; a car user should never lose the
+    // dash to a stray system gesture while a gauge is selected.
+    BackHandler(enabled = editMode && !propertiesOpen && !pickerOpen && pendingRemap == null) {
+        exitEdit()
+    }
 
     Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
         if (bundleJson == null || bundle == null) {
