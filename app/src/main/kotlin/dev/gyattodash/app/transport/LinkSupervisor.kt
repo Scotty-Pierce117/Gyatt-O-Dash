@@ -3,6 +3,7 @@ package dev.gyattodash.app.transport
 import android.content.Context
 import dev.gyattodash.app.Diag
 import dev.gyattodash.decoder.Bundle
+import dev.gyattodash.decoder.ChannelOverride
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -54,6 +55,8 @@ class LinkSupervisor(
     private val context: Context,
     private val bundle: Bundle,
     private val onValues: (Map<String, Double>) -> Unit,
+    /** Phone-side channel remaps: what the decoder and the poll must follow. */
+    private val overrides: List<ChannelOverride> = emptyList(),
 ) {
     private val _state = MutableStateFlow<LinkState>(LinkState.Idle)
     val state: StateFlow<LinkState> = _state.asStateFlow()
@@ -188,6 +191,7 @@ class LinkSupervisor(
                 }
             },
             onValues = onValues,
+            overrides = overrides,
         )
         connection.start(scope)
 

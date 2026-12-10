@@ -120,7 +120,9 @@ class DashboardConnection(
         val entries = bundle.effectiveEntries(overrides)
         val decoder = ChannelDecoder(manifest)
         val statusBytes = if (manifest.hasStatusByte) 1 else 0
-        val slices = Slices.forManifest(entries)
+        // Remap-aware: the remapped catalogue channel (or expression's raw
+        // dependencies) decides which bytes the poll fetches.
+        val slices = Slices.forBundle(bundle, overrides)
         val block = ByteArray(manifest.blockSize)
         val readBuffer = ByteArray(8192)
 
