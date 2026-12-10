@@ -105,6 +105,23 @@ class LibraryStore(private val root: File) {
         )
     }
 
+    /**
+     * The phone-side patches for one dashboard. The bundle stays frozen; this
+     * sidecar is the only place an edit lives (ADR 0003).
+     */
+    fun overrides(id: String): Overrides = readOverrides(overridesFile(id))
+
+    fun writeOverrides(id: String, overrides: Overrides) {
+        writeOverrides(overridesFile(id), overrides)
+    }
+
+    /** Reset all: no patch file at all, so a later read is the empty set. */
+    fun clearOverrides(id: String) {
+        overridesFile(id).delete()
+    }
+
+    fun overridesFile(id: String): File = File(root, "$id.overrides.json")
+
     /** Where a rendered first page is cached; existence is not implied. */
     fun thumbFile(id: String): File = File(thumbDir, "$id.png")
 
@@ -152,6 +169,12 @@ class LibraryStore(private val root: File) {
         bundleFile(bundle.dashboardId).writeText(text)
         // A re-export invalidates any cached render.
         thumbFile(bundle.dashboardId).delete()
+        // Edits follow their gauge_ref, but a ref the new bundle no longer
+        // carries has nothing left to patch.
+        val sidecar = overridesFile(bundle.dashboardId)
+        val existing = readOverrides(sidecar)
+        val kept = existing.prunedFor(bundle)
+        if (kept != existing) writeOverrides(sidecar, kept)
 
         val index = readIndex()
         val previous = index.entries.firstOrNull { it.id == bundle.dashboardId }
