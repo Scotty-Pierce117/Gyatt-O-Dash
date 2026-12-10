@@ -35,6 +35,8 @@
     mode: 'test',
     testSignal: true,         // user toggle; ignored while the link is Live
     scale: 'fill',            // 'fill' stretches to the screen, 'fit' letterboxes
+    overrides: { pages: {} }, // phone-side instance patches, keyed by page + gauge_ref
+    editMode: false,
     ready: false,
   };
 
@@ -488,6 +490,7 @@
     });
 
     resizeAll();
+    publishInstances();
   }
 
   function resizeAll() {
@@ -498,6 +501,166 @@
         if (w > 0 && h > 0) entry.host.resize(w, h, dpr());
       });
     });
+  }
+
+  // --- overrides ------------------------------------------------------------
+
+  /** The six gauge-core presets, resolved from the engine rather than copied. */
+  function presetSpec(name) {
+    var presets = (window.GaugeCore && GaugeCore.FEEL_PRESETS) || [];
+    for (var i = 0; i < presets.length; i += 1) {
+      if (presets[i].id === name) return presets[i].spec;
+    }
+    return null;
+  }
+
+  function patchFor(pageId, gaugeRef) {
+    var pages = (state.overrides && state.overrides.pages) || {};
+    var page = pageId == null ? null : pages[pageId];
+    return page ? page[gaugeRef] : null;
+  }
+
+  /**
+   * One instance with its phone-side patch merged in, leaving the bundle object
+   * itself alone so a reset can rebuild from the authored dashboard.
+   */
+  function applyInstancePatch(item, patch) {
+    if (!patch) return item;
+    var next = {};
+    Object.keys(item).forEach(function (key) { next[key] = item[key]; });
+
+    if (patch.layout) {
+      var base = item.layout || { x: 0, y: 0, w: 1, h: 1 };
+      var layout = { x: base.x, y: base.y, w: base.w, h: base.h };
+      ['x', 'y', 'w', 'h'].forEach(function (key) {
+        if (typeof patch.layout[key] === 'number') layout[key] = patch.layout[key];
+      });
+      next.layout = layout;
+    }
+    if (typeof patch.z === 'number') next.z = patch.z;
+    if (typeof patch.channel === 'string' && patch.channel) {
+      next.channel_override = patch.channel;
+    }
+    if (patch.motion && typeof patch.motion.preset === 'string') {
+      var spec = presetSpec(patch.motion.preset);
+      if (spec) {
+        // `preset` names what the user chose; the spec fields are what the
+        // engine's motion layer merges (it ignores the name).
+        var motion = { preset: patch.motion.preset };
+        Object.keys(spec).forEach(function (key) { motion[key] = spec[key]; });
+        next.motion_overrides = motion;
+      }
+    }
+    return next;
+  }
+
+  function normalizeOverrides(input) {
+    var value = input;
+    if (typeof input === 'string') {
+      if (!input.trim()) return { pages: {} };
+      try {
+        value = JSON.parse(input);
+      } catch (e) {
+        report('error', 'overrides: ' + (e && e.message ? e.message : e));
+        return { pages: {} };
+      }
+    }
+    if (!value || typeof value !== 'object') return { pages: {} };
+    if (!value.pages || typeof value.pages !== 'object') return { pages: {} };
+    return value;
+  }
+
+  /** Only channel and motion changes need a new GaugeHost; geometry does not. */
+  function bindingSignature(overrides) {
+    var pages = (overrides && overrides.pages) || {};
+    var out = [];
+    Object.keys(pages).sort().forEach(function (pageId) {
+      var page = pages[pageId] || {};
+      Object.keys(page).sort().forEach(function (gaugeRef) {
+        var patch = page[gaugeRef] || {};
+        var preset = patch.motion && patch.motion.preset ? patch.motion.preset : '';
+        if (patch.channel || preset) {
+          out.push([pageId, gaugeRef, patch.channel || '', preset]);
+        }
+      });
+    });
+    return JSON.stringify(out);
+  }
+
+  /** Re-derives every entry's rect from the authored item plus the patch. */
+  function updateEntryLayouts() {
+    state.pages.forEach(function (page) {
+      page.items.forEach(function (entry) {
+        var item = applyInstancePatch(entry.rawItem, patchFor(entry.pageId, entry.gaugeRef));
+        entry.item = item;
+        entry.layout = item.layout || { x: 0, y: 0, w: 1, h: 1 };
+        entry.full = isFullPage(entry.layout);
+        entry.z = typeof item.z === 'number' ? item.z : 0;
+        entry.box.style.zIndex = String(entry.z);
+      });
+    });
+  }
+
+  function currentInstances() {
+    var page = state.pages[state.page];
+    var stage = document.getElementById('stage');
+    if (!page || !stage || typeof stage.getBoundingClientRect !== 'function') return [];
+    var bounds = stage.getBoundingClientRect();
+    var width = bounds.width || stage.clientWidth || 1;
+    var height = bounds.height || stage.clientHeight || 1;
+    var out = [];
+    page.items.forEach(function (entry) {
+      if (typeof entry.box.getBoundingClientRect !== 'function') return;
+      var rect = entry.box.getBoundingClientRect();
+      out.push({
+        page_id: entry.pageId,
+        gauge_ref: entry.gaugeRef,
+        z: entry.z,
+        layout: {
+          x: entry.layout.x,
+          y: entry.layout.y,
+          w: entry.layout.w,
+          h: entry.layout.h,
+        },
+        screen: {
+          x: (rect.left - bounds.left) / width,
+          y: (rect.top - bounds.top) / height,
+          w: rect.width / width,
+          h: rect.height / height,
+        },
+      });
+    });
+    return out;
+  }
+
+  /** Pushes the current page's instance rects for the Compose edit overlay. */
+  function publishInstances() {
+    if (!window.GyattBridge || !window.GyattBridge.instances) return;
+    try {
+      window.GyattBridge.instances(JSON.stringify(currentInstances()));
+    } catch (e) { /* the bridge can go away with the view */ }
+  }
+
+  /**
+   * The edit seam: merge the phone's sparse patches and re-render.
+   *
+   * Layout-only changes reposition the existing boxes and re-run `applyLayout`;
+   * a channel or motion change rebuilds the hosts so the static layer and the
+   * motion layer are constructed from the merged instance.
+   */
+  function applyOverrides(input) {
+    var next = normalizeOverrides(input);
+    var previous = state.overrides || { pages: {} };
+    var changedBindings = bindingSignature(previous) !== bindingSignature(next);
+    state.overrides = next;
+    if (!state.bundle || !state.ready) return;
+
+    if (changedBindings) {
+      buildHosts(state.bundle);
+      return;
+    }
+    updateEntryLayouts();
+    applyLayout();
   }
 
   // --- fonts ----------------------------------------------------------------
@@ -614,13 +777,26 @@
       stage.appendChild(wrap);
 
       var items = [];
-      (page.items || []).forEach(function (item) {
+      (page.items || []).forEach(function (rawItem) {
+        var item = applyInstancePatch(rawItem, patchFor(page.id, rawItem.gauge_ref));
         var gauge = gauges[item.gauge_ref];
         var box = el('div', 'gauge');
         wrap.appendChild(box);
 
         var layout = item.layout || { x: 0, y: 0, w: 1, h: 1 };
-        var entry = { box: box, layout: layout, full: isFullPage(layout), host: null };
+        var z = typeof item.z === 'number' ? item.z : 0;
+        box.style.zIndex = String(z);
+        var entry = {
+          box: box,
+          layout: layout,
+          full: isFullPage(layout),
+          host: null,
+          rawItem: rawItem,
+          item: item,
+          pageId: page.id,
+          gaugeRef: item.gauge_ref,
+          z: z,
+        };
 
         if (!gauge) {
           box.textContent = 'missing gauge: ' + item.gauge_ref;
@@ -658,7 +834,11 @@
         }
       });
 
-      state.pages.push({ wrap: wrap, items: items.filter(function (i) { return i.host; }) });
+      state.pages.push({
+        wrap: wrap,
+        pageId: page.id,
+        items: items.filter(function (i) { return i.host; }),
+      });
     });
 
     if (pages.length === 0) report('error', 'the bundle has no pages');
@@ -687,6 +867,7 @@
     state.pages.forEach(function (p, i) { p.wrap.style.display = i === next ? 'block' : 'none'; });
     state.page = next;
     resizeAll();
+    publishInstances();
   }
 
   // --- input ----------------------------------------------------------------
@@ -696,12 +877,13 @@
     var start = null;
 
     stage.addEventListener('pointerdown', function (e) {
+      if (state.editMode) return;
       start = { x: e.clientX, y: e.clientY };
     });
     stage.addEventListener('pointercancel', function () { start = null; });
 
     stage.addEventListener('pointerup', function (e) {
-      if (!start) return;
+      if (state.editMode || !start) return;
       var dx = e.clientX - start.x;
       var dy = e.clientY - start.y;
       start = null;
@@ -783,6 +965,18 @@
       state.scale = mode;
       applyLayout();
     },
+    /** While editing, the WebView must not advance pages or reveal chrome. */
+    setEditMode: function (on) {
+      state.editMode = !!on;
+      publishInstances();
+    },
+    /**
+     * The phone's sparse per-instance patches as JSON (or an object). Safe to
+     * call before the bundle lands: the build then uses them from the start.
+     */
+    applyOverrides: applyOverrides,
+    /** The current page's instance rects, for the native edit overlay. */
+    instances: currentInstances,
     /** JSON object of channel name -> number; names are matched case-insensitively. */
     pushValues: function (values) {
       if (!values) return;

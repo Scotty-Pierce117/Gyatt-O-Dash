@@ -226,6 +226,7 @@ async function loadHost(bundle, options = {}) {
     GaugeCore: {
       GaugeHost: RecordingHost,
       validatePainterSource: () => ({ ok: true, diagnostics: [] }),
+      FEEL_PRESETS: GaugeCore.FEEL_PRESETS,
       RecordingSink: class {
         getOps() {
           return [];
@@ -342,6 +343,99 @@ async function verifyTestSignal(bundle) {
   }
 
   return { pair: [pair.a, pair.b], lamps: lamps.length };
+}
+
+// --- the edit seam ----------------------------------------------------------
+
+/**
+ * `applyOverrides` must reach the objects GaugeHost is built from: the rect,
+ * the effective binding and the motion spec. A channel or preset change rebuilds
+ * the host; geometry alone may not.
+ */
+async function verifyOverrides(bundle) {
+  const gaugeById = Object.fromEntries((bundle.gauges ?? []).map((g) => [g.id, g]));
+  let page = null;
+  let item = null;
+  for (const candidate of bundle.dash?.pages ?? []) {
+    for (const entry of candidate.items ?? []) {
+      const gauge = gaugeById[entry.gauge_ref];
+      if (candidate.id && gauge?.data?.channel) {
+        page = candidate;
+        item = entry;
+        break;
+      }
+    }
+    if (item) break;
+  }
+  if (!item) throw new Error('fixture has no placed gauge with an authored channel');
+
+  const authored = gaugeById[item.gauge_ref].data.channel;
+  const target = (bundle.channels?.catalogue ?? []).find(
+    (entry) =>
+      entry.raw &&
+      entry.name.toLowerCase() !== String(authored).toLowerCase() &&
+      entry.name !== item.gauge_ref,
+  );
+  if (!target) throw new Error('fixture catalogue has no channel to remap to');
+
+  const preset = 'racing';
+  const spec = GaugeCore.FEEL_PRESETS.find((entry) => entry.id === preset)?.spec;
+  if (!spec) throw new Error('gauge-core does not expose the racing preset');
+
+  const layout = { x: 0.11, y: 0.12, w: 0.33, h: 0.44 };
+  const patch = {
+    pages: {
+      [page.id]: {
+        [item.gauge_ref]: {
+          layout,
+          channel: target.name,
+          motion: { preset },
+        },
+      },
+    },
+  };
+
+  const harness = await loadHost(bundle);
+  const before = harness.hosts.length;
+  harness.host.applyOverrides(patch);
+
+  const host = hostFor(harness.hosts, item.gauge_ref);
+  const instance = host.options.instance;
+  for (const key of ['x', 'y', 'w', 'h']) {
+    if (instance.layout?.[key] !== layout[key]) {
+      throw new Error(`applyOverrides left layout.${key} at ${instance.layout?.[key]}, expected ${layout[key]}`);
+    }
+  }
+  if (instance.channel_override !== target.name) {
+    throw new Error(`applyOverrides left the binding at ${instance.channel_override}, expected ${target.name}`);
+  }
+  if (instance.motion_overrides?.preset !== preset) {
+    throw new Error('applyOverrides did not record the motion preset');
+  }
+  for (const [key, value] of Object.entries(spec)) {
+    if (instance.motion_overrides[key] !== value) {
+      throw new Error(
+        `motion ${key} is ${instance.motion_overrides[key]}, expected ${value} from ${preset}`,
+      );
+    }
+  }
+  if (harness.hosts.length <= before) {
+    throw new Error('a channel/preset change did not rebuild the GaugeHost');
+  }
+
+  // A patch is per instance: another placed gauge keeps its authored state.
+  const other = (page.items ?? []).find((entry) => entry.gauge_ref !== item.gauge_ref);
+  if (other) {
+    const otherInstance = hostFor(harness.hosts, other.gauge_ref).options.instance;
+    if (otherInstance.channel_override !== undefined) {
+      throw new Error(`a patch leaked to ${other.gauge_ref}`);
+    }
+    if (otherInstance.motion_overrides?.preset !== undefined) {
+      throw new Error(`a motion patch leaked to ${other.gauge_ref}`);
+    }
+  }
+
+  return { gauge: item.gauge_ref, channel: target.name, preset };
 }
 
 // --- embedded fonts ---------------------------------------------------------
@@ -486,6 +580,7 @@ if (painterGauges > 0 && runnerCalls === 0) {
 }
 
 const testSignal = await verifyTestSignal(bundle);
+const overrides = await verifyOverrides(bundle);
 const fonts = await verifyFonts(bundle);
 
 console.log(`ok: ${rendered} gauges rendered from ${bundlePath.split(/[\\/]/).pop()}`);
@@ -494,5 +589,7 @@ console.log(`    engine ${(readFileSync(enginePath).length / 1024).toFixed(0)} K
   `${painterGauges} custom painter(s) ran`);
 console.log(`    test signal: ${testSignal.pair.join(' + ')} agree, ` +
   `${testSignal.lamps} lamp channel(s) switch`);
+console.log(`    overrides: ${overrides.gauge} -> ${overrides.channel} / ` +
+  `${overrides.preset} motion, layout merged`);
 console.log(`    fonts: ${fonts.faces} face(s) decoded before the static paint, ` +
   `${fonts.rejected} rejected and reported`);
