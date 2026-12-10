@@ -5,8 +5,6 @@ import android.content.Intent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.core.content.FileProvider
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -15,7 +13,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -33,26 +30,6 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
-}
-
-@Composable
-fun GyattTheme(content: @Composable () -> Unit) {
-    MaterialTheme(
-        colorScheme = darkColorScheme(
-            primary = Color(0xFF7CFFB2),
-            onPrimary = Color(0xFF00210F),
-            primaryContainer = Color(0xFF12351F),
-            onPrimaryContainer = Color(0xFFB8FFD0),
-            background = Color(0xFF070A07),
-            onBackground = Color(0xFFD8E8DC),
-            surface = Color(0xFF101610),
-            onSurface = Color(0xFFD8E8DC),
-            surfaceVariant = Color(0xFF1A231B),
-            onSurfaceVariant = Color(0xFF9FB3A3),
-            error = Color(0xFFFF8A80),
-        ),
-        content = content,
-    )
 }
 
 @Composable
