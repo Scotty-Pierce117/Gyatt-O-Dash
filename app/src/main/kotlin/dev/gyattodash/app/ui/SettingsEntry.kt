@@ -1,61 +1,298 @@
 package dev.gyattodash.app
 
+import android.content.Context
+import android.os.Build
+import android.view.WindowManager
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
+import kotlin.math.roundToInt
+
+/** The lowest cap the settings offer; below it a dash reads as frozen. */
+internal const val FRAME_RATE_MIN = 30
 
 /**
- * The settings entry's landing surface for this build. The real screen (frame
- * rate, poll rate, appearance, about) is a separate ticket; this only proves
- * the entry point and gives the user a way back.
+ * The top of the frame-rate slider: the display's own refresh rate, which is
+ * also the default. A display that reports something implausible (zero, a
+ * ridiculous lab setting) falls back to the floor rather than a dead slider.
  */
-@OptIn(ExperimentalMaterial3Api::class)
+internal fun frameRateCeiling(refreshHz: Float): Int =
+    if (refreshHz.isFinite() && refreshHz >= FRAME_RATE_MIN) refreshHz.roundToInt() else FRAME_RATE_MIN
+
+/**
+ * The settings surface: frame rate, poll rate, appearance and about.
+ *
+ * Inline English strings on purpose — the app is one screen of a car cluster
+ * and has never had a resource catalogue.
+ */
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
-internal fun SettingsPlaceholderScreen(onBack: () -> Unit) {
+internal fun SettingsScreen(
+    frameRateFps: Int?,
+    pollHz: Int?,
+    dynamicColor: Boolean,
+    onFrameRate: (Int?) -> Unit,
+    onPollHz: (Int?) -> Unit,
+    onDynamicColor: (Boolean) -> Unit,
+    onShareDiagnostics: () -> Unit,
+    onBack: () -> Unit,
+) {
+    val context = LocalContext.current
+    val maxFps = remember(context) { frameRateCeiling(displayRefreshRate(context)) }
+    val dynamicSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+    var crashOpen by remember { mutableStateOf(false) }
+    var crashLog by remember { mutableStateOf<String?>(null) }
+
     Surface(
         modifier = Modifier.fillMaxSize(),
         color = MaterialTheme.colorScheme.surface,
         contentColor = MaterialTheme.colorScheme.onSurface,
     ) {
-        Column(modifier = Modifier.fillMaxSize()) {
-            TopAppBar(
-                title = { Text("Settings") },
-                navigationIcon = {
-                    TextButton(onClick = onBack) { Text("Back") }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.surfaceContainer,
-                ),
-            )
+        Scaffold(
+            topBar = {
+                TopAppBar(
+                    title = { Text("Settings") },
+                    navigationIcon = {
+                        TextButton(onClick = onBack) { Text("Back") }
+                    },
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                    ),
+                )
+            },
+        ) { padding ->
             Column(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 24.dp, vertical = 24.dp),
+                    .fillMaxSize()
+                    .padding(padding)
+                    .verticalScroll(rememberScrollState())
+                    .padding(vertical = 8.dp),
             ) {
-                Text(
-                    "Settings land in the next build.",
-                    style = MaterialTheme.typography.headlineSmall,
-                )
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    "Frame rate, poll rate and appearance will live here.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                SettingsSection("Frame rate") {
+                    Text(
+                        "How often the dash redraws. The display's own rate is the default.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    FrameRateSlider(
+                        current = frameRateFps,
+                        maxFps = maxFps,
+                        onFrameRate = onFrameRate,
+                    )
+                }
+
+                SettingsDivider()
+
+                SettingsSection("Poll rate") {
+                    Text(
+                        "How often the ECU is asked for data. The chrome bar shows the " +
+                            "achieved rate; unpaced is how the link has always run.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        FilterChip(
+                            selected = pollHz == null,
+                            onClick = { onPollHz(null) },
+                            label = { Text("Unpaced") },
+                        )
+                        for (hz in listOf(1, 2, 5, 10, 20)) {
+                            FilterChip(
+                                selected = pollHz == hz,
+                                onClick = { onPollHz(hz) },
+                                label = { Text("$hz Hz") },
+                            )
+                        }
+                    }
+                }
+
+                SettingsDivider()
+
+                SettingsSection("Appearance") {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Dynamic color", style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                if (dynamicSupported) {
+                                    "Use the system's Material You palette; the dash stays " +
+                                        "dark either way."
+                                } else {
+                                    "Material You needs Android 12 or newer; the fixed dark " +
+                                        "scheme stays on."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Switch(
+                            checked = dynamicColor,
+                            enabled = dynamicSupported,
+                            onCheckedChange = onDynamicColor,
+                        )
+                    }
+                }
+
+                SettingsDivider()
+
+                SettingsSection("About") {
+                    Text(
+                        "Gyatt-O-Dash ${BuildConfig.VERSION_NAME}",
+                        style = MaterialTheme.typography.titleMedium,
+                    )
+                    Text(
+                        "A viewer for dashboard clusters exported from LibreTune.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedButton(onClick = onShareDiagnostics) {
+                            Text("Share diagnostics")
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                crashLog = CrashLog.read(context)
+                                crashOpen = true
+                            },
+                        ) {
+                            Text("Crash log")
+                        }
+                    }
+                }
             }
         }
     }
+
+    if (crashOpen) {
+        AlertDialog(
+            onDismissRequest = { crashOpen = false },
+            title = { Text("Crash log") },
+            text = {
+                Box(
+                    modifier = Modifier
+                        .heightIn(max = 360.dp)
+                        .verticalScroll(rememberScrollState()),
+                ) {
+                    Text(
+                        crashLog ?: "No crash has been recorded.",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontFamily = FontFamily.Monospace,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { crashOpen = false }) { Text("Close") }
+            },
+        )
+    }
+}
+
+/** The cap, as a slider from the floor to the display's rate; the top is default. */
+@Composable
+private fun FrameRateSlider(current: Int?, maxFps: Int, onFrameRate: (Int?) -> Unit) {
+    val stored = current?.coerceIn(FRAME_RATE_MIN, maxFps) ?: maxFps
+    // Dragging writes repeatedly; only the released value is committed, so a
+    // gesture cannot rewrite the settings file per pixel.
+    var draft by remember(current, maxFps) { mutableStateOf(stored.toFloat()) }
+
+    Text(
+        if (current == null) "Display (${maxFps} fps)" else "$stored fps",
+        modifier = Modifier.padding(top = 8.dp),
+        style = MaterialTheme.typography.titleMedium,
+    )
+    Slider(
+        value = draft,
+        onValueChange = { draft = it },
+        onValueChangeFinished = {
+            val fps = draft.roundToInt().coerceIn(FRAME_RATE_MIN, maxFps)
+            // The top of the range *is* the display default, so no separate
+            // "default" control is needed to get back to it.
+            onFrameRate(if (fps >= maxFps) null else fps)
+        },
+        valueRange = FRAME_RATE_MIN.toFloat()..maxFps.toFloat(),
+        steps = (maxFps - FRAME_RATE_MIN - 1).coerceAtLeast(0),
+    )
+}
+
+@Composable
+private fun SettingsSection(title: String, content: @Composable ColumnScope.() -> Unit) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 24.dp, vertical = 12.dp),
+    ) {
+        Text(
+            title,
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.primary,
+        )
+        Spacer(Modifier.height(6.dp))
+        content()
+    }
+}
+
+@Composable
+private fun SettingsDivider() {
+    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+}
+
+/**
+ * The display's refresh rate, in Hz. The deprecated `defaultDisplay` still
+ * answers on every API the app supports; on 30+ the context's own display is
+ * the exact one the dash is laid out on.
+ */
+private fun displayRefreshRate(context: Context): Float {
+    val display = runCatching {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) context.display else null
+    }.getOrNull() ?: runCatching {
+        context.getSystemService(WindowManager::class.java)?.let { windowManager ->
+            @Suppress("DEPRECATION")
+            windowManager.defaultDisplay
+        }
+    }.getOrNull()
+    val rate = runCatching { display?.refreshRate ?: 0f }.getOrDefault(0f)
+    return if (rate.isFinite() && rate > 0f) rate else 60f
 }

@@ -40,6 +40,7 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import dev.gyattodash.app.sensors.DeviceSensors
 import dev.gyattodash.app.transport.LinkState
 import dev.gyattodash.app.transport.LinkSupervisor
+import dev.gyattodash.app.transport.PollRate
 import dev.gyattodash.app.transport.UsbSerialLink
 import dev.gyattodash.app.transport.lossBannerVisible
 import dev.gyattodash.app.transport.lossDialogVisible
@@ -66,6 +67,8 @@ fun DashboardScreen(
     bundle: Bundle?,
     bundleJson: String?,
     store: LibraryStore,
+    settings: Settings,
+    onSettings: (Settings) -> Unit,
     onBack: () -> Unit,
     onOrientation: (String) -> Unit,
     onScale: (String) -> Unit,
@@ -90,6 +93,9 @@ fun DashboardScreen(
     var pendingRemap by remember { mutableStateOf<PendingRemap?>(null) }
     var dirty by remember { mutableStateOf(false) }
     var manipulating by remember { mutableStateOf(false) }
+    // The poll target is read by the link loop every cycle, so changing it in
+    // settings never tears the connection down.
+    val pollRate = remember { PollRate() }
     val context = LocalContext.current
 
     val overridesJson = remember(overrides) { overrides.toJson() }
@@ -174,6 +180,7 @@ fun DashboardScreen(
                 context = context,
                 bundle = loaded,
                 overrides = channelOverrides,
+                pollRate = pollRate,
                 onValues = { values ->
                     val view = webViewRef.value ?: return@LinkSupervisor
                     val json = JSONObject(values as Map<*, *>).toString()
@@ -226,6 +233,19 @@ fun DashboardScreen(
             TestSignalMode.Sweep, TestSignalMode.Parked -> "test"
         }
         view.evaluateJavascript("window.GyattHost && GyattHost.setMode('$mode')", null)
+    }
+
+    // Settings are live: the poll target reaches the running link on its next
+    // cycle, and the frame cap reaches the rAF loop, without a reconnect.
+    LaunchedEffect(settings.pollHz) {
+        pollRate.hz = settings.pollHz
+    }
+
+    LaunchedEffect(settings.frameRateFps, surfaceReady, webViewRef.value) {
+        val view = webViewRef.value ?: return@LaunchedEffect
+        if (!surfaceReady) return@LaunchedEffect
+        val fps: String = settings.frameRateFps?.toString() ?: "null"
+        view.evaluateJavascript("window.GyattHost && GyattHost.setFrameRate($fps)", null)
     }
 
     // While the chrome is up, follow the page the host is showing so the
@@ -476,7 +496,16 @@ fun DashboardScreen(
         }
 
         if (settingsOpen) {
-            SettingsPlaceholderScreen(onBack = { settingsOpen = false })
+            SettingsScreen(
+                frameRateFps = settings.frameRateFps,
+                pollHz = settings.pollHz,
+                dynamicColor = settings.dynamicColor,
+                onFrameRate = { onSettings(settings.copy(frameRateFps = it)) },
+                onPollHz = { onSettings(settings.copy(pollHz = it)) },
+                onDynamicColor = { onSettings(settings.copy(dynamicColor = it)) },
+                onShareDiagnostics = { shareDiagnostics(context) },
+                onBack = { settingsOpen = false },
+            )
         }
 
         if (lossDialogVisible(linkState)) {

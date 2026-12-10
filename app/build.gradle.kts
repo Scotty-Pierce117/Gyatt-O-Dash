@@ -39,6 +39,8 @@ android {
 
     buildFeatures {
         compose = true
+        // The About section shows the version the build actually stamped.
+        buildConfig = true
     }
 
     testOptions {

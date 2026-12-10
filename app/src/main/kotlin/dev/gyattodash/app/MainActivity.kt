@@ -24,16 +24,33 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val store = LibraryStore(this)
+        val settingsStore = SettingsStore(this)
         setContent {
-            GyattTheme {
-                App(store = store, activity = this)
+            var settings by remember { mutableStateOf(settingsStore.load()) }
+            GyattTheme(dynamicColor = settings.dynamicColor) {
+                App(
+                    store = store,
+                    settings = settings,
+                    activity = this,
+                    onSettings = { next ->
+                        settings = next
+                        // A settings file is a few hundred bytes; writing it in
+                        // place keeps the stored order identical to the taps.
+                        settingsStore.save(next)
+                    },
+                )
             }
         }
     }
 }
 
 @Composable
-fun App(store: LibraryStore, activity: ComponentActivity) {
+fun App(
+    store: LibraryStore,
+    settings: Settings,
+    activity: ComponentActivity,
+    onSettings: (Settings) -> Unit,
+) {
     var entries by remember { mutableStateOf(store.entries()) }
     var openId by rememberSaveable { mutableStateOf(store.lastUsed()?.id) }
     val context = LocalContext.current
@@ -104,6 +121,8 @@ fun App(store: LibraryStore, activity: ComponentActivity) {
             bundle = remember(open.id) { store.load(open) },
             bundleJson = remember(open.id) { store.bundleText(open.id) },
             store = store,
+            settings = settings,
+            onSettings = onSettings,
             onBack = {
                 openId = null
                 // The surface may have cached a thumbnail while it was open.
