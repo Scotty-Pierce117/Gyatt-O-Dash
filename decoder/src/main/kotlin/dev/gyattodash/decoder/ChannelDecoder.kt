@@ -55,13 +55,33 @@ class ChannelDecoder(private val manifest: ChannelManifest) {
         if (payload.size < header) {
             throw IllegalArgumentException("payload holds no status byte")
         }
-        return decodeBlock(payload, header)
+        return decode(payload, header, manifest.entries)
     }
 
     /** `block` is exactly the channel bytes, with no status byte and no envelope. */
-    fun decodeBlock(block: ByteArray): ChannelValues = decodeBlock(block, 0)
+    fun decodeBlock(block: ByteArray): ChannelValues = decode(block, 0, manifest.entries)
 
-    private fun decodeBlock(bytes: ByteArray, base: Int): ChannelValues {
+    /**
+     * Decode a chosen set of entries — the effective closure after a remap —
+     * in the order given. The list must preserve evaluation order, which the
+     * catalogue and the authored closure both do by contract.
+     */
+    fun decodeBlock(block: ByteArray, entries: List<ChannelEntry>): ChannelValues =
+        decode(block, 0, entries)
+
+    /**
+     * Decode one catalogue entry on demand: evaluate the catalogue front to
+     * back, exactly as `entries` is evaluated, then read the requested value.
+     * An unknown name is `null` (the renderer hides the element), never zero.
+     */
+    fun decodeCatalogueEntry(name: String, block: ByteArray): Double? {
+        val catalogue = manifest.catalogue.ifEmpty { manifest.entries }
+        val index = catalogue.indexOfFirst { it.name.equals(name, ignoreCase = true) }
+        if (index < 0) return null
+        return decode(block, 0, catalogue.subList(0, index + 1)).value(name)
+    }
+
+    private fun decode(bytes: ByteArray, base: Int, entries: List<ChannelEntry>): ChannelValues {
         val available = bytes.size - base
         if (available < manifest.blockSize) {
             throw IllegalArgumentException(
@@ -69,8 +89,8 @@ class ChannelDecoder(private val manifest: ChannelManifest) {
             )
         }
 
-        val values = LinkedHashMap<String, Double>(manifest.entries.size)
-        for (entry in manifest.entries) {
+        val values = LinkedHashMap<String, Double>(entries.size)
+        for (entry in entries) {
             val value = when (entry.source) {
                 EntrySource.raw -> decodeRaw(bytes, base, entry)
                 EntrySource.expression -> {

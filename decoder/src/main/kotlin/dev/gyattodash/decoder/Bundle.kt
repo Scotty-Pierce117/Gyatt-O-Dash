@@ -60,6 +60,8 @@ data class ChannelManifest(
     @SerialName("has_status_byte") val hasStatusByte: Boolean = true,
     val crc: String = "crc32-ieee",
     val entries: List<ChannelEntry>,
+    /** The v2 dump of every INI output channel; absent in a hand-trimmed bundle. */
+    val catalogue: List<ChannelEntry> = emptyList(),
 )
 
 /**
