@@ -172,8 +172,16 @@ class LibraryStore(private val root: File) {
     private fun bundleFile(id: String) = File(root, "$id.gdash")
 
     private fun readIndex(): LibraryIndex = try {
-        if (indexFile.isFile) json.decodeFromString<LibraryIndex>(indexFile.readText())
-        else LibraryIndex()
+        if (indexFile.isFile) {
+            val index = json.decodeFromString<LibraryIndex>(indexFile.readText())
+            // The bundles are the truth: an entry whose file is gone is dead —
+            // a clean-break upgrade renames them away. Treat it as absent so
+            // the library opens empty rather than auto-opening into a dead
+            // screen; re-importing the same id heals the entry in place.
+            index.copy(entries = index.entries.filter { bundleFile(it.id).isFile })
+        } else {
+            LibraryIndex()
+        }
     } catch (e: Exception) {
         // A corrupt index must not brick the app; the bundles are the truth.
         LibraryIndex()

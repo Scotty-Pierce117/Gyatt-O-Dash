@@ -132,4 +132,25 @@ class LibraryStoreTest {
         assertTrue(store.importText(fixtureText()) is ImportResult.Ok)
         assertEquals(1, store.entries().size)
     }
+
+    @Test
+    fun `an entry whose bundle file is gone is treated as absent`() {
+        val root = tmp.newFolder("gone")
+        val store = LibraryStore(root)
+        val entry = (store.importText(fixtureText()) as ImportResult.Ok).entry
+        store.markOpened(entry.id)
+        assertTrue(store.lastUsed()?.id == entry.id)
+
+        // A clean-break upgrade in one act: the bundle file disappears while
+        // the index still lists it as last-used.
+        assertTrue(root.resolve("${entry.id}.gdash").delete())
+
+        assertEquals(0, store.entries().size)
+        assertNull("last-used must not auto-open into a dead screen", store.lastUsed())
+
+        // Re-importing the id heals the entry in place.
+        assertTrue(store.importText(fixtureText()) is ImportResult.Ok)
+        assertEquals(1, store.entries().size)
+        assertNotNull(store.load(store.entry(entry.id)!!))
+    }
 }
