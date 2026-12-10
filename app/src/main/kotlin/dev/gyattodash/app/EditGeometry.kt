@@ -51,6 +51,7 @@ object EditGeometry {
     const val SNAP_THRESHOLD = 0.02
 
     fun snapToGrid(value: Double): Double {
+        if (!value.isFinite()) return 0.0
         val snapped = round(value / GRID) * GRID
         return clean(snapped)
     }
