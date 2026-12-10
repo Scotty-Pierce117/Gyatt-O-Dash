@@ -6,39 +6,18 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
 import android.content.IntentFilter
-import android.graphics.BitmapFactory
 import android.hardware.usb.UsbManager
 import android.view.WindowManager
 import android.webkit.WebView
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -49,37 +28,39 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
-import androidx.core.content.ContextCompat
-import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import dev.gyattodash.app.sensors.DeviceSensors
-import dev.gyattodash.app.ui.GaugeSurface
-import dev.gyattodash.app.ui.captureThumbnail
 import dev.gyattodash.app.transport.LinkState
 import dev.gyattodash.app.transport.LinkSupervisor
 import dev.gyattodash.app.transport.UsbSerialLink
 import dev.gyattodash.app.transport.lossBannerVisible
 import dev.gyattodash.app.transport.lossDialogVisible
+import dev.gyattodash.app.ui.GaugeSurface
+import dev.gyattodash.app.ui.captureThumbnail
 import dev.gyattodash.decoder.Bundle
-import dev.gyattodash.decoder.Bundles
 import dev.gyattodash.decoder.deviceChannels
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.json.JSONObject
 import java.io.File
 
-@OptIn(ExperimentalMaterial3Api::class)
+/**
+ * Reads the currently displayed page. The host owns page state and advances it
+ * on a tap; the visible `.page` wrapper is the one not set to `display: none`.
+ * Read-only: this is a probe, not a second page source.
+ */
+private const val PAGE_INDEX_PROBE = "(function(){var s=document.getElementById('stage');" +
+    "if(!s)return -1;for(var i=0;i<s.children.length;i++){" +
+    "if(s.children[i].style.display!=='none')return i;}return -1;})()"
+
 @Composable
 fun DashboardScreen(
     entry: LibraryEntry,
@@ -101,6 +82,8 @@ fun DashboardScreen(
     var sensorHint by remember { mutableStateOf<String?>(null) }
     var overrides by remember(entry.id) { mutableStateOf(store.overrides(entry.id)) }
     var editMode by remember { mutableStateOf(false) }
+    var settingsOpen by remember { mutableStateOf(false) }
+    var currentPage by remember(entry.id) { mutableStateOf(0) }
     var placed by remember { mutableStateOf<List<PlacedInstance>>(emptyList()) }
     var selectedKey by remember { mutableStateOf<String?>(null) }
     var propertiesOpen by remember { mutableStateOf(false) }
@@ -114,6 +97,8 @@ fun DashboardScreen(
     val channelOverrides = remember(overrides) { overrides.channelOverrides() }
     val gauges = remember(bundle) { bundle?.gaugeInfo().orEmpty() }
     val catalogue = bundle?.channels?.catalogue.orEmpty()
+    // The count is a bundle fact, recorded by the library at import.
+    val pageCount = entry.pages
 
     val selected = placed.firstOrNull { it.key == selectedKey }
     val selectedGauge = selected?.let { gauges[it.gaugeRef] }
@@ -154,6 +139,7 @@ fun DashboardScreen(
 
     fun enterEdit() {
         chromeVisible = false
+        settingsOpen = false
         dirty = false
         editMode = true
     }
@@ -243,6 +229,22 @@ fun DashboardScreen(
         view.evaluateJavascript("window.GyattHost && GyattHost.setMode('$mode')", null)
     }
 
+    // While the chrome is up, follow the page the host is showing so the
+    // indicator can highlight it after a tap-advance. Nothing to do otherwise.
+    LaunchedEffect(chromeVisible, editMode, settingsOpen, pageCount, webViewRef.value) {
+        val view = webViewRef.value
+        if (!chromeVisible || editMode || settingsOpen || pageCount <= 1 || view == null) {
+            return@LaunchedEffect
+        }
+        while (true) {
+            view.evaluateJavascript(PAGE_INDEX_PROBE) { raw ->
+                val index = raw?.trim('"')?.toIntOrNull()
+                if (index != null && index in 0 until pageCount) currentPage = index
+            }
+            delay(250)
+        }
+    }
+
     // The phone's own instruments: a compass bearing and a G-meter, for gauges
     // whose channels no ECU publishes. Started only when the bundle asks for
     // them, and only while the dash is on screen.
@@ -329,6 +331,9 @@ fun DashboardScreen(
     BackHandler(enabled = editMode && !propertiesOpen && !pickerOpen && pendingRemap == null) {
         exitEdit()
     }
+    BackHandler(enabled = settingsOpen) {
+        settingsOpen = false
+    }
 
     Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
         if (bundleJson == null || bundle == null) {
@@ -405,119 +410,82 @@ fun DashboardScreen(
         }
 
         if (chromeVisible && !editMode) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .align(Alignment.TopCenter)
-                    .background(Color(0xCC000000))
-                    .padding(horizontal = 8.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                TextButton(onClick = { leaveDashboard() }) { Text("Back") }
-                Text(
-                    entry.name,
-                    modifier = Modifier.weight(1f),
-                    style = MaterialTheme.typography.titleSmall,
-                )
-                TextButton(onClick = { onOrientation(nextOrientation(entry.orientation)) }) {
-                    Text(orientationLabel(entry.orientation))
-                }
-                TextButton(onClick = { onScale(if (entry.scale == "fill") "fit" else "fill") }) {
-                    Text(if (entry.scale == "fill") "Fill" else "Fit")
-                }
-                OutlinedButton(
-                    onClick = { enterEdit() },
-                    shape = RoundedCornerShape(50),
-                    contentPadding = PaddingValues(horizontal = 12.dp),
-                ) {
-                    Text("Edit layout")
-                }
-                TextButton(
-                    enabled = linkState !is LinkState.Live,
-                    onClick = { testSignalOn = !testSignalOn },
-                ) {
-                    Text(if (testSignalOn) "Test signal on" else "Test signal off")
-                }
-                Text(
-                    linkLabel(linkState, bundle?.iniSignature),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (linkState is LinkState.Failed) {
-                        MaterialTheme.colorScheme.error
+            ChromeBar(
+                modifier = Modifier.align(Alignment.TopCenter),
+                name = entry.name,
+                orientation = entry.orientation,
+                scale = entry.scale,
+                testSignalOn = testSignalOn,
+                linkState = linkState,
+                expectedSignature = bundle?.iniSignature,
+                supervisorReady = supervisor != null,
+                running = supervisor?.isRunning == true,
+                pageCount = pageCount,
+                currentPage = currentPage,
+                onBack = { leaveDashboard() },
+                onOrientation = { onOrientation(nextOrientation(entry.orientation)) },
+                onScale = { onScale(it) },
+                onToggleTestSignal = { testSignalOn = !testSignalOn },
+                onEdit = { enterEdit() },
+                onSettings = { settingsOpen = true },
+                onConnect = {
+                    if (supervisor?.isRunning == true) {
+                        supervisor.stop()
                     } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    },
-                )
-                TextButton(
-                    enabled = supervisor != null,
-                    onClick = {
-                        if (supervisor?.isRunning == true) {
-                            supervisor.stop()
-                        } else {
-                            error = null
-                            supervisor?.retry()
-                        }
-                    },
-                ) {
-                    Text(if (supervisor?.isRunning == true) "Disconnect" else "Connect")
-                }
-            }
+                        error = null
+                        supervisor?.retry()
+                    }
+                },
+                onPage = { index ->
+                    currentPage = index
+                    webViewRef.value?.evaluateJavascript(
+                        "window.GyattHost && GyattHost.setPage($index)",
+                        null,
+                    )
+                },
+            )
         }
 
         Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .fillMaxWidth(),
+                .fillMaxWidth()
+                .padding(bottom = 8.dp),
         ) {
             sensorHint?.let { hint ->
-                Text(
-                    hint,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(Color(0xCC0A1400))
-                        .padding(10.dp),
-                    color = Color(0xFFB8FFD0),
-                    style = MaterialTheme.typography.bodySmall,
+                StatusStrip(
+                    text = hint,
+                    container = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    content = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
             if (lossBannerVisible(linkState)) {
                 val attempt = (linkState as LinkState.Reconnecting).attempt
-                Text(
-                    "ReconnectingΓÇª (try $attempt)",
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(Color(0xCC1A1200))
-                        .padding(10.dp),
-                    color = Color(0xFFFFD180),
-                    style = MaterialTheme.typography.bodySmall,
+                StatusStrip(
+                    text = "Reconnecting… (try $attempt)",
+                    container = MaterialTheme.colorScheme.tertiaryContainer,
+                    content = MaterialTheme.colorScheme.onTertiaryContainer,
                 )
             }
             error?.let { message ->
-                Text(
-                    message,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(Color(0xCC140000))
-                        .padding(10.dp),
-                    color = MaterialTheme.colorScheme.error,
-                    style = MaterialTheme.typography.bodySmall,
+                StatusStrip(
+                    text = message,
+                    container = MaterialTheme.colorScheme.errorContainer,
+                    content = MaterialTheme.colorScheme.onErrorContainer,
                 )
             }
         }
 
+        if (settingsOpen) {
+            SettingsPlaceholderScreen(onBack = { settingsOpen = false })
+        }
+
         if (lossDialogVisible(linkState)) {
             val failure = linkState as LinkState.Failed
-            AlertDialog(
-                onDismissRequest = { },
-                title = { Text("Link failed") },
-                text = { Text(failure.message) },
-                confirmButton = {
-                    TextButton(onClick = { supervisor?.retry() }) { Text("Retry") }
-                },
-                dismissButton = {
-                    TextButton(onClick = { shareDiagnostics(context) }) {
-                        Text("Share diagnostics")
-                    }
-                },
+            LinkFailureDialog(
+                message = failure.message,
+                onRetry = { supervisor?.retry() },
+                onShareDiagnostics = { shareDiagnostics(context) },
             )
         }
 
@@ -556,7 +524,7 @@ fun DashboardScreen(
                         pendingRemap = PendingRemap(
                             target = target,
                             message = "authored for ${authoredUnits ?: "no units"}, " +
-                                "`${target.name}` is ${target.units ?: "unitless"} ΓÇö switch anyway?",
+                                "`${target.name}` is ${target.units ?: "unitless"} — switch anyway?",
                         )
                     } else {
                         patch(sheetInstance.pageId, sheetInstance.gaugeRef, persist = true) {
@@ -619,7 +587,7 @@ private fun shareDiagnostics(context: Context) {
     }
 }
 
-/** Hides the system bars and keeps the screen on ΓÇö only while a dash is open. */
+/** Hides the system bars and keeps the screen on — only while a dash is open. */
 @Composable
 private fun DashboardWindowEffects() {
     val context = LocalContext.current
@@ -644,12 +612,6 @@ private fun DashboardWindowEffects() {
     }
 }
 
-private fun nextOrientation(current: String): String = when (current) {
-    "landscape" -> "portrait"
-    "portrait" -> "sensor"
-    else -> "landscape"
-}
-
 /**
  * The display rotation right now (`Surface.ROTATION_*`).
  *
@@ -662,37 +624,6 @@ private fun screenRotation(context: Context): Int {
     val display = windowManager.defaultDisplay ?: return 0
     @Suppress("DEPRECATION")
     return display.rotation
-}
-
-private fun linkLabel(state: LinkState, expectedSignature: String?): String = when (state) {
-    LinkState.Idle -> "test signal"
-    LinkState.Connecting -> "connectingΓÇª"
-    is LinkState.Reconnecting -> "reconnectingΓÇª (try ${state.attempt})"
-    is LinkState.Live -> {
-        val base = "${state.hz.toInt()} Hz ┬╖ ${state.mode} ┬╖ ${state.frames} frames"
-        val gap = if (state.maxGapMs > 250) " ┬╖ gap ${state.maxGapMs} ms" else ""
-        val mismatch = if (signatureMismatch(state.signature, expectedSignature)) " ┬╖ different INI" else ""
-        base + gap + mismatch
-    }
-    is LinkState.Failed -> "link failed"
-}
-
-/**
- * The bundle records the definition it was exported against. A mismatch is a
- * warning, never a refusal ΓÇö the offsets are usually identical across firmware
- * revisions of the same family, and a dark dash at the roadside is worse.
- */
-private fun signatureMismatch(actual: String?, expected: String?): Boolean {
-    if (actual.isNullOrBlank() || expected.isNullOrBlank()) return false
-    val a = actual.trim().lowercase()
-    val b = expected.trim().lowercase()
-    return !a.contains(b) && !b.contains(a)
-}
-
-private fun orientationLabel(current: String): String = when (current) {
-    "landscape" -> "Landscape"
-    "portrait" -> "Portrait"
-    else -> "Sensor"
 }
 
 private tailrec fun Context.findActivity(): Activity? = when (this) {
