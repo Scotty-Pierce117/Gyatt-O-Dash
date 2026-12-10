@@ -7,8 +7,11 @@
     scaled to the density and nothing else. The picture is a cutout - the shorts
     on transparency - so the tile behind it is the adaptive background, and the
     shape of that tile is entirely the launcher's mask (circle, squircle,
-    rounded square). Nothing here draws a border, rounds a corner or insets the
-    art; that is the system's job and every launcher does it differently.
+    rounded square). Nothing here draws a border or rounds a corner.
+
+    The art is drawn at 78% of the canvas (see `-Scale`): the platform's safe
+    zone is the middle 72dp of the 108dp canvas, and a picture that fills the
+    canvas instead reads as zoomed-in next to every other icon on the launcher.
 
     Writes, per density, under app/src/main/res:
       mipmap-<density>/ic_launcher_foreground.png   the 108dp adaptive layer,
@@ -38,7 +41,8 @@
 param(
     [string] $Source,
     [string] $ResRoot,
-    [string] $Background = '#0F1B2D'
+    [string] $Background = '#0F1B2D',
+    [double] $Scale = 0.78
 )
 
 $ErrorActionPreference = 'Stop'
@@ -88,7 +92,9 @@ function New-IconBitmap {
     $graphics.PixelOffsetMode    = [System.Drawing.Drawing2D.PixelOffsetMode]::HighQuality
     $graphics.SmoothingMode      = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
 
-    $destination = New-Object System.Drawing.Rectangle 0, 0, $Size, $Size
+    $edge        = [int][Math]::Round($Size * $Scale)
+    $offset      = [int][Math]::Round(($Size - $edge) / 2)
+    $destination = New-Object System.Drawing.Rectangle $offset, $offset, $edge, $edge
     $square      = Get-SourceSquare -Image $Image
 
     # TileFlipXY clamps the sampler at the picture's edge; without it bicubic
