@@ -487,6 +487,11 @@ internal fun RemapWarningDialog(
             TextButton(onClick = { onConfirm(pending.target) }) { Text("Switch anyway") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+        shape = RoundedCornerShape(28.dp),
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        titleContentColor = MaterialTheme.colorScheme.onSurface,
+        textContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+        tonalElevation = 6.dp,
     )
 }
 
