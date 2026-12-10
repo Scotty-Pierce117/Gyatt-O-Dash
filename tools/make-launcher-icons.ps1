@@ -15,14 +15,17 @@
 
     Writes, per density, under app/src/main/res:
       mipmap-<density>/ic_launcher_foreground.png   the 108dp adaptive layer
+      mipmap-<density>/ic_launcher_monochrome.png   the 108dp themed-icon layer
       mipmap-<density>/ic_launcher.png              the 48dp pre-Adaptive-Icon
       mipmap-<density>/ic_launcher_round.png        fallback
 
-    All three carry the same transparent-background cutout; nothing here paints
-    a tile. The two 48dp PNGs are identical and minSdk 26 makes them nearly
-    unreachable - a launcher on this app's range always takes the
-    mipmap-anydpi-v26 adaptive icon - but they exist so no device ever falls
-    back to a missing icon.
+    All of them carry the same transparent-background cutout; nothing here paints
+    a tile. The monochrome layer is the silhouette - white, alpha only, because
+    the launcher supplies the tint - with the two gauge faces knocked out so it
+    still reads as the dash at 48dp. The two 48dp PNGs are identical and minSdk
+    26 makes them nearly unreachable - a launcher on this app's range always
+    takes the mipmap-anydpi-v26 adaptive icon - but they exist so no device ever
+    falls back to a missing icon.
 
     The draft art is `tools/launcher-icon.png`; replace it and re-run when the
     commissioned icon lands. `-Background` can paint a tile behind the art
@@ -114,7 +117,183 @@ function New-IconBitmap {
 $image = [System.Drawing.Image]::FromFile((Resolve-Path -LiteralPath $Source).Path)
 $tile  = if ($Background) { [System.Drawing.ColorTranslator]::FromHtml($Background) } else { [System.Drawing.Color]::Transparent }
 
+# The themed-icon layer: a silhouette of the artwork with the two gauge faces
+# knocked out, so it still reads as shorts-and-gauges once the launcher has
+# flooded it with a single colour. The dials are addressed as fractions of the
+# artwork's bounding box, which is measured here rather than hard-coded.
+$dialCentres = @(@(0.349, 0.360), @(0.650, 0.360))
+$dialRadius  = 0.128
+
+function Get-ArtBox {
+    param([System.Drawing.Image] $Image)
+
+    # Measured on a 256px copy: the source can be 2048px wide and this only
+    # needs to be right to a percent.
+    $probe = New-Object System.Drawing.Bitmap 256, 256
+    $graphics = [System.Drawing.Graphics]::FromImage($probe)
+    $graphics.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+    $graphics.PixelOffsetMode = [System.Drawing.Drawing2D.PixelOffsetMode]::HighQuality
+    $graphics.DrawImage($Image, 0, 0, 256, 256)
+    $graphics.Dispose()
+
+    $minX = 256; $maxX = -1; $minY = 256; $maxY = -1
+    for ($y = 0; $y -lt 256; $y++) {
+        for ($x = 0; $x -lt 256; $x++) {
+            if ($probe.GetPixel($x, $y).A -gt 8) {
+                if ($x -lt $minX) { $minX = $x }
+                if ($x -gt $maxX) { $maxX = $x }
+                if ($y -lt $minY) { $minY = $y }
+                if ($y -gt $maxY) { $maxY = $y }
+            }
+        }
+    }
+    $probe.Dispose()
+
+    @{ X = $minX / 256.0; Y = $minY / 256.0; W = ($maxX - $minX + 1) / 256.0; H = ($maxY - $minY + 1) / 256.0 }
+}
+
+function Clear-Circles {
+    param([System.Drawing.Bitmap] $Bitmap, $Circles)
+
+    if (-not $Circles -or $Circles.Count -eq 0) { return }
+
+    $rect = New-Object System.Drawing.Rectangle 0, 0, $Bitmap.Width, $Bitmap.Height
+    $data = $Bitmap.LockBits($rect, [System.Drawing.Imaging.ImageLockMode]::ReadWrite, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
+    $stride = $data.Stride
+    $bytes = New-Object byte[] ($stride * $Bitmap.Height)
+    [System.Runtime.InteropServices.Marshal]::Copy($data.Scan0, $bytes, 0, $bytes.Length)
+
+    foreach ($circle in $Circles) {
+        $y0 = [Math]::Max(0, [int][Math]::Floor($circle.Cy - $circle.R))
+        $y1 = [Math]::Min($Bitmap.Height - 1, [int][Math]::Ceiling($circle.Cy + $circle.R))
+        $x0 = [Math]::Max(0, [int][Math]::Floor($circle.Cx - $circle.R))
+        $x1 = [Math]::Min($Bitmap.Width - 1, [int][Math]::Ceiling($circle.Cx + $circle.R))
+        for ($y = $y0; $y -le $y1; $y++) {
+            $dy = $y - $circle.Cy
+            for ($x = $x0; $x -le $x1; $x++) {
+                $dx = $x - $circle.Cx
+                if ($dx * $dx + $dy * $dy -le $circle.R * $circle.R) {
+                    $i = $y * $stride + $x * 4
+                    $bytes[$i] = 0; $bytes[$i + 1] = 0; $bytes[$i + 2] = 0; $bytes[$i + 3] = 0
+                }
+            }
+        }
+    }
+
+    [System.Runtime.InteropServices.Marshal]::Copy($bytes, 0, $data.Scan0, $bytes.Length)
+    $Bitmap.UnlockBits($data)
+}
+
+function Set-AlphaThreshold {
+    <#
+        Forces every pixel either fully opaque or fully clear. The source art
+        carries a low-alpha wash outside the drawing (alpha 1-34, tens of
+        thousands of pixels); in a tinted silhouette that shows up as specks of
+        colour floating beside the icon.
+    #>
+    param([System.Drawing.Bitmap] $Bitmap, [int] $Threshold = 96)
+
+    $rect = New-Object System.Drawing.Rectangle 0, 0, $Bitmap.Width, $Bitmap.Height
+    $data = $Bitmap.LockBits($rect, [System.Drawing.Imaging.ImageLockMode]::ReadWrite, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
+    $stride = $data.Stride
+    $bytes = New-Object byte[] ($stride * $Bitmap.Height)
+    [System.Runtime.InteropServices.Marshal]::Copy($data.Scan0, $bytes, 0, $bytes.Length)
+
+    for ($y = 0; $y -lt $Bitmap.Height; $y++) {
+        $row = $y * $stride
+        for ($x = 0; $x -lt $Bitmap.Width; $x++) {
+            $i = $row + $x * 4
+            if ($bytes[$i + 3] -lt $Threshold) {
+                $bytes[$i] = 0; $bytes[$i + 1] = 0; $bytes[$i + 2] = 0; $bytes[$i + 3] = 0
+            }
+            else {
+                # ARGB little-endian: B, G, R, A
+                $bytes[$i] = 255; $bytes[$i + 1] = 255; $bytes[$i + 2] = 255; $bytes[$i + 3] = 255
+            }
+        }
+    }
+
+    [System.Runtime.InteropServices.Marshal]::Copy($bytes, 0, $data.Scan0, $bytes.Length)
+    $Bitmap.UnlockBits($data)
+}
+
+function New-MonochromeMask {
+    param(
+        [System.Drawing.Image] $Image,
+        [int] $Size,
+        [hashtable] $ArtBox
+    )
+
+    $bitmap   = New-Object System.Drawing.Bitmap $Size, $Size
+    $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
+    $graphics.Clear([System.Drawing.Color]::Transparent)
+    $graphics.CompositingQuality = [System.Drawing.Drawing2D.CompositingQuality]::HighQuality
+    $graphics.InterpolationMode  = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+    $graphics.PixelOffsetMode    = [System.Drawing.Drawing2D.PixelOffsetMode]::HighQuality
+    $graphics.SmoothingMode      = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
+
+    # A colour matrix turns the picture white while keeping its alpha: the
+    # launcher tints the result, so only the silhouette matters here.
+    $matrix = New-Object System.Drawing.Imaging.ColorMatrix
+    $matrix.Matrix00 = 0; $matrix.Matrix11 = 0; $matrix.Matrix22 = 0
+    $matrix.Matrix33 = 1
+    $matrix.Matrix40 = 1; $matrix.Matrix41 = 1; $matrix.Matrix42 = 1; $matrix.Matrix44 = 1
+    $attributes = New-Object System.Drawing.Imaging.ImageAttributes
+    $attributes.SetColorMatrix($matrix)
+
+    $edge        = [int][Math]::Round($Size * $Scale)
+    $offset      = [int][Math]::Round(($Size - $edge) / 2)
+    $destination = New-Object System.Drawing.Rectangle $offset, $offset, $edge, $edge
+    $square      = Get-SourceSquare -Image $Image
+
+    $graphics.DrawImage(
+        $Image, $destination,
+        $square.X, $square.Y, $square.Width, $square.Height,
+        [System.Drawing.GraphicsUnit]::Pixel, $attributes)
+    $attributes.Dispose()
+    $graphics.Dispose()
+
+    # Knock the gauge faces out of the silhouette.
+    $artLeft = $offset + $ArtBox.X * $edge
+    $artTop  = $offset + $ArtBox.Y * $edge
+    $artWide = $ArtBox.W * $edge
+    $artTall = $ArtBox.H * $edge
+    $circles = @()
+    foreach ($centre in $dialCentres) {
+        $circles += @{
+            Cx = $artLeft + $centre[0] * $artWide
+            Cy = $artTop + $centre[1] * $artTall
+            R  = $dialRadius * $artWide
+        }
+    }
+    Clear-Circles -Bitmap $bitmap -Circles $circles
+
+    Set-AlphaThreshold -Bitmap $bitmap -Threshold 96
+    return $bitmap
+}
+
+function New-ScaledBitmap {
+    param([System.Drawing.Image] $Image, [int] $Size)
+
+    $bitmap   = New-Object System.Drawing.Bitmap $Size, $Size
+    $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
+    $graphics.Clear([System.Drawing.Color]::Transparent)
+    $graphics.CompositingQuality = [System.Drawing.Drawing2D.CompositingQuality]::HighQuality
+    $graphics.InterpolationMode  = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+    $graphics.PixelOffsetMode    = [System.Drawing.Drawing2D.PixelOffsetMode]::HighQuality
+    $graphics.SmoothingMode      = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
+    $graphics.DrawImage($Image, 0, 0, $Size, $Size)
+    $graphics.Dispose()
+    return $bitmap
+}
+
 try {
+    $artBox = Get-ArtBox -Image $image
+
+    # One crisp mask, thresholded once, then scaled per density: the binary pass
+    # is the expensive part and it does not need repeating five times.
+    $monoMask = New-MonochromeMask -Image $image -Size 432 -ArtBox $artBox
+
     foreach ($density in $densities) {
         $directory = Join-Path $ResRoot ('mipmap-' + $density.Name)
         New-Item -ItemType Directory -Force -Path $directory | Out-Null
@@ -124,17 +303,25 @@ try {
 
         $targets = @(
             @{ File = 'ic_launcher_foreground.png'; Size = $foreground; Fill = [System.Drawing.Color]::Transparent },
+            @{ File = 'ic_launcher_monochrome.png'; Size = $foreground; Monochrome = $true },
             @{ File = 'ic_launcher.png';            Size = $legacy;     Fill = $tile },
             @{ File = 'ic_launcher_round.png';      Size = $legacy;     Fill = $tile }
         )
 
         foreach ($target in $targets) {
-            $bitmap = New-IconBitmap -Image $image -Size $target.Size -Fill $target.Fill
+            if ($target.Monochrome) {
+                $bitmap = New-ScaledBitmap -Image $monoMask -Size $target.Size
+            }
+            else {
+                $bitmap = New-IconBitmap -Image $image -Size $target.Size -Fill $target.Fill
+            }
             $bitmap.Save((Join-Path $directory $target.File), [System.Drawing.Imaging.ImageFormat]::Png)
             $bitmap.Dispose()
             '{0,-36} {1,4}px' -f ('mipmap-' + $density.Name + '/' + $target.File), $target.Size
         }
     }
+
+    $monoMask.Dispose()
 }
 finally {
     $image.Dispose()

@@ -1,8 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- The same adaptive icon: `roundIcon` names a mask a launcher may ask for,
      not a different picture. No tile is painted here either - the system
-     supplies whichever border it uses. -->
+     supplies whichever border it uses, and the monochrome layer lets the themed
+     icon take the launcher's own tint and background. -->
 <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
     <background android:drawable="@android:color/transparent" />
     <foreground android:drawable="@mipmap/ic_launcher_foreground" />
+    <monochrome android:drawable="@mipmap/ic_launcher_monochrome" />
 </adaptive-icon>
