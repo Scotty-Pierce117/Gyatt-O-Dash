@@ -28,6 +28,13 @@ class RealBundleAcceptanceTest {
         Bundles.validateReferences(bundle)
         val summary = Bundles.summary(bundle)
 
+        // The v2 catalogue must survive the real exporter. Its size is
+        // INI-specific, so only non-emptiness is pinned here.
+        assertTrue(
+            bundle.channels.catalogue.isNotEmpty(),
+            "the real export carries no channel catalogue",
+        )
+
         // The reference cluster the exporter ships: one page, 24 placements,
         // 24 gauges (z31-nb). If the exporter's shape drifts, this fails here
         // instead of in the car.
