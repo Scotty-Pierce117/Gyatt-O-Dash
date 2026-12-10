@@ -608,6 +608,51 @@ async function verifyFrameGate(bundle) {
   return { fps: 30, perFrame };
 }
 
+// --- the live-mode seam ------------------------------------------------------
+
+/**
+ * While the link is Live, Kotlin pushes `setMode('channels')` on every
+ * `LinkState.Live` refresh — twice a second, by design, because the chrome
+ * bar's Hz readout rides the same state object. Every push crosses the
+ * `evaluateJavascript` bridge, so the surface must treat a repeated call for
+ * its current mode as a no-op: `buildHosts` blanks the stage, and a rebuild at
+ * 2 Hz is the gauges flickering on and off for as long as the car is connected.
+ */
+async function verifyModeStability(bundle) {
+  const harness = await loadHost(bundle);
+  const built = () => harness.hosts.length;
+
+  // The transition into live data builds the channels-mode hosts.
+  harness.host.replaceValues({ rpm: 3000 });
+  harness.host.setMode('channels');
+  const live = built();
+  if (live === 0) throw new Error('no hosts built in channels mode');
+
+  // Five consecutive Live refreshes, each re-pushing the mode.
+  for (let i = 0; i < 5; i += 1) {
+    harness.host.replaceValues({ rpm: 3000 + i });
+    harness.host.setMode('channels');
+  }
+  if (built() !== live) {
+    throw new Error(
+      `a repeated setMode('channels') rebuilt the surface ` +
+        `(${built()} hosts built over ${live}) — the dash blanks on every live refresh`,
+    );
+  }
+
+  // Crossing back to test mode is a real transition and must rebuild…
+  harness.host.setMode('test');
+  if (built() === live) throw new Error('crossing channels -> test did not rebuild the surface');
+  const test = built();
+  // …but repeating the same mode again must not.
+  for (let i = 0; i < 5; i += 1) harness.host.setMode('test');
+  if (built() !== test) {
+    throw new Error(`a repeated setMode('test') rebuilt the surface (${built()} over ${test})`);
+  }
+
+  return { hosts: live };
+}
+
 // --- drive the bundle the way host.js does ----------------------------------
 
 const bundle = JSON.parse(readFileSync(bundlePath, 'utf8'));
@@ -670,6 +715,7 @@ const testSignal = await verifyTestSignal(bundle);
 const overrides = await verifyOverrides(bundle);
 const fonts = await verifyFonts(bundle);
 const frameGate = await verifyFrameGate(bundle);
+const modeStability = await verifyModeStability(bundle);
 
 console.log(`ok: ${rendered} gauges rendered from ${bundlePath.split(/[\\/]/).pop()}`);
 console.log(`    engine ${(readFileSync(enginePath).length / 1024).toFixed(0)} KB, ` +
@@ -682,3 +728,4 @@ console.log(`    overrides: ${overrides.gauge} -> ${overrides.channel} / ` +
 console.log(`    fonts: ${fonts.faces} face(s) decoded before the static paint, ` +
   `${fonts.rejected} rejected and reported`);
 console.log(`    frame gate: ${frameGate.fps} fps skips a 16 ms tick, draws the 34 ms one`);
+console.log(`    mode seam: ${modeStability.hosts} hosts steady across repeated live-refresh pushes`);

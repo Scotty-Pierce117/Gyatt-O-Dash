@@ -974,6 +974,11 @@
     setPage: setPage,
     setMode: function (mode) {
       if (mode !== 'test' && mode !== 'channels') return;
+      // A repeated push for the current mode is a no-op. Kotlin re-pushes
+      // 'channels' on every Live refresh (twice a second, for the chrome's
+      // Hz readout), and buildHosts blanks the stage — a rebuild per push is
+      // the gauges flickering for as long as the car is connected.
+      if (state.mode === mode) return;
       state.mode = mode;
       if (state.bundle) { buildHosts(state.bundle); }
     },

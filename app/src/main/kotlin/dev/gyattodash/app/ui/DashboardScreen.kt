@@ -224,11 +224,15 @@ fun DashboardScreen(
     }
 
     // Live data wins; otherwise the toggle (pushed by GaugeSurface) chooses
-    // between the sweep and the gauges parked at their range minimum.
-    LaunchedEffect(linkState, surfaceReady, webViewRef.value) {
+    // between the sweep and the gauges parked at their range minimum. Keyed on
+    // the derived mode, not the link state: Live republishes twice a second
+    // for the chrome's readout, and every push crosses the bridge into the
+    // surface — pushing on each refresh flickered the gauges while connected.
+    val surfaceMode = testSignalMode(linkState, testSignalOn)
+    LaunchedEffect(surfaceMode, surfaceReady, webViewRef.value) {
         val view = webViewRef.value ?: return@LaunchedEffect
         if (!surfaceReady) return@LaunchedEffect
-        val mode = when (testSignalMode(linkState, testSignalOn)) {
+        val mode = when (surfaceMode) {
             TestSignalMode.Live -> "channels"
             TestSignalMode.Sweep, TestSignalMode.Parked -> "test"
         }
