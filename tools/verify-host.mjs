@@ -167,7 +167,10 @@ async function loadHost(bundle, options = {}) {
     resize() {
       events.push({ type: 'static', id: this.gauge?.id });
     }
-    render() {}
+    render() {
+      // The frame gate is asserted by counting these against a fake clock.
+      events.push({ type: 'render', id: this.gauge?.id });
+    }
     dispose() {}
     invalidateStatic() {
       events.push({ type: 'invalidate', id: this.gauge?.id });
@@ -553,6 +556,58 @@ async function verifyFonts(bundle) {
   return { faces: harness.faces.length, rejected: FONT_BAD, hosts: harness.hosts.length };
 }
 
+// --- the frame-rate cap -----------------------------------------------------
+
+/**
+ * `setFrameRate` must gate the rAF loop through the pure `frameGate` decision:
+ * an uncapped host draws every tick, a 30 fps host skips the tick that arrives
+ * 16 ms after a draw and draws the one 34 ms later, and clearing the cap draws
+ * every tick again.
+ */
+async function verifyFrameGate(bundle) {
+  const harness = await loadHost(bundle);
+  const drawn = () => harness.events.filter((event) => event.type === 'render').length;
+
+  const base = drawn();
+  harness.frameAt(0);
+  const perFrame = drawn() - base;
+  if (perFrame <= 0) throw new Error('no gauge drew a frame at all');
+
+  // Uncapped, the very next 16 ms tick draws.
+  harness.frameAt(16);
+  if (drawn() - base !== perFrame * 2) {
+    throw new Error('an uncapped gate skipped a frame');
+  }
+
+  // Capped at 30 fps: setFrameRate makes the next tick due, then a tick one
+  // display period later (16 ms) is under the 33.3 ms budget and is skipped.
+  harness.host.setFrameRate(30);
+  const capped = drawn();
+  harness.frameAt(40);
+  if (drawn() - capped !== perFrame) {
+    throw new Error('the first capped frame did not draw');
+  }
+  harness.frameAt(56);
+  if (drawn() - capped !== perFrame) {
+    throw new Error('a 30 fps gate drew the frame an uncapped gate renders');
+  }
+  harness.frameAt(74);
+  if (drawn() - capped !== perFrame * 2) {
+    throw new Error('the 30 fps gate never drew the next period');
+  }
+
+  // Clearing the cap restores the display's own rate.
+  harness.host.setFrameRate(null);
+  const cleared = drawn();
+  harness.frameAt(90);
+  harness.frameAt(106);
+  if (drawn() - cleared !== perFrame * 2) {
+    throw new Error('clearing the frame cap kept the gate closed');
+  }
+
+  return { fps: 30, perFrame };
+}
+
 // --- drive the bundle the way host.js does ----------------------------------
 
 const bundle = JSON.parse(readFileSync(bundlePath, 'utf8'));
@@ -614,6 +669,7 @@ if (painterGauges > 0 && runnerCalls === 0) {
 const testSignal = await verifyTestSignal(bundle);
 const overrides = await verifyOverrides(bundle);
 const fonts = await verifyFonts(bundle);
+const frameGate = await verifyFrameGate(bundle);
 
 console.log(`ok: ${rendered} gauges rendered from ${bundlePath.split(/[\\/]/).pop()}`);
 console.log(`    engine ${(readFileSync(enginePath).length / 1024).toFixed(0)} KB, ` +
@@ -625,3 +681,4 @@ console.log(`    overrides: ${overrides.gauge} -> ${overrides.channel} / ` +
   `${overrides.preset} motion, layout merged`);
 console.log(`    fonts: ${fonts.faces} face(s) decoded before the static paint, ` +
   `${fonts.rejected} rejected and reported`);
+console.log(`    frame gate: ${frameGate.fps} fps skips a 16 ms tick, draws the 34 ms one`);

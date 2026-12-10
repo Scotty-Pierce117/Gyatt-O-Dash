@@ -37,6 +37,8 @@
     scale: 'fill',            // 'fill' stretches to the screen, 'fit' letterboxes
     overrides: { pages: {} }, // phone-side instance patches, keyed by page + gauge_ref
     editMode: false,
+    frameRate: null,          // null = the display's own rate; otherwise a cap
+    lastFrameAt: 0,           // timestamp of the last drawn frame
     ready: false,
   };
 
@@ -853,7 +855,28 @@
 
   // --- frame loop -----------------------------------------------------------
 
+  /**
+   * The frame gate: true when a frame stamped `nowMs` should be drawn at `fps`.
+   *
+   * `null` (the display's own rate) passes every frame. A cap skips only the
+   * rAF ticks that arrive less than one period after the last drawn frame, so
+   * the display still drives the clock and 30 fps on a 60 Hz panel draws every
+   * other tick. The 1 ms tolerance absorbs the display's fractional period,
+   * which would otherwise turn two 16.7 ms ticks into a skipped period.
+   */
+  function frameGate(nowMs, lastMs, fps) {
+    if (typeof fps !== 'number' || !isFinite(fps) || fps <= 0) return true;
+    if (!lastMs || nowMs <= lastMs) return true;
+    return nowMs - lastMs >= 1000 / fps - 1;
+  }
+
   function frame(now) {
+    if (!frameGate(now, state.lastFrameAt, state.frameRate)) {
+      window.requestAnimationFrame(frame);
+      return;
+    }
+    state.lastFrameAt = now;
+
     if (!state.startedAt) state.startedAt = now;
     state.clock = now - state.startedAt;
 
@@ -969,6 +992,17 @@
       if (mode !== 'fill' && mode !== 'fit') return;
       state.scale = mode;
       applyLayout();
+    },
+    /**
+     * A cap on how often the loop draws: `fps` (30..the display's rate), or
+     * null for the display's own rate. Only the drawing is gated; the display
+     * still drives the clock. The next frame after a change draws immediately.
+     */
+    setFrameRate: function (fps) {
+      var next = typeof fps === 'number' && isFinite(fps) && fps > 0 ? fps : null;
+      if (state.frameRate === next) return;
+      state.frameRate = next;
+      state.lastFrameAt = 0;
     },
     /** While editing, the WebView must not advance pages or reveal chrome. */
     setEditMode: function (on) {
