@@ -1,9 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Layers are 108dp; the foreground fills all of it. The masks Android
-     applies (circle, squircle, rounded square) are the only thing that shapes
-     the picture, which is why it needs no inset. Regenerate the bitmaps with
+<!-- The foreground is the artwork as a cutout on transparency, drawn full
+     bleed over a solid tile. Nothing here insets it or rounds a corner: the
+     launcher's own mask - circle, squircle, rounded square - is the border,
+     and every launcher draws it differently. Regenerate the bitmaps with
      tools/make-launcher-icons.ps1. -->
 <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
-    <background android:drawable="@drawable/ic_launcher_background" />
+    <background android:drawable="@color/ic_launcher_background" />
     <foreground android:drawable="@mipmap/ic_launcher_foreground" />
 </adaptive-icon>

@@ -1,36 +1,44 @@
 <#
 .SYNOPSIS
-    Rebuilds the launcher icon mipmaps from one square source image.
+    Rebuilds the launcher icon mipmaps from one square source picture.
 
 .DESCRIPTION
-    The artwork *is* the icon: every layer is the source picture scaled to the
-    density, so what ships is the drawing that was handed over rather than a
-    re-composition of it. The adaptive icon (mipmap-anydpi-v26/ic_launcher.xml)
-    is checked in by hand and only points at these PNGs.
+    The artwork *is* the icon: the adaptive foreground is the source picture
+    scaled to the density and nothing else. The picture is a cutout - the shorts
+    on transparency - so the tile behind it is the adaptive background, and the
+    shape of that tile is entirely the launcher's mask (circle, squircle,
+    rounded square). Nothing here draws a border, rounds a corner or insets the
+    art; that is the system's job and every launcher does it differently.
 
     Writes, per density, under app/src/main/res:
-      mipmap-<density>/ic_launcher_foreground.png   the 108dp adaptive layer
-      mipmap-<density>/ic_launcher.png              48dp, rounded corners
-      mipmap-<density>/ic_launcher_round.png        48dp, masked to a circle
+      mipmap-<density>/ic_launcher_foreground.png   the 108dp adaptive layer,
+                                                   the cutout, full bleed
+      mipmap-<density>/ic_launcher.png              the 48dp pre-Adaptive-Icon
+      mipmap-<density>/ic_launcher_round.png        fallback: the same cutout on
+                                                   the tile colour, no mask
 
-    The foreground is full bleed on purpose: the launcher's mask crops it to a
-    circle or squircle, which is exactly how the picture should be shaped. The
-    legacy 48dp PNGs are the pre-Adaptive-Icon fallback (minSdk 26 makes them
-    nearly unreachable) and carry the same crop as the platform masks.
+    The two 48dp PNGs are identical and unmasked, and minSdk 26 makes them
+    nearly unreachable - a launcher on this app's range always takes the
+    mipmap-anydpi-v26 adaptive icon. They exist so no device ever falls back to
+    a missing icon, and they carry the tile colour because a raw transparent
+    PNG in an old launcher would look like a bug.
 
-    The draft art is `tools/launcher-icon.jpg`; replace it and re-run to move
-    the icon onto commissioned artwork.
+    The draft art is `tools/launcher-icon.png`; replace it and re-run when the
+    commissioned icon lands. The tile colour lives in two places - here and
+    `res/values/colors.xml` - because a 48dp PNG cannot reference a colour
+    resource; keep them equal.
 
 .EXAMPLE
     tools/make-launcher-icons.ps1
 
 .EXAMPLE
-    tools/make-launcher-icons.ps1 -Source C:\path\to\final-icon.png
+    tools/make-launcher-icons.ps1 -Source C:\path\to\final-icon.png -Background '#101820'
 #>
 [CmdletBinding()]
 param(
     [string] $Source,
-    [string] $ResRoot
+    [string] $ResRoot,
+    [string] $Background = '#0F1B2D'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -38,7 +46,7 @@ Add-Type -AssemblyName System.Drawing
 
 # Resolved here rather than in the param block: $PSScriptRoot is not populated
 # while PowerShell 5.1 is binding parameter defaults.
-if (-not $Source)  { $Source  = Join-Path $PSScriptRoot 'launcher-icon.jpg' }
+if (-not $Source)  { $Source  = Join-Path $PSScriptRoot 'launcher-icon.png' }
 if (-not $ResRoot) { $ResRoot = Join-Path $PSScriptRoot '..\app\src\main\res' }
 
 if (-not (Test-Path -LiteralPath $Source)) {
@@ -69,39 +77,23 @@ function New-IconBitmap {
     param(
         [System.Drawing.Image] $Image,
         [int] $Size,
-        [ValidateSet('square', 'rounded', 'circle')] [string] $Shape = 'square'
+        [System.Drawing.Color] $Fill = [System.Drawing.Color]::Transparent
     )
 
     $bitmap   = New-Object System.Drawing.Bitmap $Size, $Size
     $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
-    $graphics.Clear([System.Drawing.Color]::Transparent)
+    $graphics.Clear($Fill)
     $graphics.CompositingQuality = [System.Drawing.Drawing2D.CompositingQuality]::HighQuality
     $graphics.InterpolationMode  = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
     $graphics.PixelOffsetMode    = [System.Drawing.Drawing2D.PixelOffsetMode]::HighQuality
     $graphics.SmoothingMode      = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
-
-    if ($Shape -ne 'square') {
-        $clip = New-Object System.Drawing.Drawing2D.GraphicsPath
-        if ($Shape -eq 'circle') {
-            $clip.AddEllipse(0, 0, $Size, $Size)
-        } else {
-            # A squircle-ish corner, the same 24% the platform masks use.
-            $diameter = [int][Math]::Round($Size * 0.48)
-            $clip.AddArc(0, 0, $diameter, $diameter, 180, 90)
-            $clip.AddArc($Size - $diameter, 0, $diameter, $diameter, 270, 90)
-            $clip.AddArc($Size - $diameter, $Size - $diameter, $diameter, $diameter, 0, 90)
-            $clip.AddArc(0, $Size - $diameter, $diameter, $diameter, 90, 90)
-            $clip.CloseFigure()
-        }
-        $graphics.SetClip($clip)
-    }
 
     $destination = New-Object System.Drawing.Rectangle 0, 0, $Size, $Size
     $square      = Get-SourceSquare -Image $Image
 
     # TileFlipXY clamps the sampler at the picture's edge; without it bicubic
     # sampling reads past the source and leaves a half-alpha hairline on the
-    # outer pixel of a full-bleed layer.
+    # outer pixel.
     $attributes = New-Object System.Drawing.Imaging.ImageAttributes
     $attributes.SetWrapMode([System.Drawing.Drawing2D.WrapMode]::TileFlipXY)
 
@@ -116,27 +108,27 @@ function New-IconBitmap {
 }
 
 $image = [System.Drawing.Image]::FromFile((Resolve-Path -LiteralPath $Source).Path)
+$tile  = [System.Drawing.ColorTranslator]::FromHtml($Background)
 
 try {
     foreach ($density in $densities) {
-        $directory = Join-Path $ResRoot ("mipmap-" + $density.Name)
+        $directory = Join-Path $ResRoot ('mipmap-' + $density.Name)
         New-Item -ItemType Directory -Force -Path $directory | Out-Null
 
         $foreground = [int][Math]::Round(108 * $density.Scale)
         $legacy     = [int][Math]::Round(48 * $density.Scale)
 
         $targets = @(
-            @{ File = 'ic_launcher_foreground.png'; Size = $foreground; Shape = 'square' },
-            @{ File = 'ic_launcher.png';            Size = $legacy;     Shape = 'rounded' },
-            @{ File = 'ic_launcher_round.png';      Size = $legacy;     Shape = 'circle' }
+            @{ File = 'ic_launcher_foreground.png'; Size = $foreground; Fill = [System.Drawing.Color]::Transparent },
+            @{ File = 'ic_launcher.png';            Size = $legacy;     Fill = $tile },
+            @{ File = 'ic_launcher_round.png';      Size = $legacy;     Fill = $tile }
         )
 
         foreach ($target in $targets) {
-            $bitmap = New-IconBitmap -Image $image -Size $target.Size -Shape $target.Shape
-            $path   = Join-Path $directory $target.File
-            $bitmap.Save($path, [System.Drawing.Imaging.ImageFormat]::Png)
+            $bitmap = New-IconBitmap -Image $image -Size $target.Size -Fill $target.Fill
+            $bitmap.Save((Join-Path $directory $target.File), [System.Drawing.Imaging.ImageFormat]::Png)
             $bitmap.Dispose()
-            "{0,-34} {1,4}px" -f ("mipmap-" + $density.Name + '/' + $target.File), $target.Size
+            '{0,-36} {1,4}px' -f ('mipmap-' + $density.Name + '/' + $target.File), $target.Size
         }
     }
 }

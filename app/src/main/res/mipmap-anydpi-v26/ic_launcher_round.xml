@@ -1,7 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- The same adaptive icon: `roundIcon` names the mask the launcher wants,
-     not a different picture, so both point at the one drawing. -->
+<!-- The same adaptive icon: `roundIcon` names the mask a launcher may want,
+     not a different picture, so both point at the one artwork and the system
+     supplies whichever border it uses. -->
 <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
-    <background android:drawable="@drawable/ic_launcher_background" />
+    <background android:drawable="@color/ic_launcher_background" />
     <foreground android:drawable="@mipmap/ic_launcher_foreground" />
 </adaptive-icon>
