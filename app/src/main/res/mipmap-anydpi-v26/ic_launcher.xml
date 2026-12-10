@@ -1,10 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- The foreground is the artwork as a cutout on transparency, drawn full
-     bleed over a solid tile. Nothing here insets it or rounds a corner: the
-     launcher's own mask - circle, squircle, rounded square - is the border,
-     and every launcher draws it differently. Regenerate the bitmaps with
-     tools/make-launcher-icons.ps1. -->
+<!-- The foreground is the artwork as a cutout on transparency, drawn at 55% of
+     the canvas. The background is deliberately empty: the app paints no tile,
+     so the launcher's own mask - circle, squircle, rounded square - is the only
+     border the icon has, and every launcher draws that differently.
+     Regenerate the bitmaps with tools/make-launcher-icons.ps1. -->
 <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
-    <background android:drawable="@color/ic_launcher_background" />
+    <background android:drawable="@android:color/transparent" />
     <foreground android:drawable="@mipmap/ic_launcher_foreground" />
 </adaptive-icon>

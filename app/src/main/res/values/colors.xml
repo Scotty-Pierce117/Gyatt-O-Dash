@@ -1,9 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<resources>
-    <!-- The launcher icon's tile. The artwork is a cutout on transparency, so
-         this fills the tile behind it and the launcher's mask decides the
-         shape. tools/make-launcher-icons.ps1 bakes the same colour into the
-         legacy 48dp PNGs, which cannot reference a resource; keep the two
-         equal. -->
-    <color name="ic_launcher_background">#FF0F1B2D</color>
-</resources>

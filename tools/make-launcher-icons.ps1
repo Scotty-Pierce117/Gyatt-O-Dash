@@ -5,43 +5,41 @@
 .DESCRIPTION
     The artwork *is* the icon: the adaptive foreground is the source picture
     scaled to the density and nothing else. The picture is a cutout - the shorts
-    on transparency - so the tile behind it is the adaptive background, and the
-    shape of that tile is entirely the launcher's mask (circle, squircle,
-    rounded square). Nothing here draws a border or rounds a corner.
+    on transparency - and the app draws nothing behind it: the adaptive
+    background is transparent, so the launcher's mask (circle, squircle, rounded
+    square) is the border and the app applies no background of its own.
 
-    The art is drawn at 55% of the canvas (see `-Scale`): comfortably inside the
+    The art is drawn at 55% of the canvas (see `-Scale`): well inside the
     platform's 72dp safe zone, which is what keeps it from reading as zoomed in
     next to every other icon on the launcher.
 
     Writes, per density, under app/src/main/res:
-      mipmap-<density>/ic_launcher_foreground.png   the 108dp adaptive layer,
-                                                   the cutout, full bleed
+      mipmap-<density>/ic_launcher_foreground.png   the 108dp adaptive layer
       mipmap-<density>/ic_launcher.png              the 48dp pre-Adaptive-Icon
-      mipmap-<density>/ic_launcher_round.png        fallback: the same cutout on
-                                                   the tile colour, no mask
+      mipmap-<density>/ic_launcher_round.png        fallback
 
-    The two 48dp PNGs are identical and unmasked, and minSdk 26 makes them
-    nearly unreachable - a launcher on this app's range always takes the
-    mipmap-anydpi-v26 adaptive icon. They exist so no device ever falls back to
-    a missing icon, and they carry the tile colour because a raw transparent
-    PNG in an old launcher would look like a bug.
+    All three carry the same transparent-background cutout; nothing here paints
+    a tile. The two 48dp PNGs are identical and minSdk 26 makes them nearly
+    unreachable - a launcher on this app's range always takes the
+    mipmap-anydpi-v26 adaptive icon - but they exist so no device ever falls
+    back to a missing icon.
 
     The draft art is `tools/launcher-icon.png`; replace it and re-run when the
-    commissioned icon lands. The tile colour lives in two places - here and
-    `res/values/colors.xml` - because a 48dp PNG cannot reference a colour
-    resource; keep them equal.
+    commissioned icon lands. `-Background` can paint a tile behind the art
+    (the legacy PNGs would then bake it, since a 48dp PNG cannot reference a
+    colour resource) but it is empty by default: the system owns the border.
 
 .EXAMPLE
     tools/make-launcher-icons.ps1
 
 .EXAMPLE
-    tools/make-launcher-icons.ps1 -Source C:\path\to\final-icon.png -Background '#101820'
+    tools/make-launcher-icons.ps1 -Source C:\path\to\final-icon.png -Scale 0.62
 #>
 [CmdletBinding()]
 param(
     [string] $Source,
     [string] $ResRoot,
-    [string] $Background = '#0F1B2D',
+    [string] $Background = '',
     [double] $Scale = 0.55
 )
 
@@ -114,7 +112,7 @@ function New-IconBitmap {
 }
 
 $image = [System.Drawing.Image]::FromFile((Resolve-Path -LiteralPath $Source).Path)
-$tile  = [System.Drawing.ColorTranslator]::FromHtml($Background)
+$tile  = if ($Background) { [System.Drawing.ColorTranslator]::FromHtml($Background) } else { [System.Drawing.Color]::Transparent }
 
 try {
     foreach ($density in $densities) {
