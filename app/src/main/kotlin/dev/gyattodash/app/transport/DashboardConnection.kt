@@ -13,6 +13,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
@@ -59,6 +60,8 @@ class DashboardConnection(
     private val onState: (LinkState) -> Unit,
     private val onValues: (Map<String, Double>) -> Unit,
     private val overrides: List<ChannelOverride> = emptyList(),
+    /** The user's pacing target, re-read each cycle; null is unpaced. */
+    private val pollRate: PollRate = PollRate(),
 ) {
     private val link = UsbSerialLink(context)
     private var bytesRead = 0L
@@ -165,6 +168,7 @@ class DashboardConnection(
         var lastPushAt = 0L
 
         while (currentCoroutineContext().isActive) {
+            val cycleStart = System.currentTimeMillis()
             var complete = false
 
             if (useSlices) {
@@ -258,6 +262,11 @@ class DashboardConnection(
                 Diag.event("link", "giving up: $failure")
                 throw IllegalStateException(failure)
             }
+
+            // The poll rate is the only deliberate pause in the loop; unpaced
+            // (null) polls as fast as the wire answers, as it always has.
+            val pause = pollPacingDelayMs(pollRate.hz, System.currentTimeMillis() - cycleStart)
+            if (pause > 0) delay(pause)
         }
     }
 

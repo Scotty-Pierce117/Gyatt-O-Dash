@@ -57,6 +57,8 @@ class LinkSupervisor(
     private val onValues: (Map<String, Double>) -> Unit,
     /** Phone-side channel remaps: what the decoder and the poll must follow. */
     private val overrides: List<ChannelOverride> = emptyList(),
+    /** The user's pacing target; read per attempt, so a change needs no reconnect. */
+    private val pollRate: PollRate = PollRate(),
 ) {
     private val _state = MutableStateFlow<LinkState>(LinkState.Idle)
     val state: StateFlow<LinkState> = _state.asStateFlow()
@@ -192,6 +194,7 @@ class LinkSupervisor(
             },
             onValues = onValues,
             overrides = overrides,
+            pollRate = pollRate,
         )
         connection.start(scope)
 
