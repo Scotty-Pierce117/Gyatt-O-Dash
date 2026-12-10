@@ -1,0 +1,65 @@
+package dev.gyattodash.app
+
+import android.content.Context
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import java.io.File
+
+/**
+ * What the user chose on the settings screen.
+ *
+ * `null` means "the default", never "zero": the frame rate falls back to the
+ * display's own rate and the poll rate to today's unpaced link, so a fresh
+ * install behaves exactly as it did before settings existed.
+ */
+@Serializable
+data class Settings(
+    /** `null` = the display's refresh rate; otherwise 30..that rate. */
+    val frameRateFps: Int? = null,
+    /** `null` = no artificial pacing; otherwise 1..20 Hz. */
+    val pollHz: Int? = null,
+    /** Material You colours from the system; the fixed dark scheme is the fallback. */
+    val dynamicColor: Boolean = false,
+)
+
+/**
+ * The settings: one small JSON file beside the library, no framework.
+ *
+ * Takes a directory rather than a `Context` so the rules below are testable on
+ * the JVM; the `Context` constructor is the Android-facing wrapper. Every
+ * setter writes immediately — a car app is force-stopped, not closed.
+ */
+class SettingsStore(private val root: File) {
+
+    constructor(context: Context) : this(context.filesDir)
+
+    private val file = File(root, "settings.json")
+    private val json = Json {
+        ignoreUnknownKeys = true
+        prettyPrint = true
+    }
+
+    fun load(): Settings = try {
+        if (file.isFile) json.decodeFromString<Settings>(file.readText()) else Settings()
+    } catch (e: Exception) {
+        // A corrupt settings file must not brick the app: defaults win.
+        Settings()
+    }
+
+    fun save(settings: Settings) {
+        root.mkdirs()
+        file.writeText(json.encodeToString(Settings.serializer(), settings))
+    }
+
+    fun setFrameRate(fps: Int?) {
+        save(load().copy(frameRateFps = fps))
+    }
+
+    fun setPollHz(hz: Int?) {
+        save(load().copy(pollHz = hz))
+    }
+
+    fun setDynamicColor(on: Boolean) {
+        save(load().copy(dynamicColor = on))
+    }
+}
