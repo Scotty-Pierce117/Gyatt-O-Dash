@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The launcher icon draws its own picture full bleed (see
+         tools/make-launcher-icons.ps1), so the adaptive background is only
+         ever seen in the sliver a launcher reveals when it parallaxes the
+         layers. It traces the artwork's own top-to-bottom wash, sampled from
+         the picture, so that sliver has nowhere to show. -->
+    <color name="ic_launcher_background_top">#FFF09A67</color>
+    <color name="ic_launcher_background_bottom">#FF524163</color>
+</resources>
