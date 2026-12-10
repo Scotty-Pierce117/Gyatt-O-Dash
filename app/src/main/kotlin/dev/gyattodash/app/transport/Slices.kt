@@ -1,6 +1,9 @@
 package dev.gyattodash.app.transport
 
+import dev.gyattodash.decoder.Bundle
 import dev.gyattodash.decoder.ChannelEntry
+import dev.gyattodash.decoder.ChannelOverride
+import dev.gyattodash.decoder.effectiveEntries
 
 /** A contiguous run of the channel block that must be fetched. */
 data class Slice(val offset: Int, val count: Int)
@@ -23,6 +26,16 @@ object Slices {
 
     /** Gaps up to this many bytes are cheaper to fetch than to skip. */
     private const val MERGE_GAP = 8
+
+    /**
+     * The bytes the dashboard's **effective** bindings need. With no
+     * overrides this is today's authored closure; a remap contributes its
+     * catalogue channel instead, and an expression contributes its raw inputs.
+     */
+    fun forBundle(
+        bundle: Bundle,
+        overrides: Collection<ChannelOverride> = emptyList(),
+    ): List<Slice> = forManifest(bundle.effectiveEntries(overrides))
 
     fun forManifest(entries: List<ChannelEntry>): List<Slice> {
         val spans = entries

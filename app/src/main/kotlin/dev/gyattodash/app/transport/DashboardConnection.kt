@@ -5,7 +5,9 @@ import dev.gyattodash.app.Diag
 import android.content.Context
 import dev.gyattodash.decoder.Bundle
 import dev.gyattodash.decoder.ChannelDecoder
+import dev.gyattodash.decoder.ChannelOverride
 import dev.gyattodash.decoder.ChannelValues
+import dev.gyattodash.decoder.effectiveEntries
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -56,6 +58,7 @@ class DashboardConnection(
     private val bundle: Bundle,
     private val onState: (LinkState) -> Unit,
     private val onValues: (Map<String, Double>) -> Unit,
+    private val overrides: List<ChannelOverride> = emptyList(),
 ) {
     private val link = UsbSerialLink(context)
     private var bytesRead = 0L
@@ -112,9 +115,12 @@ class DashboardConnection(
         onState(LinkState.Connecting)
 
         val manifest = bundle.channels
+        // The effective bindings, not the authored closure: a phone-side remap
+        // changes what must be decoded and polled.
+        val entries = bundle.effectiveEntries(overrides)
         val decoder = ChannelDecoder(manifest)
         val statusBytes = if (manifest.hasStatusByte) 1 else 0
-        val slices = Slices.forManifest(manifest.entries)
+        val slices = Slices.forManifest(entries)
         val block = ByteArray(manifest.blockSize)
         val readBuffer = ByteArray(8192)
 
@@ -199,7 +205,7 @@ class DashboardConnection(
                 // is not. 40 Hz is already faster than the screen.
                 if (now - lastPushAt >= 25) {
                     lastPushAt = now
-                    val values = runCatching { decoder.decodeBlock(block) }
+                    val values = runCatching { decoder.decodeBlock(block, entries) }
                         .onFailure { decodeError = it.message ?: it::class.java.simpleName }
                         .getOrNull()
                     if (values != null) {
