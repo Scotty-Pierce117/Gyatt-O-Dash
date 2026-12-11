@@ -19,24 +19,29 @@
 
     Writes, per density, under app/src/main/res:
       mipmap-<density>/ic_launcher_foreground.png   the 108dp adaptive layer
+      mipmap-<density>/ic_launcher_monochrome.png   the themed-icon layer
       mipmap-<density>/ic_launcher.png              the 48dp pre-Adaptive-Icon
       mipmap-<density>/ic_launcher_round.png        fallback
 
-    and, only with `-Monochrome`, `ic_launcher_monochrome.png`. The themed icon
-    layer is off by default: installing it makes the launcher replace the whole
-    icon with that silhouette flooded in a wallpaper colour the app cannot
-    choose, which is not the look this icon wants. Nothing on the Android side
-    can tint the *colour* layers, so leaving the layer out is the only way to
-    keep the artwork as drawn.
+    The monochrome layer is written by default. It is what lets the system theme
+    the icon (Android 13+): the launcher takes this silhouette and floods it
+    with a colour it picks itself, so the icon matches the rest of the home
+    screen instead of keeping its own palette. When the launcher is not theming,
+    it ignores this layer and draws the colour layers over the tile. The
+    silhouette is the artwork with the two gauge faces knocked out, so the
+    shorts-and-gauges still read once everything is one flat colour.
+    `-SkipMonochrome` leaves it out - and then the `<monochrome>` element in
+    mipmap-anydpi-v26/ic_launcher*.xml has to go too, or the build references a
+    missing drawable.
 
     All of them carry the same cutout over the tile colour. The two 48dp PNGs are
     identical and minSdk 26 makes them nearly unreachable - a launcher on this
     app's range always takes the mipmap-anydpi-v26 adaptive icon - but they exist
     so no device ever falls back to a missing icon.
 
-    The draft art is `tools/launcher-icon.png`; replace it and re-run when the
-    commissioned icon lands. The 48dp PNGs bake `-Background` in because they
-    cannot reference a colour resource.
+    The art is `tools/launcher-icon.png`; replace it and re-run when a new icon
+    lands. The 48dp PNGs bake `-Background` in because they cannot reference a
+    colour resource.
 
 .EXAMPLE
     tools/make-launcher-icons.ps1
@@ -50,7 +55,7 @@ param(
     [string] $ResRoot,
     [string] $Background = '#1B1D20',
     [double] $Scale = 0.55,
-    [switch] $Monochrome
+    [switch] $SkipMonochrome
 )
 
 $ErrorActionPreference = 'Stop'
@@ -127,9 +132,11 @@ $tile  = if ($Background) { [System.Drawing.ColorTranslator]::FromHtml($Backgrou
 # The themed-icon layer: a silhouette of the artwork with the two gauge faces
 # knocked out, so it still reads as shorts-and-gauges once the launcher has
 # flooded it with a single colour. The dials are addressed as fractions of the
-# artwork's bounding box, which is measured here rather than hard-coded.
-$dialCentres = @(@(0.349, 0.360), @(0.650, 0.360))
-$dialRadius  = 0.128
+# artwork's bounding box, which is measured here rather than hard-coded; the
+# three numbers are per-artwork and have to be re-measured when the art changes
+# (they are the inner face of each bezel, measured on tools/launcher-icon.png).
+$dialCentres = @(@(0.325, 0.436), @(0.674, 0.436))
+$dialRadius  = 0.123
 
 function Get-ArtBox {
     param([System.Drawing.Image] $Image)
@@ -296,7 +303,7 @@ function New-ScaledBitmap {
 
 try {
     $monoMask = $null
-    if ($Monochrome) {
+    if (-not $SkipMonochrome) {
         $artBox = Get-ArtBox -Image $image
         # One crisp mask, thresholded once, then scaled per density: the binary
         # pass is the expensive part and it does not need repeating five times.
@@ -315,7 +322,7 @@ try {
             @{ File = 'ic_launcher.png';            Size = $legacy;     Fill = $tile },
             @{ File = 'ic_launcher_round.png';      Size = $legacy;     Fill = $tile }
         )
-        if ($Monochrome) {
+        if (-not $SkipMonochrome) {
             $targets += @{ File = 'ic_launcher_monochrome.png'; Size = $foreground; Monochrome = $true }
         }
 

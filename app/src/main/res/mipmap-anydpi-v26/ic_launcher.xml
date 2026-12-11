@@ -4,15 +4,16 @@
 
      The background cannot be transparent: AdaptiveIconDrawable fills its layer
      bitmap with opaque black first, so a transparent background draws as a black
-     square.
+     square. When the launcher is theming icons it ignores this layer and paints
+     its own tile behind the tinted monochrome silhouette.
 
-     There is no <monochrome> layer on purpose. Themed icons take the monochrome
-     silhouette and flood it with a colour the launcher picks from the wallpaper
-     - the app cannot choose that colour - so participating meant the icon
-     turning into a flat tinted shape. Without the layer the launcher shows these
-     colour layers instead. Regenerate the bitmaps with
-     tools/make-launcher-icons.ps1. -->
+     The <monochrome> layer is what lets the system theme the icon (Android 13+):
+     the launcher takes that silhouette and floods it with a colour it picks, so
+     the icon follows the home screen's theme. Below 13 - and on any launcher
+     that is not theming - the element is ignored and the colour layers above are
+     drawn instead. Regenerate the bitmaps with tools/make-launcher-icons.ps1. -->
 <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
     <background android:drawable="@color/ic_launcher_background" />
     <foreground android:drawable="@mipmap/ic_launcher_foreground" />
+    <monochrome android:drawable="@mipmap/ic_launcher_monochrome" />
 </adaptive-icon>
