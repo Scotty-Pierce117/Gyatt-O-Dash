@@ -6,7 +6,8 @@ import kotlin.math.round
 
 /**
  * A rectangle placed on a page, normalized to `0..1`. The same shape is what
- * the overrides sidecar stores, so persistence cannot invent a different rect.
+ * the dash document's instance stores, so persistence cannot invent a
+ * different rect.
  */
 @Serializable
 data class LayoutRect(
