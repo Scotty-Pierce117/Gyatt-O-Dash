@@ -1,6 +1,7 @@
 package dev.gyattodash.app
 
 import java.io.File
+import dev.gyattodash.decoder.Bundle
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -215,5 +216,28 @@ class LibraryStoreTest {
         assertTrue(
             baseline.readBytes().contentEquals(fixtureText().toByteArray(Charsets.UTF_8)),
         )
+    }
+
+    @Test
+    fun `export writes the re-bundled documents and the edit travels`() {
+        val store = newStore()
+        val entry = (store.importText(fixtureText()) as ImportResult.Ok).entry
+        store.patchDash(
+            entry.id,
+            """{"pages":{"page-main":{"fixture-tach":{"channel":"fuelTankLevel"}}}}""",
+        )
+
+        val file = store.export(entry.id)
+
+        assertTrue(file.isFile)
+        assertEquals("format-fixture.gdash", file.name)
+        val bundle = Bundle.parse(file.readText())
+        assertEquals("format-fixture", bundle.dashboardId)
+        // The remap's catalogue entry is in the recomputed closure.
+        assertTrue(bundle.channels.entries.any { it.name == "fuelTankLevel" })
+        assertTrue(bundle.channels.entries.none { it.name == "RPMValue" })
+        // The exporter is this app at this build's version.
+        assertTrue(file.readText().contains("\"app\":\"Gyatt-O-Dash\""))
+        assertTrue(file.readText().contains("\"version\":\"${BuildConfig.VERSION_NAME}\""))
     }
 }

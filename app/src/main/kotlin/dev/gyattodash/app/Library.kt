@@ -142,6 +142,24 @@ class LibraryStore(private val root: File) {
     /** "Reset all": the whole dash document (and its gauges) from the Baseline. */
     fun resetToBaseline(id: String): Boolean = documents.resetToBaseline(id)
 
+    /** Where an exported bundle lands; [export] writes it, existence is not implied. */
+    fun exportFile(id: String): File = File(root, "exports/$id.gdash")
+
+    /**
+     * Re-bundles the entry's live documents against its Baseline (ADR 0004)
+     * and writes the result where the share sheet can reach it.
+     *
+     * @throws dev.gyattodash.decoder.ExportException when a gauge binding
+     *   cannot be resolved; the caller shows the message.
+     */
+    fun export(id: String): File {
+        val file = exportFile(id)
+        val text = documents.exportText(id, BuildConfig.VERSION_NAME)
+        file.parentFile?.mkdirs()
+        file.writeText(text)
+        return file
+    }
+
     /** Where a rendered first page is cached; existence is not implied. */
     fun thumbFile(id: String): File = File(thumbDir, "$id.png")
 
