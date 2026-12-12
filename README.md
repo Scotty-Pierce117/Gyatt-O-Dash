@@ -6,9 +6,10 @@ You design the dash on the desktop, export it as a `.gdash` bundle, copy it to t
 phone, and the phone renders it live from an ECU connected over USB-OTG serial or a
 Bluetooth SPP adapter.
 
-> **Status: pre-implementation.** The route is charted in
-> [issue #1](https://github.com/Scotty-Pierce117/Gyatt-O-Dash/issues/1); the map
-> lists every decision still open and every ticket blocked behind one.
+> **Status:** shipped and growing — the viewer renders, edits and re-exports. The
+> route to the feature-rich, stable era is charted in
+> [issue #30](https://github.com/Scotty-Pierce117/Gyatt-O-Dash/issues/30) (the v3
+> wayfinder map).
 
 ## How it fits together
 
@@ -20,14 +21,16 @@ LibreTune (desktop)  ──export──▶  .gdash bundle  ──import──▶
                                                                     ECU
 ```
 
-- **The desktop stays the editor.** Pages, gauge placement, styles and motion are
-  authored in LibreTune; the phone never edits them.
+- **Both apps are editors.** The desktop authors and exports; the phone edits its
+  documents, saves gauges and re-exports — a dash round-trips through `.gdash` in
+  both directions ([ADR 0004](docs/adr/0004-the-phone-is-a-peer-author.md)).
 - **The bundle is the whole contract.** It carries the dashboard, every gauge it
   references, the gauge artwork, and a manifest that says how to read this ECU's
   realtime frames.
-- **The phone does three jobs:** decode bytes into named channels, supply the
-  channels no ECU publishes (compass bearing, G-meter) from its own sensors, and
-  render gauges from those channels.
+- **The phone does four jobs:** decode bytes into named channels, supply the
+  channels no ECU publishes (compass bearing, G-meter) from its own sensors,
+  render gauges from those channels, and author — edit, save and re-export
+  dashboards.
 
 ## Decisions
 
@@ -37,6 +40,9 @@ LibreTune (desktop)  ──export──▶  .gdash bundle  ──import──▶
   from an exported manifest rather than sharing LibreTune's Rust core.
 - [ADR 0003](docs/adr/0003-bundle-is-a-frozen-snapshot.md) — the bundle is a frozen,
   self-contained snapshot; the phone holds no tune.
+- [ADR 0004](docs/adr/0004-the-phone-is-a-peer-author.md) — the phone is a peer
+  author: imports thaw into documents, the bundle survives as the read-only
+  Baseline, and `.gdash` travels in both directions.
 - The wire format itself: [docs/spec/bundle-v2.md](docs/spec/bundle-v2.md).
 - Vocabulary: [GLOSSARY.md](GLOSSARY.md).
 
@@ -59,8 +65,7 @@ Gradle itself.
 
 ## Non-goals
 
-No tune writes, no burns, no datalogging, no gauge editing on the phone. The viewer
-never mutates the ECU.
+No tune writes, no burns, no datalogging. The viewer never mutates the ECU.
 
 ## Licence
 

@@ -1,5 +1,11 @@
 # The bundle is a frozen, self-contained snapshot
 
+> **Superseded (policy half) by [ADR 0004 — the phone is a peer author](0004-the-phone-is-a-peer-author.md):**
+> the decode half below survives intact — the manifest and envelope stay frozen,
+> and no INI ever reaches the phone. What changed is authoring: importing thaws
+> `dash` and `gauges` into phone-owned documents, kept against the read-only
+> Baseline.
+
 A `.gdash` file carries the dashboard, its gauges, the artwork, and a manifest of the
 channels the dashboard needs — with tune constants already folded to literals and the
 channel table reduced to the set the gauges can reach. The phone therefore holds no tune,

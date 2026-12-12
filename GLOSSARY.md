@@ -1,7 +1,8 @@
 # Gyatt-O-Dash
 
-An Android viewer for dashboard clusters authored in LibreTune. It renders
-**gauges** from an exported **bundle** and decodes live ECU data itself.
+An Android editor and viewer for dashboard clusters. It renders **gauges** from
+an imported **bundle** or its own documents, decodes live ECU data itself, and
+re-exports what it authors.
 
 ## Language
 
@@ -22,12 +23,6 @@ One placement of a **gauge** on a **page**, carrying its own position, size and
 optional style or channel overrides.
 _Avoid_: item, tile, copy
 
-**Override**:
-A phone-side patch to one **instance** — position, size, z-order, channel
-binding or motion preset — stored in the phone's **library** beside its
-**bundle**, never inside it. The bundle stays a frozen snapshot.
-_Avoid_: edit, customization, local change
-
 **Renderer**:
 The drawing routine a **gauge** names — built in, or authored through the sandbox.
 _Avoid_: painter, skin, widget type
@@ -37,9 +32,15 @@ A named quantity the ECU publishes, such as `rpm` or `map`.
 _Avoid_: signal, value, parameter
 
 **Bundle**:
-The single file the desktop exports and the viewer imports: a **dashboard**, its
-**gauges**, their artwork, and the **manifest**.
+The single file that crosses between apps: a **dashboard**, its **gauges**,
+their artwork, and the **manifest**. An envelope, not storage — importing
+thaws it into documents ([ADR 0004](docs/adr/0004-the-phone-is-a-peer-author.md)).
 _Avoid_: export, package, project
+
+**Baseline**:
+The imported **bundle** an entry keeps read-only: what its documents thawed
+from, the target of "reset", and the reference a re-import is offered against.
+_Avoid_: original, snapshot, source of truth
 
 **Manifest**:
 The part of a **bundle** that says how this ECU's frames become **channels**.
@@ -61,7 +62,8 @@ The byte link to the ECU — USB-OTG serial or Bluetooth SPP.
 _Avoid_: driver, connection, port
 
 **Library**:
-The set of **bundles** installed on the phone.
+The set of **dashboards** installed on the phone, each a document with its
+**Baseline**.
 _Avoid_: dashboard list, collection
 
 **Test signal**:

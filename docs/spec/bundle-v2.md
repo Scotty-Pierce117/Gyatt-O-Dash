@@ -1,13 +1,13 @@
 # `.gdash` v2 — the bundle format
 
 **Status:** decided ([Pin the .gdash bundle v2 spec](https://github.com/Scotty-Pierce117/Gyatt-O-Dash/issues/18)).
-**Producer:** LibreTune — [.gdash v2 exporter rename (clean break)](https://github.com/Scotty-Pierce117/LibreTune/issues/63), [Exporter v2: full channel catalogue](https://github.com/Scotty-Pierce117/LibreTune/issues/64).
-**Consumer:** the Android app — [Read .gdash v2 on the phone (clean-break rename)](https://github.com/Scotty-Pierce117/Gyatt-O-Dash/issues/21), [Decoder: bundle catalogue + remap-aware poll slices](https://github.com/Scotty-Pierce117/Gyatt-O-Dash/issues/24).
+**Producer:** LibreTune — [.gdash v2 exporter rename (clean break)](https://github.com/Scotty-Pierce117/LibreTune/issues/63), [Exporter v2: full channel catalogue](https://github.com/Scotty-Pierce117/LibreTune/issues/64). **The phone too** — it re-bundles its authored documents with the Baseline's preserved manifest ([ADR 0004](../adr/0004-the-phone-is-a-peer-author.md)).
+**Consumer:** the Android app — [Read .gdash v2 on the phone (clean-break rename)](https://github.com/Scotty-Pierce117/Gyatt-O-Dash/issues/21), [Decoder: bundle catalogue + remap-aware poll slices](https://github.com/Scotty-Pierce117/Gyatt-O-Dash/issues/24). **LibreTune as well** — it lifts `dash` and `gauges` verbatim from a phone export into its library.
 **Fixture:** [`fixtures/format-fixture.gdash`](fixtures/format-fixture.gdash), built by [`fixtures/build-fixture.mjs`](fixtures/build-fixture.mjs).
 
-A `.gdash` file is the **entire** interface between the desktop editor and the phone
-viewer. The desktop writes it; the phone reads it; nothing else is shared — no INI, no
-tune, no database, no network.
+A `.gdash` file is the **entire** interface between the apps. Either side writes
+it; the other reads it (see "Phone authoring" below); nothing else is shared — no
+INI, no tune, no database, no network.
 
 ## What changed from v1
 
@@ -271,9 +271,11 @@ clear](https://github.com/Scotty-Pierce117/Gyatt-O-Dash/issues/23) and recorded 
 3. Every `gauge_ref` must resolve. Refuse otherwise — a dashboard with holes is worse
    than no dashboard.
 4. Identity is **`dashboard_id`** (required; `dash` carries no id). Re-importing the same
-   id **replaces** the stored copy and keeps the phone's own settings and overrides for
-   it (frame rate, orientation override, last-opened position, and the v2 override
-   sidecar). The desktop remains the single source of truth.
+   id **prompts** ([ADR 0004](../adr/0004-the-phone-is-a-peer-author.md)): the new bundle
+   becomes the entry's Baseline while the phone's documents stand (default); adopting the
+   new bundle as the document, or keeping both as separate entries, are offered each
+   time. The phone's own settings (frame rate, orientation, last-opened position)
+   always survive.
 5. Render a first-page thumbnail at import and cache it.
 6. Record `source.ini_signature`; at connect time a mismatch **warns and allows override**,
    naming both signatures.
@@ -282,6 +284,24 @@ clear](https://github.com/Scotty-Pierce117/Gyatt-O-Dash/issues/23) and recorded 
 
 **Warnings, never fatal:** unknown renderer id (draws the engine's fallback), unknown
 channel name (element hides), unknown asset id (draws nothing), unknown fields.
+
+## Phone authoring ([ADR 0004](../adr/0004-the-phone-is-a-peer-author.md))
+
+The phone is a peer author, not a frozen-snapshot viewer. Importing thaws a bundle
+into **documents** — a `DashFile` plus its `GaugeFile`s, verbatim v2 documents, so
+thawing is lossless — and keeps the imported file read-only as the entry's
+**Baseline** (the reset target). Edits write documents; the manifest and envelope
+stay frozen exactly as ADR 0003's decode half demands: a new gauge binds only what
+the bundle's `catalogue` publishes or a device channel supplies, and no INI ever
+reaches the phone.
+
+A phone export re-bundles: its documents plus the Baseline's `channels` block, with
+`entries` recomputed as the dash's new closure from `catalogue` entries (the closure
+rules above are unchanged — only who computes them). `format_version` stays `2`;
+`exporter.app` carries the writing app's name. LibreTune reads a phone export by
+lifting `dash` and `gauges` verbatim into its library and regenerating the manifest
+from its own INI. A from-scratch phone dashboard has no Baseline: it clones another
+entry's manifest + catalogue as its channels source.
 
 ## Golden vectors
 
