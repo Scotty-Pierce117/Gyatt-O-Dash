@@ -1,0 +1,649 @@
+package dev.gyattodash.decoder
+
+import java.io.File
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import org.junit.jupiter.api.io.TempDir
+
+/**
+ * The document store behind ADR 0004: a bundle thaws into a `DashFile`
+ * document and its `GaugeFile`s, the imported file stays byte-untouched as
+ * the Baseline, and the frozen-bundle era's patches bake into the documents.
+ */
+class DocumentsTest {
+
+    @TempDir
+    lateinit var tmp: File
+
+    private fun fixtureText(): String =
+        fixtureFile().readText()
+
+    private fun fixtureFile(): File =
+        File(System.getProperty("gdash.fixtures") ?: "../docs/spec/fixtures")
+            .resolve("format-fixture.gdash")
+
+    private fun newStore(): DocumentStore = DocumentStore(tmp.resolve("library"))
+
+    private fun bundle(text: String = fixtureText()): Bundle = Bundle.parse(text)
+
+    private fun patch(vararg pair: Pair<String, Any>): JsonObject {
+        // helper for terse patch maps
+        return JsonObject(pair.associate { (k, v) ->
+            k to when (v) {
+                is Number -> kotlinx.serialization.json.JsonPrimitive(v)
+                is String -> kotlinx.serialization.json.JsonPrimitive(v)
+                is JsonObject -> v
+                else -> throw IllegalArgumentException()
+            }
+        })
+    }
+
+    private fun patches(pageId: String, gaugeRef: String, instancePatch: JsonObject): JsonObject =
+        JsonObject(
+            mapOf(
+                "pages" to JsonObject(
+                    mapOf(pageId to JsonObject(mapOf(gaugeRef to instancePatch))),
+                ),
+            ),
+        )
+
+    // -- thaw -------------------------------------------------------------------
+
+    @Test
+    fun `thaw writes the dash and every gauge as its own document`() {
+        val store = newStore()
+        val fixture = bundle()
+
+        store.thaw(fixture, fixtureFile().readBytes(), patchesJson = null)
+
+        val id = fixture.dashboardId
+        assertTrue(store.dashFile(id).isFile)
+        assertEquals(7, store.gaugeDocuments(id).size)
+        // One file per gauge, named by the gauge's own id.
+        assertTrue(store.gaugeFile(id, "fixture-tach").isFile)
+        assertTrue(store.gaugeFile(id, "fixture-wb-fault-lamp").isFile)
+
+        // The documents are exactly the bundle's dash and gauges, verbatim.
+        assertEquals(
+            Json.parseToJsonElement(fixture.dashJson!!),
+            Json.parseToJsonElement(store.dashJson(id)!!),
+        )
+        assertEquals(fixture.gaugesJson.size, store.gaugeDocuments(id).size)
+        store.gaugeDocuments(id).forEach { gauge ->
+            val id2 = gauge["id"]!!.jsonPrimitive.content
+            val original = fixture.gaugesJson
+                .map { Json.parseToJsonElement(it).jsonObject }
+                .single { it["id"]!!.jsonPrimitive.content == id2 }
+            assertEquals(original, gauge)
+        }
+    }
+
+    @Test
+    fun `the baseline is the imported file, byte untouched`() {
+        val store = newStore()
+        val fixture = bundle()
+        val bytes = fixtureFile().readBytes()
+
+        store.thaw(fixture, bytes, patchesJson = null)
+
+        assertTrue(store.baselineFile(fixture.dashboardId).isFile, "the bundle file itself is the Baseline")
+        assertTrue(
+            store.baselineFile(fixture.dashboardId).readBytes().contentEquals(bytes),
+            "the Baseline is read-only input, not a re-serialization",
+        )
+        assertFalse(store.legacyBundleFile(fixture.dashboardId).exists())
+        assertFalse(store.sidecarFile(fixture.dashboardId).exists())
+    }
+
+    @Test
+    fun `thaw itself does not validate the closure — import's rules stay import's`() {
+        val store = newStore()
+        val broken = fixtureText().replaceFirst("\"fixture-tach\"", "\"fixture-missing\"")
+        // LibraryStore refuses a bundle with holes before thawing (unchanged
+        // validation); thaw only stores what it is given.
+        store.thaw(Bundle.parse(broken), broken.toByteArray(), null)
+        assertNotNull(store.dashJson(bundle().dashboardId))
+    }
+
+    // -- bake (each override kind lands in the document fields) -----------------
+
+    @Test
+    fun `a layout patch becomes the instance's rect`() {
+        val store = newStore()
+        val fixture = bundle()
+        store.thaw(fixture, fixtureFile().readBytes(), null)
+
+        val result = store.patchedDashJson(
+            fixture.dashboardId,
+            patches(
+                "page-main",
+                "fixture-tach",
+                patch("layout" to patch("x" to 0.11, "y" to 0.12, "w" to 0.33, "h" to 0.44)),
+            ).toString(),
+        )!!
+
+        val item = DocumentStore.instanceOf(
+            Json.parseToJsonElement(result).jsonObject,
+            "page-main",
+            "fixture-tach",
+        )!!
+        val layout = item["layout"]!!.jsonObject
+        assertEquals(0.11, layout["x"]!!.jsonPrimitive.doubleOrNull!!, 1e-9)
+        assertEquals(0.12, layout["y"]!!.jsonPrimitive.doubleOrNull!!, 1e-9)
+        assertEquals(0.33, layout["w"]!!.jsonPrimitive.doubleOrNull!!, 1e-9)
+        assertEquals(0.44, layout["h"]!!.jsonPrimitive.doubleOrNull!!, 1e-9)
+        // Other instances keep their authored rect.
+        val untouched = DocumentStore.instanceOf(
+            Json.parseToJsonElement(result).jsonObject,
+            "page-main",
+            "fixture-boost",
+        )!!
+        assertEquals(0.44, untouched["layout"]!!.jsonObject["x"]!!.jsonPrimitive.doubleOrNull!!, 1e-9)
+    }
+
+    @Test
+    fun `a z patch replaces the draw order`() {
+        val store = newStore()
+        val fixture = bundle()
+        store.thaw(fixture, fixtureFile().readBytes(), null)
+
+        val result = store.patchedDashJson(
+            fixture.dashboardId,
+            patches("page-main", "fixture-boost", patch("z" to 7)).toString(),
+        )!!
+
+        assertEquals(
+            7,
+            DocumentStore.instanceOf(
+                Json.parseToJsonElement(result).jsonObject,
+                "page-main",
+                "fixture-boost",
+            )!!["z"]!!.jsonPrimitive.intOrNull!!,
+        )
+    }
+
+    @Test
+    fun `a channel patch becomes the instance's channel_override`() {
+        val store = newStore()
+        val fixture = bundle()
+        store.thaw(fixture, fixtureFile().readBytes(), null)
+
+        val result = store.patchedDashJson(
+            fixture.dashboardId,
+            patches("page-main", "fixture-tach", patch("channel" to "fuelTankLevel")).toString(),
+        )!!
+
+        assertEquals(
+            "fuelTankLevel",
+            DocumentStore.instanceOf(
+                Json.parseToJsonElement(result).jsonObject,
+                "page-main",
+                "fixture-tach",
+            )!!["channel_override"]!!.jsonPrimitive.content,
+        )
+        assertEquals(
+            listOf("fixture-tach" to "fuelTankLevel"),
+            DocumentStore.channelOverridesOf(Json.parseToJsonElement(result).jsonObject)
+                .map { it.gauge to it.channel },
+        )
+    }
+
+    @Test
+    fun `a motion patch becomes the resolved spec fields`() {
+        val store = newStore()
+        val fixture = bundle()
+        store.thaw(fixture, fixtureFile().readBytes(), null)
+
+        val result = store.patchedDashJson(
+            fixture.dashboardId,
+            patches("page-main", "fixture-tach", patch("motion" to patch("preset" to "racing"))).toString(),
+        )!!
+
+        val motion = DocumentStore.instanceOf(
+            Json.parseToJsonElement(result).jsonObject,
+            "page-main",
+            "fixture-tach",
+        )!!["motion_overrides"]!!.jsonObject
+        assertEquals("racing", motion["preset"]!!.jsonPrimitive.content)
+        assertEquals(900.0, motion["stiffness"]!!.jsonPrimitive.doubleOrNull!!, 1e-9)
+        assertEquals(0.55, motion["damping_ratio"]!!.jsonPrimitive.doubleOrNull!!, 1e-9)
+        assertEquals(0.5, motion["fall_scale"]!!.jsonPrimitive.doubleOrNull!!, 1e-9)
+    }
+
+    @Test
+    fun `an unknown preset is not baked`() {
+        val store = newStore()
+        val fixture = bundle()
+        store.thaw(fixture, fixtureFile().readBytes(), null)
+
+        val result = store.patchedDashJson(
+            fixture.dashboardId,
+            patches("page-main", "fixture-tach", patch("motion" to patch("preset" to "bogus"))).toString(),
+        )!!
+
+        assertNull(
+            DocumentStore.instanceOf(
+                Json.parseToJsonElement(result).jsonObject,
+                "page-main",
+                "fixture-tach",
+            )!!["motion_overrides"],
+        )
+    }
+
+    @Test
+    fun `a patch for a gauge_ref the document lost does not apply`() {
+        val store = newStore()
+        val fixture = bundle()
+        store.thaw(fixture, fixtureFile().readBytes(), null)
+
+        val result = store.patchedDashJson(
+            fixture.dashboardId,
+            patches("page-main", "fixture-gone", patch("channel" to "fuelTankLevel")).toString(),
+        )!!
+
+        // Nothing changed: a dropped patch must not leave a hole.
+        assertEquals(
+            Json.parseToJsonElement(fixture.dashJson!!),
+            Json.parseToJsonElement(result),
+        )
+    }
+
+    @Test
+    fun `a patch keyed under a stale page follows the ref to its page`() {
+        val store = newStore()
+        val fixture = bundle()
+        store.thaw(fixture, fixtureFile().readBytes(), null)
+
+        val result = store.patchedDashJson(
+            fixture.dashboardId,
+            patches("page-old", "fixture-tach", patch("channel" to "fuelTankLevel")).toString(),
+        )!!
+
+        assertEquals(
+            "fuelTankLevel",
+            DocumentStore.instanceOf(
+                Json.parseToJsonElement(result).jsonObject,
+                "page-main",
+                "fixture-tach",
+            )!!["channel_override"]!!.jsonPrimitive.content,
+        )
+    }
+
+    @Test
+    fun `patchDash persists and patchedDashJson previews without writing`() {
+        val store = newStore()
+        val fixture = bundle()
+        store.thaw(fixture, fixtureFile().readBytes(), null)
+        val patchText = patches("page-main", "fixture-tach", patch("channel" to "fuelTankLevel")).toString()
+
+        val preview = store.patchedDashJson(fixture.dashboardId, patchText)
+        assertEquals(fixture.dashJson, store.dashJson(fixture.dashboardId))
+        assertNotNull(preview)
+
+        val committed = store.patchDash(fixture.dashboardId, patchText)
+        assertEquals(preview, committed)
+        assertEquals(preview, store.dashJson(fixture.dashboardId))
+    }
+
+    // -- migration --------------------------------------------------------------
+
+    /** A frozen-bundle-era library: the bundle file plus a sidecar. */
+    private fun installLegacy(store: DocumentStore, id: String, text: String, sidecar: String?) {
+        store.legacyBundleFile(id).parentFile!!.mkdirs()
+        store.legacyBundleFile(id).writeText(text)
+        sidecar?.let { store.sidecarFile(id).writeText(it) }
+    }
+
+    @Test
+    fun `migration thaws a legacy pair with its patches baked in`() {
+        val store = newStore()
+        val sidecar = patches(
+            "page-main",
+            "fixture-tach",
+            patch(
+                "layout" to patch("x" to 0.11, "y" to 0.12, "w" to 0.33, "h" to 0.44),
+                "z" to 5,
+                "channel" to "fuelTankLevel",
+                "motion" to patch("preset" to "racing"),
+            ),
+        ).toString()
+        installLegacy(store, "format-fixture", fixtureText(), sidecar)
+
+        val report = store.migrateAll()
+
+        assertEquals(listOf("format-fixture"), report.migrated)
+        assertTrue(report.skipped.isEmpty())
+        val id = "format-fixture"
+        // The patches are in the document now, not in a patch layer.
+        val item = DocumentStore.instanceOf(
+            Json.parseToJsonElement(store.dashJson(id)!!).jsonObject,
+            "page-main",
+            "fixture-tach",
+        )!!
+        assertEquals(0.11, item["layout"]!!.jsonObject["x"]!!.jsonPrimitive.doubleOrNull!!, 1e-9)
+        assertEquals(5, item["z"]!!.jsonPrimitive.intOrNull!!)
+        assertEquals("fuelTankLevel", item["channel_override"]!!.jsonPrimitive.content)
+        assertEquals("racing", item["motion_overrides"]!!.jsonObject["preset"]!!.jsonPrimitive.content)
+        // The old files are gone; the bundle lives on as the Baseline.
+        assertFalse(store.legacyBundleFile(id).exists())
+        assertFalse(store.sidecarFile(id).exists())
+        assertTrue(store.baselineFile(id).readBytes().contentEquals(fixtureFile().readBytes()))
+        assertTrue(store.documentsComplete(id, bundle().gaugesJson.map { it.gaugeId() }))
+    }
+
+    @Test
+    fun `migration without a sidecar thaws the authored document`() {
+        val store = newStore()
+        installLegacy(store, "format-fixture", fixtureText(), null)
+
+        val report = store.migrateAll()
+
+        assertEquals(listOf("format-fixture"), report.migrated)
+        assertEquals(
+            Json.parseToJsonElement(bundle().dashJson!!),
+            Json.parseToJsonElement(store.dashJson("format-fixture")!!),
+        )
+    }
+
+    @Test
+    fun `migration is idempotent`() {
+        val store = newStore()
+        installLegacy(store, "format-fixture", fixtureText(), null)
+
+        val first = store.migrateAll()
+        val dashAfterFirst = store.dashJson("format-fixture")
+        val baselineAfterFirst = store.baselineFile("format-fixture").readBytes()
+        val second = store.migrateAll()
+
+        // The second run is a no-op: there is no legacy pair left to migrate.
+        assertTrue(first.migrated.contains("format-fixture"))
+        assertTrue(second.migrated.isEmpty())
+        assertTrue(second.skipped.isEmpty())
+        assertEquals(dashAfterFirst, store.dashJson("format-fixture"))
+        assertTrue(store.baselineFile("format-fixture").readBytes().contentEquals(baselineAfterFirst))
+    }
+
+    @Test
+    fun `migration survives an interruption between writing and deleting`() {
+        val store = newStore()
+        installLegacy(store, "format-fixture", fixtureText(), null)
+
+        // Simulate a crash after the documents landed but before the legacy
+        // files were removed: the same state a re-run must clean up.
+        store.thaw(bundle(), fixtureFile().readBytes(), null)
+        installLegacy(store, "format-fixture", fixtureText(), null)
+
+        val report = store.migrateAll()
+
+        assertTrue(report.migrated.contains("format-fixture"))
+        assertFalse(store.legacyBundleFile("format-fixture").exists())
+        assertEquals(
+            Json.parseToJsonElement(bundle().dashJson!!),
+            Json.parseToJsonElement(store.dashJson("format-fixture")!!),
+        )
+    }
+
+    @Test
+    fun `an incomplete document directory is redone, not trusted`() {
+        val store = newStore()
+        installLegacy(store, "format-fixture", fixtureText(), null)
+        // A half-written thaw: the dash landed, a gauge file did not.
+        store.entryDir("format-fixture").mkdirs()
+        store.dashFile("format-fixture").writeText(bundle().dashJson!!)
+        store.gaugeDir("format-fixture").mkdirs()
+
+        val report = store.migrateAll()
+
+        assertTrue(report.migrated.contains("format-fixture"))
+        assertTrue(store.documentsComplete("format-fixture", bundle().gaugesJson.map { it.gaugeId() }))
+    }
+
+    @Test
+    fun `a corrupt bundle is left in place with its sidecar`() {
+        val store = newStore()
+        installLegacy(store, "broken", "{ this is not a bundle", """{"pages":{}}""")
+        installLegacy(store, "format-fixture", fixtureText(), null)
+
+        val report = store.migrateAll()
+
+        assertEquals(listOf("format-fixture"), report.migrated)
+        assertEquals(listOf("broken"), report.skipped)
+        assertTrue(store.legacyBundleFile("broken").exists())
+        assertTrue(store.sidecarFile("broken").exists())
+        assertFalse(store.hasDocuments("broken"))
+    }
+
+    @Test
+    fun `a corrupt sidecar bakes nothing rather than failing the migration`() {
+        val store = newStore()
+        installLegacy(store, "format-fixture", fixtureText(), "{ not json")
+
+        val report = store.migrateAll()
+
+        assertEquals(listOf("format-fixture"), report.migrated)
+        assertEquals(
+            Json.parseToJsonElement(bundle().dashJson!!),
+            Json.parseToJsonElement(store.dashJson("format-fixture")!!),
+        )
+    }
+
+    @Test
+    fun `the baseline file is never mistaken for a legacy bundle`() {
+        val store = newStore()
+        installLegacy(store, "format-fixture", fixtureText(), null)
+        store.migrateAll()
+
+        val report = store.migrateAll()
+
+        assertTrue(report.migrated.isEmpty())
+        assertTrue(store.baselineFile("format-fixture").isFile)
+    }
+
+    // -- reset to baseline ------------------------------------------------------
+
+    @Test
+    fun `reset all restores the dash document from the baseline`() {
+        val store = newStore()
+        val fixture = bundle()
+        store.thaw(fixture, fixtureFile().readBytes(), null)
+        store.patchDash(
+            fixture.dashboardId,
+            patches(
+                "page-main",
+                "fixture-tach",
+                patch(
+                    "layout" to patch("x" to 0.11, "y" to 0.12, "w" to 0.33, "h" to 0.44),
+                    "channel" to "fuelTankLevel",
+                ),
+            ).toString(),
+        )
+        assertTrue(store.dashDiffers(fixture.dashboardId))
+
+        assertTrue(store.resetToBaseline(fixture.dashboardId))
+
+        assertEquals(
+            Json.parseToJsonElement(fixture.dashJson!!),
+            Json.parseToJsonElement(store.dashJson(fixture.dashboardId)!!),
+        )
+        assertFalse(store.dashDiffers(fixture.dashboardId))
+        // The Baseline file itself is never rewritten by a reset.
+        assertTrue(store.baselineFile(fixture.dashboardId).readBytes().contentEquals(fixtureFile().readBytes()))
+    }
+
+    @Test
+    fun `reset all restores the gauge documents too`() {
+        val store = newStore()
+        val fixture = bundle()
+        store.thaw(fixture, fixtureFile().readBytes(), null)
+        val tach = store.gaugeFile(fixture.dashboardId, "fixture-tach")
+        tach.writeText("""{"id":"fixture-tach","name":"Edited"}""")
+
+        assertTrue(store.resetToBaseline(fixture.dashboardId))
+
+        assertEquals(
+            Json.parseToJsonElement(fixture.gaugesJson.first { it.gaugeId() == "fixture-tach" }),
+            Json.parseToJsonElement(tach.readText()),
+        )
+    }
+
+    @Test
+    fun `reset instance restores one item from the baseline`() {
+        val store = newStore()
+        val fixture = bundle()
+        store.thaw(fixture, fixtureFile().readBytes(), null)
+        store.patchDash(
+            fixture.dashboardId,
+            patches(
+                "page-main",
+                "fixture-tach",
+                patch(
+                    "layout" to patch("x" to 0.11, "y" to 0.12, "w" to 0.33, "h" to 0.44),
+                    "channel" to "fuelTankLevel",
+                ),
+            ).toString(),
+        )
+
+        store.resetInstance(fixture.dashboardId, "page-main", "fixture-tach")
+
+        val dash = Json.parseToJsonElement(store.dashJson(fixture.dashboardId)!!).jsonObject
+        val item = DocumentStore.instanceOf(dash, "page-main", "fixture-tach")!!
+        val baselineItem = DocumentStore.instanceOf(
+            Json.parseToJsonElement(fixture.dashJson!!).jsonObject,
+            "page-main",
+            "fixture-tach",
+        )!!
+        assertEquals(baselineItem, item)
+        // A different instance's edit survives a one-instance reset.
+        store.patchDash(
+            fixture.dashboardId,
+            patches("page-main", "fixture-boost", patch("channel" to "fuelTankLevel")).toString(),
+        )
+        store.resetInstance(fixture.dashboardId, "page-main", "fixture-tach")
+        assertTrue(store.dashDiffers(fixture.dashboardId))
+    }
+
+    @Test
+    fun `reset instance keeps the document when the baseline lacks the instance`() {
+        val store = newStore()
+        val fixture = bundle()
+        store.thaw(fixture, fixtureFile().readBytes(), null)
+        val before = store.dashJson(fixture.dashboardId)
+
+        store.resetInstance(fixture.dashboardId, "page-main", "fixture-gone")
+
+        assertEquals(before, store.dashJson(fixture.dashboardId))
+    }
+
+    // -- composition ------------------------------------------------------------
+
+    @Test
+    fun `composeBundle serves the baseline envelope with the live documents`() {
+        val store = newStore()
+        val fixture = bundle()
+        store.thaw(fixture, fixtureFile().readBytes(), null)
+        store.patchDash(
+            fixture.dashboardId,
+            patches("page-main", "fixture-tach", patch("channel" to "fuelTankLevel")).toString(),
+        )
+
+        val composed = store.composeBundle(fixture.dashboardId)!!
+        val root = Json.parseToJsonElement(composed).jsonObject
+
+        // The envelope is the Baseline's, untouched.
+        assertEquals("gdash", root["kind"]!!.jsonPrimitive.content)
+        assertEquals(2, root["format_version"]!!.jsonPrimitive.intOrNull!!)
+        assertEquals(fixture.channels, Bundle.parse(composed).channels)
+        // The documents are the live ones.
+        assertEquals("fuelTankLevel", DocumentStore.instanceOf(
+            root["dash"]!!.jsonObject,
+            "page-main",
+            "fixture-tach",
+        )!!["channel_override"]!!.jsonPrimitive.content)
+        assertEquals(7, (root["gauges"] as JsonArray).size)
+    }
+
+    @Test
+    fun `an entry without documents still serves its legacy bundle`() {
+        val store = newStore()
+        installLegacy(store, "broken", fixtureText(), null)
+
+        assertEquals(fixtureText(), store.composeBundle("broken"))
+    }
+
+    @Test
+    fun `composeBundle parses as a bundle the decoder accepts`() {
+        val store = newStore()
+        store.thaw(bundle(), fixtureFile().readBytes(), patches(
+            "page-main",
+            "fixture-tach",
+            patch("motion" to patch("preset" to "racing")),
+        ).toString())
+
+        val parsed = Bundle.parse(store.composeBundle("format-fixture")!!)
+        assertEquals("racing", DocumentStore.instanceOf(
+            Json.parseToJsonElement(parsed.dashJson!!).jsonObject,
+            "page-main",
+            "fixture-tach",
+        )!!["motion_overrides"]!!.jsonObject["preset"]!!.jsonPrimitive.content)
+    }
+
+    // -- the engine's presets, pinned ------------------------------------------
+
+    @Test
+    fun `the six feel presets match the vendored engine`() {
+        // Source of truth: LibreTune packages/gauge-core/src/motion/presets.ts.
+        val expected = mapOf(
+            "instant" to mapOf("model" to "instant"),
+            "responsive" to mapOf("model" to "ema", "tau_ms" to 45.0),
+            "smooth" to mapOf("model" to "ema", "tau_ms" to 160.0),
+            "analog" to mapOf(
+                "model" to "spring",
+                "stiffness" to 300.0,
+                "damping_ratio" to 0.9,
+                "fall_scale" to 0.7,
+            ),
+            "heavy" to mapOf(
+                "model" to "spring",
+                "stiffness" to 90.0,
+                "damping_ratio" to 1.0,
+                "fall_scale" to 0.8,
+            ),
+            "racing" to mapOf(
+                "model" to "spring",
+                "stiffness" to 900.0,
+                "damping_ratio" to 0.55,
+                "fall_scale" to 0.5,
+            ),
+        )
+        assertEquals(expected.keys, FeelPresets.specs.keys)
+        expected.forEach { (id, fields) ->
+            val spec = FeelPresets.specs.getValue(id)
+            assertEquals(fields.keys, spec.keys.filter { it != "preset" }.toSet())
+            fields.forEach { (key, value) ->
+                val actual = spec[key]!!.jsonPrimitive
+                if (value is String) assertEquals(value, actual.content)
+                else assertEquals(value as Double, actual.doubleOrNull!!, 1e-9)
+            }
+        }
+    }
+
+    // -- helpers ----------------------------------------------------------------
+
+    private fun String.gaugeId(): String =
+        Json.parseToJsonElement(this).jsonObject["id"]!!.jsonPrimitive.content
+}
+
+

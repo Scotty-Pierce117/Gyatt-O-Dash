@@ -1,0 +1,474 @@
+package dev.gyattodash.decoder
+
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
+import java.io.File
+
+/**
+ * The per-entry document store behind ADR 0004 ("the phone is a peer author").
+ *
+ * An imported bundle is **thawed**: its `dash` object and its `gauges` array
+ * become plain JSON documents under `dashboards/<id>/`, one file per gauge,
+ * named by the gauge's own id. The imported `.gdash` file itself is kept
+ * byte-untouched as the entry's **Baseline** — read-only, the reset target.
+ * There is no override sidecar in this design: a patch is baked into the dash
+ * document when it lands, and "reset to bundle" reads the Baseline instead.
+ *
+ * Everything here is plain JSON and `File` handling so it tests on the JVM
+ * exactly the way [LibraryStore] does — the Android-facing store delegates to
+ * this class over the same library root.
+ */
+class DocumentStore(private val root: File) {
+
+    private val json = Json { ignoreUnknownKeys = true }
+
+    // -- paths ------------------------------------------------------------------
+
+    fun entryDir(id: String): File = File(root, id)
+    fun dashFile(id: String): File = File(entryDir(id), "dash.json")
+    fun gaugeDir(id: String): File = File(entryDir(id), "gauges")
+    fun gaugeFile(id: String, gaugeId: String): File = File(gaugeDir(id), "$gaugeId.json")
+
+    /** The imported bundle, kept byte-untouched. This is the Baseline. */
+    fun baselineFile(id: String): File = File(root, "$id.baseline.gdash")
+
+    /** The frozen-bundle era's files, deleted once the documents stand. */
+    fun legacyBundleFile(id: String): File = File(root, "$id.gdash")
+    fun sidecarFile(id: String): File = File(root, "$id.overrides.json")
+
+    // -- state ------------------------------------------------------------------
+
+    /** A thawed entry: a dash document and its gauge documents on disk. */
+    fun hasDocuments(id: String): Boolean = dashFile(id).isFile && gaugeDir(id).isDirectory
+
+    /** Every gauge document on disk, in a stable (file-name) order. */
+    fun gaugeDocuments(id: String): List<JsonObject> = gaugeFiles(id).mapNotNull { file ->
+        parse(file.readText()) as? JsonObject
+    }
+
+    private fun gaugeFiles(id: String): List<File> =
+        gaugeDir(id).listFiles { file -> file.isFile && file.name.endsWith(".json") }
+            ?.sortedBy { it.name }
+            ?: emptyList()
+
+    fun dashDocument(id: String): JsonObject? =
+        dashFile(id).takeIf { it.isFile }?.let { parse(it.readText()) as? JsonObject }
+
+    /** The dash document as the host consumes it: compact JSON text. */
+    fun dashJson(id: String): String? = dashDocument(id)?.toString()
+
+    /** The Baseline's `dash` object, exactly as it was imported. */
+    fun baselineDash(id: String): JsonObject? = baselineDocument(id)?.let { root ->
+        root["dash"] as? JsonObject
+    }
+
+    private fun baselineDocument(id: String): JsonObject? =
+        baselineFile(id).takeIf { it.isFile }?.let { parse(it.readText()) as? JsonObject }
+
+    /** The documents carry the user's edits, so an entry lives while they do. */
+    fun isLive(id: String): Boolean = hasDocuments(id) || legacyBundleFile(id).isFile
+
+    /**
+     * Migration completeness: the dash document parses and every gauge the
+     * bundle carried has its own file. Checked before a thaw is skipped, so a
+     * half-written directory (an interrupted migration) is redone rather than
+     * trusted.
+     */
+    fun documentsComplete(id: String, expectedGaugeIds: Collection<String>): Boolean {
+        if (!dashFile(id).isFile) return false
+        if (dashDocument(id) == null) return false
+        return expectedGaugeIds.all { gaugeId -> gaugeFile(id, gaugeId).isFile }
+    }
+
+    // -- thaw (import / migration) ---------------------------------------------
+
+    /**
+     * Thaws a parsed, already-validated bundle into documents and installs its
+     * bytes, untouched, as the Baseline.
+     *
+     * `patchesJson` is the frozen-bundle era's sparse override sidecar (page id
+     * → `gauge_ref` → patch), baked into the documents on the way in. After a
+     * successful thaw the legacy bundle file and sidecar are deleted: the
+     * Baseline now carries what the bundle knew, and the documents carry what
+     * the user changed.
+     */
+    fun thaw(bundle: Bundle, bundleBytes: ByteArray, patchesJson: String?) {
+        val dash = dashObjectOf(bundle)
+        val patched = patchesJson?.let { text -> parsePatches(text)?.let { bake(dash, it) } } ?: dash
+
+        root.mkdirs()
+        entryDir(bundle.dashboardId).mkdirs()
+        gaugeDir(bundle.dashboardId).mkdirs()
+        baselineFile(bundle.dashboardId).writeBytes(bundleBytes)
+        writeDocuments(bundle.dashboardId, patched, bundle.gaugesJson.mapNotNull(::gaugeObject))
+        discardLegacy(bundle.dashboardId)
+    }
+
+    /**
+     * ADR 0004's re-import default: the new bundle becomes the Baseline while
+     * the phone's documents stand. The documents are not touched.
+     */
+    fun writeBaseline(id: String, bundleBytes: ByteArray) {
+        root.mkdirs()
+        baselineFile(id).writeBytes(bundleBytes)
+    }
+
+    /**
+     * A re-import against an entry whose documents stand needs its entry facts
+     * (name, counts) from those documents, not from the new bundle.
+     */
+    fun summary(id: String): DashboardSummary? {
+        val dash = dashDocument(id) ?: return null
+        val pages = (dash["pages"] as? JsonArray) ?: return null
+        val instances = pages.sumOf { (it as? JsonObject)?.items()?.size ?: 0 }
+        return DashboardSummary(
+            name = (dash["name"] as? JsonPrimitive)?.contentOrNull ?: "Untitled",
+            pages = pages.size,
+            instances = instances,
+            gauges = gaugeDocuments(id).size,
+        )
+    }
+
+    private fun writeDocuments(id: String, dash: JsonObject, gauges: List<JsonObject>) {
+        dashFile(id).writeText(dash.toString())
+        for (gauge in gauges) {
+            val gaugeId = (gauge["id"] as? JsonPrimitive)?.contentOrNull ?: continue
+            gaugeFile(id, gaugeId).writeText(gauge.toString())
+        }
+    }
+
+    /**
+     * Once documents stand, the frozen-bundle era's files have nothing left to
+     * say: the bundle lives on as the Baseline and the patches are in the dash
+     * document. Anything left over is deleted, not read.
+     */
+    fun discardLegacy(id: String) {
+        legacyBundleFile(id).delete()
+        sidecarFile(id).delete()
+    }
+
+    // -- migration --------------------------------------------------------------
+
+    data class MigrationReport(val migrated: List<String>, val skipped: List<String>)
+
+    /**
+     * The one-time ADR 0004 upgrade: every `dashboards/<id>.gdash` +
+     * `<id>.overrides.json` pair becomes documents with the patches baked in.
+     *
+     * Safe to run at every launch and to interrupt: while the legacy bundle
+     * file still exists the thaw can be redone in full, so a half-written
+     * directory is re-thawed rather than trusted, and the legacy files are
+     * deleted only after everything else succeeded. A bundle that will not
+     * parse is left where it is (with its sidecar) and skipped — losing the
+     * user's dashboard to a bad migration is worse than staying one version
+     * behind.
+     */
+    fun migrateAll(): MigrationReport {
+        val legacy = root.listFiles { file ->
+            file.isFile && file.name.endsWith(".gdash") && !file.name.endsWith(".baseline.gdash")
+        }?.sortedBy { it.name } ?: return MigrationReport(emptyList(), emptyList())
+
+        val migrated = ArrayList<String>()
+        val skipped = ArrayList<String>()
+        for (file in legacy) {
+            val id = file.name.removeSuffix(".gdash")
+            try {
+                val bytes = file.readBytes()
+                val bundle = runCatching { Bundle.parse(bytes.decodeToString()) }.getOrNull()
+                if (bundle == null) {
+                    skipped.add(id)
+                    continue
+                }
+                val gaugeIds = bundle.gaugesJson.mapNotNull(::gaugeIdOf)
+                if (documentsComplete(id, gaugeIds)) {
+                    // An earlier run got all the way here: the documents are
+                    // good and only the delete step was lost.
+                    discardLegacy(id)
+                    migrated.add(id)
+                    continue
+                }
+                thaw(bundle, bytes, sidecarFile(id).takeIf { it.isFile }?.readText())
+                migrated.add(id)
+            } catch (e: Exception) {
+                // Interrupted IO, a full disk: leave the entry as it was.
+                skipped.add(id)
+            }
+        }
+        return MigrationReport(migrated, skipped)
+    }
+
+    // -- edits (patches baked into the dash document) ---------------------------
+
+    /**
+     * Applies a sparse patch map (page id → `gauge_ref` → patch) to the stored
+     * dash document, persists the result and returns the new document text.
+     * Returns null when the entry has no dash document.
+     */
+    fun patchDash(id: String, patchesJson: String): String? {
+        val patches = parsePatches(patchesJson) ?: return null
+        val dash = dashDocument(id) ?: return null
+        val next = bake(dash, patches)
+        dashFile(id).writeText(next.toString())
+        return next.toString()
+    }
+
+    /** The same bake, in memory only — the live drag preview, never persisted. */
+    fun patchedDashJson(id: String, patchesJson: String): String? =
+        parsePatches(patchesJson)?.let { patches ->
+            dashDocument(id)?.let { dash -> bake(dash, patches).toString() }
+        }
+
+    /** "Reset to Baseline" for one instance: the Baseline's item is restored. */
+    fun resetInstance(id: String, pageId: String, gaugeRef: String): String? {
+        val baseline = baselineDash(id) ?: return null
+        val item = instanceOf(baseline, pageId, gaugeRef) ?: return dashJson(id)
+        val dash = dashDocument(id) ?: return null
+        val next = withInstance(dash, pageId, gaugeRef, item)
+        dashFile(id).writeText(next.toString())
+        return next.toString()
+    }
+
+    /** "Reset all": the whole dash document (and its gauges) from the Baseline. */
+    fun resetToBaseline(id: String): Boolean {
+        val baselineDoc = baselineDocument(id) ?: return false
+        val dash = baselineDoc["dash"] as? JsonObject ?: return false
+        val gauges = (baselineDoc["gauges"] as? JsonArray)
+            ?.mapNotNull { it as? JsonObject }
+            ?: emptyList()
+        if (!hasDocuments(id)) return false
+        entryDir(id).mkdirs()
+        gaugeDir(id).mkdirs()
+        writeDocuments(id, dash, gauges)
+        return true
+    }
+
+    /** Whether the dash document has moved away from the Baseline at all. */
+    fun dashDiffers(id: String): Boolean {
+        val dash = dashDocument(id) ?: return false
+        return dash != baselineDash(id)
+    }
+
+    // -- composition ------------------------------------------------------------
+
+    /**
+     * The bundle the host renders: the Baseline's envelope — its decode
+     * contract stays frozen (ADR 0003's half that survives) — with the live
+     * documents lifted in. Shapes are identical, so nothing downstream can
+     * tell the difference except that the values are the phone's.
+     *
+     * An entry without documents (a bundle the migration had to skip) still
+     * renders from its legacy bundle text.
+     */
+    fun composeBundle(id: String): String? {
+        val text = baselineFile(id).takeIf { it.isFile }?.readText()
+            ?: legacyBundleFile(id).takeIf { it.isFile }?.readText()
+            ?: return null
+        val dash = dashDocument(id) ?: return text
+        val rootObject = parse(text) as? JsonObject ?: return text
+        val gauges = gaugeDocuments(id)
+        return JsonObject(
+            buildMap {
+                putAll(rootObject)
+                put("dash", dash)
+                put("gauges", JsonArray(gauges))
+            },
+        ).toString()
+    }
+
+    // -- reading the documents' facts -------------------------------------------
+
+    /** The instance's effective channel remaps, for the decoder's poll math. */
+    fun channelOverrides(id: String): List<ChannelOverride> =
+        dashDocument(id)?.let(::channelOverridesOf) ?: emptyList()
+
+    /**
+     * Applies one sparse patch map to a dash document. Pure.
+     *
+     * Each patch lands on the instance it names: layout merges field-wise into
+     * the item's rect, z replaces the item's draw order, channel becomes the
+     * item's `channel_override`, and a motion preset becomes the resolved
+     * spec fields of `motion_overrides`. A patch whose `gauge_ref` is gone
+     * from the document simply does not apply — a reset-and-forget patch must
+     * not leave a hole behind.
+     */
+    fun bake(dash: JsonObject, patches: JsonObject): JsonObject {
+        val pages = dash["pages"] as? JsonArray ?: return dash
+        val patchPages = patches["pages"] as? JsonObject ?: return dash
+
+        // Where each gauge_ref actually lives now, for a patch keyed under a
+        // page the re-export renamed away: the ref still identifies it.
+        val pageOfRef = HashMap<String, MutableList<String>>()
+        pages.forEach { element ->
+            val page = element as? JsonObject ?: return@forEach
+            val pageId = (page["id"] as? JsonPrimitive)?.contentOrNull ?: return@forEach
+            page.items().forEach { item ->
+                val ref = (item as? JsonObject)?.string("gauge_ref") ?: return@forEach
+                pageOfRef.getOrPut(ref) { ArrayList() }.add(pageId)
+            }
+        }
+
+        val bakedPages = pages.map { element ->
+            val page = element as? JsonObject ?: return@map element
+            val pageId = (page["id"] as? JsonPrimitive)?.contentOrNull ?: return@map element
+            // A page with no patch of its own may still carry a patch that
+            // followed a renamed page key here.
+            val pagePatches = (patchPages[pageId] as? JsonObject) ?: JsonObject(emptyMap())
+            val items = page["items"] as? JsonArray ?: return@map element
+            val bakedItems = items.map { itemElement ->
+                val item = itemElement as? JsonObject ?: return@map itemElement
+                val ref = item.string("gauge_ref") ?: return@map itemElement
+                val patch = pagePatches[ref] as? JsonObject
+                    // The page was renamed: a ref on exactly one page follows it.
+                    ?: renamedPatch(patchPages, pageId, ref, pageOfRef)
+                    ?: return@map itemElement
+                bakeInstance(item, patch)
+            }
+            JsonObject(page + ("items" to JsonArray(bakedItems)))
+        }
+        return JsonObject(dash + ("pages" to JsonArray(bakedPages)))
+    }
+
+    /**
+     * The frozen-bundle era carried a patch under a page id the document no
+     * longer uses. When the patched gauge now lives on exactly one page, the
+     * patch follows it; otherwise it is dropped rather than guessed.
+     */
+    private fun renamedPatch(
+        patchPages: JsonObject,
+        currentPageId: String,
+        gaugeRef: String,
+        pageOfRef: Map<String, List<String>>,
+    ): JsonObject? {
+        val pages = pageOfRef[gaugeRef] ?: return null
+        if (pages.size != 1) return null
+        for ((key, instances) in patchPages) {
+            if (key == currentPageId) continue
+            val patch = (instances as? JsonObject)?.get(gaugeRef) as? JsonObject
+            if (patch != null) return patch
+        }
+        return null
+    }
+
+    private fun bakeInstance(item: JsonObject, patch: JsonObject): JsonObject {
+        var next = item
+
+        (patch["layout"] as? JsonObject)?.let { rect ->
+            val base = item["layout"] as? JsonObject ?: JsonObject(emptyMap())
+            val layout = buildMap {
+                for (key in listOf("x", "y", "w", "h")) {
+                    put(
+                        key,
+                        rect[key]?.takeUnless { it is JsonNull }
+                            ?: base[key]?.takeUnless { it is JsonNull }
+                            ?: JsonPrimitive(0.0),
+                    )
+                }
+            }
+            next = JsonObject(next + ("layout" to JsonObject(layout)))
+        }
+
+        (patch["z"] as? JsonPrimitive)?.intOrNull?.let { z ->
+            next = JsonObject(next + ("z" to JsonPrimitive(z)))
+        }
+
+        (patch["channel"] as? JsonPrimitive)?.contentOrNull
+            ?.takeIf { it.isNotBlank() }
+            ?.let { channel ->
+                next = JsonObject(next + ("channel_override" to JsonPrimitive(channel)))
+            }
+
+        (patch["motion"] as? JsonObject)?.let { motion ->
+            val preset = (motion["preset"] as? JsonPrimitive)?.contentOrNull
+            FeelPresets.spec(preset.orEmpty())?.let { spec ->
+                next = JsonObject(next + ("motion_overrides" to spec))
+            }
+        }
+
+        return next
+    }
+
+    // -- JSON helpers -----------------------------------------------------------
+
+    private fun parse(text: String) = json.parseToJsonElement(text)
+
+    private fun dashObjectOf(bundle: Bundle): JsonObject =
+        bundle.dashJson?.let { parse(it) as? JsonObject }
+            ?: throw BundleException("bundle has no dashboard")
+
+    private fun gaugeObject(text: String): JsonObject? = parse(text) as? JsonObject
+
+    private fun gaugeIdOf(text: String): String? =
+        (gaugeObject(text)?.get("id") as? JsonPrimitive)?.contentOrNull
+
+    /** Lenient sidecar read: absent or unreadable means "nothing to bake". */
+    private fun parsePatches(text: String): JsonObject? =
+        runCatching { parse(text) as? JsonObject }.getOrNull()
+
+    companion object {
+
+        private fun JsonObject.items(): List<kotlinx.serialization.json.JsonElement> =
+            (this["items"] as? JsonArray) ?: emptyList()
+
+        private fun JsonObject.string(key: String): String? =
+            (this[key] as? JsonPrimitive)?.contentOrNull
+
+        /** One instance of a dash document, found by page id and gauge ref. */
+        fun instanceOf(dash: JsonObject, pageId: String, gaugeRef: String): JsonObject? {
+            val pages = dash["pages"] as? JsonArray ?: return null
+            for (element in pages) {
+                val page = element as? JsonObject ?: continue
+                if ((page["id"] as? JsonPrimitive)?.contentOrNull != pageId) continue
+                val items = page["items"] as? JsonArray ?: continue
+                for (itemElement in items) {
+                    val item = itemElement as? JsonObject ?: continue
+                    if (item.string("gauge_ref") == gaugeRef) return item
+                }
+            }
+            return null
+        }
+
+        /** The dash document with one instance replaced; a missing page is left alone. */
+        fun withInstance(
+            dash: JsonObject,
+            pageId: String,
+            gaugeRef: String,
+            replacement: JsonObject,
+        ): JsonObject {
+            val pages = dash["pages"] as? JsonArray ?: return dash
+            val newPages = pages.map { element ->
+                val page = element as? JsonObject ?: return@map element
+                if ((page["id"] as? JsonPrimitive)?.contentOrNull != pageId) return@map element
+                val items = page["items"] as? JsonArray ?: return@map element
+                val newItems = items.map { itemElement ->
+                    val item = itemElement as? JsonObject ?: return@map itemElement
+                    if (item.string("gauge_ref") == gaugeRef) replacement else itemElement
+                }
+                JsonObject(page + ("items" to JsonArray(newItems)))
+            }
+            return JsonObject(dash + ("pages" to JsonArray(newPages)))
+        }
+
+        /** Every channel remap a dash document carries, ready for the decoder. */
+        fun channelOverridesOf(dash: JsonObject): List<ChannelOverride> {
+            val pages = dash["pages"] as? JsonArray ?: return emptyList()
+            val out = ArrayList<ChannelOverride>()
+            for (element in pages) {
+                val page = element as? JsonObject ?: continue
+                val items = page["items"] as? JsonArray ?: continue
+                for (itemElement in items) {
+                    val item = itemElement as? JsonObject ?: continue
+                    val ref = item.string("gauge_ref") ?: continue
+                    (item["channel_override"] as? JsonPrimitive)?.contentOrNull
+                        ?.takeIf { it.isNotBlank() }
+                        ?.let { out.add(ChannelOverride(ref, it)) }
+                }
+            }
+            return out
+        }
+    }
+}
