@@ -1,135 +1,152 @@
 package dev.gyattodash.app
 
 import java.io.File
+import dev.gyattodash.decoder.DocumentStore
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
 /**
- * The overrides sidecar: sparse, normalized, pruned against the bundle it
- * belongs to, and never written into the bundle (ADR 0003).
+ * The phone-side edit: sparse while in flight, baked into the entry's dash
+ * document when it commits (ADR 0004). The Baseline is what a reset restores
+ * from — there is no sidecar file any more.
  */
 class OverridesTest {
 
     @get:Rule
     val tmp = TemporaryFolder()
 
+    /** Where the store under test actually lives, set by [newStore]. */
+    private lateinit var library: File
+
     private fun fixtureText(): String =
         File(System.getProperty("gdash.fixtures") ?: "../docs/spec/fixtures")
             .resolve("format-fixture.gdash")
             .readText()
 
-    private fun newStore(): LibraryStore = LibraryStore(tmp.newFolder("library"))
+    private fun newStore(): LibraryStore {
+        library = tmp.newFolder("library")
+        return LibraryStore(library)
+    }
 
     private fun imported(store: LibraryStore): LibraryEntry =
         (store.importText(fixtureText()) as ImportResult.Ok).entry
 
+    private fun patchJson(overrides: Overrides): String = overrides.toJson()
+
+    private fun instance(dashText: String, gaugeRef: String): JsonObject =
+        DocumentStore.instanceOf(
+            Json.parseToJsonElement(dashText).jsonObject,
+            "page-main",
+            gaugeRef,
+        )!!
+
     @Test
-    fun `an edit round-trips through its own sidecar`() {
+    fun `a committed edit lands in the document, not in a sidecar`() {
         val store = newStore()
         val entry = imported(store)
-        val patch = InstanceOverride(
-            layout = LayoutRect(0.1234, 0.5678, 0.3333, 0.2222),
-            channel = "fuelTankLevel",
-            motion = MotionOverride("racing"),
+        val patch = Overrides().with(
+            "page-main",
+            "fixture-tach",
+            InstanceOverride(
+                layout = LayoutRect(0.1234, 0.5678, 0.3333, 0.2222),
+                channel = "fuelTankLevel",
+                motion = MotionOverride("racing"),
+            ),
         )
 
-        store.writeOverrides(entry.id, Overrides().with("page-main", "fixture-tach", patch))
-        val read = store.overrides(entry.id)
+        val dash = store.patchDash(entry.id, patchJson(patch.normalized()))!!
 
-        val layout = read.patch("page-main", "fixture-tach")!!.layout!!
-        assertEquals(0.12, layout.x, 1e-9)
-        assertEquals(0.57, layout.y, 1e-9)
-        assertEquals(0.33, layout.w, 1e-9)
-        assertEquals(0.22, layout.h, 1e-9)
-        assertEquals("fuelTankLevel", read.patch("page-main", "fixture-tach")!!.channel)
-        assertEquals("racing", read.patch("page-main", "fixture-tach")!!.motion?.preset)
-
-        val sidecar = File(store.overridesFile(entry.id).parentFile, "${entry.id}.overrides.json")
-        assertTrue("the sidecar is beside the bundle", sidecar.isFile)
-        assertEquals(
-            "the bundle itself is untouched",
-            fixtureText(),
-            File(sidecar.parentFile, "${entry.id}.gdash").readText(),
+        val item = instance(dash, "fixture-tach")
+        val layout = item["layout"]!!.jsonObject
+        assertEquals(0.12, layout["x"]!!.jsonPrimitive.doubleOrNull!!, 1e-9)
+        assertEquals(0.57, layout["y"]!!.jsonPrimitive.doubleOrNull!!, 1e-9)
+        assertEquals(0.33, layout["w"]!!.jsonPrimitive.doubleOrNull!!, 1e-9)
+        assertEquals(0.22, layout["h"]!!.jsonPrimitive.doubleOrNull!!, 1e-9)
+        assertEquals("fuelTankLevel", item.channelOverride())
+        assertEquals("racing", item.motionPresetId())
+        // The frozen-bundle era's sidecar does not exist in this design.
+        assertFalse(library.resolve("${entry.id}.overrides.json").exists())
+        // The Baseline is untouched: reset still has something to restore.
+        assertTrue(
+            library.resolve("${entry.id}.baseline.gdash").readBytes()
+                .contentEquals(fixtureText().toByteArray(Charsets.UTF_8)),
         )
+        assertTrue(store.dashDiffers(entry.id))
     }
 
     @Test
-    fun `a re-import keeps edits that still have a gauge_ref`() {
+    fun `the preview composes in memory and persists nothing`() {
         val store = newStore()
         val entry = imported(store)
-        val patch = InstanceOverride(channel = "fuelTankLevel")
-        store.writeOverrides(entry.id, Overrides().with("page-main", "fixture-tach", patch))
+        val before = store.dashJson(entry.id)
 
-        assertTrue(store.importText(fixtureText()) is ImportResult.Ok)
-
-        assertEquals("fuelTankLevel", store.overrides(entry.id).patch("page-main", "fixture-tach")?.channel)
-    }
-
-    @Test
-    fun `a re-import prunes a patch whose gauge_ref is gone`() {
-        val store = newStore()
-        val entry = imported(store)
-        val overrides = Overrides()
-            .with("page-main", "fixture-tach", InstanceOverride(channel = "fuelTankLevel"))
-            .with("page-main", "fixture-coolant", InstanceOverride(channel = "RPMValue"))
-        store.writeOverrides(entry.id, overrides)
-
-        assertTrue(store.importText(bundleWithout("fixture-tach")) is ImportResult.Ok)
-
-        val kept = store.overrides(entry.id)
-        assertNull("the removed gauge's patch must not survive", kept.patch("page-main", "fixture-tach"))
-        assertEquals("RPMValue", kept.patch("page-main", "fixture-coolant")?.channel)
-    }
-
-    @Test
-    fun `a patch follows its gauge_ref to a renamed page`() {
-        val store = newStore()
-        val entry = imported(store)
-        store.writeOverrides(
+        val preview = store.patchedDashJson(
             entry.id,
-            Overrides().with("page-old", "fixture-tach", InstanceOverride(channel = "fuelTankLevel")),
+            patchJson(
+                Overrides().with(
+                    "page-main",
+                    "fixture-tach",
+                    InstanceOverride(channel = "fuelTankLevel"),
+                ),
+            ),
+        )
+
+        assertTrue(preview!!.contains("fuelTankLevel"))
+        assertEquals("the document is unchanged by a preview", before, store.dashJson(entry.id))
+        assertFalse(store.dashDiffers(entry.id))
+    }
+
+    @Test
+    fun `a re-import lets the documents stand`() {
+        val store = newStore()
+        val entry = imported(store)
+        store.patchDash(
+            entry.id,
+            patchJson(
+                Overrides().with("page-main", "fixture-tach", InstanceOverride(channel = "fuelTankLevel")),
+            ),
         )
 
         assertTrue(store.importText(fixtureText()) is ImportResult.Ok)
 
-        // Same bundle, stale page key: the ref still exists and identifies it.
-        assertEquals("fuelTankLevel", store.overrides(entry.id).patch("page-main", "fixture-tach")?.channel)
-        assertNull(store.overrides(entry.id).patch("page-old", "fixture-tach"))
+        // The documents are the phone's work; a re-export does not erase them.
+        assertTrue(store.dashJson(entry.id)!!.contains("fuelTankLevel"))
     }
 
     @Test
-    fun `reset to bundle removes one instance and reset all removes the file`() {
+    fun `reset to Baseline restores one instance and reset all restores the document`() {
         val store = newStore()
         val entry = imported(store)
+        val baselineDash = Json.parseToJsonElement(fixtureText()).jsonObject["dash"]!!.jsonObject
+        val baselineItem = DocumentStore.instanceOf(baselineDash, "page-main", "fixture-tach")!!
         val both = Overrides()
             .with("page-main", "fixture-tach", InstanceOverride(channel = "fuelTankLevel"))
             .with("page-main", "fixture-coolant", InstanceOverride(motion = MotionOverride("smooth")))
-        store.writeOverrides(entry.id, both)
+        store.patchDash(entry.id, patchJson(both))
 
-        val one = both.without("page-main", "fixture-tach")
-        store.writeOverrides(entry.id, one)
-        assertNull(store.overrides(entry.id).patch("page-main", "fixture-tach"))
-        assertEquals("smooth", store.overrides(entry.id).patch("page-main", "fixture-coolant")?.motion?.preset)
+        // One instance: the Baseline's item is put back, the other edit stands.
+        store.resetInstance(entry.id, "page-main", "fixture-tach")
+        val afterOne = store.dashJson(entry.id)!!
+        assertEquals(baselineItem, instance(afterOne, "fixture-tach"))
+        assertEquals("smooth", instance(afterOne, "fixture-coolant").motionPresetId())
 
-        store.clearOverrides(entry.id)
-        assertFalse(store.overridesFile(entry.id).exists())
-        assertEquals(Overrides.EMPTY, store.overrides(entry.id))
+        // All of it: the document is the Baseline's again.
+        assertTrue(store.resetToBaseline(entry.id))
+        assertFalse(store.dashDiffers(entry.id))
+        assertEquals(baselineDash, Json.parseToJsonElement(store.dashJson(entry.id)!!))
     }
 
     @Test
-    fun `only channel patches become decoder overrides`() {
+    fun `only channel edits become decoder overrides`() {
         val overrides = Overrides()
             .with("page-main", "fixture-tach", InstanceOverride(layout = LayoutRect(0.1, 0.1, 0.2, 0.2)))
             .with("page-main", "fixture-coolant", InstanceOverride(channel = "RPMValue"))
@@ -138,31 +155,5 @@ class OverridesTest {
             listOf("fixture-coolant" to "RPMValue"),
             overrides.channelOverrides().map { it.gauge to it.channel },
         )
-    }
-
-    /** The bundle with one gauge and every instance of it removed. */
-    private fun bundleWithout(gaugeRef: String): String {
-        val root = Json.parseToJsonElement(fixtureText()).jsonObject
-        val gauges = JsonArray(
-            root.getValue("gauges").jsonArray.filter {
-                it.jsonObject["id"]?.jsonPrimitive?.contentOrNull != gaugeRef
-            },
-        )
-        val dash = root.getValue("dash").jsonObject
-        val pages = JsonArray(
-            dash.getValue("pages").jsonArray.map { page ->
-                val obj = page.jsonObject
-                val items = JsonArray(
-                    obj.getValue("items").jsonArray.filter {
-                        it.jsonObject["gauge_ref"]?.jsonPrimitive?.contentOrNull != gaugeRef
-                    },
-                )
-                JsonObject(obj + ("items" to items))
-            },
-        )
-        val next = JsonObject(
-            root + mapOf("gauges" to gauges, "dash" to JsonObject(dash + ("pages" to pages))),
-        )
-        return next.toString()
     }
 }

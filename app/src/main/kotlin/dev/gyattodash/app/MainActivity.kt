@@ -24,6 +24,12 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val store = LibraryStore(this)
+        // ADR 0004's one-time upgrade: every frozen <id>.gdash +
+        // <id>.overrides.json pair thaws into documents with its patches
+        // baked in. Idempotent and interrupt-safe, so it runs at every
+        // launch and only acts when the old files are still there.
+        runCatching { store.migrate() }
+            .onFailure { Diag.event("library", "migration failed: $it") }
         val settingsStore = SettingsStore(this)
         setContent {
             var settings by remember { mutableStateOf(settingsStore.load()) }
@@ -120,8 +126,7 @@ fun App(
             entry = open,
             bundle = remember(open.id) { store.load(open) },
             bundleJson = remember(open.id) { store.bundleText(open.id) },
-            store = store,
-            settings = settings,
+            store = store,            settings = settings,
             onSettings = onSettings,
             onBack = {
                 openId = null

@@ -2,7 +2,10 @@
  * The WebView side of the gauge surface.
  *
  * Contract with Kotlin:
- *   - the bundle is fetched from `/bundle.gdash` (intercepted on the native side),
+ *   - the bundle is fetched from `/bundle.gdash` (intercepted on the native side);
+ *     its `dash` object is the live document the phone edits (ADR 0004),
+ *   - Kotlin pushes the current dash document with `GyattHost.setDash` after
+ *     every committed or previewed edit — there is no patch layer,
  *   - `GyattBridge.report(message)` surfaces anything that went wrong, on screen
  *     as well as in logcat, because a phone in a car has no adb,
  *   - `GyattBridge.loaded(pageCount)` tells Kotlin the surface is live, which is
@@ -26,6 +29,7 @@
 
   var state = {
     bundle: null,
+    dash: null,               // the live dash document; wins over bundle.dash
     pages: [],                // [{ wrap, items: [{ box, host, layout }] }]
     page: 0,
     clock: 0,
@@ -35,7 +39,6 @@
     mode: 'test',
     testSignal: true,         // user toggle; ignored while the link is Live
     scale: 'fill',            // 'fill' stretches to the screen, 'fit' letterboxes
-    overrides: { pages: {} }, // phone-side instance patches, keyed by page + gauge_ref
     editMode: false,
     frameRate: null,          // null = the display's own rate; otherwise a cap
     lastFrameAt: 0,           // timestamp of the last drawn frame
@@ -505,95 +508,52 @@
     });
   }
 
-  // --- overrides ------------------------------------------------------------
-
-  /** The six gauge-core presets, resolved from the engine rather than copied. */
-  function presetSpec(name) {
-    var presets = (window.GaugeCore && GaugeCore.FEEL_PRESETS) || [];
-    for (var i = 0; i < presets.length; i += 1) {
-      if (presets[i].id === name) return presets[i].spec;
-    }
-    return null;
-  }
-
-  function patchFor(pageId, gaugeRef) {
-    var pages = (state.overrides && state.overrides.pages) || {};
-    var page = pageId == null ? null : pages[pageId];
-    return page ? page[gaugeRef] : null;
-  }
+  // --- the dash document -----------------------------------------------------
 
   /**
-   * One instance with its phone-side patch merged in, leaving the bundle object
-   * itself alone so a reset can rebuild from the authored dashboard.
+   * The dash document is the source of truth for placement, draw order and
+   * bindings (ADR 0004). Kotlin pushes the whole document after every commit
+   * or preview; there is no patch layer to merge — the values are already in
+   * the document.
    */
-  function applyInstancePatch(item, patch) {
-    if (!patch) return item;
-    var next = {};
-    Object.keys(item).forEach(function (key) { next[key] = item[key]; });
 
-    if (patch.layout) {
-      var base = item.layout || { x: 0, y: 0, w: 1, h: 1 };
-      var layout = { x: base.x, y: base.y, w: base.w, h: base.h };
-      ['x', 'y', 'w', 'h'].forEach(function (key) {
-        if (typeof patch.layout[key] === 'number') layout[key] = patch.layout[key];
-      });
-      next.layout = layout;
-    }
-    if (typeof patch.z === 'number') next.z = patch.z;
-    if (typeof patch.channel === 'string' && patch.channel) {
-      next.channel_override = patch.channel;
-    }
-    if (patch.motion && typeof patch.motion.preset === 'string') {
-      var spec = presetSpec(patch.motion.preset);
-      if (spec) {
-        // `preset` names what the user chose; the spec fields are what the
-        // engine's motion layer merges (it ignores the name).
-        var motion = { preset: patch.motion.preset };
-        Object.keys(spec).forEach(function (key) { motion[key] = spec[key]; });
-        next.motion_overrides = motion;
-      }
-    }
-    return next;
-  }
-
-  function normalizeOverrides(input) {
-    var value = input;
-    if (typeof input === 'string') {
-      if (!input.trim()) return { pages: {} };
-      try {
-        value = JSON.parse(input);
-      } catch (e) {
-        report('error', 'overrides: ' + (e && e.message ? e.message : e));
-        return { pages: {} };
-      }
-    }
-    if (!value || typeof value !== 'object') return { pages: {} };
-    if (!value.pages || typeof value.pages !== 'object') return { pages: {} };
-    return value;
-  }
-
-  /** Only channel and motion changes need a new GaugeHost; geometry does not. */
-  function bindingSignature(overrides) {
-    var pages = (overrides && overrides.pages) || {};
+  /** Per-instance binding facts, so a document diff knows what must rebuild. */
+  function bindingSignature(dash) {
+    var pages = (dash && dash.pages) || [];
     var out = [];
-    Object.keys(pages).sort().forEach(function (pageId) {
-      var page = pages[pageId] || {};
-      Object.keys(page).sort().forEach(function (gaugeRef) {
-        var patch = page[gaugeRef] || {};
-        var preset = patch.motion && patch.motion.preset ? patch.motion.preset : '';
-        if (patch.channel || preset) {
-          out.push([pageId, gaugeRef, patch.channel || '', preset]);
-        }
+    pages.forEach(function (page) {
+      (page && page.items || []).forEach(function (item) {
+        out.push([
+          page.id,
+          item.gauge_ref,
+          typeof item.channel_override === 'string' ? item.channel_override : '',
+          item.motion_overrides ? JSON.stringify(item.motion_overrides) : '',
+        ]);
       });
     });
     return JSON.stringify(out);
   }
 
-  /** Re-derives every entry's rect from the authored item plus the patch. */
-  function updateEntryLayouts() {
+  /** Re-derives every entry's rect from the pushed document. */
+  function updateEntryLayouts(dash) {
+    var byPage = {};
+    (dash.pages || []).forEach(function (page) {
+      if (page && page.id != null) byPage[String(page.id)] = page;
+    });
+
+    var ok = true;
     state.pages.forEach(function (page) {
+      var doc = byPage[String(page.pageId)];
+      var byRef = {};
+      ((doc && doc.items) || []).forEach(function (item) {
+        if (item && item.gauge_ref != null) byRef[String(item.gauge_ref)] = item;
+      });
+
       page.items.forEach(function (entry) {
-        var item = applyInstancePatch(entry.rawItem, patchFor(entry.pageId, entry.gaugeRef));
+        var item = byRef[String(entry.gaugeRef)];
+        // A dropped or added instance needs a rebuild, not a remap.
+        if (!item) { ok = false; return; }
+        entry.rawItem = item;
         entry.item = item;
         entry.layout = item.layout || { x: 0, y: 0, w: 1, h: 1 };
         entry.full = isFullPage(entry.layout);
@@ -601,6 +561,7 @@
         entry.box.style.zIndex = String(entry.z);
       });
     });
+    return ok;
   }
 
   function currentInstances() {
@@ -644,24 +605,44 @@
   }
 
   /**
-   * The edit seam: merge the phone's sparse patches and re-render.
+   * The edit seam: lay the pushed dash document out and re-render.
    *
-   * Layout-only changes reposition the existing boxes and re-run `applyLayout`;
-   * a channel or motion change rebuilds the hosts so the static layer and the
-   * motion layer are constructed from the merged instance.
+   * A binding change (channel_override or motion_overrides) rebuilds the
+   * hosts so the static layer and the motion layer are constructed from the
+   * pushed values; a geometry-only push repositions the existing boxes, which
+   * is what a drag preview needs at touch frequency.
    */
-  function applyOverrides(input) {
-    var next = normalizeOverrides(input);
-    var previous = state.overrides || { pages: {} };
-    var changedBindings = bindingSignature(previous) !== bindingSignature(next);
-    state.overrides = next;
-    if (!state.bundle || !state.ready) return;
+  function setDash(input) {
+    var value = input;
+    if (typeof input === 'string') {
+      if (!input.trim()) return;
+      try {
+        value = JSON.parse(input);
+      } catch (e) {
+        report('error', 'dash: ' + (e && e.message ? e.message : e));
+        return;
+      }
+    }
+    if (!value || typeof value !== 'object' || !Array.isArray(value.pages)) {
+      report('error', 'dash: not a dashboard document');
+      return;
+    }
 
-    if (changedBindings) {
+    var previous = state.dash;
+    var changedBindings = bindingSignature(previous) !== bindingSignature(value);
+    state.dash = value;
+    if (state.bundle) state.bundle.dash = value;
+    if (!state.ready) return;
+
+    if (changedBindings || !previous) {
       buildHosts(state.bundle);
       return;
     }
-    updateEntryLayouts();
+    if (!updateEntryLayouts(value)) {
+      // The instances the document names are not the ones built: rebuild.
+      buildHosts(state.bundle);
+      return;
+    }
     applyLayout();
   }
 
@@ -772,7 +753,9 @@
     (bundle.gauges || []).forEach(function (g) { gauges[g.id] = g; });
     var plans = createTestPlans(bundle.gauges || []);
 
-    var pages = (bundle.dash && bundle.dash.pages) || [];
+    var dash = state.dash || bundle.dash || {};
+    state.dash = dash;
+    var pages = dash.pages || [];
 
     pages.forEach(function (page, index) {
       var wrap = el('div', 'page');
@@ -781,7 +764,7 @@
 
       var items = [];
       (page.items || []).forEach(function (rawItem) {
-        var item = applyInstancePatch(rawItem, patchFor(page.id, rawItem.gauge_ref));
+        var item = rawItem;
         var gauge = gauges[item.gauge_ref];
         var box = el('div', 'gauge');
         wrap.appendChild(box);
@@ -817,7 +800,7 @@
           var host = new GaugeCore.GaugeHost({
             canvas: canvas,
             gauge: gauge,
-            dashboardDefaults: (bundle.dash && bundle.dash.defaults) || null,
+            dashboardDefaults: dash.defaults || null,
             instance: item,
             valueProvider: makeValueProvider(gauge, plans),
             inputValueProvider: makeInputProvider(gauge, plans),
@@ -852,7 +835,6 @@
     var keep = Math.min(previousPage, Math.max(0, state.pages.length - 1));
     if (keep > 0) setPage(keep);
   }
-
   // --- frame loop -----------------------------------------------------------
 
   /**
@@ -1015,10 +997,10 @@
       publishInstances();
     },
     /**
-     * The phone's sparse per-instance patches as JSON (or an object). Safe to
-     * call before the bundle lands: the build then uses them from the start.
+     * The pushed dash document (object or JSON text). Safe to call before the
+     * bundle lands: the build then lays out from it from the start.
      */
-    applyOverrides: applyOverrides,
+    setDash: setDash,
     /** The current page's instance rects, for the native edit overlay. */
     instances: currentInstances,
     /** JSON object of channel name -> number; names are matched case-insensitively. */

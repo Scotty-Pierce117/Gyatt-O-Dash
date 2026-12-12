@@ -1,20 +1,23 @@
 package dev.gyattodash.app
 
-import dev.gyattodash.decoder.Bundle
 import dev.gyattodash.decoder.ChannelOverride
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
-import java.io.File
 
 /**
- * The phone-side patch to one placed instance.
+ * One phone-side edit to one placed instance, before it lands.
  *
  * Sparse by construction: a field is present only when the user changed it.
- * Layout is normalized and snapped to [EditGeometry.GRID] before it is stored.
+ * Layout is normalized and snapped to [EditGeometry.GRID] when it is
+ * committed.
+ *
+ * Since ADR 0004 this is a *transient* representation only: a committed edit
+ * is baked into the entry's dash document (the document carries the values
+ * directly) and the patch disappears. The old sidecar file is gone — this
+ * type never touches the disk.
  */
 @Serializable
 data class InstanceOverride(
@@ -41,10 +44,11 @@ data class InstanceOverride(
 data class MotionOverride(val preset: String)
 
 /**
- * The sparse per-instance override map: page id -> `gauge_ref` -> patch.
+ * The sparse per-instance edit map: page id -> `gauge_ref` -> patch.
  *
- * Identity is the instance, never the bundle. The sidecar lives beside the
- * frozen bundle and is pruned against it on import (ADR 0003).
+ * Identity is the instance, never the bundle. It backs the live drag preview
+ * (documents plus these patches, composed in memory) and is committed —
+ * baked into `dash.json` — only on gesture end or a picker choice.
  */
 @Serializable
 data class Overrides(
@@ -62,7 +66,7 @@ data class Overrides(
     }
 
     /**
-     * The persisted form: every rect snapped to the 1% grid and clamped. Live
+     * The committed form: every rect snapped to the 1% grid and clamped. Live
      * drag previews deliberately keep a neighbour-aligned rect so the guide
      * line and the handle agree until the gesture commits.
      */
@@ -74,7 +78,7 @@ data class Overrides(
         }.filterValues { it.isNotEmpty() },
     )
 
-    /** Reset to bundle for one instance. */
+    /** Reset to Baseline for one instance (a pending patch simply disappears). */
     fun without(pageId: String, gaugeRef: String): Overrides {
         val page = pages[pageId].orEmpty().toMutableMap()
         page.remove(gaugeRef)
@@ -83,7 +87,7 @@ data class Overrides(
         return Overrides(next)
     }
 
-    /** Every channel remap, ready for the decoder seam. A gauge appears once. */
+    /** Every channel edit not yet baked, ready for the decoder seam. */
     fun channelOverrides(): List<ChannelOverride> = pages.values
         .flatMap { instances ->
             instances.mapNotNull { (gaugeRef, patch) ->
@@ -94,6 +98,7 @@ data class Overrides(
         .values
         .toList()
 
+    /** The shape [dev.gyattodash.decoder.DocumentStore] bakes, as JSON text. */
     fun toJson(): String = json.encodeToString(serializer(), this)
 
     companion object {
@@ -103,73 +108,14 @@ data class Overrides(
             ignoreUnknownKeys = true
             prettyPrint = true
         }
-
-        fun fromJson(text: String): Overrides =
-            runCatching { json.decodeFromString<Overrides>(text) }.getOrDefault(EMPTY)
     }
 }
 
-/** Reads a sidecar, treating an absent or corrupt file as "no overrides". */
-fun readOverrides(file: File): Overrides =
-    if (!file.isFile) Overrides.EMPTY
-    else runCatching { Overrides.fromJson(file.readText()) }.getOrDefault(Overrides.EMPTY)
+/** One instance's effective channel binding, read out of the dash document. */
+fun JsonObject.channelOverride(): String? =
+    (this["channel_override"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
 
-/** Writes the sidecar; an all-reset map becomes `{}` rather than a deleted file. */
-fun writeOverrides(file: File, overrides: Overrides) {
-    file.parentFile?.mkdirs()
-    file.writeText(overrides.normalized().toJson())
-}
-
-/**
- * Drops patches the bundle can no longer address.
- *
- * The instance is identified by `gauge_ref`, so a re-import that keeps the
- * gauge but renames or moves its page carries the patch over to the page that
- * now holds it. A ref that is gone altogether is dropped.
- */
-fun Overrides.prunedFor(bundle: Bundle): Overrides {
-    val pages = bundle.instanceIndex()
-    if (pages.isEmpty()) return Overrides.EMPTY
-
-    val pageOf = HashMap<String, MutableList<String>>()
-    pages.forEach { (pageId, refs) ->
-        refs.forEach { ref -> pageOf.getOrPut(ref) { ArrayList() }.add(pageId) }
-    }
-
-    val kept = LinkedHashMap<String, MutableMap<String, InstanceOverride>>()
-    this.pages.forEach { (pageId, instances) ->
-        instances.forEach { (gaugeRef, patch) ->
-            val target = when {
-                pages[pageId]?.contains(gaugeRef) == true -> pageId
-                pageOf[gaugeRef]?.size == 1 -> pageOf.getValue(gaugeRef).single()
-                else -> null
-            }
-            if (target != null) {
-                kept.getOrPut(target) { LinkedHashMap() }[gaugeRef] = patch
-            }
-        }
-    }
-    return Overrides(kept)
-}
-
-/** page id -> the gauge refs that page carries. */
-private fun Bundle.instanceIndex(): Map<String, Set<String>> {
-    val dash = dashJson ?: return emptyMap()
-    val root = runCatching { Json.parseToJsonElement(dash) as? JsonObject }.getOrNull()
-        ?: return emptyMap()
-    val pages = root["pages"] as? JsonArray ?: return emptyMap()
-    val index = LinkedHashMap<String, Set<String>>()
-    pages.forEach { element ->
-        val page = element as? JsonObject ?: return@forEach
-        val id = (page["id"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
-            ?: return@forEach
-        val refs = (page["items"] as? JsonArray)
-            ?.mapNotNull { item ->
-                ((item as? JsonObject)?.get("gauge_ref") as? JsonPrimitive)?.contentOrNull
-            }
-            ?.toSet()
-            .orEmpty()
-        index[id] = refs
-    }
-    return index
-}
+/** One instance's chosen feel preset, read out of the dash document. */
+fun JsonObject.motionPresetId(): String? =
+    (this["motion_overrides"] as? JsonObject)
+        ?.get("preset")?.let { it as? JsonPrimitive }?.contentOrNull

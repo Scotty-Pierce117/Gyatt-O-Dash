@@ -517,7 +517,7 @@ internal fun InstancePropertiesSheet(
             Text(gauge.name, style = MaterialTheme.typography.headlineSmall)
             Spacer(Modifier.height(4.dp))
             Text(
-                "Phone-side edit; the imported bundle is unchanged.",
+                "Saves into the dashboard's documents; the Baseline stays untouched.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -570,7 +570,7 @@ internal fun InstancePropertiesSheet(
             }
 
             Spacer(Modifier.height(20.dp))
-            TextButton(onClick = onReset) { Text("Reset to bundle") }
+            TextButton(onClick = onReset) { Text("Reset to Baseline") }
         }
     }
 }

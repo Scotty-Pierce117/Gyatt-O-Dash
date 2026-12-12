@@ -4,10 +4,13 @@ import dev.gyattodash.app.transport.Slice
 import dev.gyattodash.app.transport.Slices
 import dev.gyattodash.decoder.Bundle
 import dev.gyattodash.decoder.ChannelEntry
+import dev.gyattodash.decoder.DocumentStore
 import dev.gyattodash.decoder.EntrySource
 import dev.gyattodash.decoder.Expr
 import dev.gyattodash.decoder.effectiveEntries
 import java.io.File
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -36,13 +39,19 @@ class OverridesSlicesTest {
     fun `a stored remap changes the effective entries and the polled bytes`() {
         val store = LibraryStore(tmp.newFolder("library"))
         val entry = (store.importText(fixtureText()) as ImportResult.Ok).entry
-        store.writeOverrides(
+        store.patchDash(
             entry.id,
-            Overrides().with("page-main", "fixture-tach", InstanceOverride(channel = "fuelTankLevel")),
+            Overrides().with(
+                "page-main",
+                "fixture-tach",
+                InstanceOverride(channel = "fuelTankLevel"),
+            ).toJson(),
         )
 
         val bundle = store.load(entry)!!
-        val overrides = store.overrides(entry.id).channelOverrides()
+        val overrides = DocumentStore.channelOverridesOf(
+            Json.parseToJsonElement(store.dashJson(entry.id)!!).jsonObject,
+        )
         val effective = bundle.effectiveEntries(overrides)
         val after = Slices.forBundle(bundle, overrides).coveredBytes()
         val before = Slices.forBundle(bundle).coveredBytes()
@@ -76,15 +85,17 @@ class OverridesSlicesTest {
             iniSignature = bundle.iniSignature,
         )
 
-        store.writeOverrides(
+        store.patchDash(
             entry.id,
             Overrides().with(
                 "page-main",
                 "fixture-tach",
                 InstanceOverride(channel = expression.name),
-            ),
+            ).toJson(),
         )
-        val overrides = store.overrides(entry.id).channelOverrides()
+        val overrides = DocumentStore.channelOverridesOf(
+            Json.parseToJsonElement(store.dashJson(entry.id)!!).jsonObject,
+        )
         val dependency = extended.channels.catalogue.single { it.name == "runningAirmass" }
         val raw = dependency.raw!!
         val dependencyBytes = (

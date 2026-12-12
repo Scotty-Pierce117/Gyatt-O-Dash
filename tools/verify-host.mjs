@@ -360,11 +360,12 @@ async function verifyTestSignal(bundle) {
 // --- the edit seam ----------------------------------------------------------
 
 /**
- * `applyOverrides` must reach the objects GaugeHost is built from: the rect,
- * the effective binding and the motion spec. A channel or preset change rebuilds
- * the host; geometry alone may not.
+ * `setDash` must reach the objects GaugeHost is built from: the rect, the
+ * effective binding and the motion spec. The pushed dash document is the
+ * source of truth (ADR 0004) — a channel or motion change rebuilds the host;
+ * geometry alone may not.
  */
-async function verifyOverrides(bundle) {
+async function verifyDashEdits(bundle) {
   const gaugeById = Object.fromEntries((bundle.gauges ?? []).map((g) => [g.id, g]));
   let page = null;
   let item = null;
@@ -394,36 +395,61 @@ async function verifyOverrides(bundle) {
   const spec = GaugeCore.FEEL_PRESETS.find((entry) => entry.id === preset)?.spec;
   if (!spec) throw new Error('gauge-core does not expose the racing preset');
 
-  const layout = { x: 0.11, y: 0.12, w: 0.33, h: 0.44 };
-  const patch = {
-    pages: {
-      [page.id]: {
-        [item.gauge_ref]: {
-          layout,
-          channel: target.name,
-          motion: { preset },
-        },
-      },
-    },
+  // The document carries the values directly now: a committed edit is baked
+  // into it by the store before it is pushed.
+  const pushDash = (edit) => {
+    const dash = JSON.parse(JSON.stringify(bundle.dash));
+    for (const candidate of dash.pages) {
+      for (const entry of candidate.items ?? []) {
+        if (candidate.id === page.id && entry.gauge_ref === item.gauge_ref) {
+          Object.assign(entry, edit);
+        }
+      }
+    }
+    return dash;
   };
 
   const harness = await loadHost(bundle);
   const before = harness.hosts.length;
-  // Kotlin hands the seam a JSON string, exactly like the stored sidecar.
-  harness.host.applyOverrides(JSON.stringify(patch));
 
+  // Geometry lands on the laid-out boxes without a rebuild (drag previews).
+  const moved = pushDash({ layout: { x: 0.21, y: 0.22, w: 0.23, h: 0.24 } });
+  const builtForGeometry = harness.hosts.length;
+  harness.host.setDash(JSON.stringify(moved));
+  if (harness.hosts.length !== builtForGeometry) {
+    throw new Error('a geometry-only document push rebuilt the GaugeHost');
+  }
+  const movedRect = harness.host.instances().find((rect) => rect.gauge_ref === item.gauge_ref);
+  if (movedRect?.layout.x !== 0.21 || movedRect?.layout.y !== 0.22) {
+    throw new Error('a geometry push did not reach the laid-out instance');
+  }
+
+  // A committed layout lands the same way; a push naming an instance the
+  // surface never built falls back to a rebuild.
+  const committed = pushDash({ layout: { x: 0.11, y: 0.12, w: 0.33, h: 0.44 } });
+  harness.host.setDash(JSON.stringify(committed));
+  const committedRect = harness.host.instances().find((rect) => rect.gauge_ref === item.gauge_ref);
+  if (committedRect?.layout.x !== 0.11 || committedRect?.layout.y !== 0.12) {
+    throw new Error('a committed layout push did not reach the laid-out instance');
+  }
+
+  // A binding change rebuilds, and the built instance carries the pushed
+  // values: the document is what the engine is constructed from.
+  const rebound = pushDash({
+    channel_override: target.name,
+    motion_overrides: { preset, ...JSON.parse(JSON.stringify(spec)) },
+  });
+  harness.host.setDash(JSON.stringify(rebound));
+  if (harness.hosts.length <= before) {
+    throw new Error('a binding change did not rebuild the GaugeHost');
+  }
   const host = hostFor(harness.hosts, item.gauge_ref);
   const instance = host.options.instance;
-  for (const key of ['x', 'y', 'w', 'h']) {
-    if (instance.layout?.[key] !== layout[key]) {
-      throw new Error(`applyOverrides left layout.${key} at ${instance.layout?.[key]}, expected ${layout[key]}`);
-    }
-  }
   if (instance.channel_override !== target.name) {
-    throw new Error(`applyOverrides left the binding at ${instance.channel_override}, expected ${target.name}`);
+    throw new Error(`setDash left the binding at ${instance.channel_override}, expected ${target.name}`);
   }
   if (instance.motion_overrides?.preset !== preset) {
-    throw new Error('applyOverrides did not record the motion preset');
+    throw new Error('setDash did not carry the motion preset');
   }
   for (const [key, value] of Object.entries(spec)) {
     if (instance.motion_overrides[key] !== value) {
@@ -432,42 +458,24 @@ async function verifyOverrides(bundle) {
       );
     }
   }
-  if (harness.hosts.length <= before) {
-    throw new Error('a channel/preset change did not rebuild the GaugeHost');
-  }
 
-  // A patch is per instance: another placed gauge keeps its authored state.
+  // The document is per instance: another placed gauge keeps its authored state.
   const other = (page.items ?? []).find((entry) => entry.gauge_ref !== item.gauge_ref);
   if (other) {
     const otherInstance = hostFor(harness.hosts, other.gauge_ref).options.instance;
     if (otherInstance.channel_override !== undefined) {
-      throw new Error(`a patch leaked to ${other.gauge_ref}`);
+      throw new Error(`a pushed edit leaked to ${other.gauge_ref}`);
     }
     if (otherInstance.motion_overrides?.preset !== undefined) {
-      throw new Error(`a motion patch leaked to ${other.gauge_ref}`);
+      throw new Error(`a motion edit leaked to ${other.gauge_ref}`);
     }
   }
 
-  // A geometry-only preview must re-lay-out the existing host, not rebuild it
-  // (dragging calls this at touch frequency).
-  const beforeGeometry = harness.host.instances().find(
-    (rect) => rect.gauge_ref === item.gauge_ref,
-  );
-  const moved = JSON.parse(JSON.stringify(patch));
-  moved.pages[page.id][item.gauge_ref].layout = { x: 0.21, y: 0.22, w: 0.23, h: 0.24 };
-  const built = harness.hosts.length;
-  harness.host.applyOverrides(JSON.stringify(moved));
-  if (harness.hosts.length !== built) {
-    throw new Error('a layout-only change rebuilt the GaugeHost');
-  }
-  const afterGeometry = harness.host.instances().find(
-    (rect) => rect.gauge_ref === item.gauge_ref,
-  );
-  if (afterGeometry?.layout.x !== 0.21 || afterGeometry?.layout.y !== 0.22) {
-    throw new Error('a layout-only change did not reach the laid-out instance');
-  }
-  if (beforeGeometry && Math.abs(afterGeometry.screen.w - beforeGeometry.screen.w) < 1e-9) {
-    throw new Error('applyLayout did not move the layout-only instance');
+  // Unusable input is reported, not thrown.
+  const reportsBefore = harness.reports.length;
+  harness.host.setDash('{ this is not a document');
+  if (harness.reports.length <= reportsBefore) {
+    throw new Error('an unparsable dash push was swallowed');
   }
 
   return { gauge: item.gauge_ref, channel: target.name, preset };
@@ -712,7 +720,7 @@ if (painterGauges > 0 && runnerCalls === 0) {
 }
 
 const testSignal = await verifyTestSignal(bundle);
-const overrides = await verifyOverrides(bundle);
+const dashEdits = await verifyDashEdits(bundle);
 const fonts = await verifyFonts(bundle);
 const frameGate = await verifyFrameGate(bundle);
 const modeStability = await verifyModeStability(bundle);
@@ -723,8 +731,8 @@ console.log(`    engine ${(readFileSync(enginePath).length / 1024).toFixed(0)} K
   `${painterGauges} custom painter(s) ran`);
 console.log(`    test signal: ${testSignal.pair.join(' + ')} agree, ` +
   `${testSignal.lamps} lamp channel(s) switch`);
-console.log(`    overrides: ${overrides.gauge} -> ${overrides.channel} / ` +
-  `${overrides.preset} motion, layout merged`);
+console.log(`    dash edits: ${dashEdits.gauge} -> ${dashEdits.channel} / ` +
+  `${dashEdits.preset} motion, geometry without a rebuild`);
 console.log(`    fonts: ${fonts.faces} face(s) decoded before the static paint, ` +
   `${fonts.rejected} rejected and reported`);
 console.log(`    frame gate: ${frameGate.fps} fps skips a 16 ms tick, draws the 34 ms one`);

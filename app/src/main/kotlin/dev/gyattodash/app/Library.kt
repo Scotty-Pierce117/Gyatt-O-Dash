@@ -6,6 +6,8 @@ import android.net.Uri
 import dev.gyattodash.decoder.Bundle
 import dev.gyattodash.decoder.BundleException
 import dev.gyattodash.decoder.Bundles
+import dev.gyattodash.decoder.DocumentStore
+import dev.gyattodash.decoder.DocumentStore.MigrationReport
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import java.io.File
@@ -40,11 +42,14 @@ sealed interface ImportResult {
 }
 
 /**
- * The library: imported bundles on disk plus a small index.
+ * The library: each dashboard's documents plus its Baseline, under one root,
+ * with a small index.
  *
  * Identity is the bundle's `dashboard_id`, so re-importing the same dashboard
- * replaces it in place and keeps the phone's own settings — orientation today,
- * frame rate once the viewer lands.
+ * replaces its Baseline in place and keeps the phone's own settings —
+ * orientation today, frame rate once the viewer lands. The **documents** are
+ * what the phone edits (ADR 0004); a re-import's default is to let them stand
+ * and swap only the Baseline underneath.
  *
  * Takes a directory rather than a `Context` so the rules below are testable on
  * the JVM; [LibraryStore] is the Android-facing wrapper.
@@ -52,6 +57,8 @@ sealed interface ImportResult {
 class LibraryStore(private val root: File) {
 
     constructor(context: Context) : this(File(context.filesDir, "dashboards"))
+
+    private val documents = DocumentStore(root)
 
     private val indexFile = File(root, "index.json")
     private val thumbDir = File(root, "thumbs")
@@ -63,6 +70,14 @@ class LibraryStore(private val root: File) {
     /** Real bundles are hundreds of KB; this is a text file, not a blob store. */
     private val maxBundleBytes = 16L * 1024 * 1024
 
+    /**
+     * The one-time ADR 0004 upgrade: every frozen `<id>.gdash` +
+     * `<id>.overrides.json` pair from before becomes documents with the
+     * patches baked in. Idempotent and interrupt-safe; after the first run it
+     * only scans for stragglers. Call once at launch, before any read.
+     */
+    fun migrate(): MigrationReport = documents.migrateAll()
+
     fun entries(): List<LibraryEntry> = readIndex().entries.sortedBy { it.name.lowercase() }
 
     fun lastUsed(): LibraryEntry? {
@@ -72,12 +87,12 @@ class LibraryStore(private val root: File) {
 
     fun entry(id: String): LibraryEntry? = readIndex().entries.firstOrNull { it.id == id }
 
+    /** The live bundle: the Baseline's envelope with the current documents. */
     fun load(entry: LibraryEntry): Bundle? =
-        runCatching { Bundle.parse(bundleFile(entry.id).readText()) }.getOrNull()
+        bundleText(entry.id)?.let { text -> runCatching { Bundle.parse(text) }.getOrNull() }
 
-    /** The bundle exactly as imported, for the surface that renders it. */
-    fun bundleText(id: String): String? =
-        bundleFile(id).takeIf { it.isFile }?.let { runCatching { it.readText() }.getOrNull() }
+    /** What the host is served: the composed bundle, or a skipped legacy file. */
+    fun bundleText(id: String): String? = documents.composeBundle(id)
 
     fun markOpened(id: String) {
         writeIndex(readIndex().copy(lastUsed = id))
@@ -105,22 +120,27 @@ class LibraryStore(private val root: File) {
         )
     }
 
-    /**
-     * The phone-side patches for one dashboard. The bundle stays frozen; this
-     * sidecar is the only place an edit lives (ADR 0003).
-     */
-    fun overrides(id: String): Overrides = readOverrides(overridesFile(id))
+    // -- the dash document, the surface edits live in ---------------------------
 
-    fun writeOverrides(id: String, overrides: Overrides) {
-        writeOverrides(overridesFile(id), overrides)
-    }
+    /** The live dash document text, or null when the entry has none. */
+    fun dashJson(id: String): String? = documents.dashJson(id)
 
-    /** Reset all: no patch file at all, so a later read is the empty set. */
-    fun clearOverrides(id: String) {
-        overridesFile(id).delete()
-    }
+    /** Commits a sparse patch map into the dash document; returns the new text. */
+    fun patchDash(id: String, patchesJson: String): String? = documents.patchDash(id, patchesJson)
 
-    fun overridesFile(id: String): File = File(root, "$id.overrides.json")
+    /** The same bake in memory only — the drag preview, never persisted. */
+    fun patchedDashJson(id: String, patchesJson: String): String? =
+        documents.patchedDashJson(id, patchesJson)
+
+    /** Whether the dash document has moved away from the Baseline at all. */
+    fun dashDiffers(id: String): Boolean = documents.dashDiffers(id)
+
+    /** "Reset to Baseline" for one instance; returns the new dash text. */
+    fun resetInstance(id: String, pageId: String, gaugeRef: String): String? =
+        documents.resetInstance(id, pageId, gaugeRef)
+
+    /** "Reset all": the whole dash document (and its gauges) from the Baseline. */
+    fun resetToBaseline(id: String): Boolean = documents.resetToBaseline(id)
 
     /** Where a rendered first page is cached; existence is not implied. */
     fun thumbFile(id: String): File = File(thumbDir, "$id.png")
@@ -147,18 +167,21 @@ class LibraryStore(private val root: File) {
         if (bytes.size > maxBundleBytes) {
             return ImportResult.Failed("That file is larger than 16 MB — not a dashboard bundle.")
         }
-        return importText(bytes.decodeToString())
+        return importBytes(bytes)
     }
 
     /** The part worth testing: text in, installed or refused. */
-    fun importText(text: String): ImportResult {
+    fun importText(text: String): ImportResult = importBytes(text.toByteArray(Charsets.UTF_8))
+
+    private fun importBytes(bytes: ByteArray): ImportResult {
+        val text = bytes.decodeToString()
         val bundle = try {
             Bundle.parse(text)
         } catch (e: BundleException) {
             return ImportResult.Failed(e.message ?: "That is not a Gyatt-O-Dash bundle.")
         }
 
-        val summary = try {
+        val freshSummary = try {
             Bundles.validateReferences(bundle)
             Bundles.summary(bundle)
         } catch (e: BundleException) {
@@ -166,20 +189,29 @@ class LibraryStore(private val root: File) {
         }
 
         root.mkdirs()
-        bundleFile(bundle.dashboardId).writeText(text)
+        val id = bundle.dashboardId
+        val kept = documents.hasDocuments(id)
+        val summary = if (kept) {
+            // ADR 0004's re-import default: the new bundle becomes the
+            // Baseline while the phone's documents stand, so an edit is never
+            // lost to a re-export. The prompt (adopt / keep both) is the next
+            // stage; this is that default applied without asking.
+            documents.writeBaseline(id, bytes)
+            documents.summary(id) ?: freshSummary
+        } else {
+            // A fresh install — or the frozen-bundle era's pair, whose patches
+            // bake into the thawed documents and whose files go away.
+            val sidecar = documents.sidecarFile(id).takeIf { it.isFile }?.readText()
+            documents.thaw(bundle, bytes, sidecar)
+            freshSummary
+        }
         // A re-export invalidates any cached render.
-        thumbFile(bundle.dashboardId).delete()
-        // Edits follow their gauge_ref, but a ref the new bundle no longer
-        // carries has nothing left to patch.
-        val sidecar = overridesFile(bundle.dashboardId)
-        val existing = readOverrides(sidecar)
-        val kept = existing.prunedFor(bundle)
-        if (kept != existing) writeOverrides(sidecar, kept)
+        thumbFile(id).delete()
 
         val index = readIndex()
-        val previous = index.entries.firstOrNull { it.id == bundle.dashboardId }
+        val previous = index.entries.firstOrNull { it.id == id }
         val entry = LibraryEntry(
-            id = bundle.dashboardId,
+            id = id,
             name = summary.name,
             importedAt = Instant.now().toString(),
             pages = summary.pages,
@@ -192,21 +224,19 @@ class LibraryStore(private val root: File) {
         return ImportResult.Ok(entry, replaced = previous != null)
     }
 
-    private fun bundleFile(id: String) = File(root, "$id.gdash")
-
     private fun readIndex(): LibraryIndex = try {
         if (indexFile.isFile) {
             val index = json.decodeFromString<LibraryIndex>(indexFile.readText())
-            // The bundles are the truth: an entry whose file is gone is dead —
-            // a clean-break upgrade renames them away. Treat it as absent so
-            // the library opens empty rather than auto-opening into a dead
-            // screen; re-importing the same id heals the entry in place.
-            index.copy(entries = index.entries.filter { bundleFile(it.id).isFile })
+            // The documents are the truth: an entry whose storage is gone is
+            // dead — a clean-break upgrade renames them away. Treat it as
+            // absent so the library opens empty rather than auto-opening into
+            // a dead screen; re-importing the same id heals the entry in place.
+            index.copy(entries = index.entries.filter { documents.isLive(it.id) })
         } else {
             LibraryIndex()
         }
     } catch (e: Exception) {
-        // A corrupt index must not brick the app; the bundles are the truth.
+        // A corrupt index must not brick the app; the storage is the truth.
         LibraryIndex()
     }
 

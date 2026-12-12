@@ -18,6 +18,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.webkit.WebViewAssetLoader
+import org.json.JSONObject
 import java.io.ByteArrayInputStream
 import java.io.File
 
@@ -43,7 +44,7 @@ fun GaugeSurface(
     onError: (String) -> Unit,
     onShowChrome: () -> Unit = {},
     onViewReady: (WebView) -> Unit = {},
-    overridesJson: String = "{}",
+    dashJson: String = "{}",
     editMode: Boolean = false,
     onInstances: (String) -> Unit = {},
 ) {
@@ -53,7 +54,7 @@ fun GaugeSurface(
     val latestShowChrome = rememberUpdatedState(onShowChrome)
     val latestScale = rememberUpdatedState(scaleMode)
     val latestTestSignal = rememberUpdatedState(testSignalOn)
-    val latestOverrides = rememberUpdatedState(overridesJson)
+    val latestDash = rememberUpdatedState(dashJson)
     val latestEditMode = rememberUpdatedState(editMode)
     val latestInstances = rememberUpdatedState(onInstances)
     val webViewRef = remember { mutableStateOf<WebView?>(null) }
@@ -75,9 +76,10 @@ fun GaugeSurface(
         )
     }
 
-    // Edits are live: every committed patch is pushed as the sparse sidecar.
-    LaunchedEffect(overridesJson) {
-        webViewRef.value?.applyOverrides(overridesJson)
+    // Edits are live: every committed (or previewed) dash document is pushed
+    // as the document the host lays out from — there is no patch layer.
+    LaunchedEffect(dashJson) {
+        webViewRef.value?.setDash(dashJson)
     }
 
     LaunchedEffect(editMode) {
@@ -111,7 +113,7 @@ fun GaugeSurface(
                         @JavascriptInterface
                         fun loaded(pages: Int) {
                             this@apply.post {
-                                webViewRef.value?.applyOverrides(latestOverrides.value)
+                                webViewRef.value?.setDash(latestDash.value)
                                 webViewRef.value?.evaluateJavascript(
                                     "window.GyattHost && GyattHost.setEditMode(${latestEditMode.value})",
                                     null,
@@ -171,10 +173,12 @@ fun GaugeSurface(
     )
 }
 
-/** The store's JSON is already an object literal; empty means "no patches". */
-private fun WebView.applyOverrides(json: String) {
+/** The dash document is an object literal the host lays out from directly. */
+private fun WebView.setDash(json: String) {
+    // A 350 KB bundle text is why the bundle is *served*; the dash document is
+    // small (the gauges' base64 payload is not in it), so a literal is fine.
     evaluateJavascript(
-        "window.GyattHost && GyattHost.applyOverrides(${json.ifBlank { "{}" }})",
+        "window.GyattHost && GyattHost.setDash(${JSONObject.quote(json)})",
         null,
     )
 }

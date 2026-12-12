@@ -2,6 +2,7 @@ package dev.gyattodash.app
 
 import java.io.File
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -11,19 +12,27 @@ import org.junit.rules.TemporaryFolder
 
 /**
  * The install rules from `docs/spec/bundle-v2.md` § Import rules, exercised
- * against a real bundle on a real (temporary) filesystem.
+ * against a real bundle on a real (temporary) filesystem. Since ADR 0004 an
+ * import thaws: the documents are the library's storage and the imported
+ * bytes are the entry's Baseline.
  */
 class LibraryStoreTest {
 
     @get:Rule
     val tmp = TemporaryFolder()
 
+    /** Where the store under test actually lives, set by [newStore]. */
+    private lateinit var library: File
+
     private fun fixtureText(): String =
         File(System.getProperty("gdash.fixtures") ?: "../docs/spec/fixtures")
             .resolve("format-fixture.gdash")
             .readText()
 
-    private fun newStore() = LibraryStore(tmp.newFolder("library"))
+    private fun newStore(): LibraryStore {
+        library = tmp.newFolder("library")
+        return LibraryStore(library)
+    }
 
     @Test
     fun `importing a bundle installs it and describes it`() {
@@ -43,6 +52,17 @@ class LibraryStoreTest {
 
         assertEquals(1, store.entries().size)
         assertNotNull(store.load(result.entry))
+
+        // The import thawed: documents under the entry, the imported bytes
+        // untouched as the Baseline, and no legacy pair left behind.
+        assertTrue(library.resolve("format-fixture/dash.json").isFile)
+        assertEquals(7, library.resolve("format-fixture/gauges").listFiles()!!.size)
+        assertTrue(
+            library.resolve("format-fixture.baseline.gdash").readBytes()
+                .contentEquals(fixtureText().toByteArray(Charsets.UTF_8)),
+        )
+        assertFalse(library.resolve("format-fixture.gdash").exists())
+        assertFalse(library.resolve("format-fixture.overrides.json").exists())
     }
 
     @Test
@@ -134,16 +154,16 @@ class LibraryStoreTest {
     }
 
     @Test
-    fun `an entry whose bundle file is gone is treated as absent`() {
+    fun `an entry whose documents are gone is treated as absent`() {
         val root = tmp.newFolder("gone")
         val store = LibraryStore(root)
         val entry = (store.importText(fixtureText()) as ImportResult.Ok).entry
         store.markOpened(entry.id)
         assertTrue(store.lastUsed()?.id == entry.id)
 
-        // A clean-break upgrade in one act: the bundle file disappears while
-        // the index still lists it as last-used.
-        assertTrue(root.resolve("${entry.id}.gdash").delete())
+        // A clean-break upgrade in one act: the documents disappear while
+        // the index still lists the entry as last-used.
+        assertTrue(root.resolve("${entry.id}/dash.json").delete())
 
         assertEquals(0, store.entries().size)
         assertNull("last-used must not auto-open into a dead screen", store.lastUsed())
@@ -152,5 +172,48 @@ class LibraryStoreTest {
         assertTrue(store.importText(fixtureText()) is ImportResult.Ok)
         assertEquals(1, store.entries().size)
         assertNotNull(store.load(store.entry(entry.id)!!))
+    }
+
+    @Test
+    fun `a migrated library is adopted at migrate`() {
+        val root = tmp.newFolder("legacy")
+        // The frozen-bundle era on disk: a bundle plus its sidecar, no index.
+        root.resolve("format-fixture.gdash").writeText(fixtureText())
+        root.resolve("format-fixture.overrides.json").writeText(
+            """{"pages":{"page-main":{"fixture-tach":{"channel":"fuelTankLevel"}}}}""",
+        )
+        val store = LibraryStore(root)
+
+        val report = store.migrate()
+
+        assertEquals(listOf("format-fixture"), report.migrated)
+        // The patches are in the document now; the legacy files are gone.
+        assertFalse(root.resolve("format-fixture.gdash").exists())
+        assertFalse(root.resolve("format-fixture.overrides.json").exists())
+        val dash = store.dashJson("format-fixture")!!
+        assertTrue(dash.contains("\"channel_override\""))
+        assertTrue(dash.contains("fuelTankLevel"))
+        // The entry survives in the index and renders from the documents.
+        assertTrue(store.importText(fixtureText()) is ImportResult.Ok)
+        assertEquals(1, store.entries().size)
+    }
+
+    @Test
+    fun `a re-import lets the documents stand and swaps the baseline`() {
+        val store = newStore()
+        val first = store.importText(fixtureText()) as ImportResult.Ok
+        store.patchDash(
+            first.entry.id,
+            """{"pages":{"page-main":{"fixture-tach":{"channel":"fuelTankLevel"}}}}""",
+        )
+        val baseline = library.resolve("format-fixture.baseline.gdash")
+
+        assertTrue(store.importText(fixtureText()) is ImportResult.Ok)
+
+        // The edit survives: the documents stand; only the Baseline moved.
+        assertTrue(store.dashJson(first.entry.id)!!.contains("fuelTankLevel"))
+        assertTrue(
+            baseline.readBytes().contentEquals(fixtureText().toByteArray(Charsets.UTF_8)),
+        )
     }
 }

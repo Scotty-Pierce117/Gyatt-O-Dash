@@ -47,9 +47,13 @@ import dev.gyattodash.app.transport.lossDialogVisible
 import dev.gyattodash.app.ui.GaugeSurface
 import dev.gyattodash.app.ui.captureThumbnail
 import dev.gyattodash.decoder.Bundle
+import dev.gyattodash.decoder.DocumentStore
 import dev.gyattodash.decoder.deviceChannels
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonObject
 import org.json.JSONObject
 
 /**
@@ -82,7 +86,10 @@ fun DashboardScreen(
     var testSignalOn by remember { mutableStateOf(true) }
     var surfaceReady by remember { mutableStateOf(false) }
     var sensorHint by remember { mutableStateOf<String?>(null) }
-    var overrides by remember(entry.id) { mutableStateOf(store.overrides(entry.id)) }
+    // The dash document is the edit surface (ADR 0004): `pending` holds the
+    // in-flight drag preview only, and a commit bakes it into dash.json.
+    var pending by remember(entry.id) { mutableStateOf(Overrides.EMPTY) }
+    var dashJson by remember(entry.id) { mutableStateOf(store.dashJson(entry.id).orEmpty()) }
     var editMode by remember { mutableStateOf(false) }
     var settingsOpen by remember { mutableStateOf(false) }
     var currentPage by remember(entry.id) { mutableStateOf(0) }
@@ -98,8 +105,21 @@ fun DashboardScreen(
     val pollRate = remember { PollRate() }
     val context = LocalContext.current
 
-    val overridesJson = remember(overrides) { overrides.toJson() }
-    val channelOverrides = remember(overrides) { overrides.channelOverrides() }
+    val dashDoc = remember(dashJson) {
+        runCatching { Json.parseToJsonElement(dashJson).jsonObject }.getOrNull()
+    }
+    val documentOverrides = remember(dashJson) {
+        dashDoc?.let { DocumentStore.channelOverridesOf(it) }.orEmpty()
+    }
+    val pendingOverrides = remember(pending) { pending.channelOverrides() }
+    // A String key keeps the supervisor from being rebuilt on every drag
+    // tick: only a binding change reroutes the poll.
+    val channelKey = remember(documentOverrides, pendingOverrides) {
+        (documentOverrides + pendingOverrides).joinToString("|") { "${it.gauge}=${it.channel}" }
+    }
+    val channelOverrides = remember(channelKey) {
+        (documentOverrides + pendingOverrides).associateBy { it.gauge }.values.toList()
+    }
     val gauges = remember(bundle) { bundle?.gaugeInfo().orEmpty() }
     val catalogue = bundle?.channels?.catalogue.orEmpty()
     // The count is a bundle fact, recorded by the library at import.
@@ -107,9 +127,16 @@ fun DashboardScreen(
 
     val selected = placed.firstOrNull { it.key == selectedKey }
     val selectedGauge = selected?.let { gauges[it.gaugeRef] }
-    val selectedPatch = selected?.let { overrides.patch(it.pageId, it.gaugeRef) }
-    val selectedBinding = selectedPatch?.channel ?: selectedGauge?.channel
-    val selectedPreset = selectedPatch?.motion?.preset ?: selectedGauge?.motionPreset
+    val documentInstance = selected?.let { instance ->
+        dashDoc?.let { DocumentStore.instanceOf(it, instance.pageId, instance.gaugeRef) }
+    }
+    val selectedPatch = selected?.let { pending.patch(it.pageId, it.gaugeRef) }
+    val selectedBinding = selectedPatch?.channel
+        ?: documentInstance?.channelOverride()
+        ?: selectedGauge?.channel
+    val selectedPreset = selectedPatch?.motion?.preset
+        ?: documentInstance?.motionPresetId()
+        ?: selectedGauge?.motionPreset
     val authoredChannel = selectedGauge?.channel
     val authoredEntry = authoredChannel?.let { name ->
         catalogue.firstOrNull { it.name.equals(name, ignoreCase = true) }
@@ -124,8 +151,12 @@ fun DashboardScreen(
     }
 
     /**
-     * One instance patch, written on commit only. Previews during a drag stay
-     * in memory and are pushed to the surface live.
+     * One instance edit, written on commit only.
+     *
+     * While a gesture runs, the pending patch composes a preview document in
+     * memory and the surface re-lays-out from it. On commit the patch is
+     * baked into `dash.json` — the document then carries the values directly
+     * and the patch layer has nothing left to hold (ADR 0004).
      */
     fun patch(
         pageId: String,
@@ -133,11 +164,14 @@ fun DashboardScreen(
         persist: Boolean,
         transform: (InstanceOverride) -> InstanceOverride,
     ) {
-        val existing = overrides.patch(pageId, gaugeRef) ?: InstanceOverride()
-        val next = overrides.with(pageId, gaugeRef, transform(existing))
-        overrides = next
+        val existing = pending.patch(pageId, gaugeRef) ?: InstanceOverride()
+        pending = pending.with(pageId, gaugeRef, transform(existing))
+        dashJson = store.patchedDashJson(entry.id, pending.toJson())
+            ?: store.dashJson(entry.id).orEmpty()
         if (persist) {
-            store.writeOverrides(entry.id, next)
+            store.patchDash(entry.id, pending.normalized().toJson())
+            pending = Overrides.EMPTY
+            dashJson = store.dashJson(entry.id).orEmpty()
             dirty = true
         }
     }
@@ -154,6 +188,11 @@ fun DashboardScreen(
         selectedKey = null
         propertiesOpen = false
         pickerOpen = false
+        if (pending != Overrides.EMPTY) {
+            // A gesture that never committed: show the document again.
+            pending = Overrides.EMPTY
+            dashJson = store.dashJson(entry.id).orEmpty()
+        }
         if (dirty) {
             // The library's existing first-load capture regenerates it.
             store.thumbFile(entry.id).delete()
@@ -386,7 +425,7 @@ fun DashboardScreen(
                 onError = { error = it },
                 onShowChrome = { chromeVisible = true },
                 onViewReady = { webViewRef.value = it },
-                overridesJson = overridesJson,
+                dashJson = dashJson,
                 editMode = editMode,
                 onInstances = { json ->
                     if (editMode && !manipulating) {
@@ -418,11 +457,15 @@ fun DashboardScreen(
                 )
                 EditTopBar(
                     gaugeName = selectedGauge?.name,
-                    canReset = overrides.pages.isNotEmpty(),
+                    canReset = pending.pages.isNotEmpty() || store.dashDiffers(entry.id),
                     onDone = { exitEdit() },
                     onResetAll = {
-                        overrides = Overrides.EMPTY
-                        store.clearOverrides(entry.id)
+                        // "Reset all" is now "Reset to Baseline": the whole
+                        // dash document (and its gauges) restored from the
+                        // imported bundle.
+                        store.resetToBaseline(entry.id)
+                        pending = Overrides.EMPTY
+                        dashJson = store.dashJson(entry.id).orEmpty()
                         dirty = true
                         selectedKey = null
                         propertiesOpen = false
@@ -536,8 +579,11 @@ fun DashboardScreen(
                     }
                 },
                 onReset = {
-                    overrides = overrides.without(sheetInstance.pageId, sheetInstance.gaugeRef)
-                    store.writeOverrides(entry.id, overrides)
+                    // "Reset to Baseline": the Baseline's instance is restored
+                    // into the document, and any pending patch disappears.
+                    store.resetInstance(entry.id, sheetInstance.pageId, sheetInstance.gaugeRef)
+                    pending = pending.without(sheetInstance.pageId, sheetInstance.gaugeRef)
+                    dashJson = store.dashJson(entry.id).orEmpty()
                     dirty = true
                     propertiesOpen = false
                 },
