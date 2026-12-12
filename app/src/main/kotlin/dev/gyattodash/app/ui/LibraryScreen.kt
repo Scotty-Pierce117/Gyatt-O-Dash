@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -47,12 +48,32 @@ import java.io.File
 fun LibraryScreen(
     entries: List<LibraryEntry>,
     message: String?,
+    exportError: String?,
     thumbnailFor: (String) -> File?,
     onDismissMessage: () -> Unit,
+    onDismissExportError: () -> Unit,
     onImport: () -> Unit,
     onOpen: (LibraryEntry) -> Unit,
+    onExport: (LibraryEntry) -> Unit,
     onShareLog: () -> Unit,
 ) {
+    // A failed re-bundle names the gauge and the channel; a banner would be
+    // read as "nothing happened", so it takes the screen until dismissed.
+    if (exportError != null) {
+        AlertDialog(
+            onDismissRequest = onDismissExportError,
+            title = { Text("Export failed") },
+            text = { Text(exportError) },
+            confirmButton = {
+                TextButton(onClick = onDismissExportError) { Text("OK") }
+            },
+            shape = RoundedCornerShape(28.dp),
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            titleContentColor = MaterialTheme.colorScheme.onSurface,
+            textContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+            tonalElevation = 6.dp,
+        )
+    }
     Scaffold(
         topBar = {
             TopAppBar(
@@ -108,6 +129,7 @@ fun LibraryScreen(
                             entry = entry,
                             thumbnailFor = thumbnailFor,
                             onOpen = { onOpen(entry) },
+                            onExport = { onExport(entry) },
                         )
                     }
                 }
@@ -143,7 +165,12 @@ private fun EmptyState(onImport: () -> Unit) {
 }
 
 @Composable
-private fun EntryCard(entry: LibraryEntry, thumbnailFor: (String) -> File?, onOpen: () -> Unit) {
+private fun EntryCard(
+    entry: LibraryEntry,
+    thumbnailFor: (String) -> File?,
+    onOpen: () -> Unit,
+    onExport: () -> Unit,
+) {
     Card(
         onClick = onOpen,
         modifier = Modifier.fillMaxWidth(),
@@ -157,7 +184,7 @@ private fun EntryCard(entry: LibraryEntry, thumbnailFor: (String) -> File?, onOp
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Thumbnail(entry.id, entry.name, thumbnailFor)
-            Column(modifier = Modifier.padding(start = 14.dp)) {
+            Column(modifier = Modifier.padding(start = 14.dp).weight(1f)) {
                 Text(
                     entry.name,
                     style = MaterialTheme.typography.titleMedium,
@@ -179,6 +206,8 @@ private fun EntryCard(entry: LibraryEntry, thumbnailFor: (String) -> File?, onOp
                     SignatureChip(entry.signature, warning = false)
                 }
             }
+            // The entry's documents travel back to LibreTune as a .gdash.
+            TextButton(onClick = onExport) { Text("Export") }
         }
     }
 }

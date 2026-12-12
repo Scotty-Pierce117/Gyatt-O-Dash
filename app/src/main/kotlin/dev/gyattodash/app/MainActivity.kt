@@ -60,6 +60,8 @@ fun App(
     var entries by remember { mutableStateOf(store.entries()) }
     var openId by rememberSaveable { mutableStateOf(store.lastUsed()?.id) }
     val context = LocalContext.current
+    // A failed export names the gauge and the channel; it is not a banner.
+    var exportError by remember { mutableStateOf<String?>(null) }
     // A crash in the car has no adb: show the previous one until dismissed.
     var message by remember {
         mutableStateOf(
@@ -89,15 +91,47 @@ fun App(
         LibraryScreen(
             entries = entries,
             message = message,
+            exportError = exportError,
             thumbnailFor = { id -> store.thumbnail(id) },
             onDismissMessage = {
                 message = null
                 CrashLog.clear(context)
             },
+            onDismissExportError = { exportError = null },
             onImport = { picker.launch(arrayOf("application/json", "application/octet-stream", "text/plain", "*/*")) },
             onOpen = { entry ->
                 openId = entry.id
                 scope.launch(Dispatchers.IO) { store.markOpened(entry.id) }
+            },
+            onExport = { entry ->
+                scope.launch {
+                    // The re-bundle is the phone's documents against the
+                    // Baseline (ADR 0004); the file is written where the
+                    // FileProvider already exposes it.
+                    val exported = withContext(Dispatchers.IO) {
+                        runCatching { store.export(entry.id) }
+                    }
+                    exported.onSuccess { file ->
+                        runCatching {
+                            val uri = FileProvider.getUriForFile(
+                                context,
+                                "${context.packageName}.files",
+                                file,
+                            )
+                            val send = Intent(Intent.ACTION_SEND).apply {
+                                type = "application/json"
+                                putExtra(Intent.EXTRA_STREAM, uri)
+                                putExtra(Intent.EXTRA_SUBJECT, file.name)
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            }
+                            context.startActivity(Intent.createChooser(send, "Export \"${entry.name}\""))
+                        }.onFailure {
+                            exportError = "The export could not be shared: ${it.message}"
+                        }
+                    }.onFailure {
+                        exportError = it.message ?: "The export failed."
+                    }
+                }
             },
             onShareLog = {
                 val file = Diag.file(context)
