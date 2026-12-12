@@ -280,6 +280,28 @@ class DocumentStore(private val root: File) {
         ).toString()
     }
 
+    // -- export -----------------------------------------------------------------
+
+    /**
+     * The entry's live documents re-bundled against its Baseline, ready for the
+     * share sheet: the Baseline's envelope and `channels` block, the documents
+     * as `dash`/`gauges`, and `entries` recomputed as the documents' closure.
+     *
+     * @throws ExportException when a gauge binds to a channel neither the
+     *   catalogue nor the device channels supply.
+     */
+    fun exportText(id: String, exporterVersion: String): String {
+        val baseline = baselineFile(id).takeIf { it.isFile }?.readText()
+            ?: throw ExportException(
+                "This dashboard has no Baseline, so there is no channel contract to export against.",
+            )
+        val dash = dashDocument(id)
+            ?: throw ExportException(
+                "This dashboard could not be thawed into documents. Re-import it to repair it.",
+            )
+        return Exports.bundle(baseline, dash, gaugeDocuments(id), exporterVersion).text
+    }
+
     // -- reading the documents' facts -------------------------------------------
 
     /** The instance's effective channel remaps, for the decoder's poll math. */

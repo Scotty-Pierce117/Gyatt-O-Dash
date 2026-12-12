@@ -52,7 +52,7 @@ fun Bundle.effectiveEntries(
         if (!needed.add(key)) return
         val entry = byName[key] ?: return
         entry.expression?.let { expression ->
-            for (variable in variablesOf(expression)) requireChannel(variable)
+            for (variable in expressionVariables(expression)) requireChannel(variable)
         }
     }
 
@@ -80,12 +80,12 @@ fun Bundle.effectiveEntries(
     return ordered.filter { it.name.lowercase() in needed }
 }
 
-/** Every channel an expression reads. */
-private fun variablesOf(expr: Expr): Set<String> = when (expr) {
+/** Every channel an expression reads, in the order it reads them. */
+internal fun expressionVariables(expr: Expr): Set<String> = when (expr) {
     is Expr.Num -> emptySet()
     is Expr.Var -> setOf(expr.name)
-    is Expr.Un -> variablesOf(expr.a)
-    is Expr.Bin -> variablesOf(expr.a) + variablesOf(expr.b)
-    is Expr.Tern -> variablesOf(expr.c) + variablesOf(expr.t) + variablesOf(expr.f)
-    is Expr.Call -> expr.args.flatMap { variablesOf(it) }.toSet()
+    is Expr.Un -> expressionVariables(expr.a)
+    is Expr.Bin -> expressionVariables(expr.a) + expressionVariables(expr.b)
+    is Expr.Tern -> expressionVariables(expr.c) + expressionVariables(expr.t) + expressionVariables(expr.f)
+    is Expr.Call -> expr.args.flatMap { expressionVariables(it) }.toSet()
 }
