@@ -116,7 +116,9 @@ class OverridesTest {
             ),
         )
 
-        assertTrue(store.importText(fixtureText()) is ImportResult.Ok)
+        val prompt = store.importText(fixtureText())
+        assertTrue(prompt is ImportResult.NeedsDecision)
+        store.resolve((prompt as ImportResult.NeedsDecision).pending, ReimportChoice.KeepEdits)
 
         // The documents are the phone's work; a re-export does not erase them.
         assertTrue(store.dashJson(entry.id)!!.contains("fuelTankLevel"))

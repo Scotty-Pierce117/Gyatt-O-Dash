@@ -6,6 +6,7 @@ import android.net.Uri
 import dev.gyattodash.decoder.Bundle
 import dev.gyattodash.decoder.BundleException
 import dev.gyattodash.decoder.Bundles
+import dev.gyattodash.decoder.DashboardSummary
 import dev.gyattodash.decoder.DocumentStore
 import dev.gyattodash.decoder.DocumentStore.MigrationReport
 import kotlinx.serialization.Serializable
@@ -35,21 +36,58 @@ private data class LibraryIndex(
     val entries: List<LibraryEntry> = emptyList(),
 )
 
+/** ADR 0004's three answers to a re-import; the first is the default. */
+enum class ReimportChoice {
+    /** The new bundle becomes the Baseline; the phone's documents stand. */
+    KeepEdits,
+
+    /** The new bundle replaces the documents; the phone's edits are lost. */
+    Adopt,
+
+    /** The new bundle becomes a separate entry with a derived id. */
+    KeepBoth,
+}
+
+/**
+ * A validated bundle whose `dashboard_id` already has documents.
+ *
+ * Nothing has been installed when one of these is handed back: the caller
+ * chooses, or dismissing the prompt drops it. [existing] is null only when the
+ * index lost the entry — the documents on disk are still the truth.
+ */
+data class PendingImport(
+    val id: String,
+    val text: String,
+    val existing: LibraryEntry?,
+    val summary: DashboardSummary,
+    val orientation: String,
+    val signature: String?,
+)
+
 sealed interface ImportResult {
     data class Ok(val entry: LibraryEntry, val replaced: Boolean) : ImportResult
 
     data class Failed(val message: String) : ImportResult
+
+    /**
+     * The bundle collides with an existing entry that has documents. ADR 0004
+     * forbids installing it silently; [LibraryStore.resolve] applies the
+     * user's [ReimportChoice].
+     */
+    data class NeedsDecision(val pending: PendingImport) : ImportResult
 }
 
 /**
  * The library: each dashboard's documents plus its Baseline, under one root,
  * with a small index.
  *
- * Identity is the bundle's `dashboard_id`, so re-importing the same dashboard
- * replaces its Baseline in place and keeps the phone's own settings —
- * orientation today, frame rate once the viewer lands. The **documents** are
- * what the phone edits (ADR 0004); a re-import's default is to let them stand
- * and swap only the Baseline underneath.
+ * Identity is the bundle's `dashboard_id`. The **documents** are what the
+ * phone edits (ADR 0004), so a re-import of a known id never installs on its
+ * own: [importText] answers [ImportResult.NeedsDecision] and [resolve] applies
+ * the chosen [ReimportChoice] — swap only the Baseline (default), adopt the
+ * new bundle over the documents, or keep both as separate entries. Whichever
+ * is chosen, the phone's own settings (orientation, scale) survive on the
+ * original entry.
  *
  * Takes a directory rather than a `Context` so the rules below are testable on
  * the JVM; [LibraryStore] is the Android-facing wrapper.
@@ -206,40 +244,120 @@ class LibraryStore(private val root: File) {
             return ImportResult.Failed(e.message ?: "The bundle is damaged.")
         }
 
-        root.mkdirs()
         val id = bundle.dashboardId
-        val kept = documents.hasDocuments(id)
-        val summary = if (kept) {
-            // ADR 0004's re-import default: the new bundle becomes the
-            // Baseline while the phone's documents stand, so an edit is never
-            // lost to a re-export. The prompt (adopt / keep both) is the next
-            // stage; this is that default applied without asking.
-            documents.writeBaseline(id, bytes)
-            documents.summary(id) ?: freshSummary
-        } else {
-            // A fresh install — or the frozen-bundle era's pair, whose patches
-            // bake into the thawed documents and whose files go away.
-            val sidecar = documents.sidecarFile(id).takeIf { it.isFile }?.readText()
-            documents.thaw(bundle, bytes, sidecar)
-            freshSummary
+        if (documents.hasDocuments(id)) {
+            // ADR 0004: a re-import against standing documents is the user's
+            // decision, so nothing is written before the prompt is answered.
+            // Dismissing it installs nothing at all.
+            return ImportResult.NeedsDecision(
+                PendingImport(
+                    id = id,
+                    text = text,
+                    existing = entry(id),
+                    summary = freshSummary,
+                    orientation = bundle.orientation,
+                    signature = bundle.iniSignature,
+                ),
+            )
         }
-        // A re-export invalidates any cached render.
+
+        root.mkdirs()
+        // A fresh install — or the frozen-bundle era's pair, whose patches
+        // bake into the thawed documents and whose files go away.
+        val sidecar = documents.sidecarFile(id).takeIf { it.isFile }?.readText()
+        documents.thaw(bundle, bytes, sidecar)
+        // A fresh install invalidates any cached render.
         thumbFile(id).delete()
 
         val index = readIndex()
         val previous = index.entries.firstOrNull { it.id == id }
-        val entry = LibraryEntry(
-            id = id,
-            name = summary.name,
-            importedAt = Instant.now().toString(),
-            pages = summary.pages,
-            gauges = summary.gauges,
-            instances = summary.instances,
-            orientation = previous?.orientation ?: bundle.orientation,
-            signature = bundle.iniSignature,
-        )
+        val entry = entryFor(id, freshSummary, bundle.orientation, bundle.iniSignature, previous)
         writeIndex(index.copy(entries = index.entries.filterNot { it.id == entry.id } + entry))
         return ImportResult.Ok(entry, replaced = previous != null)
+    }
+
+    /**
+     * Applies the answer to a [PendingImport]. The file work is
+     * [DocumentStore]'s; this keeps the index and the phone's own settings —
+     * orientation, scale — on the original entry, whichever answer was given.
+     */
+    fun resolve(pending: PendingImport, choice: ReimportChoice): ImportResult {
+        val index = readIndex()
+        val previous = index.entries.firstOrNull { it.id == pending.id } ?: pending.existing
+
+        return try {
+            when (choice) {
+                ReimportChoice.KeepEdits -> {
+                    val summary = documents.reimportNewBaseline(pending.id, pending.text)
+                    val entry = entryFor(
+                        pending.id, summary, pending.orientation, pending.signature, previous,
+                    )
+                    replaceInIndex(index, entry)
+                    ImportResult.Ok(entry, replaced = previous != null)
+                }
+
+                ReimportChoice.Adopt -> {
+                    val summary = documents.reimportAdopt(pending.id, pending.text)
+                    val entry = entryFor(
+                        pending.id, summary, pending.orientation, pending.signature, previous,
+                    )
+                    replaceInIndex(index, entry)
+                    ImportResult.Ok(entry, replaced = previous != null)
+                }
+
+                ReimportChoice.KeepBoth -> {
+                    val installed = documents.reimportKeepBoth(pending.id, pending.text)
+                    // A separate entry is new, so it takes the bundle's hint
+                    // and the default scale rather than the original's settings.
+                    val entry = LibraryEntry(
+                        id = installed.id,
+                        name = installed.summary.name,
+                        importedAt = Instant.now().toString(),
+                        pages = installed.summary.pages,
+                        gauges = installed.summary.gauges,
+                        instances = installed.summary.instances,
+                        orientation = pending.orientation,
+                        signature = pending.signature,
+                    )
+                    writeIndex(index.copy(entries = index.entries + entry))
+                    ImportResult.Ok(entry, replaced = false)
+                }
+            }
+        } catch (e: BundleException) {
+            ImportResult.Failed(e.message ?: "The bundle could not be installed.")
+        } catch (e: Exception) {
+            ImportResult.Failed("The bundle could not be installed: ${e.message}")
+        }
+    }
+
+    /**
+     * The index entry an install produces. The bundle supplies the name,
+     * counts and signature; the phone owns orientation and scale, so they
+     * survive a re-import of an entry the library already knew.
+     */
+    private fun entryFor(
+        id: String,
+        summary: DashboardSummary,
+        orientationHint: String,
+        signature: String?,
+        previous: LibraryEntry?,
+    ): LibraryEntry = LibraryEntry(
+        id = id,
+        name = summary.name,
+        importedAt = Instant.now().toString(),
+        pages = summary.pages,
+        gauges = summary.gauges,
+        instances = summary.instances,
+        orientation = previous?.orientation ?: orientationHint,
+        scale = previous?.scale ?: "fill",
+        signature = signature,
+    )
+
+    /** Records an install on top of the old entry and drops its cached render. */
+    private fun replaceInIndex(index: LibraryIndex, entry: LibraryEntry) {
+        // The documents changed under the cached render, so it is stale now.
+        thumbFile(entry.id).delete()
+        writeIndex(index.copy(entries = index.entries.filterNot { it.id == entry.id } + entry))
     }
 
     private fun readIndex(): LibraryIndex = try {

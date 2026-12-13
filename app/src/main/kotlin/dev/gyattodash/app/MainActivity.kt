@@ -62,6 +62,9 @@ fun App(
     val context = LocalContext.current
     // A failed export names the gauge and the channel; it is not a banner.
     var exportError by remember { mutableStateOf<String?>(null) }
+    // A re-import waits here for ADR 0004's decision; until answered, the
+    // bundle is not installed and dismissing it installs nothing.
+    var pendingImport by remember { mutableStateOf<PendingImport?>(null) }
     // A crash in the car has no adb: show the previous one until dismissed.
     var message by remember {
         mutableStateOf(
@@ -77,10 +80,33 @@ fun App(
         scope.launch {
             val result = withContext(Dispatchers.IO) { store.import(uri, context.contentResolver) }
             entries = store.entries()
+            when (result) {
+                is ImportResult.Ok ->
+                    message = if (result.replaced) {
+                        "Updated \"${result.entry.name}\"."
+                    } else {
+                        "Imported \"${result.entry.name}\"."
+                    }
+                is ImportResult.Failed -> message = result.message
+                is ImportResult.NeedsDecision -> pendingImport = result.pending
+            }
+        }
+    }
+
+    val resolveReimport: (PendingImport, ReimportChoice) -> Unit = { pending, choice ->
+        pendingImport = null
+        scope.launch {
+            val result = withContext(Dispatchers.IO) { store.resolve(pending, choice) }
+            entries = store.entries()
             message = when (result) {
                 is ImportResult.Ok ->
-                    if (result.replaced) "Updated \"${result.entry.name}\"." else "Imported \"${result.entry.name}\"."
+                    if (choice == ReimportChoice.KeepBoth) {
+                        "Imported \"${result.entry.name}\" as a separate dashboard."
+                    } else {
+                        "Updated \"${result.entry.name}\"."
+                    }
                 is ImportResult.Failed -> result.message
+                is ImportResult.NeedsDecision -> "The import could not be completed."
             }
         }
     }
@@ -92,12 +118,17 @@ fun App(
             entries = entries,
             message = message,
             exportError = exportError,
+            pendingImport = pendingImport,
             thumbnailFor = { id -> store.thumbnail(id) },
             onDismissMessage = {
                 message = null
                 CrashLog.clear(context)
             },
             onDismissExportError = { exportError = null },
+            onChooseReimport = { choice ->
+                pendingImport?.let { resolveReimport(it, choice) }
+            },
+            onDismissReimport = { pendingImport = null },
             onImport = { picker.launch(arrayOf("application/json", "application/octet-stream", "text/plain", "*/*")) },
             onOpen = { entry ->
                 openId = entry.id

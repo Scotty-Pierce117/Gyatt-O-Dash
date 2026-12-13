@@ -3,6 +3,7 @@ package dev.gyattodash.app
 import android.graphics.BitmapFactory
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,6 +24,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -30,7 +32,10 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -49,14 +54,26 @@ fun LibraryScreen(
     entries: List<LibraryEntry>,
     message: String?,
     exportError: String?,
+    pendingImport: PendingImport?,
     thumbnailFor: (String) -> File?,
     onDismissMessage: () -> Unit,
     onDismissExportError: () -> Unit,
+    onChooseReimport: (ReimportChoice) -> Unit,
+    onDismissReimport: () -> Unit,
     onImport: () -> Unit,
     onOpen: (LibraryEntry) -> Unit,
     onExport: (LibraryEntry) -> Unit,
     onShareLog: () -> Unit,
 ) {
+    // ADR 0004: a re-import never replaces silently. Nothing is installed
+    // until this is answered; dismissing it installs nothing at all.
+    if (pendingImport != null) {
+        ReimportDialog(
+            pending = pendingImport,
+            onChoose = onChooseReimport,
+            onDismiss = onDismissReimport,
+        )
+    }
     // A failed re-bundle names the gauge and the channel; a banner would be
     // read as "nothing happened", so it takes the screen until dismissed.
     if (exportError != null) {
@@ -134,6 +151,88 @@ fun LibraryScreen(
                     }
                 }
             }
+        }
+    }
+}
+
+/**
+ * The re-import decision from ADR 0004. The first option is selected by
+ * default: the new bundle becomes the Baseline and the phone's documents
+ * stand. Adopting is the destructive one, so its text says what is lost.
+ */
+@Composable
+private fun ReimportDialog(
+    pending: PendingImport,
+    onChoose: (ReimportChoice) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var choice by remember(pending) { mutableStateOf(ReimportChoice.KeepEdits) }
+    val name = pending.existing?.name ?: pending.summary.name
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Re-import \"$name\"") },
+        text = {
+            Column {
+                Text(
+                    "This dashboard is already installed and has documents on this phone.",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                Spacer(Modifier.height(12.dp))
+                ReimportOption(
+                    selected = choice == ReimportChoice.KeepEdits,
+                    title = "Update baseline, keep my edits",
+                    detail = "The new file becomes the reset target. Nothing you changed on this phone is lost.",
+                    onClick = { choice = ReimportChoice.KeepEdits },
+                )
+                ReimportOption(
+                    selected = choice == ReimportChoice.Adopt,
+                    title = "Replace with new version (discard my edits)",
+                    detail = "Your edits on this phone will be lost. The new file becomes the dashboard and its baseline.",
+                    onClick = { choice = ReimportChoice.Adopt },
+                )
+                ReimportOption(
+                    selected = choice == ReimportChoice.KeepBoth,
+                    title = "Keep both",
+                    detail = "The new version is added as a separate dashboard. The installed one stays exactly as it is.",
+                    onClick = { choice = ReimportChoice.KeepBoth },
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onChoose(choice) }) { Text("Import") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+        shape = RoundedCornerShape(28.dp),
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        titleContentColor = MaterialTheme.colorScheme.onSurface,
+        textContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+        tonalElevation = 6.dp,
+    )
+}
+
+@Composable
+private fun ReimportOption(
+    selected: Boolean,
+    title: String,
+    detail: String,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(vertical = 6.dp),
+        verticalAlignment = Alignment.Top,
+    ) {
+        RadioButton(selected = selected, onClick = onClick)
+        Column(modifier = Modifier.padding(start = 4.dp, top = 2.dp)) {
+            Text(title, style = MaterialTheme.typography.bodyLarge)
+            Text(
+                detail,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
     }
 }

@@ -2,6 +2,13 @@ package dev.gyattodash.app
 
 import java.io.File
 import dev.gyattodash.decoder.Bundle
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -67,17 +74,120 @@ class LibraryStoreTest {
     }
 
     @Test
-    fun `re-import replaces in place and keeps the phone's settings`() {
+    fun `a re-import prompts and the default keeps the phone's settings and edits`() {
         val store = newStore()
         val first = store.importText(fixtureText()) as ImportResult.Ok
         store.setOrientation(first.entry.id, "portrait")
+        store.setScale(first.entry.id, "fit")
+        store.patchDash(
+            first.entry.id,
+            """{"pages":{"page-main":{"fixture-tach":{"channel":"fuelTankLevel"}}}}""",
+        )
 
-        val second = store.importText(fixtureText()) as ImportResult.Ok
+        val prompt = store.importText(fixtureText())
+        assertTrue("a known id must ask, not replace", prompt is ImportResult.NeedsDecision)
+        val pending = (prompt as ImportResult.NeedsDecision).pending
+        assertEquals("format-fixture", pending.id)
+        assertEquals("portrait", pending.existing!!.orientation)
 
-        assertTrue("a known id is an update, not an addition", second.replaced)
+        val resolved = store.resolve(pending, ReimportChoice.KeepEdits) as ImportResult.Ok
+
+        assertTrue("a known id is an update, not an addition", resolved.replaced)
         assertEquals(1, store.entries().size)
         assertEquals("portrait", store.entry(first.entry.id)!!.orientation)
-        assertNotNull(store.load(second.entry))
+        assertEquals("fit", store.entry(first.entry.id)!!.scale)
+        assertTrue("the edit stands under the default", store.dashJson(first.entry.id)!!.contains("fuelTankLevel"))
+        assertNotNull(store.load(resolved.entry))
+    }
+
+    @Test
+    fun `a re-import prompt installs nothing until a choice is made`() {
+        val store = newStore()
+        val first = store.importText(fixtureText()) as ImportResult.Ok
+        store.patchDash(
+            first.entry.id,
+            """{"pages":{"page-main":{"fixture-tach":{"channel":"fuelTankLevel"}}}}""",
+        )
+        val dashBefore = library.resolve("format-fixture/dash.json").readBytes()
+        val baselineBefore = library.resolve("format-fixture.baseline.gdash").readBytes()
+
+        val prompt = store.importText(fixtureText())
+        assertTrue(prompt is ImportResult.NeedsDecision)
+
+        // Dismissing the dialog is the UI doing nothing; the store's state is
+        // already untouched, including the index.
+        assertEquals(1, store.entries().size)
+        assertTrue(library.resolve("format-fixture/dash.json").readBytes().contentEquals(dashBefore))
+        assertTrue(
+            library.resolve("format-fixture.baseline.gdash").readBytes().contentEquals(baselineBefore),
+        )
+    }
+
+    @Test
+    fun `a fresh id imports without a prompt`() {
+        val store = newStore()
+
+        val result = store.importText(fixtureText())
+
+        assertTrue("a new dashboard is not a decision", result is ImportResult.Ok)
+        assertEquals(false, (result as ImportResult.Ok).replaced)
+    }
+
+    @Test
+    fun `adopt replaces the documents and the baseline, keeping phone settings`() {
+        val store = newStore()
+        val first = store.importText(fixtureText()) as ImportResult.Ok
+        store.setOrientation(first.entry.id, "portrait")
+        store.setScale(first.entry.id, "fit")
+        store.patchDash(
+            first.entry.id,
+            """{"pages":{"page-main":{"fixture-tach":{"channel":"fuelTankLevel"}}}}""",
+        )
+        val newer = reworkedText()
+
+        val pending = (store.importText(newer) as ImportResult.NeedsDecision).pending
+        val resolved = store.resolve(pending, ReimportChoice.Adopt) as ImportResult.Ok
+
+        assertTrue(resolved.replaced)
+        assertEquals(1, store.entries().size)
+        assertEquals("portrait", store.entry(first.entry.id)!!.orientation)
+        assertEquals("fit", store.entry(first.entry.id)!!.scale)
+        // The edit is the thing adoption discards.
+        assertFalse(store.dashJson(first.entry.id)!!.contains("fuelTankLevel"))
+        assertTrue(store.dashJson(first.entry.id)!!.contains("Re-exported Fixture"))
+        assertTrue(
+            library.resolve("format-fixture.baseline.gdash").readBytes()
+                .contentEquals(newer.toByteArray(Charsets.UTF_8)),
+        )
+    }
+
+    @Test
+    fun `keep both adds a separate entry and leaves the original alone`() {
+        val store = newStore()
+        val first = store.importText(fixtureText()) as ImportResult.Ok
+        store.setOrientation(first.entry.id, "portrait")
+        store.setScale(first.entry.id, "fit")
+        store.patchDash(
+            first.entry.id,
+            """{"pages":{"page-main":{"fixture-tach":{"channel":"fuelTankLevel"}}}}""",
+        )
+
+        val pending = (store.importText(reworkedText()) as ImportResult.NeedsDecision).pending
+        val resolved = store.resolve(pending, ReimportChoice.KeepBoth) as ImportResult.Ok
+
+        assertEquals(false, resolved.replaced)
+        assertEquals("format-fixture-2", resolved.entry.id)
+        assertEquals(2, store.entries().size)
+        // The original keeps its edits and its phone-owned settings.
+        assertEquals("portrait", store.entry(first.entry.id)!!.orientation)
+        assertEquals("fit", store.entry(first.entry.id)!!.scale)
+        assertTrue(store.dashJson(first.entry.id)!!.contains("fuelTankLevel"))
+        // The new entry stands on the new bundle, with no inherited settings.
+        assertTrue(store.dashJson(resolved.entry.id)!!.contains("Re-exported Fixture"))
+        assertEquals("landscape", store.entry(resolved.entry.id)!!.orientation)
+        assertEquals("fill", store.entry(resolved.entry.id)!!.scale)
+        assertNotNull(store.load(store.entry(first.entry.id)!!))
+        assertNotNull(store.load(store.entry(resolved.entry.id)!!))
     }
 
     @Test
@@ -89,7 +199,8 @@ class LibraryStoreTest {
         thumb.writeText("stale")
         assertNotNull(store.thumbnail(entry.id))
 
-        store.importText(fixtureText())
+        val pending = (store.importText(fixtureText()) as ImportResult.NeedsDecision).pending
+        store.resolve(pending, ReimportChoice.KeepEdits)
 
         assertNull("a stale thumbnail would show the old dashboard", store.thumbnail(entry.id))
     }
@@ -194,9 +305,13 @@ class LibraryStoreTest {
         val dash = store.dashJson("format-fixture")!!
         assertTrue(dash.contains("\"channel_override\""))
         assertTrue(dash.contains("fuelTankLevel"))
-        // The entry survives in the index and renders from the documents.
-        assertTrue(store.importText(fixtureText()) is ImportResult.Ok)
+        // The entry survives in the index and renders from the documents; a
+        // re-import now asks first (ADR 0004).
+        val prompt = store.importText(fixtureText())
+        assertTrue(prompt is ImportResult.NeedsDecision)
+        store.resolve((prompt as ImportResult.NeedsDecision).pending, ReimportChoice.KeepEdits)
         assertEquals(1, store.entries().size)
+        assertNotNull(store.load(store.entry("format-fixture")!!))
     }
 
     @Test
@@ -208,13 +323,15 @@ class LibraryStoreTest {
             """{"pages":{"page-main":{"fixture-tach":{"channel":"fuelTankLevel"}}}}""",
         )
         val baseline = library.resolve("format-fixture.baseline.gdash")
+        val newer = reworkedText()
 
-        assertTrue(store.importText(fixtureText()) is ImportResult.Ok)
+        val pending = (store.importText(newer) as ImportResult.NeedsDecision).pending
+        assertTrue(store.resolve(pending, ReimportChoice.KeepEdits) is ImportResult.Ok)
 
         // The edit survives: the documents stand; only the Baseline moved.
         assertTrue(store.dashJson(first.entry.id)!!.contains("fuelTankLevel"))
         assertTrue(
-            baseline.readBytes().contentEquals(fixtureText().toByteArray(Charsets.UTF_8)),
+            baseline.readBytes().contentEquals(newer.toByteArray(Charsets.UTF_8)),
         )
     }
 
@@ -239,5 +356,29 @@ class LibraryStoreTest {
         // The exporter is this app at this build's version.
         assertTrue(file.readText().contains("\"app\":\"Gyatt-O-Dash\""))
         assertTrue(file.readText().contains("\"version\":\"${BuildConfig.VERSION_NAME}\""))
+    }
+
+    /**
+     * A later export of the same dashboard: renamed, so the tests can tell the
+     * old documents from the new bundle's. Keeps every field the reader needs.
+     */
+    private fun reworkedText(): String {
+        val root = Json.parseToJsonElement(fixtureText()).jsonObject
+        val dash = root.getValue("dash").jsonObject
+        val gauges = (root["gauges"] as JsonArray).map { element ->
+            val gauge = element.jsonObject
+            if (gauge["id"]?.jsonPrimitive?.contentOrNull != "fixture-tach") {
+                element
+            } else {
+                JsonObject(gauge + ("name" to JsonPrimitive("Re-exported tach")))
+            }
+        }
+        return JsonObject(
+            buildMap {
+                putAll(root)
+                put("dash", JsonObject(dash + ("name" to JsonPrimitive("Re-exported Fixture"))))
+                put("gauges", JsonArray(gauges))
+            },
+        ).toString()
     }
 }
