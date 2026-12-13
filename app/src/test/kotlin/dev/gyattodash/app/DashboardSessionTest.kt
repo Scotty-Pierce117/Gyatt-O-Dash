@@ -21,7 +21,7 @@ class DashboardSessionTest {
         val live = DashboardSession(
             editMode = true,
             selectedKey = "p1::g1",
-            propertiesOpen = true,
+            editorOpen = true,
             backgroundPageId = "p1",
         )
         assertEquals(live, live.normalized())
@@ -33,7 +33,7 @@ class DashboardSessionTest {
         val restored = DashboardSession(
             editMode = false,
             selectedKey = "p1::g1",
-            propertiesOpen = true,
+            editorOpen = true,
             pickerOpen = true,
             backgroundPageId = "p1",
             settingsOpen = true,
@@ -45,15 +45,15 @@ class DashboardSessionTest {
     fun `a sheet without a selection is not restored`() {
         val restored = DashboardSession(
             editMode = true,
-            propertiesOpen = true,
+            editorOpen = true,
             pickerOpen = true,
         ).normalized()
         assertEquals(DashboardSession(editMode = true), restored)
     }
 
     @Test
-    fun `a restored picker brings the properties sheet it covers`() {
-        // The picker is opened from the properties sheet, which stays up under
+    fun `a restored picker brings the gauge editor it covers`() {
+        // The picker is opened from the gauge editor, which stays up under
         // it: one without the other is not a state a tap can make.
         val restored = DashboardSession(
             editMode = true,
@@ -64,7 +64,7 @@ class DashboardSessionTest {
             DashboardSession(
                 editMode = true,
                 selectedKey = "p1::g1",
-                propertiesOpen = true,
+                editorOpen = true,
                 pickerOpen = true,
             ),
             restored,
@@ -89,7 +89,7 @@ class DashboardSessionTest {
         val restored = DashboardSession(
             editMode = true,
             selectedKey = "   ",
-            propertiesOpen = true,
+            editorOpen = true,
             backgroundPageId = " ",
         ).normalized()
         assertEquals(DashboardSession(editMode = true), restored)
@@ -122,7 +122,7 @@ class DashboardSessionTest {
         val live = DashboardSession(
             editMode = true,
             selectedKey = "p1::g1",
-            propertiesOpen = true,
+            editorOpen = true,
             pickerOpen = true,
             backgroundPageId = "p2",
         )
@@ -150,7 +150,7 @@ class DashboardSessionTest {
                 mapOf(
                     "editMode" to true,
                     "selectedKey" to 7,
-                    "propertiesOpen" to "yes",
+                    "editorOpen" to "yes",
                     "pickerOpen" to null,
                     "backgroundPageId" to false,
                     "settingsOpen" to true,

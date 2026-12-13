@@ -11,6 +11,7 @@ import dev.gyattodash.decoder.DocumentException
 import dev.gyattodash.decoder.DocumentStore
 import dev.gyattodash.decoder.DocumentStore.MigrationReport
 import dev.gyattodash.decoder.Exports
+import dev.gyattodash.decoder.GaugeEdits
 import dev.gyattodash.decoder.writeAtomically
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -436,6 +437,20 @@ class LibraryStore(private val root: File) {
 
     /** "Reset all": the whole dash document (and its gauges) from the Baseline. */
     fun resetToBaseline(id: String): Boolean = documents.resetToBaseline(id)
+
+    /**
+     * The gauge editor's writes (issue #60): a gauge document's range and
+     * units, atomically, through the same store the dash edits use.
+     */
+    fun gaugeFacts(id: String, gaugeId: String): GaugeEdits.Facts? =
+        documents.gaugeFacts(id, gaugeId)
+
+    fun setGaugeRange(id: String, gaugeId: String, min: Double, max: Double): GaugeEdits.Outcome =
+        documents.setGaugeRange(id, gaugeId, min, max)
+
+    fun setGaugeUnits(id: String, gaugeId: String, units: String?): GaugeEdits.Outcome =
+        documents.setGaugeUnits(id, gaugeId, units)
+
 
     /**
      * Commits one page background — colour and/or image — into the dash

@@ -76,7 +76,7 @@ class BackNavigationTest {
 
     @Test
     fun `an edit sheet owns back itself`() {
-        // Properties, the channel picker, the background sheet and the remap
+        // The gauge editor, the channel picker, the background sheet and the remap
         // warning are dialog windows: they dismiss themselves and the dashboard
         // must not close under them.
         assertNull(
@@ -132,7 +132,7 @@ class BackNavigationTest {
         val session = DashboardSession(
             editMode = true,
             selectedKey = "p1::g1",
-            propertiesOpen = true,
+            editorOpen = true,
         )
         assertNull(
             dashboardBack(
@@ -155,7 +155,7 @@ class BackNavigationTest {
         val session = DashboardSession(
             editMode = true,
             selectedKey = "p1::gone",
-            propertiesOpen = true,
+            editorOpen = true,
             pickerOpen = true,
         )
         assertEquals(

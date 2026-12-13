@@ -1,5 +1,6 @@
 package dev.gyattodash.app
 
+import android.view.HapticFeedbackConstants
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -8,8 +9,6 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -21,15 +20,11 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -47,12 +42,12 @@ import androidx.compose.ui.input.pointer.AwaitPointerEventScope
 import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import dev.gyattodash.decoder.Bundle
 import dev.gyattodash.decoder.ChannelEntry
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
@@ -112,50 +107,6 @@ internal fun parseInstances(json: String): List<PlacedInstance> {
     return out
 }
 
-/** The authored facts the sheet needs, read once from the bundle's gauges. */
-internal data class GaugeInfo(
-    val id: String,
-    val name: String,
-    val channel: String?,
-    val units: String?,
-    val motionPreset: String?,
-)
-
-private val gaugeJson = Json { ignoreUnknownKeys = true }
-
-internal fun Bundle.gaugeInfo(): Map<String, GaugeInfo> = gaugesJson.mapNotNull { text ->
-    val root = runCatching { gaugeJson.parseToJsonElement(text).jsonObject }.getOrNull()
-        ?: return@mapNotNull null
-    val id = root.string("id") ?: return@mapNotNull null
-    val data = root["data"] as? JsonObject
-    GaugeInfo(
-        id = id,
-        name = root.string("name") ?: id,
-        channel = data?.string("channel"),
-        units = data?.string("units"),
-        motionPreset = (root["motion"] as? JsonObject)?.string("preset"),
-    )
-}.associateBy { it.id }
-
-private fun JsonObject.string(key: String): String? =
-    (this[key] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
-
-/** The six presets gauge-core ships, with the specs written out for the sheet. */
-internal data class MotionPresetChoice(
-    val id: String,
-    val label: String,
-    val detail: String,
-)
-
-internal val MOTION_PRESETS = listOf(
-    MotionPresetChoice("instant", "Instant", "snaps to each sample"),
-    MotionPresetChoice("responsive", "Responsive", "EMA τ45 ms"),
-    MotionPresetChoice("smooth", "Smooth", "EMA τ160 ms"),
-    MotionPresetChoice("analog", "Analog", "spring 300 / 0.9 / fall 0.7"),
-    MotionPresetChoice("heavy", "Heavy", "spring 90 / 1.0 / fall 0.8"),
-    MotionPresetChoice("racing", "Racing", "spring 900 / 0.55 / fall 0.5"),
-)
-
 /** A frame's worth of drag output, rendered only while a gesture is active. */
 private data class EditPreview(
     val guides: Guides = Guides(),
@@ -166,6 +117,8 @@ private enum class EditGesture { None, Move, Resize, Pinch }
 
 /** How a press that has not moved (yet) ended: see [holdForLongPress]. */
 private enum class Hold { Pressed, Moved, Released }
+
+private val frameJson = Json { ignoreUnknownKeys = true }
 
 /**
  * The native edit surface: hit-testing, drag/scale gestures, the M3 selection
@@ -178,6 +131,11 @@ private enum class Hold { Pressed, Moved, Released }
  * Resizing follows the interaction's [AspectMode] (issues #39, #58): a long
  * press on a selected corner cycles locked → free → width → height, the handle
  * routing and pinch obey it, and the readout says which one is active.
+ *
+ * A long press on the gauge **body** is the other long press (issues #37,
+ * #60): it opens the gauge editor. Body and corner are separate hit targets, so
+ * a body hold never cycles a resize mode and a corner hold never opens an
+ * editor; a tap only ever selects.
  */
 @Composable
 internal fun EditOverlay(
@@ -187,7 +145,7 @@ internal fun EditOverlay(
     /** The page frame's on-screen rect, as the host mapped it; null before it reports. */
     frame: LayoutRect? = null,
     onSelect: (String?) -> Unit,
-    onOpenProperties: (PlacedInstance) -> Unit,
+    onOpenEditor: (PlacedInstance) -> Unit,
     onManipulating: (Boolean) -> Unit,
     /**
      * One rect for the host. [mode] is the aspect mode the rect was made
@@ -199,10 +157,14 @@ internal fun EditOverlay(
     val latestSelected = rememberUpdatedState(selectedKey)
     val latestFrame = rememberUpdatedState(frame)
     val latestSelect = rememberUpdatedState(onSelect)
-    val latestOpen = rememberUpdatedState(onOpenProperties)
+    val latestOpen = rememberUpdatedState(onOpenEditor)
     val latestManipulating = rememberUpdatedState(onManipulating)
     val latestLayout = rememberUpdatedState(onLayout)
     val density = LocalDensity.current
+    // The platform's own long-press feedback is the editor's confirmation
+    // (issue #60); it needs a View, and the overlay is the thing that saw the
+    // press.
+    val view = LocalView.current
     var preview by remember { mutableStateOf(EditPreview()) }
     // The aspect mode is per interaction (issues #39, #58): it follows the
     // selection, is never persisted, and the readout below keeps telling the
@@ -282,14 +244,33 @@ internal fun EditOverlay(
                                 current = selected.layout
                             }
                             startHit != null -> {
+                                // A fresh selection starts locked.
+                                if (!wasSelected) {
+                                    latestSelect.value(startHit.key)
+                                    aspect = aspect.select(startHit.key)
+                                }
+                                // A still press on the body opens the gauge
+                                // editor (issues #37, #60), and the platform's
+                                // own long-press feedback is its confirmation.
+                                // A lift before the timeout is a tap, which
+                                // only selects; a past-slop move is a drag and
+                                // starts on the first one, exactly as a corner
+                                // resize does — so neither long-press steals the
+                                // other's press.
+                                when (holdForLongPress(down, touchSlop)) {
+                                    Hold.Pressed -> {
+                                        view.performHapticFeedback(
+                                            HapticFeedbackConstants.LONG_PRESS,
+                                        )
+                                        latestOpen.value(startHit)
+                                        return@awaitEachGesture
+                                    }
+                                    Hold.Released -> return@awaitEachGesture
+                                    Hold.Moved -> Unit
+                                }
                                 gesture = EditGesture.Move
                                 start = startHit
                                 current = startHit.layout
-                                if (!wasSelected) {
-                                    latestSelect.value(startHit.key)
-                                    // A fresh selection starts locked.
-                                    aspect = aspect.select(startHit.key)
-                                }
                             }
                             else -> if (inFrame) {
                                 latestSelect.value(null)
@@ -376,8 +357,6 @@ internal fun EditOverlay(
                                 // the gesture measured, the default Free keeps
                                 // the 1% grid (see EditGeometry.clamp).
                                 latestLayout.value(start, current, true, aspect.mode)
-                            } else if (gesture == EditGesture.Move && wasSelected) {
-                                latestOpen.value(start)
                             }
                             latestManipulating.value(false)
                         }
@@ -571,7 +550,7 @@ private fun insideFrame(position: Offset, frame: LayoutRect, width: Float, heigh
 
 /** The frame rect the host reports, normalized to the surface. */
 internal fun parseFrame(json: String): LayoutRect? {
-    val root = runCatching { gaugeJson.parseToJsonElement(json).jsonObject }.getOrNull()
+    val root = runCatching { frameJson.parseToJsonElement(json).jsonObject }.getOrNull()
         ?: return null
     fun number(key: String): Double? =
         (root[key] as? JsonPrimitive)?.contentOrNull?.toDoubleOrNull()
@@ -681,94 +660,6 @@ internal fun RemapWarningDialog(
         textContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
         tonalElevation = 6.dp,
     )
-}
-
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
-@Composable
-internal fun InstancePropertiesSheet(
-    gauge: GaugeInfo,
-    binding: String?,
-    preset: String?,
-    /** False on a from-scratch dashboard: it has no Baseline to reset to. */
-    canReset: Boolean,
-    onDismiss: () -> Unit,
-    onPickChannel: () -> Unit,
-    onPreset: (String) -> Unit,
-    onReset: () -> Unit,
-) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 28.dp),
-        ) {
-            Text(gauge.name, style = MaterialTheme.typography.headlineSmall)
-            Spacer(Modifier.height(4.dp))
-            Text(
-                if (canReset) {
-                    "Saves into the dashboard's documents; the Baseline stays untouched."
-                } else {
-                    "Saves into the dashboard's documents."
-                },
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable(onClick = onPickChannel)
-                    .padding(vertical = 14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        "Channel",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Text(
-                        binding ?: "Unbound",
-                        style = MaterialTheme.typography.bodyLarge,
-                    )
-                }
-                Text("Choose", color = MaterialTheme.colorScheme.primary)
-            }
-
-            HorizontalDivider()
-            Spacer(Modifier.height(16.dp))
-            Text("Gauge response", style = MaterialTheme.typography.titleMedium)
-            Spacer(Modifier.height(8.dp))
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                MOTION_PRESETS.forEach { choice ->
-                    FilterChip(
-                        selected = choice.id == preset,
-                        onClick = { onPreset(choice.id) },
-                        label = { Text(choice.label) },
-                    )
-                }
-            }
-            val detail = MOTION_PRESETS.firstOrNull { it.id == preset }?.detail
-            if (detail != null) {
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    detail,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-
-            Spacer(Modifier.height(20.dp))
-            if (canReset) {
-                TextButton(onClick = onReset) { Text("Reset to Baseline") }
-            }
-        }
-    }
 }
 
 /**

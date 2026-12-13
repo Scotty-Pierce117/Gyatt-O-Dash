@@ -49,6 +49,7 @@ import dev.gyattodash.app.ui.GaugeSurface
 import dev.gyattodash.app.ui.captureThumbnail
 import dev.gyattodash.decoder.Bundle
 import dev.gyattodash.decoder.DocumentStore
+import dev.gyattodash.decoder.GaugeEdits
 import dev.gyattodash.decoder.deviceChannels
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -183,8 +184,22 @@ fun DashboardScreen(
     // describes is on the rebuilt surface: a restored key the host has not
     // reported yet must not leave Back swallowed behind an invisible sheet.
     val sheetSelected = selected != null && selectedGauge != null
-    val propertiesOpen = session.propertiesOpen && sheetSelected
+    val editorOpen = session.editorOpen && sheetSelected
     val pickerOpen = session.pickerOpen && sheetSelected
+    // The gauge editor's facts come from the gauge document itself (issue #60):
+    // the range and units belong to the gauge, not to one placement. They are
+    // re-read after every write — and on every open — so a refused edit cannot
+    // leave the sheet showing a value the document does not carry.
+    var gaugeVersion by remember(entry.id) { mutableStateOf(0) }
+    var editorMessage by remember(entry.id) { mutableStateOf<String?>(null) }
+    val editorFacts = remember(entry.id, session.selectedKey, editorOpen, gaugeVersion) {
+        val ref = selected?.gaugeRef
+        if (ref == null) {
+            null
+        } else {
+            runCatching { store.gaugeFacts(entry.id, ref) }.getOrNull()
+        }
+    }
     val backgroundOpen = backgroundDraft != null
     val documentInstance = selected?.let { instance ->
         dashDoc?.let { DocumentStore.instanceOf(it, instance.pageId, instance.gaugeRef) }
@@ -315,6 +330,47 @@ fun DashboardScreen(
         view.evaluateJavascript(PAGE_INDEX_PROBE) { raw ->
             show(raw?.trim('"')?.toIntOrNull() ?: 0)
         }
+    }
+
+    /**
+     * One gauge-document write from the editor (issue #60): the display range
+     * and the units, each at most one atomic write, and one push of the
+     * document the host rebuilds from.
+     *
+     * A range the store refuses — a reversed pair, say — writes nothing at all:
+     * the units in the same Apply are left alone too, and the sheet says why.
+     */
+    fun applyGauge(gaugeId: String, min: Double, max: Double, units: String?) {
+        var written: String? = null
+        if (editorFacts?.min != min || editorFacts?.max != max) {
+            when (val outcome = store.setGaugeRange(entry.id, gaugeId, min, max)) {
+                is GaugeEdits.Outcome.Refused -> {
+                    editorMessage = outcome.message
+                    return
+                }
+                is GaugeEdits.Outcome.Written -> written = outcome.text
+            }
+        }
+        if (units != editorFacts?.units) {
+            when (val outcome = store.setGaugeUnits(entry.id, gaugeId, units)) {
+                is GaugeEdits.Outcome.Refused -> {
+                    editorMessage = outcome.message
+                    return
+                }
+                is GaugeEdits.Outcome.Written -> written = outcome.text
+            }
+        }
+        editorMessage = null
+        val text = written ?: return
+        dirty = true
+        gaugeVersion += 1
+        // The range and units are binding facts (host.js's signature): the
+        // static layer is drawn against them, so the gauge is rebuilt. Passed as
+        // a quoted document, the way `setDash` carries one.
+        webViewRef.value?.evaluateJavascript(
+            "window.GyattHost && GyattHost.setGauges(${JSONObject.quote("[$text]")})",
+            null,
+        )
     }
 
     fun leaveDashboard() {
@@ -584,8 +640,10 @@ fun DashboardScreen(
                     selectedKey = session.selectedKey,
                     frame = frame,
                     onSelect = { session = session.copy(selectedKey = it).normalized() },
-                    onOpenProperties = {
-                        session = session.copy(selectedKey = it.key, propertiesOpen = true)
+                    onOpenEditor = {
+                        // A body hold selects the gauge it opens (issue #60).
+                        editorMessage = null
+                        session = session.copy(selectedKey = it.key, editorOpen = true)
                     },
                     onManipulating = { manipulating = it },
                     onLayout = { instance, rect, commit, mode ->
@@ -616,7 +674,7 @@ fun DashboardScreen(
                         dirty = true
                         session = session.copy(
                             selectedKey = null,
-                            propertiesOpen = false,
+                            editorOpen = false,
                             pickerOpen = false,
                         ).normalized()
                     },
@@ -742,23 +800,32 @@ fun DashboardScreen(
         val sheetInstance = selected
         val sheetGauge = selectedGauge
         if (sheetInstance != null && sheetGauge != null) {
-            if (propertiesOpen) {
-                InstancePropertiesSheet(
+            if (editorOpen) {
+                GaugeEditorSheet(
                     gauge = sheetGauge,
                     binding = selectedBinding,
                     preset = selectedPreset,
+                    facts = editorFacts,
                     canReset = hasBaseline,
-                    onDismiss = { session = session.copy(propertiesOpen = false) },
+                    message = editorMessage,
+                    onDismiss = {
+                        editorMessage = null
+                        session = session.copy(editorOpen = false)
+                    },
                     onPickChannel = { session = session.copy(pickerOpen = true) },
                     onPreset = { id ->
                         patch(sheetInstance.pageId, sheetInstance.gaugeRef, persist = true) {
                             it.copy(motion = MotionOverride(id))
                         }
                     },
+                    onApply = { min, max, units ->
+                        applyGauge(sheetGauge.id, min, max, units)
+                    },
                     onReset = {
-                        // "Reset to Baseline": the Baseline's instance is
-                        // restored into the document, and any pending patch
-                        // disappears.
+                        // The Baseline's instance is restored into the
+                        // document. The gauge document's own facts (its range
+                        // and units) are not a placement and are left alone —
+                        // "Reset all" in the edit bar restores the whole set.
                         store.resetInstance(
                             entry.id,
                             sheetInstance.pageId,
@@ -767,7 +834,8 @@ fun DashboardScreen(
                         pending = pending.without(sheetInstance.pageId, sheetInstance.gaugeRef)
                         dashJson = store.dashJson(entry.id).orEmpty()
                         dirty = true
-                        session = session.copy(propertiesOpen = false)
+                        editorMessage = null
+                        session = session.copy(editorOpen = false)
                     },
                 )
             }

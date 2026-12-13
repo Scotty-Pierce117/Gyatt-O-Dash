@@ -14,7 +14,7 @@ import androidx.compose.runtime.saveable.mapSaver
  * That is exactly the half a recreation has to bring back (ADR 0004).
  *
  * The flags live together so [normalized] can reason about them together: a
- * properties sheet whose gauge is gone, a picker over no properties sheet, or
+ * gauge editor whose gauge is gone, a picker over no gauge editor, or
  * settings on top of the edit surface are not states a tap could have produced,
  * and a restore must not invent them.
  *
@@ -29,7 +29,8 @@ internal data class DashboardSession(
     val editMode: Boolean = false,
     /** `pageId::gaugeRef` of the selected instance, or null for none. */
     val selectedKey: String? = null,
-    val propertiesOpen: Boolean = false,
+    /** The gauge editor (issues #37, #60) is up for the selection. */
+    val editorOpen: Boolean = false,
     val pickerOpen: Boolean = false,
     /** The page whose Background sheet is open; the sheet re-reads its draft. */
     val backgroundPageId: String? = null,
@@ -41,7 +42,7 @@ internal data class DashboardSession(
      *
      * Restored flags can outlive their meaning: the selected key may name a
      * gauge the rebuilt document no longer carries, a picker is only ever
-     * opened from the properties sheet that stays up beneath it, and settings
+     * opened from the gauge editor that stays up beneath it, and settings
      * opens from chrome, which edit mode hides. The dashboard takes Back's
      * precedence from these flags, so a flag that cannot be drawn must not be
      * true — otherwise Back is swallowed by a sheet nobody can see.
@@ -56,7 +57,7 @@ internal data class DashboardSession(
         return DashboardSession(
             editMode = true,
             selectedKey = selection,
-            propertiesOpen = selection != null && (propertiesOpen || picker),
+            editorOpen = selection != null && (editorOpen || picker),
             pickerOpen = picker,
             backgroundPageId = backgroundPageId?.takeIf { it.isNotBlank() },
             settingsOpen = false,
@@ -68,7 +69,7 @@ internal data class DashboardSession(
         KEY_EDIT to editMode,
         // Blank means "none": a saved Bundle carries only plain values.
         KEY_SELECTED to (selectedKey ?: ""),
-        KEY_PROPERTIES to propertiesOpen,
+        KEY_EDITOR to editorOpen,
         KEY_PICKER to pickerOpen,
         KEY_BACKGROUND to (backgroundPageId ?: ""),
         KEY_SETTINGS to settingsOpen,
@@ -82,7 +83,7 @@ internal data class DashboardSession(
      * (`backgroundDraft`).
      */
     fun editSheetOpen(surfaceHasSelection: Boolean, backgroundDraft: Boolean): Boolean =
-        backgroundDraft || (surfaceHasSelection && (propertiesOpen || pickerOpen))
+        backgroundDraft || (surfaceHasSelection && (editorOpen || pickerOpen))
 
     companion object {
         /** Nothing open: the state a dashboard starts in. */
@@ -97,7 +98,7 @@ internal data class DashboardSession(
         fun fromSaved(saved: Map<String, Any?>): DashboardSession = DashboardSession(
             editMode = saved[KEY_EDIT] as? Boolean ?: false,
             selectedKey = saved[KEY_SELECTED] as? String,
-            propertiesOpen = saved[KEY_PROPERTIES] as? Boolean ?: false,
+            editorOpen = saved[KEY_EDITOR] as? Boolean ?: false,
             pickerOpen = saved[KEY_PICKER] as? Boolean ?: false,
             backgroundPageId = saved[KEY_BACKGROUND] as? String,
             settingsOpen = saved[KEY_SETTINGS] as? Boolean ?: false,
@@ -111,7 +112,7 @@ internal data class DashboardSession(
 
         private const val KEY_EDIT = "editMode"
         private const val KEY_SELECTED = "selectedKey"
-        private const val KEY_PROPERTIES = "propertiesOpen"
+        private const val KEY_EDITOR = "editorOpen"
         private const val KEY_PICKER = "pickerOpen"
         private const val KEY_BACKGROUND = "backgroundPageId"
         private const val KEY_SETTINGS = "settingsOpen"
