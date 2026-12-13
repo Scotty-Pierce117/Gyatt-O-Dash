@@ -607,7 +607,9 @@ fun DashboardScreen(
                 onFrameRate = { onSettings(settings.copy(frameRateFps = it)) },
                 onPollHz = { onSettings(settings.copy(pollHz = it)) },
                 onDynamicColor = { onSettings(settings.copy(dynamicColor = it)) },
-                onShareDiagnostics = { shareDiagnostics(context) },
+                onShareDiagnostics = {
+                    shareDiagnostics(context) { error = NO_DIAGNOSTICS_MESSAGE }
+                },
                 onBack = { settingsOpen = false },
             )
         }
@@ -617,7 +619,9 @@ fun DashboardScreen(
             LinkFailureDialog(
                 message = failure.message,
                 onRetry = { supervisor?.retry() },
-                onShareDiagnostics = { shareDiagnostics(context) },
+                onShareDiagnostics = {
+                    shareDiagnostics(context) { error = NO_DIAGNOSTICS_MESSAGE }
+                },
             )
         }
 
@@ -726,13 +730,24 @@ private fun sameUnits(a: String?, b: String?): Boolean {
 }
 
 /**
+ * The one wording for "nothing has been logged yet". Both routes surface it —
+ * the library in its message strip, the dashboard in its error strip — so a
+ * fresh install never meets a dead button.
+ */
+internal const val NO_DIAGNOSTICS_MESSAGE = "No diagnostics yet — connect once, then share."
+
+/**
  * Shares the rolling diagnostics log through the same FileProvider contract the
  * library screen uses. Both settings surfaces offer it, so it lives here.
+ *
+ * [onEmpty] runs when there is nothing to share: the caller owns the feedback,
+ * because each route has its own strip.
  */
-internal fun shareDiagnostics(context: Context) {
+internal fun shareDiagnostics(context: Context, onEmpty: () -> Unit = {}) {
     val file = Diag.file(context)
     if (!file.isFile || file.length() == 0L) {
         Diag.event("diag", "share requested with no log yet")
+        onEmpty()
         return
     }
     runCatching {

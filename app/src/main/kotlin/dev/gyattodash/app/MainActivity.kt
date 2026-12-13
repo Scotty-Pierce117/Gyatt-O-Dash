@@ -192,7 +192,7 @@ fun App(
             onShareLog = {
                 val file = Diag.file(context)
                 if (!file.isFile || file.length() == 0L) {
-                    message = "No diagnostics yet — connect once, then share."
+                    message = NO_DIAGNOSTICS_MESSAGE
                 } else {
                     runCatching {
                         val uri = FileProvider.getUriForFile(
@@ -224,7 +224,9 @@ fun App(
                 onFrameRate = { onSettings(settings.copy(frameRateFps = it)) },
                 onPollHz = { onSettings(settings.copy(pollHz = it)) },
                 onDynamicColor = { onSettings(settings.copy(dynamicColor = it)) },
-                onShareDiagnostics = { shareDiagnostics(context) },
+                onShareDiagnostics = {
+                    shareDiagnostics(context) { message = NO_DIAGNOSTICS_MESSAGE }
+                },
                 onBack = { settingsOpen = false },
             )
         }
