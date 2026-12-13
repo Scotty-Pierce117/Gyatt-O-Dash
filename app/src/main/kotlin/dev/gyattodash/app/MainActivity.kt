@@ -179,7 +179,21 @@ fun App(
                     val exported = withContext(Dispatchers.IO) {
                         runCatching { store.export(entry.id) }
                     }
-                    exported.onSuccess { file ->
+                    exported.onSuccess { outcome ->
+                        val file = outcome.file
+                        if (outcome.unresolved.isNotEmpty()) {
+                            val names = outcome.unresolved
+                                .map { it.channel }
+                                .distinctBy { it.lowercase() }
+                            val shown = if (names.size > 6) {
+                                names.take(6).joinToString(", ") + ", +${names.size - 6} more"
+                            } else {
+                                names.joinToString(", ")
+                            }
+                            message = "Exported \"${entry.name}\". " +
+                                "${names.size} channel(s) not in this Baseline will render " +
+                                "unbound: $shown."
+                        }
                         runCatching {
                             val uri = FileProvider.getUriForFile(
                                 context,

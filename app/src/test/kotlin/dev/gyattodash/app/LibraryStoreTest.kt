@@ -297,7 +297,7 @@ class LibraryStoreTest {
         val donor = (store.importText(fixtureText()) as ImportResult.Ok).entry
         val created = (store.create("Phone Dash", donor.id) as CreateResult.Ok).entry
 
-        val file = store.export(created.id)
+        val file = store.export(created.id).file
         val bundle = Bundle.parse(file.readText())
         assertEquals("phone-dash", bundle.dashboardId)
         // An empty authored dash is a valid bundle with an empty closure.
@@ -540,7 +540,7 @@ class LibraryStoreTest {
             """{"pages":{"page-main":{"fixture-tach":{"channel":"fuelTankLevel"}}}}""",
         )
 
-        val file = store.export(entry.id)
+        val file = store.export(entry.id).file
 
         assertTrue(file.isFile)
         assertEquals("format-fixture.gdash", file.name)
@@ -552,6 +552,30 @@ class LibraryStoreTest {
         // The exporter is this app at this build's version.
         assertTrue(file.readText().contains("\"app\":\"Gyatt-O-Dash\""))
         assertTrue(file.readText().contains("\"version\":\"${BuildConfig.VERSION_NAME}\""))
+    }
+
+    @Test
+    fun `an unresolvable override exports and is named in the report`() {
+        val store = newStore()
+        val entry = (store.importText(fixtureText()) as ImportResult.Ok).entry
+        // The z31-nb bug in miniature: an instance remapped to a channel the
+        // INI does not publish. It must land, not refuse the export.
+        store.patchDash(
+            entry.id,
+            """{"pages":{"page-main":{"fixture-tach":{"channel":"preview"}}}}""",
+        )
+
+        val outcome = store.export(entry.id)
+
+        assertTrue(outcome.file.isFile)
+        val bundle = Bundle.parse(outcome.file.readText())
+        assertTrue(
+            "entries: ${bundle.channels.entries.map { it.name }}",
+            bundle.channels.entries.none { it.name.equals("preview", ignoreCase = true) },
+        )
+        assertEquals(listOf("preview"), outcome.unresolved.map { it.channel })
+        // The instance still travels, so the gauge renders unbound on the phone.
+        assertTrue(outcome.file.readText().contains("\"preview\""))
     }
 
     /**

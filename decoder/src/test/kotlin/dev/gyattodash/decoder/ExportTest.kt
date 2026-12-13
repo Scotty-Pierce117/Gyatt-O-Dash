@@ -5,6 +5,7 @@ import java.time.Instant
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -77,7 +78,8 @@ class ExportTest {
     fun `an unedited entry re-bundles into its Baseline`() {
         val (store, fixture) = thawedStore()
 
-        val text = store.exportText(fixture.dashboardId, version)
+        val result = store.exportBundle(fixture.dashboardId, version)
+        val text = result.text
         val out = root(text)
 
         assertEquals("gdash", out.string("kind"))
@@ -109,6 +111,51 @@ class ExportTest {
         // The ground truth: the unedited closure is exactly the Baseline's,
         // in the Baseline's evaluation order.
         assertEquals(fixture.channels.entries, parsed.channels.entries)
+        // And nothing was skipped: the Baseline's own bindings resolve fully.
+        assertTrue(result.unresolved.isEmpty(), "${result.unresolved}")
+    }
+
+    @Test
+    fun `an unedited export reproduces the Baseline's entry order`() {
+        // The desktop exporter emits `entries` in catalogue/topological order,
+        // not gauge order. Reproducing it exactly is issue #55's sanity clause:
+        // a z31-nb export must equal its Baseline, order included.
+        val baseline = """
+            {"kind":"gdash","format_version":2,"min_reader":2,
+             "dashboard_id":"order-fixture",
+             "channels":{"block_size":8,
+               "entries":[
+                 {"name":"alpha","source":"raw","raw":{"offset":0,"type":"u16"}},
+                 {"name":"beta","source":"raw","raw":{"offset":2,"type":"u16"}}
+               ],
+               "catalogue":[
+                 {"name":"beta","source":"raw","raw":{"offset":2,"type":"u16"}},
+                 {"name":"alpha","source":"raw","raw":{"offset":0,"type":"u16"}}
+               ]}}
+        """.trimIndent()
+        val dash = Json.parseToJsonElement(
+            """
+            {"pages":[{"name":"Main","items":[
+              {"gauge_ref":"g-beta","layout":{"x":0.0,"y":0.0,"w":0.5,"h":0.5}},
+              {"gauge_ref":"g-alpha","layout":{"x":0.5,"y":0.0,"w":0.5,"h":0.5}}
+            ]}]}
+            """.trimIndent(),
+        ).jsonObject
+        val gauges = listOf(
+            Json.parseToJsonElement(
+                """{"id":"g-beta","name":"Beta","data":{"channel":"beta"}}""",
+            ).jsonObject,
+            Json.parseToJsonElement(
+                """{"id":"g-alpha","name":"Alpha","data":{"channel":"alpha"}}""",
+            ).jsonObject,
+        )
+
+        val result = Exports.bundle(baseline, dash, gauges, version)
+        val out = Bundle.parse(result.text)
+
+        // Gauge order is beta, alpha; the Baseline's order is alpha, beta.
+        assertEquals(listOf("alpha", "beta"), out.channels.entries.map { it.name })
+        assertTrue(result.unresolved.isEmpty(), "${result.unresolved}")
     }
 
     @Test
@@ -185,21 +232,78 @@ class ExportTest {
         Bundles.validateReferences(Bundle.parse(out.toString()))
     }
 
-    // -- refusals ----------------------------------------------------------------
+    // -- skip-and-report ---------------------------------------------------------
 
     @Test
-    fun `an unresolvable binding refuses the export by name`() {
+    fun `an unresolvable binding is skipped and reported, not fatal`() {
         val (store, fixture) = thawedStore()
         val id = fixture.dashboardId
         store.gaugeFile(id, "fixture-extra").writeText(
             """{"schema_version":2,"id":"fixture-extra","name":"Mystery","data":{"channel":"noSuchChannel"}}""",
         )
 
-        val error = assertFailsWith<ExportException> { store.exportText(id, version) }
+        val result = store.exportBundle(id, version)
+        val out = root(result.text)
+        val names = out.entryNames()
 
-        val message = error.message.orEmpty()
-        assertTrue(message.contains("Mystery"), "names the gauge: $message")
-        assertTrue(message.contains("noSuchChannel"), "names the channel: $message")
+        assertFalse(names.any { it.equals("noSuchChannel", ignoreCase = true) }, "entries: $names")
+        assertEquals(
+            listOf(Exports.Unresolved("Mystery", "noSuchChannel")),
+            result.unresolved,
+        )
+        // The gauge still travels: the device renders it unbound.
+        assertEquals("Mystery", out.gauge("fixture-extra")!!.string("name"))
+        Bundles.validateReferences(Bundle.parse(result.text))
+    }
+
+    @Test
+    fun `a Cluster Shell gauge on a channel the catalogue omits still exports`() {
+        // The regression issue #55 was: the z31-nb dash's shell asks for
+        // `preview`, which the INI does not publish. That must not block the
+        // export — the channel is simply absent from `entries`.
+        val (store, fixture) = thawedStore()
+        val id = fixture.dashboardId
+        store.gaugeFile(id, "cluster-shell").writeText(
+            """{"schema_version":2,"id":"cluster-shell","name":"Cluster Shell","data":{"channel":"preview"}}""",
+        )
+
+        val result = store.exportBundle(id, version)
+        val out = root(result.text)
+
+        assertFalse(out.entryNames().any { it.equals("preview", ignoreCase = true) })
+        assertEquals(listOf(Exports.Unresolved("Cluster Shell", "preview")), result.unresolved)
+        assertEquals("Cluster Shell", out.gauge("cluster-shell")!!.string("name"))
+        Bundles.validateReferences(Bundle.parse(result.text))
+    }
+
+    @Test
+    fun `absent fallbacks and named inputs are reported while decoded channels win`() {
+        val (store, fixture) = thawedStore()
+        val id = fixture.dashboardId
+        store.gaugeFile(id, "fixture-mixed").writeText(
+            """
+            {"schema_version":2,"id":"fixture-mixed","name":"Mixed",
+             "data":{"channel":"RPMValue","fallbacks":["preview","oilPress"],
+                     "inputs":{"x":{"channel":"batt"},
+                               "y":{"channel":"coolant","fallbacks":["noTypo"]}}}}
+            """.trimIndent(),
+        )
+
+        val result = store.exportBundle(id, version)
+        val names = root(result.text).entryNames()
+
+        // A decoded channel still wins over an absent alternative...
+        assertTrue(names.any { it.equals("RPMValue", ignoreCase = true) }, "entries: $names")
+        assertTrue(names.any { it.equals("coolant", ignoreCase = true) }, "entries: $names")
+        // ...while every absent fallback and named input is out and reported.
+        for (absent in listOf("preview", "oilPress", "batt", "noTypo")) {
+            assertFalse(names.any { it.equals(absent, ignoreCase = true) }, "$absent: $names")
+        }
+        assertEquals(
+            listOf("preview", "oilPress", "batt", "noTypo"),
+            result.unresolved.filter { it.gauge == "Mixed" }.map { it.channel },
+        )
+        Bundles.validateReferences(Bundle.parse(result.text))
     }
 
     @Test
@@ -219,8 +323,12 @@ class ExportTest {
 
         assertTrue(root(result.text).entryNames().none { it.equals("compassHeading", ignoreCase = true) })
         assertEquals(listOf("compassHeading"), result.deviceChannels)
+        // A device channel is supplied by the phone, not an unresolved typo.
+        assertTrue(result.unresolved.isEmpty(), "${result.unresolved}")
         Bundles.validateReferences(Bundle.parse(result.text))
     }
+
+    // -- refusals ----------------------------------------------------------------
 
     @Test
     fun `a dash that places a gauge the documents lost refuses the export`() {

@@ -10,6 +10,7 @@ import dev.gyattodash.decoder.DashboardSummary
 import dev.gyattodash.decoder.DocumentException
 import dev.gyattodash.decoder.DocumentStore
 import dev.gyattodash.decoder.DocumentStore.MigrationReport
+import dev.gyattodash.decoder.Exports
 import dev.gyattodash.decoder.writeAtomically
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -86,6 +87,16 @@ sealed interface CreateResult {
 
     data class Failed(val message: String) : CreateResult
 }
+
+/**
+ * An export that landed: the file the share sheet can reach, and the bindings
+ * that resolved nowhere. The latter are non-fatal — their gauges travel and
+ * render unbound — but they are named so a typo'd channel is discoverable.
+ */
+data class ExportOutcome(
+    val file: File,
+    val unresolved: List<Exports.Unresolved>,
+)
 
 /**
  * What opening a dashboard produced: the host's bundle, or the reason it
@@ -330,14 +341,25 @@ class LibraryStore(private val root: File) {
      * Re-bundles the entry's live documents against its Baseline (ADR 0004)
      * and writes the result where the share sheet can reach it.
      *
-     * @throws dev.gyattodash.decoder.ExportException when a gauge binding
-     *   cannot be resolved; the caller shows the message.
+     * A binding the Baseline cannot resolve is skipped, not fatal: the export
+     * still lands and the gauges travel unbound. What was skipped is logged
+     * here and returned for the caller to show.
+     *
+     * @throws dev.gyattodash.decoder.ExportException when the entry has no
+     *   documents, no channel contract, or a document that cannot be read.
      */
-    fun export(id: String): File {
+    fun export(id: String): ExportOutcome {
         val file = exportFile(id)
-        val text = documents.exportText(id, BuildConfig.VERSION_NAME)
-        writeAtomically(file, text)
-        return file
+        val result = documents.exportBundle(id, BuildConfig.VERSION_NAME)
+        writeAtomically(file, result.text)
+        if (result.unresolved.isNotEmpty()) {
+            Diag.event(
+                "export",
+                "$id skipped ${result.unresolved.size} unresolved binding(s): " +
+                    result.unresolved.joinToString(", ") { "${it.gauge}=${it.channel}" },
+            )
+        }
+        return ExportOutcome(file, result.unresolved)
     }
 
     /** Where a rendered first page is cached; existence is not implied. */

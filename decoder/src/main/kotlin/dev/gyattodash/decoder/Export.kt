@@ -10,9 +10,11 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.decodeFromJsonElement
 
 /**
- * A dashboard the phone cannot re-bundle. The message is shown as-is: it names
- * the gauge and the channel, because "export failed" alone leaves the user
- * with no way to fix the binding.
+ * A dashboard the phone cannot re-bundle at all — no documents, no channel
+ * contract, or a dash that places a gauge the documents lost. The message is
+ * shown as-is, because "export failed" alone leaves the user no way to repair
+ * it. A binding that merely resolves nowhere is not this: it is skipped from
+ * the closure and reported (see [Exports.Result.unresolved]).
  */
 class ExportException(message: String) : Exception(message)
 
@@ -30,16 +32,34 @@ class ExportException(message: String) : Exception(message)
  * This is the inverse of [DocumentStore.composeBundle], with the closure
  * recomputation the reader never needs. It is pure JSON in, JSON out, so the
  * JVM tests can hold an untouched entry to an exact structural round trip.
+ *
+ * A binding the Baseline cannot resolve is **skipped and reported**, never
+ * fatal — the desktop exporter's rule. The gauge still travels and renders
+ * unbound on the receiving device ("absence is not zero"); refusing the whole
+ * export would make a dash with a fallback-only channel impossible to take off
+ * the phone.
  */
 object Exports {
+
+    /**
+     * A binding the Baseline could not resolve: the gauge that asked for it
+     * and the channel name it asked for. Reported, never fatal — a typo is
+     * discoverable without blocking the export.
+     */
+    data class Unresolved(val gauge: String, val channel: String)
 
     /**
      * The bundle text plus what it could not resolve. Device channels are
      * absent from `entries` by design (`docs/spec/bundle-v2.md`); the list is
      * returned rather than swallowed so a caller can say what the phone will
-     * supply itself.
+     * supply itself. Unresolved bindings are absent for the same reason, and
+     * reported here so the caller can name them.
      */
-    data class Result(val text: String, val deviceChannels: List<String>)
+    data class Result(
+        val text: String,
+        val deviceChannels: List<String>,
+        val unresolved: List<Unresolved> = emptyList(),
+    )
 
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -52,9 +72,12 @@ object Exports {
     /**
      * Re-bundles `dash` and `gauges` against `baselineText`.
      *
-     * @throws ExportException when a gauge binding resolves to neither the
-     *   Baseline's catalogue nor a device channel, or when the dash references
-     *   a gauge the documents do not carry.
+     * A gauge binding that resolves to neither the Baseline's catalogue nor a
+     * device channel is skipped from `entries` and named in
+     * [Result.unresolved]; the gauge document and its instance still travel.
+     *
+     * @throws ExportException when the Baseline cannot be read, or when the
+     *   dash references a gauge the documents do not carry.
      */
     fun bundle(
         baselineText: String,
@@ -100,8 +123,9 @@ object Exports {
         val emitted = HashSet<String>()
         val visiting = HashSet<String>()
         val device = LinkedHashSet<String>()
+        val unresolved = LinkedHashMap<String, Unresolved>()
 
-        /** A binding's entry, or the device channel it names, or a refusal. */
+        /** A binding's entry, or the device channel it names, or null. */
         fun resolve(name: String, gauge: String?): JsonObject? {
             byName[name.lowercase()]?.let { return it }
             val deviceChannel = DeviceChannel.of(name)
@@ -109,13 +133,16 @@ object Exports {
                 device.add(deviceChannel.primary)
                 return null
             }
-            // Expression inputs that the catalogue does not carry evaluate as
-            // 0 in the desktop; only a gauge's own binding is a hard error.
+            // Expression inputs the catalogue does not carry evaluate as 0 in
+            // the desktop (and are already silent). A gauge's own binding is
+            // what the user can fix, so it is skipped and reported by name
+            // rather than refusing the whole export.
             if (gauge == null) return null
-            throw ExportException(
-                "Gauge \"$gauge\" is bound to channel \"$name\", " +
-                    "which the Baseline's catalogue does not carry.",
+            unresolved.putIfAbsent(
+                "${gauge.lowercase()}\u0000${name.lowercase()}",
+                Unresolved(gauge, name),
             )
+            return null
         }
 
         fun include(name: String, gauge: String) {
@@ -154,7 +181,28 @@ object Exports {
             includeFallbacks(data, label, ::includeAll)
         }
 
-        val entriesArray = JsonArray(entries)
+        // An **unedited** entry must reproduce the Baseline's `entries` exactly,
+        // order included (issue #55's sanity clause). The Baseline's array is
+        // already a valid evaluation order — every entry follows the channels it
+        // reads — and no Baseline entry depends on one the edits added, so
+        // keeping the surviving Baseline entries first and appending only what
+        // the edits brought is both faithful and still evaluable front to back.
+        val closureByName = entries.associateBy { it.string("name")?.lowercase() }
+        val orderedEntries = ArrayList<JsonObject>(entries.size)
+        val placed = HashSet<String>(entries.size)
+        val baselineEntries =
+            (channels["entries"] as? JsonArray)?.filterIsInstance<JsonObject>().orEmpty()
+        for (baselineEntry in baselineEntries) {
+            val key = baselineEntry.string("name")?.lowercase() ?: continue
+            val live = closureByName[key] ?: continue
+            if (placed.add(key)) orderedEntries.add(live)
+        }
+        for (entry in entries) {
+            val key = entry.string("name")?.lowercase() ?: continue
+            if (placed.add(key)) orderedEntries.add(entry)
+        }
+
+        val entriesArray = JsonArray(orderedEntries)
         val channelsOut = LinkedHashMap<String, JsonElement>(channels.size + 1)
         for ((key, value) in channels) {
             channelsOut[key] = if (key == "entries") entriesArray else value
@@ -180,7 +228,7 @@ object Exports {
         root["gauges"] = JsonArray(ordered)
         root["channels"] = JsonObject(channelsOut)
 
-        return Result(JsonObject(root).toString(), device.toList())
+        return Result(JsonObject(root).toString(), device.toList(), unresolved.values.toList())
     }
 
     /**

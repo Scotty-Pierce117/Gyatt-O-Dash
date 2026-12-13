@@ -307,7 +307,11 @@ reaches the phone.
 
 A phone export re-bundles: its documents plus the Baseline's `channels` block, with
 `entries` recomputed as the dash's new closure from `catalogue` entries (the closure
-rules above are unchanged — only who computes them). `format_version` stays `2`;
+rules above are unchanged - only who computes them). A binding that resolves to no
+`catalogue` entry and no device channel is **skipped from `entries` and reported by
+name**, never fatal: the gauge still travels and renders unbound, exactly as an absent
+device sensor does. An unedited entry reproduces the Baseline's `entries` exactly,
+order included. `format_version` stays `2`;
 `exporter.app` carries the writing app's name. LibreTune reads a phone export by
 lifting `dash` and `gauges` verbatim into its library and regenerating the manifest
 from its own INI. A from-scratch phone dashboard has no Baseline: it clones another

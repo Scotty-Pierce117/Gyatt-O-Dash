@@ -843,12 +843,21 @@ class DocumentStore(private val root: File) {
      * `dashboard_id`, and a closure drawn from the clone's catalogue. An empty
      * authored dash exports an empty closure — zero gauges reach nothing.
      *
-     * @throws ExportException when a gauge binds to a channel neither the
-     *   catalogue nor the device channels supply, or when the entry was never
-     *   thawed into documents.
+     * A binding neither the catalogue nor the device channels supply is
+     * skipped from the closure and reported by [exportBundle], never fatal;
+     * the gauge still travels and renders unbound.
+     *
+     * @throws ExportException when the entry was never thawed into documents.
      * @throws DocumentException when a document that exists cannot be read.
      */
-    fun exportText(id: String, exporterVersion: String): String {
+    fun exportText(id: String, exporterVersion: String): String =
+        exportBundle(id, exporterVersion).text
+
+    /**
+     * [exportText] with the export's report: the device channels the phone
+     * supplies itself, and the bindings that resolved nowhere and were skipped.
+     */
+    fun exportBundle(id: String, exporterVersion: String): Exports.Result {
         val dash = readDash(id)
             ?: throw ExportException(
                 if (dashFile(id).isFile) {
@@ -864,7 +873,7 @@ class DocumentStore(private val root: File) {
             ?: throw ExportException(
                 "This dashboard has no Baseline, so there is no channel contract to export against.",
             )
-        return Exports.bundle(baseline, dash, gauges, exporterVersion).text
+        return Exports.bundle(baseline, dash, gauges, exporterVersion)
     }
 
     // -- reading the documents' facts -------------------------------------------
