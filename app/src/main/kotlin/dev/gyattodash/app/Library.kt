@@ -392,17 +392,25 @@ class LibraryStore(private val root: File) {
 
         root.mkdirs()
         // A fresh install — or the frozen-bundle era's pair, whose patches
-        // bake into the thawed documents and whose files go away.
+        // bake into the thawed documents and whose files go away. A sidecar
+        // that cannot be read refuses the install before anything is written:
+        // it is the only copy of the user's pre-migration edits.
         val sidecar = documents.sidecarFile(id).takeIf { it.isFile }?.readText()
-        documents.thaw(bundle, bytes, sidecar)
-        // A fresh install invalidates any cached render.
-        thumbFile(id).delete()
+        return try {
+            documents.thaw(bundle, bytes, sidecar)
+            // A fresh install invalidates any cached render.
+            thumbFile(id).delete()
 
-        val index = readIndex()
-        val previous = index.entries.firstOrNull { it.id == id }
-        val entry = entryFor(id, freshSummary, bundle.orientation, bundle.iniSignature, previous)
-        writeIndex(index.copy(entries = index.entries.filterNot { it.id == entry.id } + entry))
-        return ImportResult.Ok(entry, replaced = previous != null)
+            val index = readIndex()
+            val previous = index.entries.firstOrNull { it.id == id }
+            val entry = entryFor(id, freshSummary, bundle.orientation, bundle.iniSignature, previous)
+            writeIndex(index.copy(entries = index.entries.filterNot { it.id == entry.id } + entry))
+            ImportResult.Ok(entry, replaced = previous != null)
+        } catch (e: DocumentException) {
+            ImportResult.Failed(e.message ?: "The bundle could not be installed.")
+        } catch (e: Exception) {
+            ImportResult.Failed("The bundle could not be installed: ${e.message}")
+        }
     }
 
     /**

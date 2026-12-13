@@ -421,24 +421,104 @@ class DocumentsTest {
         val report = store.migrateAll()
 
         assertEquals(listOf("format-fixture"), report.migrated)
-        assertEquals(listOf("broken"), report.skipped)
+        assertEquals(listOf("broken"), report.skipped.map { it.id })
         assertTrue(store.legacyBundleFile("broken").exists())
         assertTrue(store.sidecarFile("broken").exists())
         assertFalse(store.hasDocuments("broken"))
     }
 
     @Test
-    fun `a corrupt sidecar bakes nothing rather than failing the migration`() {
+    fun `a corrupt sidecar is skipped and the legacy pair is never deleted`() {
         val store = newStore()
         installLegacy(store, "format-fixture", fixtureText(), "{ not json")
+        val legacyBefore = store.legacyBundleFile("format-fixture").readBytes()
+
+        val report = store.migrateAll()
+
+        // The sidecar is the only copy of the user's pre-migration edits:
+        // baking "nothing" and deleting it would silently lose them.
+        assertTrue(report.migrated.isEmpty())
+        assertEquals(listOf("format-fixture"), report.skipped.map { it.id })
+        assertTrue(
+            report.skipped.single().reason.contains("override file could not be read"),
+            report.skipped.single().reason,
+        )
+        assertTrue(store.legacyBundleFile("format-fixture").exists())
+        assertTrue(store.legacyBundleFile("format-fixture").readBytes().contentEquals(legacyBefore))
+        assertEquals("{ not json", store.sidecarFile("format-fixture").readText())
+        assertFalse(store.hasDocuments("format-fixture"))
+    }
+
+    @Test
+    fun `a mismatched legacy dashboard id is skipped instead of re-thawed every launch`() {
+        val store = newStore()
+        // The file says format-fixture; the bundle says something else. Thawing
+        // would land documents under the bundle's id while completeness is
+        // checked under the file's, so every launch would re-thaw and wipe the
+        // entry's edits.
+        val renamed = fixtureText().replaceFirst(
+            "\"dashboard_id\": \"format-fixture\"",
+            "\"dashboard_id\": \"some-other-dash\"",
+        )
+        installLegacy(store, "format-fixture", renamed, """{"pages":{}}""")
+        val legacyBefore = store.legacyBundleFile("format-fixture").readBytes()
+
+        val first = store.migrateAll()
+        val second = store.migrateAll()
+
+        assertEquals(listOf("format-fixture"), first.skipped.map { it.id })
+        assertTrue(
+            first.skipped.single().reason.contains("some-other-dash"),
+            first.skipped.single().reason,
+        )
+        assertEquals(listOf("format-fixture"), second.skipped.map { it.id })
+        assertTrue(store.legacyBundleFile("format-fixture").readBytes().contentEquals(legacyBefore))
+        assertTrue(store.sidecarFile("format-fixture").exists())
+        assertFalse(store.hasDocuments("format-fixture"))
+        assertFalse(store.hasDocuments("some-other-dash"))
+    }
+
+    @Test
+    fun `a sidecar survives until the standing documents prove they carry it`() {
+        val store = newStore()
+        val sidecar = patches("page-main", "fixture-tach", patch("channel" to "fuelTankLevel")).toString()
+        installLegacy(store, "format-fixture", fixtureText(), sidecar)
+        store.migrateAll()
+
+        // A later reset puts the document back on the Baseline while the
+        // legacy pair (simulating a lost delete) is still on disk.
+        store.resetToBaseline("format-fixture")
+        installLegacy(store, "format-fixture", fixtureText(), sidecar)
+
+        val report = store.migrateAll()
+
+        // The documents no longer carry the patch: deleting the sidecar now
+        // would destroy the only copy of it.
+        assertEquals(listOf("format-fixture"), report.skipped.map { it.id })
+        assertTrue(
+            report.skipped.single().reason.contains("do not carry"),
+            report.skipped.single().reason,
+        )
+        assertTrue(store.sidecarFile("format-fixture").exists())
+        assertTrue(store.legacyBundleFile("format-fixture").exists())
+    }
+
+    @Test
+    fun `a sidecar is deleted once an interrupted migration has baked it`() {
+        val store = newStore()
+        val sidecar = patches("page-main", "fixture-tach", patch("channel" to "fuelTankLevel")).toString()
+        installLegacy(store, "format-fixture", fixtureText(), sidecar)
+
+        // A first run thaws (bakes the sidecar) but loses the delete step.
+        store.thaw(bundle(), fixtureFile().readBytes(), sidecar)
+        installLegacy(store, "format-fixture", fixtureText(), sidecar)
 
         val report = store.migrateAll()
 
         assertEquals(listOf("format-fixture"), report.migrated)
-        assertEquals(
-            Json.parseToJsonElement(bundle().dashJson!!),
-            Json.parseToJsonElement(store.dashJson("format-fixture")!!),
-        )
+        assertFalse(store.sidecarFile("format-fixture").exists())
+        assertFalse(store.legacyBundleFile("format-fixture").exists())
+        assertTrue(store.dashJson("format-fixture")!!.contains("fuelTankLevel"))
     }
 
     @Test

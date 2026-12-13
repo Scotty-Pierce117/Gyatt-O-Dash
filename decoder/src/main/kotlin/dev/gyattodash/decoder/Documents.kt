@@ -156,14 +156,25 @@ class DocumentStore(private val root: File) {
      * bytes, untouched, as the Baseline.
      *
      * `patchesJson` is the frozen-bundle era's sparse override sidecar (page id
-     * → `gauge_ref` → patch), baked into the documents on the way in. After a
-     * successful thaw the legacy bundle file and sidecar are deleted: the
-     * Baseline now carries what the bundle knew, and the documents carry what
-     * the user changed.
+     * → `gauge_ref` → patch), baked into the documents on the way in. The
+     * sidecar is the **only** copy of pre-migration edits, so a sidecar that
+     * does not parse refuses the thaw before anything is written: the legacy
+     * pair is never deleted on the strength of a bake that never happened.
+     * After a successful thaw the legacy bundle file and sidecar are deleted:
+     * the Baseline now carries what the bundle knew, and the documents carry
+     * what the user changed.
+     *
+     * @throws DocumentException when a sidecar was supplied and cannot be read.
      */
     fun thaw(bundle: Bundle, bundleBytes: ByteArray, patchesJson: String?) {
         val dash = dashObjectOf(bundle)
-        val patched = patchesJson?.let { text -> parsePatches(text)?.let { bake(dash, it) } } ?: dash
+        val patches = patchesJson?.let { text ->
+            parsePatches(text) ?: throw DocumentException(
+                "The saved edits for \"${bundle.dashboardId}\" could not be read, " +
+                    "so nothing was migrated. The old files were left untouched.",
+            )
+        }
+        val patched = patches?.let { bake(dash, it) } ?: dash
 
         root.mkdirs()
         entryDir(bundle.dashboardId).mkdirs()
@@ -466,7 +477,13 @@ class DocumentStore(private val root: File) {
 
     // -- migration --------------------------------------------------------------
 
-    data class MigrationReport(val migrated: List<String>, val skipped: List<String>)
+    /** One legacy entry the migration would not touch, and why. */
+    data class Skipped(val id: String, val reason: String)
+
+    data class MigrationReport(
+        val migrated: List<String>,
+        val skipped: List<Skipped>,
+    )
 
     /**
      * The one-time ADR 0004 upgrade: every `dashboards/<id>.gdash` +
@@ -475,10 +492,16 @@ class DocumentStore(private val root: File) {
      * Safe to run at every launch and to interrupt: while the legacy bundle
      * file still exists the thaw can be redone in full, so a half-written
      * directory is re-thawed rather than trusted, and the legacy files are
-     * deleted only after everything else succeeded. A bundle that will not
-     * parse is left where it is (with its sidecar) and skipped — losing the
-     * user's dashboard to a bad migration is worse than staying one version
-     * behind.
+     * deleted only after everything else succeeded — including the bake. A
+     * pair the migration cannot read is left exactly where it is, with a
+     * [Skipped] reason: the legacy files are the only copy of a pre-ADR 0004
+     * dashboard, so losing it to a bad migration is worse than staying one
+     * version behind.
+     *
+     * A legacy file whose parsed `dashboard_id` is not its own file name is
+     * skipped rather than thawed: thawing would land the documents under the
+     * *bundle's* id while this file's completeness is checked under the file's,
+     * which re-thaws every launch and overwrites the entry's edits each time.
      */
     fun migrateAll(): MigrationReport {
         val legacy = root.listFiles { file ->
@@ -486,32 +509,84 @@ class DocumentStore(private val root: File) {
         }?.sortedBy { it.name } ?: return MigrationReport(emptyList(), emptyList())
 
         val migrated = ArrayList<String>()
-        val skipped = ArrayList<String>()
+        val skipped = ArrayList<Skipped>()
         for (file in legacy) {
             val id = file.name.removeSuffix(".gdash")
             try {
                 val bytes = file.readBytes()
                 val bundle = runCatching { Bundle.parse(bytes.decodeToString()) }.getOrNull()
                 if (bundle == null) {
-                    skipped.add(id)
+                    skipped.add(Skipped(id, "the legacy bundle could not be read"))
+                    continue
+                }
+                if (bundle.dashboardId != id) {
+                    skipped.add(
+                        Skipped(
+                            id,
+                            "the legacy bundle answers to \"${bundle.dashboardId}\", " +
+                                "not its file name; it was left alone",
+                        ),
+                    )
+                    continue
+                }
+                val sidecar = sidecarFile(id)
+                val patches = if (sidecar.isFile) sidecar.readText() else null
+                if (patches != null && parsePatches(patches) == null) {
+                    skipped.add(
+                        Skipped(
+                            id,
+                            "the legacy override file could not be read; " +
+                                "the legacy pair was left untouched",
+                        ),
+                    )
                     continue
                 }
                 val gaugeIds = bundle.gaugesJson.mapNotNull(::gaugeIdOf)
                 if (documentsComplete(id, gaugeIds)) {
-                    // An earlier run got all the way here: the documents are
-                    // good and only the delete step was lost.
+                    // An earlier run got through the thaw. The legacy files
+                    // survive only because the delete step was lost — but the
+                    // sidecar goes only once the documents prove they carry
+                    // its patches, never on the strength of "they exist".
+                    if (patches != null && !patchesApplied(id, patches)) {
+                        skipped.add(
+                            Skipped(
+                                id,
+                                "the standing documents do not carry the legacy " +
+                                    "override file; the legacy pair was left untouched",
+                            ),
+                        )
+                        continue
+                    }
                     discardLegacy(id)
+                    // The scanned file is deleted by its own name, not the
+                    // bundle's, so a misnamed leftover can never take another
+                    // entry's file with it.
+                    file.delete()
                     migrated.add(id)
                     continue
                 }
-                thaw(bundle, bytes, sidecarFile(id).takeIf { it.isFile }?.readText())
+                thaw(bundle, bytes, patches)
+                file.delete()
                 migrated.add(id)
             } catch (e: Exception) {
-                // Interrupted IO, a full disk: leave the entry as it was.
-                skipped.add(id)
+                // Interrupted IO, a full disk, an unreadable sidecar: leave
+                // the entry exactly as it was.
+                skipped.add(Skipped(id, "the migration failed: ${e.message}"))
             }
         }
         return MigrationReport(migrated, skipped)
+    }
+
+    /**
+     * Whether baking the legacy sidecar into the standing dash document is a
+     * no-op — i.e. the patches it holds are already in the document. A patch
+     * bake is idempotent (it sets the same fields), so "no change" is proof the
+     * sidecar was applied.
+     */
+    private fun patchesApplied(id: String, patchesJson: String): Boolean {
+        val patches = parsePatches(patchesJson) ?: return false
+        val dash = dashDocument(id) ?: return false
+        return bake(dash, patches) == dash
     }
 
     // -- edits (patches baked into the dash document) ---------------------------
