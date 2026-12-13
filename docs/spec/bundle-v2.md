@@ -104,7 +104,7 @@ assets embedded (images and subset fonts travel base64 inside each gauge). The p
 does **not** implement the model's strict parser: it reads the fields it knows and
 ignores the rest, so a bundle from a newer desktop still renders.
 
-Two model facts the phone does rely on:
+Two model facts worth stating:
 
 - `LayoutRect` is normalized `0..1` within its page, and `anchor` records how an
   instance reacts to an aspect change. The current readers place instances by
