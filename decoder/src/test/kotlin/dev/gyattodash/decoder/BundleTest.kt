@@ -49,8 +49,22 @@ class BundleTest {
     }
 
     @Test
-    fun `plain channels precede the expressions that read them`() {
-        val entries = Bundle.parse(formatFixture()).channels.entries
+    fun `a gauge id that could escape its directory is refused`() {
+        // A gauge's id becomes the file name of its document under the entry,
+        // so it is held to the same shape as the dashboard id. A hand-edited
+        // bundle must never write "../../x/dash" over another document.
+        for (bad in listOf("../../x/dash", "a/b", "..", "", ".hidden", "x".repeat(65))) {
+            val text = formatFixture()
+                .replaceFirst("\"id\": \"fixture-tach\"", "\"id\": \"$bad\"")
+            val error = assertFailsWith<BundleException>("accepted '$bad'") { Bundle.parse(text) }
+            assertTrue(error.message!!.contains("gauge"), "for '$bad': ${error.message}")
+        }
+        // The valid ids the fixture carries still parse.
+        assertEquals(7, Bundle.parse(formatFixture()).gaugesJson.size)
+    }
+
+    @Test
+    fun `plain channels precede the expressions that read them`() {        val entries = Bundle.parse(formatFixture()).channels.entries
         val seen = HashSet<String>()
         for (entry in entries) {
             if (entry.source == EntrySource.expression) {

@@ -119,6 +119,33 @@ class DocumentsTest {
         assertNotNull(store.dashJson(bundle().dashboardId))
     }
 
+    @Test
+    fun `thaw refuses a gauge id that is a path, without writing outside the entry`() {
+        val store = newStore()
+        val fixture = bundle()
+        // Constructed directly, as a re-baseline could: the id never went
+        // through Bundle.parse, so the store has to hold the line itself.
+        val escaping = Bundle(
+            formatVersion = fixture.formatVersion,
+            minReader = fixture.minReader,
+            dashboardId = fixture.dashboardId,
+            orientation = fixture.orientation,
+            channels = fixture.channels,
+            dashJson = fixture.dashJson,
+            gaugesJson = listOf("""{"id":"../../escaped","name":"Mine"}"""),
+            iniSignature = fixture.iniSignature,
+        )
+
+        val error = assertFailsWith<DocumentException> {
+            store.thaw(escaping, fixtureFile().readBytes(), null)
+        }
+
+        assertTrue(error.message.orEmpty().contains("Gauge id"), error.message.orEmpty())
+        assertFalse(File(tmp, "escaped.json").exists())
+        assertFalse(File(tmp, "library/escaped.json").exists())
+        assertFalse(File(tmp, "library/format-fixture/escaped.json").exists())
+    }
+
     // -- bake (each override kind lands in the document fields) -----------------
 
     @Test

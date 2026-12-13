@@ -65,6 +65,12 @@ data class ChannelManifest(
 )
 
 /**
+ * A value that becomes a path segment (a dashboard id, a gauge id): constrained
+ * rather than sanitised, so two different ids can never land on one file.
+ */
+internal val FILE_ID_PATTERN = Regex("^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+
+/**
  * A parsed bundle. `dash` and `gauges` stay as raw JSON so that a newer
  * desktop's fields survive untouched — the phone ignores what it does not know
  * (spec: "unknown fields are ignored").
@@ -86,7 +92,7 @@ class Bundle(
             classDiscriminator = "k"
         }
 
-        private val ID_PATTERN = Regex("^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+        private val ID_PATTERN = FILE_ID_PATTERN
 
         fun parse(text: String, readerVersion: Int = CURRENT_READER): Bundle {
             val probe = try {
@@ -152,6 +158,23 @@ class Bundle(
 
             val gauges = (obj["gauges"] as? kotlinx.serialization.json.JsonArray)
                 ?.map { it.toString() } ?: emptyList()
+            // A gauge's id is the file name its document lands under. It is
+            // constrained exactly like the dashboard id: a hand-edited bundle
+            // with "id": "../../x/dash" must be refused by name, not allowed
+            // to overwrite a document outside its own directory at thaw.
+            for (gaugeJson in gauges) {
+                val gauge = json.parseToJsonElement(gaugeJson) as? kotlinx.serialization.json.JsonObject
+                    ?: throw BundleException("a gauge in `gauges` is not a JSON object")
+                val gaugeId = (gauge["id"] as? kotlinx.serialization.json.JsonPrimitive)
+                    ?.content?.takeIf { it.isNotBlank() }
+                    ?: throw BundleException("a gauge has no `id`, so it has no document name")
+                if (!FILE_ID_PATTERN.matches(gaugeId)) {
+                    throw BundleException(
+                        "gauge id '$gaugeId' must be 1-64 characters of [A-Za-z0-9._-] " +
+                            "and start alphanumeric",
+                    )
+                }
+            }
 
             return Bundle(
                 formatVersion = formatVersion,

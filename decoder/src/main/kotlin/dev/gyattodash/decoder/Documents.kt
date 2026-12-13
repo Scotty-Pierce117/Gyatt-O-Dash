@@ -467,7 +467,19 @@ class DocumentStore(private val root: File) {
     private fun writeDocuments(id: String, dash: JsonObject, gauges: List<JsonObject>) {
         writeAtomically(dashFile(id), dash.toString())
         for (gauge in gauges) {
-            val gaugeId = (gauge["id"] as? JsonPrimitive)?.contentOrNull ?: continue
+            val gaugeId = (gauge["id"] as? JsonPrimitive)?.contentOrNull
+                ?: throw DocumentException(
+                    "A gauge in this dashboard has no id, so it has no document name.",
+                )
+            // The id is a file name under the entry. Bundle.parse refuses such
+            // ids on the way in; this is the same rule for a Baseline read back
+            // from disk, so no document can ever land outside its directory.
+            if (!FILE_ID_PATTERN.matches(gaugeId)) {
+                throw DocumentException(
+                    "Gauge id '$gaugeId' is not a safe document name " +
+                        "(1-64 characters of [A-Za-z0-9._-]). Re-import the bundle to repair it.",
+                )
+            }
             writeAtomically(gaugeFile(id, gaugeId), gauge.toString())
         }
     }
