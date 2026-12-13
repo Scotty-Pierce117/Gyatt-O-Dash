@@ -32,6 +32,13 @@ data class LibraryEntry(
     val orientation: String = "sensor",
     /** `fill` stretches the dash to the screen, `fit` letterboxes it. */
     val scale: String = "fill",
+    /**
+     * The phone's page-frame aspect override, width/height (issues #39, #58):
+     * `null` is "match Baseline" — the aspect derived from the entry's
+     * Baseline or cloned manifest (ADR 0005). Phone-side metadata like
+     * [orientation] and [scale]; it never travels in an export.
+     */
+    val aspect: Double? = null,
     val signature: String? = null,
 )
 
@@ -106,6 +113,9 @@ sealed interface RenameResult {
  */
 const val MAX_DASHBOARD_NAME_LENGTH = 64
 
+/** A frame aspect is a positive, finite width/height; anything else is "match". */
+private val USABLE_ASPECT: (Double) -> Boolean = { it.isFinite() && it > 0.0 }
+
 /**
  * A re-bundled export before it has a destination: the bundle text and the
  * bindings that resolved nowhere. The library's save flow streams the text
@@ -151,8 +161,8 @@ sealed interface OpenResult {
  * own: [importText] answers [ImportResult.NeedsDecision] and [resolve] applies
  * the chosen [ReimportChoice] — swap only the Baseline (default), adopt the
  * new bundle over the documents, or keep both as separate entries. Whichever
- * is chosen, the phone's own settings (orientation, scale) survive on the
- * original entry.
+ * is chosen, the phone's own settings (orientation, scale, frame aspect) survive
+ * on the original entry.
  *
  * Takes a directory rather than a `Context` so the rules below are testable on
  * the JVM; [LibraryStore] is the Android-facing wrapper.
@@ -195,12 +205,49 @@ class LibraryStore(private val root: File) {
 
     /**
      * The entry's **page-frame aspect** (ADR 0005), queried at load: the
+     * phone's own override when it has one (issues #39, #58), else the
      * Baseline's `viewport.aspect`, a from-scratch entry's cloned manifest, or
-     * the fallback for the entry's orientation. The phone's orientation setting
-     * is the fallback key, so changing it changes the derived frame.
+     * the fallback for the entry's orientation. The phone's orientation
+     * setting is the fallback key, so changing it changes the derived frame —
+     * an override ignores it.
      */
-    fun frameAspect(entry: LibraryEntry): Double =
+    fun frameAspect(entry: LibraryEntry): Double = frameAspect(entry, baselineAspect(entry))
+
+    /**
+     * [frameAspect] for a caller that already resolved the [baseline] — the
+     * open dashboard needs both (the override for the host, the baseline for
+     * the setting's "Match Baseline" label) and a Baseline can be hundreds of
+     * KB, so it is read once.
+     */
+    fun frameAspect(entry: LibraryEntry, baseline: Double): Double =
+        entry.aspect?.takeIf(USABLE_ASPECT) ?: baseline
+
+    /**
+     * The aspect the entry uses with **no override** — what "Match Baseline"
+     * returns to: `viewport.aspect` from the Baseline (or the cloned
+     * manifest), else the orientation fallback. Exports always carry this
+     * value; the override is phone-side only.
+     */
+    fun baselineAspect(entry: LibraryEntry): Double =
         documents.frameAspect(entry.id, entry.orientation)
+
+    /**
+     * Sets — or, with `null`, clears — the entry's frame-aspect override. A
+     * value that cannot describe a frame (zero, negative, NaN) is refused as
+     * "match Baseline" rather than stored, so the host is never handed a
+     * nonsense aspect.
+     */
+    fun setAspect(id: String, aspect: Double?) {
+        val next = aspect?.takeIf(USABLE_ASPECT)
+        val index = readIndex()
+        writeIndex(
+            index.copy(
+                entries = index.entries.map {
+                    if (it.id == id) it.copy(aspect = next) else it
+                },
+            ),
+        )
+    }
 
     /**
      * The entries a **new** dashboard can take its decode contract from: those
@@ -563,7 +610,8 @@ class LibraryStore(private val root: File) {
     /**
      * Applies the answer to a [PendingImport]. The file work is
      * [DocumentStore]'s; this keeps the index and the phone's own settings —
-     * orientation, scale — on the original entry, whichever answer was given.
+     * orientation, scale, frame aspect — on the original entry, whichever
+     * answer was given.
      */
     fun resolve(pending: PendingImport, choice: ReimportChoice): ImportResult {
         val index = readIndex()
@@ -616,8 +664,8 @@ class LibraryStore(private val root: File) {
 
     /**
      * The index entry an install produces. The bundle supplies the name,
-     * counts and signature; the phone owns orientation and scale, so they
-     * survive a re-import of an entry the library already knew.
+     * counts and signature; the phone owns orientation, scale and the frame
+     * aspect, so they survive a re-import of an entry the library already knew.
      */
     private fun entryFor(
         id: String,
@@ -634,6 +682,7 @@ class LibraryStore(private val root: File) {
         instances = summary.instances,
         orientation = previous?.orientation ?: orientationHint,
         scale = previous?.scale ?: "fill",
+        aspect = previous?.aspect,
         signature = signature,
     )
 
@@ -674,9 +723,9 @@ class LibraryStore(private val root: File) {
      * those cannot be read, from the Baseline's bundle.
      *
      * The phone-owned settings that only the index knew — orientation, scale,
-     * last used — fall back to the bundle's hint, `fill` and none. That is an
-     * acceptable loss next to losing the dashboards themselves, and the first
-     * settings write records them again.
+     * the frame-aspect override, last used — fall back to the bundle's hint,
+     * `fill`, "match" and none. That is an acceptable loss next to losing the
+     * dashboards themselves, and the first settings write records them again.
      */
     private fun rebuiltIndex(): LibraryIndex {
         val dirIds = root.listFiles { file -> file.isDirectory }
@@ -714,8 +763,8 @@ class LibraryStore(private val root: File) {
             gauges = summary.gauges,
             instances = summary.instances,
             orientation = facts?.orientation ?: "sensor",
-            // `fill` is the import default; the per-entry choice is the loss
-            // this rebuild accepts.
+            // `fill` is the import default; the per-entry choices — scale and
+            // the frame-aspect override — are the loss this rebuild accepts.
             scale = "fill",
             signature = facts?.signature,
         )

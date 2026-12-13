@@ -12,7 +12,7 @@ import kotlinx.serialization.json.contentOrNull
  *
  * Sparse by construction: a field is present only when the user changed it.
  * Layout is normalized and snapped to [EditGeometry.GRID] when it is
- * committed.
+ * committed — unless an aspect-shaped resize made it, which is clamped only.
  *
  * Since ADR 0004 this is a *transient* representation only: a committed edit
  * is baked into the entry's dash document (the document carries the values
@@ -29,10 +29,19 @@ data class InstanceOverride(
     val isEmpty: Boolean
         get() = layout == null && z == null && channel == null && motion == null
 
-    /** A blank name or preset means "no override", not an empty one. */
-    internal fun normalized(): InstanceOverride {
+    /**
+     * A blank name or preset means "no override", not an empty one.
+     *
+     * [mode] is the aspect mode the rect was made under (issue #58): the
+     * free-form gesture snaps to the 1% grid, while a shaped one snapped the
+     * axis it moved and derived the other side from the ratio, so it is only
+     * clamped — re-snapping it here would change the shape it protects.
+     */
+    internal fun normalized(mode: AspectMode = AspectMode.Free): InstanceOverride {
         val next = copy(
-            layout = layout?.let { EditGeometry.normalize(it) },
+            layout = layout?.let {
+                if (mode == AspectMode.Free) EditGeometry.normalize(it) else EditGeometry.clamp(it)
+            },
             channel = channel?.takeIf { it.isNotBlank() },
             motion = motion?.takeIf { it.preset.isNotBlank() },
         )
@@ -69,11 +78,15 @@ data class Overrides(
      * The committed form: every rect snapped to the 1% grid and clamped. Live
      * drag previews deliberately keep a neighbour-aligned rect so the guide
      * line and the handle agree until the gesture commits.
+     *
+     * A rect made under an aspect-shaped mode is the exception: it is clamped
+     * only, because the mode already snapped the axis it moved and derived the
+     * other one from the gauge's ratio (see [InstanceOverride.normalized]).
      */
-    fun normalized(): Overrides = Overrides(
+    fun normalized(mode: AspectMode = AspectMode.Free): Overrides = Overrides(
         pages.mapValues { (_, instances) ->
             instances
-                .mapValues { (_, patch) -> patch.normalized() }
+                .mapValues { (_, patch) -> patch.normalized(mode) }
                 .filterValues { !it.isEmpty }
         }.filterValues { it.isNotEmpty() },
     )

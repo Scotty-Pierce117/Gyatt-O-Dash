@@ -31,6 +31,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -42,6 +43,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.AwaitPointerEventScope
+import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
@@ -51,6 +54,8 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import dev.gyattodash.decoder.Bundle
 import dev.gyattodash.decoder.ChannelEntry
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -159,6 +164,9 @@ private data class EditPreview(
 
 private enum class EditGesture { None, Move, Resize, Pinch }
 
+/** How a press that has not moved (yet) ended: see [holdForLongPress]. */
+private enum class Hold { Pressed, Moved, Released }
+
 /**
  * The native edit surface: hit-testing, drag/scale gestures, the M3 selection
  * outline and its 48 dp corner targets, and the full-canvas snap guides.
@@ -166,6 +174,10 @@ private enum class EditGesture { None, Move, Resize, Pinch }
  * The WebView owns the fill/fit mapping and reports each instance's screen
  * rect; this layer only decides what the gesture means. All the geometry lives
  * in [EditGeometry], so the feel is testable off-device.
+ *
+ * Resizing follows the interaction's [AspectMode] (issues #39, #58): a long
+ * press on a selected corner cycles locked → free → width → height, the handle
+ * routing and pinch obey it, and the readout says which one is active.
  */
 @Composable
 internal fun EditOverlay(
@@ -177,7 +189,11 @@ internal fun EditOverlay(
     onSelect: (String?) -> Unit,
     onOpenProperties: (PlacedInstance) -> Unit,
     onManipulating: (Boolean) -> Unit,
-    onLayout: (PlacedInstance, LayoutRect, Boolean) -> Unit,
+    /**
+     * One rect for the host. [mode] is the aspect mode the rect was made
+     * under, so a commit can store a locked rect as measured.
+     */
+    onLayout: (PlacedInstance, LayoutRect, Boolean, AspectMode) -> Unit,
 ) {
     val latestInstances = rememberUpdatedState(instances)
     val latestSelected = rememberUpdatedState(selectedKey)
@@ -188,6 +204,25 @@ internal fun EditOverlay(
     val latestLayout = rememberUpdatedState(onLayout)
     val density = LocalDensity.current
     var preview by remember { mutableStateOf(EditPreview()) }
+    // The aspect mode is per interaction (issues #39, #58): it follows the
+    // selection, is never persisted, and the readout below keeps telling the
+    // user which one is active.
+    var aspect by remember { mutableStateOf(AspectModeState()) }
+    // A cycle is announced even when it lands back on the default, so the
+    // last step of the ring says what it did.
+    var announced by remember { mutableStateOf<AspectMode?>(null) }
+
+    // Selecting another instance (or nothing) re-asserts the default. The
+    // gesture paths below do this the moment the selection changes; this
+    // catches a selection that arrives from outside the overlay, such as a
+    // restored edit session.
+    LaunchedEffect(selectedKey) { aspect = aspect.select(selectedKey) }
+    LaunchedEffect(announced) {
+        if (announced != null) {
+            delay(ANNOUNCE_MS)
+            announced = null
+        }
+    }
 
     val primary = MaterialTheme.colorScheme.primary
     val handleFill = MaterialTheme.colorScheme.surfaceVariant
@@ -229,6 +264,19 @@ internal fun EditOverlay(
 
                         when {
                             startCorner != null && selected != null -> {
+                                // A still press on a corner cycles the aspect
+                                // mode (issues #39, #58) instead of resizing:
+                                // it is the one gesture that must not move
+                                // the gauge.
+                                when (holdForLongPress(down, touchSlop)) {
+                                    Hold.Pressed -> {
+                                        aspect = aspect.select(selected.key).cycle()
+                                        announced = aspect.mode
+                                        return@awaitEachGesture
+                                    }
+                                    Hold.Released -> return@awaitEachGesture
+                                    Hold.Moved -> Unit
+                                }
                                 gesture = EditGesture.Resize
                                 start = selected
                                 current = selected.layout
@@ -237,9 +285,16 @@ internal fun EditOverlay(
                                 gesture = EditGesture.Move
                                 start = startHit
                                 current = startHit.layout
-                                if (!wasSelected) latestSelect.value(startHit.key)
+                                if (!wasSelected) {
+                                    latestSelect.value(startHit.key)
+                                    // A fresh selection starts locked.
+                                    aspect = aspect.select(startHit.key)
+                                }
                             }
-                            else -> if (inFrame) latestSelect.value(null)
+                            else -> if (inFrame) {
+                                latestSelect.value(null)
+                                aspect = aspect.select(null)
+                            }
                         }
 
                         if (start != null) latestManipulating.value(true)
@@ -265,10 +320,11 @@ internal fun EditOverlay(
                                         current = EditGeometry.scaleBy(
                                             pinchBase,
                                             (distance / pinchStart).toDouble(),
+                                            aspect.mode,
                                         )
                                         moved = true
-                                        preview = previewFor(active, current, null)
-                                        latestLayout.value(active, current, false)
+                                        preview = previewFor(active, current, null, aspect.mode)
+                                        latestLayout.value(active, current, false, aspect.mode)
                                     }
                                 } else {
                                     val change = event.changes.firstOrNull { it.id == down.id }
@@ -294,17 +350,18 @@ internal fun EditOverlay(
                                                         .map { it.layout },
                                                 )
                                                 current = result.rect
-                                                preview = previewFor(active, current, result.guides)
+                                                preview = previewFor(active, current, result.guides, aspect.mode)
                                             } else if (gesture == EditGesture.Resize && startCorner != null) {
                                                 current = EditGeometry.resize(
                                                     active.layout,
                                                     startCorner,
                                                     pageDx,
                                                     pageDy,
+                                                    aspect.mode,
                                                 )
-                                                preview = previewFor(active, current, null)
+                                                preview = previewFor(active, current, null, aspect.mode)
                                             }
-                                            latestLayout.value(active, current, false)
+                                            latestLayout.value(active, current, false, aspect.mode)
                                         }
                                     }
                                 }
@@ -313,8 +370,13 @@ internal fun EditOverlay(
                         }
 
                         if (start != null) {
-                            if (moved) latestLayout.value(start, current, true)
-                            else if (gesture == EditGesture.Move && wasSelected) {
+                            if (moved) {
+                                // The selection's mode decides how the commit
+                                // stores the rect: the shaped modes keep what
+                                // the gesture measured, the default Free keeps
+                                // the 1% grid (see EditGeometry.clamp).
+                                latestLayout.value(start, current, true, aspect.mode)
+                            } else if (gesture == EditGesture.Move && wasSelected) {
                                 latestOpen.value(start)
                             }
                             latestManipulating.value(false)
@@ -410,7 +472,13 @@ internal fun EditOverlay(
             }
         }
 
-        preview.readout?.let { text ->
+        // The readout area is where the mode is told to the user (issues #39,
+        // #58): the live drag wins, then a mode that was just cycled to, then
+        // — for as long as a non-default mode is active — the mode itself.
+        val readout = preview.readout
+            ?: announced?.readout
+            ?: aspect.mode.takeIf { it != AspectMode.Locked }?.readout
+        readout?.let { text ->
             Text(
                 text,
                 modifier = Modifier
@@ -425,12 +493,51 @@ internal fun EditOverlay(
     }
 }
 
-private fun previewFor(instance: PlacedInstance, rect: LayoutRect, guides: Guides?): EditPreview {
-    val text = "x %.1f  y %.1f  w %.1f  h %.1f".format(
+/** How long a mode cycle stays announced when the mode is the default again. */
+private const val ANNOUNCE_MS = 2_200L
+
+/**
+ * Holds a touch still for the platform's long-press timeout (issue #58).
+ *
+ * A corner drag must still begin on the first past-slop move, so movement ends
+ * the hold instead of waiting it out, and a lift is a tap. Only a finger that
+ * stays put for the whole timeout reports [Hold.Pressed].
+ */
+private suspend fun AwaitPointerEventScope.holdForLongPress(
+    down: PointerInputChange,
+    slop: Float,
+): Hold {
+    val timeout = viewConfiguration.longPressTimeoutMillis * 1_000_000L
+    val deadline = System.nanoTime() + timeout
+    while (true) {
+        val remaining = deadline - System.nanoTime()
+        if (remaining <= 0L) return Hold.Pressed
+        // The timeout is what turns a hold into a long press; `awaitPointerEvent`
+        // alone would wait for the finger to do something.
+        val event = withTimeoutOrNull(remaining / 1_000_000L + 1L) { awaitPointerEvent() }
+            ?: return Hold.Pressed
+        val pressed = event.changes.filter { it.pressed }
+        if (pressed.isEmpty()) return Hold.Released
+        // A second finger is a pinch, not a hold.
+        if (pressed.size > 1) return Hold.Moved
+        if (pressed.any { (it.position - down.position).getDistance() > slop }) {
+            return Hold.Moved
+        }
+    }
+}
+
+private fun previewFor(
+    instance: PlacedInstance,
+    rect: LayoutRect,
+    guides: Guides?,
+    mode: AspectMode,
+): EditPreview {
+    val text = "x %.1f  y %.1f  w %.1f  h %.1f  ·  %s".format(
         rect.x * 100.0,
         rect.y * 100.0,
         rect.w * 100.0,
         rect.h * 100.0,
+        mode.readout,
     )
     return EditPreview(guides = guides ?: Guides(), readout = text)
 }

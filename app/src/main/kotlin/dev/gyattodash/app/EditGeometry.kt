@@ -25,6 +25,69 @@ data class LayoutRect(
 /** The four grab targets; the opposite corner stays put while scaling. */
 enum class Corner { TopLeft, TopRight, BottomLeft, BottomRight }
 
+/**
+ * How a resize gesture moves a selected instance's sides (issues #39, #58).
+ *
+ * The mode belongs to one interaction and is never persisted: every fresh
+ * selection starts [Locked], a long press on a corner handle advances one step
+ * through [next], and deselecting or selecting another instance re-asserts the
+ * default.
+ */
+enum class AspectMode {
+    /** One factor for both sides: the gesture-start w/h ratio is preserved. */
+    Locked,
+
+    /** Both sides follow the finger independently — the free-form resize. */
+    Free,
+
+    /** Horizontal only: the dragged corner moves left/right, edges vertical. */
+    Width,
+
+    /** Vertical only: the dragged corner moves up/down, edges horizontal. */
+    Height,
+    ;
+
+    /** The next mode one long press selects; the cycle loops. */
+    val next: AspectMode
+        get() = when (this) {
+            Locked -> Free
+            Free -> Width
+            Width -> Height
+            Height -> Locked
+        }
+
+    /** The word the overlay's readout shows. */
+    val label: String
+        get() = when (this) {
+            Locked -> "locked"
+            Free -> "free"
+            Width -> "width"
+            Height -> "height"
+        }
+
+    /** The readout line the edit overlay carries: "aspect: locked". */
+    val readout: String get() = "aspect: $label"
+}
+
+/**
+ * The mode as one edit interaction holds it.
+ *
+ * [key] is the instance the mode belongs to — the overlay's `page::gauge` key.
+ * Selecting the same instance again keeps the mode (a recomposition is not a
+ * new interaction); anything else, including a deselect, starts [Locked] over.
+ */
+data class AspectModeState(
+    val key: String? = null,
+    val mode: AspectMode = AspectMode.Locked,
+) {
+    /** Follows the selection; a fresh selection re-asserts the default. */
+    fun select(key: String?): AspectModeState =
+        if (key == this.key) this else AspectModeState(key, AspectMode.Locked)
+
+    /** One step of the long-press cycle. */
+    fun cycle(): AspectModeState = copy(mode = mode.next)
+}
+
 /** Full-canvas lines shown while a drag is snapped to a neighbour. */
 data class Guides(
     val vertical: Double? = null,
@@ -76,11 +139,29 @@ object EditGeometry {
     }
 
     /** Snaps a rect to the grid and clamps it fully onto the page. */
-    fun normalize(rect: LayoutRect): LayoutRect {
-        val w = snapToGrid(rect.w).coerceIn(MIN_SIDE, 1.0)
-        val h = snapToGrid(rect.h).coerceIn(MIN_SIDE, 1.0)
-        val x = snapToGrid(rect.x).coerceIn(0.0, 1.0 - w)
-        val y = snapToGrid(rect.y).coerceIn(0.0, 1.0 - h)
+    fun normalize(rect: LayoutRect): LayoutRect = clamp(
+        LayoutRect(
+            snapToGrid(rect.x),
+            snapToGrid(rect.y),
+            snapToGrid(rect.w),
+            snapToGrid(rect.h),
+        ),
+    )
+
+    /**
+     * A rect clamped onto the page without touching the 1% grid.
+     *
+     * The aspect-shaped gestures ([resize], [scaleBy]) snap the axis they
+     * moved and derive the other one from the ratio they protect; re-snapping
+     * that derived side when the edit is stored would let a gauge's shape
+     * drift a little with every resize, so a shaped gesture is kept as
+     * measured. [normalize] stays the rule for [AspectMode.Free].
+     */
+    fun clamp(rect: LayoutRect): LayoutRect {
+        val w = rect.w.coerceIn(MIN_SIDE, 1.0)
+        val h = rect.h.coerceIn(MIN_SIDE, 1.0)
+        val x = rect.x.coerceIn(0.0, (1.0 - w).coerceAtLeast(0.0))
+        val y = rect.y.coerceIn(0.0, (1.0 - h).coerceAtLeast(0.0))
         return LayoutRect(clean(x), clean(y), clean(w), clean(h))
     }
 
@@ -128,11 +209,58 @@ object EditGeometry {
     }
 
     /**
-     * Drags one corner. The opposite corner is fixed; both sides keep at least
-     * [MIN_SIDE] and the rect stays on the page. The result is grid-snapped so
-     * a committed edit is exactly what the store will keep.
+     * Drags one corner under [mode]. The opposite corner is fixed; the sides
+     * keep at least [MIN_SIDE] and the rect stays on the page.
+     *
+     * [AspectMode.Free] is the free-form resize and the only mode that sends
+     * both sides after the finger. [AspectMode.Width] and [AspectMode.Height]
+     * move one axis and leave the other exactly as it was; [AspectMode.Locked]
+     * scales both sides by one factor, so the w/h ratio at gesture start
+     * survives. The finger's dominant axis leads and the 1% grid snaps it; a
+     * locked gesture's other side follows the ratio and is therefore not on
+     * the grid — [clamp] is what stores it.
      */
-    fun resize(start: LayoutRect, corner: Corner, dx: Double, dy: Double): LayoutRect {
+    fun resize(
+        start: LayoutRect,
+        corner: Corner,
+        dx: Double,
+        dy: Double,
+        mode: AspectMode = AspectMode.Free,
+    ): LayoutRect = when (mode) {
+        AspectMode.Free -> freeResize(start, corner, dx, dy)
+        AspectMode.Width -> axisResize(start, corner, dx, horizontal = true)
+        AspectMode.Height -> axisResize(start, corner, dy, horizontal = false)
+        AspectMode.Locked -> lockedResize(start, corner, dx, dy)
+    }
+
+    /**
+     * Pinch scaling keeps the centre; only the page edges and 2% floor limit
+     * it. [mode] shapes it as [resize] does: [AspectMode.Width] scales the
+     * width only, [AspectMode.Height] the height only, and [AspectMode.Locked]
+     * scales both by one factor so the ratio survives — which is what a pinch
+     * already looks like in [AspectMode.Free].
+     */
+    fun scaleBy(
+        start: LayoutRect,
+        factor: Double,
+        mode: AspectMode = AspectMode.Free,
+    ): LayoutRect {
+        val f = if (factor.isFinite()) factor.coerceAtLeast(0.0) else 1.0
+        return when (mode) {
+            AspectMode.Free -> freeScale(start, f)
+            AspectMode.Width -> axisScale(start, f, horizontal = true)
+            AspectMode.Height -> axisScale(start, f, horizontal = false)
+            AspectMode.Locked -> lockedScale(start, f)
+        }
+    }
+
+    /** Both sides follow the finger; the grid snaps and the page clamps. */
+    private fun freeResize(
+        start: LayoutRect,
+        corner: Corner,
+        dx: Double,
+        dy: Double,
+    ): LayoutRect {
         var left = start.x
         var top = start.y
         var right = start.right
@@ -187,14 +315,141 @@ object EditGeometry {
         return normalize(LayoutRect(left, top, right - left, bottom - top))
     }
 
-    /** Pinch scaling keeps the centre; only the page edges and 2% floor limit it. */
-    fun scaleBy(start: LayoutRect, factor: Double): LayoutRect {
-        val f = if (factor.isFinite()) factor.coerceAtLeast(0.0) else 1.0
+    /**
+     * One axis only: the edges this corner owns on that axis move, grid-snapped
+     * and page-clamped; the other axis is the start's, untouched.
+     */
+    private fun axisResize(
+        start: LayoutRect,
+        corner: Corner,
+        delta: Double,
+        horizontal: Boolean,
+    ): LayoutRect = if (horizontal) {
+        if (corner == Corner.TopLeft || corner == Corner.BottomLeft) {
+            val left = leftEdge(start.x + delta, start.right)
+            LayoutRect(clean(left), start.y, clean(start.right - left), start.h)
+        } else {
+            val right = rightEdge(start.right + delta, start.x)
+            LayoutRect(start.x, start.y, clean(right - start.x), start.h)
+        }
+    } else {
+        if (corner == Corner.TopLeft || corner == Corner.TopRight) {
+            val top = topEdge(start.y + delta, start.bottom)
+            LayoutRect(start.x, clean(top), start.w, clean(start.bottom - top))
+        } else {
+            val bottom = bottomEdge(start.bottom + delta, start.y)
+            LayoutRect(start.x, start.y, start.w, clean(bottom - start.y))
+        }
+    }
+
+    /**
+     * Uniform scaling about the opposite corner: the finger's dominant axis is
+     * snapped and the other side follows the start ratio. Growth stops at the
+     * page edge the gesture heads for, shrinkage at [MIN_SIDE].
+     */
+    private fun lockedResize(
+        start: LayoutRect,
+        corner: Corner,
+        dx: Double,
+        dy: Double,
+    ): LayoutRect {
+        if (start.w <= 0.0 || start.h <= 0.0) return normalize(start)
+        val left = corner == Corner.TopLeft || corner == Corner.BottomLeft
+        val top = corner == Corner.TopLeft || corner == Corner.TopRight
+
+        // The free-form candidate says which way the finger went; the locked
+        // rect follows that axis and derives the other one from the ratio.
+        val candidate = freeResize(start, corner, dx, dy)
+        val horizontal = abs(candidate.w / start.w - 1.0) >= abs(candidate.h / start.h - 1.0)
+        val scale = if (horizontal) {
+            snapToGrid(candidate.w) / start.w
+        } else {
+            snapToGrid(candidate.h) / start.h
+        }
+
+        val spanX = if (left) start.right else 1.0 - start.x
+        val spanY = if (top) start.bottom else 1.0 - start.y
+        val floor = maxOf(MIN_SIDE / start.w, MIN_SIDE / start.h)
+        val ceiling = minOf(spanX / start.w, spanY / start.h)
+        // A start rect already past the page edge has nowhere to grow; it keeps
+        // the finger's decision (floored) rather than collapsing under it.
+        val shaped = if (ceiling > floor) scale.coerceIn(floor, ceiling) else scale.coerceAtLeast(floor)
+
+        val w = start.w * shaped
+        val h = start.h * shaped
+        val x = if (left) start.right - w else start.x
+        val y = if (top) start.bottom - h else start.y
+        return LayoutRect(
+            clean(x.coerceIn(0.0, (1.0 - w).coerceAtLeast(0.0))),
+            clean(y.coerceIn(0.0, (1.0 - h).coerceAtLeast(0.0))),
+            clean(w),
+            clean(h),
+        )
+    }
+
+    /** Both sides scale by one factor; only the page and the floor limit it. */
+    private fun freeScale(start: LayoutRect, f: Double): LayoutRect {
         val w = (start.w * f).coerceIn(MIN_SIDE, 1.0)
         val h = (start.h * f).coerceIn(MIN_SIDE, 1.0)
         val x = (start.centerX - w / 2).coerceIn(0.0, 1.0 - w)
         val y = (start.centerY - h / 2).coerceIn(0.0, 1.0 - h)
         return normalize(LayoutRect(x, y, w, h))
+    }
+
+    /** One axis scales; the other keeps the start's side and origin. */
+    private fun axisScale(start: LayoutRect, f: Double, horizontal: Boolean): LayoutRect =
+        if (horizontal) {
+            val w = snapToGrid(start.w * f).coerceIn(MIN_SIDE, 1.0)
+            val x = (start.centerX - w / 2).coerceIn(0.0, (1.0 - w).coerceAtLeast(0.0))
+            LayoutRect(clean(x), start.y, clean(w), start.h)
+        } else {
+            val h = snapToGrid(start.h * f).coerceIn(MIN_SIDE, 1.0)
+            val y = (start.centerY - h / 2).coerceIn(0.0, (1.0 - h).coerceAtLeast(0.0))
+            LayoutRect(start.x, clean(y), start.w, clean(h))
+        }
+
+    /**
+     * One factor for both sides, so a locked pinch cannot distort the gauge at
+     * the page edge the way two independent clamps would.
+     */
+    private fun lockedScale(start: LayoutRect, f: Double): LayoutRect {
+        if (start.w <= 0.0 || start.h <= 0.0) return normalize(start)
+        val floor = maxOf(MIN_SIDE / start.w, MIN_SIDE / start.h)
+        val ceiling = minOf(1.0 / start.w, 1.0 / start.h)
+        val scale = if (ceiling > floor) {
+            (snapToGrid(start.w * f) / start.w).coerceIn(floor, ceiling)
+        } else {
+            floor
+        }
+        val w = start.w * scale
+        val h = start.h * scale
+        val x = (start.centerX - w / 2).coerceIn(0.0, (1.0 - w).coerceAtLeast(0.0))
+        val y = (start.centerY - h / 2).coerceIn(0.0, (1.0 - h).coerceAtLeast(0.0))
+        return LayoutRect(clean(x), clean(y), clean(w), clean(h))
+    }
+
+    /** A grid-snapped left edge, on the page and clear of [anchor]. */
+    private fun leftEdge(value: Double, anchor: Double): Double {
+        val cap = anchor - MIN_SIDE
+        return if (cap >= 0.0) snapToGrid(value).coerceIn(0.0, cap) else 0.0
+    }
+
+    /** A grid-snapped right edge, on the page and clear of [anchor]. */
+    private fun rightEdge(value: Double, anchor: Double): Double {
+        val floor = anchor + MIN_SIDE
+        return if (floor <= 1.0) snapToGrid(value).coerceIn(floor, 1.0) else 1.0
+    }
+
+    /** A grid-snapped top edge, on the page and clear of [anchor]. */
+    private fun topEdge(value: Double, anchor: Double): Double {
+        val cap = anchor - MIN_SIDE
+        return if (cap >= 0.0) snapToGrid(value).coerceIn(0.0, cap) else 0.0
+    }
+
+    /** A grid-snapped bottom edge, on the page and clear of [anchor]. */
+    private fun bottomEdge(value: Double, anchor: Double): Double {
+        val floor = anchor + MIN_SIDE
+        return if (floor <= 1.0) snapToGrid(value).coerceIn(floor, 1.0) else 1.0
     }
 
     /** The closest (delta, line) that makes one of our edges/centre meet a line. */

@@ -15,15 +15,21 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -44,6 +50,10 @@ internal fun ChromeBar(
     name: String,
     orientation: String,
     scale: String,
+    /** The entry's frame-aspect override; null is "match Baseline". */
+    aspect: Double?,
+    /** What "match Baseline" resolves to on this entry, for the label. */
+    baselineAspect: Double,
     testSignalOn: Boolean,
     linkState: LinkState,
     expectedSignature: String?,
@@ -54,6 +64,7 @@ internal fun ChromeBar(
     onBack: () -> Unit,
     onOrientation: () -> Unit,
     onScale: (String) -> Unit,
+    onAspect: () -> Unit,
     onToggleTestSignal: () -> Unit,
     onEdit: () -> Unit,
     onSettings: () -> Unit,
@@ -100,6 +111,10 @@ internal fun ChromeBar(
                     selected = scale == "fit",
                     onClick = { onScale("fit") },
                     label = { Text("Fit") },
+                )
+                AssistChip(
+                    onClick = onAspect,
+                    label = { Text(aspectSummary(aspect, baselineAspect)) },
                 )
                 FilterChip(
                     selected = testSignalOn,
@@ -148,7 +163,88 @@ internal fun ChromeBar(
     }
 }
 
-/** Tappable M3 pills; the current page is wider, so it reads at a glance. */
+/**
+ * The frame aspect setting (issues #39, #58): "Match Baseline" plus the short
+ * preset list and a custom ratio.
+ *
+ * Every choice applies at once and closes the dialog — the surface this sits
+ * on (`fill`/`fit`, orientation) works the same way. Applying re-maps the page
+ * frame, and the host re-lays the dash, its letterbox and its backgrounds from
+ * the pinned aspect; "Match Baseline" hands the frame back to the bundle's own
+ * derivation (ADR 0005).
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun FrameAspectDialog(
+    /** The entry's override, or null for "match Baseline". */
+    current: Double?,
+    /** What "match Baseline" resolves to on this entry, for its label. */
+    baseline: Double,
+    onPick: (Double?) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var custom by remember { mutableStateOf("") }
+    val parsed = remember(custom) { parseAspect(custom) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Frame aspect") },
+        text = {
+            Column {
+                Text(
+                    "The page canvas every gauge is placed in. Matching the Baseline " +
+                        "follows the dashboard's own design aspect; an override re-maps the " +
+                        "frame, its letterbox and its backgrounds on this phone only.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(12.dp))
+                FilterChip(
+                    selected = current == null,
+                    onClick = { onPick(null) },
+                    label = { Text("Match Baseline · ${ratioLabel(baseline)}") },
+                )
+                Spacer(Modifier.height(4.dp))
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    ASPECT_PRESETS.forEach { preset ->
+                        FilterChip(
+                            selected = current != null && sameAspect(current, preset.aspect),
+                            onClick = { onPick(preset.aspect) },
+                            label = { Text(preset.label) },
+                        )
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = custom,
+                    onValueChange = { custom = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    label = { Text("Custom") },
+                    placeholder = { Text("21:9 or 2.35") },
+                    isError = custom.isNotBlank() && parsed == null,
+                )
+                Text(
+                    "A ratio or a number above zero; the width comes first.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(enabled = parsed != null, onClick = { parsed?.let(onPick) }) {
+                Text("Use custom")
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Close") } },
+    )
+}
+
+/**
+ * Tappable M3 pills; the current page is wider, so it reads at a glance.
+ */
 @Composable
 private fun PageIndicator(pageCount: Int, currentPage: Int, onPage: (Int) -> Unit) {
     Row(

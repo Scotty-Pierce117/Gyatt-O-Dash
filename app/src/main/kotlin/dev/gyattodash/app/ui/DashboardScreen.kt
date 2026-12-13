@@ -79,6 +79,8 @@ fun DashboardScreen(
     onBack: () -> Unit,
     onOrientation: (String) -> Unit,
     onScale: (String) -> Unit,
+    /** The entry's frame-aspect override; null is "match Baseline" (issue #58). */
+    onAspect: (Double?) -> Unit,
 ) {
     var error by remember { mutableStateOf<String?>(null) }
     val webViewRef = remember { mutableStateOf<WebView?>(null) }
@@ -159,10 +161,21 @@ fun DashboardScreen(
     val hasBaseline = remember(entry.id) { store.hasBaseline(entry.id) }
     // The count is a bundle fact, recorded by the library at import.
     val pageCount = entry.pages
-    // The entry's page-frame aspect (ADR 0005): Baseline/manifest, else the
-    // orientation fallback. The host maps the frame; the edit overlay reads the
-    // same rect back, so both show the same picture.
-    val frameAspect = remember(entry.id, entry.orientation) { store.frameAspect(entry) }
+    // The entry's page-frame aspect (ADR 0005): the phone's override when it
+    // has one, else the Baseline/manifest, else the orientation fallback. The
+    // host maps the frame; the edit overlay reads the same rect back, so both
+    // show the same picture.
+    //
+    // What "Match Baseline" would use is resolved once and kept: the setting
+    // names it, and the chip can tell an override from the derived value.
+    val baselineAspect = remember(entry.id, entry.orientation) {
+        store.baselineAspect(entry)
+    }
+    val frameAspect = remember(entry.aspect, baselineAspect) {
+        store.frameAspect(entry, baselineAspect)
+    }
+    // The frame-aspect dialog is transient, like the chrome it opens from.
+    var aspectOpen by remember(entry.id) { mutableStateOf(false) }
 
     val selected = placed.firstOrNull { it.key == session.selectedKey }
     val selectedGauge = selected?.let { gauges[it.gaugeRef] }
@@ -223,12 +236,13 @@ fun DashboardScreen(
         pageId: String,
         gaugeRef: String,
         persist: Boolean,
+        mode: AspectMode = AspectMode.Free,
         transform: (InstanceOverride) -> InstanceOverride,
     ) {
         val existing = pending.patch(pageId, gaugeRef) ?: InstanceOverride()
         pending = pending.with(pageId, gaugeRef, transform(existing))
         if (persist) {
-            store.patchDash(entry.id, pending.normalized().toJson())
+            store.patchDash(entry.id, pending.normalized(mode).toJson())
             pending = Overrides.EMPTY
             dashJson = store.dashJson(entry.id).orEmpty()
             dirty = true
@@ -574,8 +588,8 @@ fun DashboardScreen(
                         session = session.copy(selectedKey = it.key, propertiesOpen = true)
                     },
                     onManipulating = { manipulating = it },
-                    onLayout = { instance, rect, commit ->
-                        patch(instance.pageId, instance.gaugeRef, persist = commit) {
+                    onLayout = { instance, rect, commit, mode ->
+                        patch(instance.pageId, instance.gaugeRef, persist = commit, mode = mode) {
                             it.copy(layout = rect)
                         }
                         placed = placed.map {
@@ -616,6 +630,8 @@ fun DashboardScreen(
                 name = entry.name,
                 orientation = entry.orientation,
                 scale = entry.scale,
+                aspect = entry.aspect,
+                baselineAspect = baselineAspect,
                 testSignalOn = testSignalOn,
                 linkState = linkState,
                 expectedSignature = bundle?.iniSignature,
@@ -626,6 +642,7 @@ fun DashboardScreen(
                 onBack = { leaveDashboard() },
                 onOrientation = { onOrientation(nextOrientation(entry.orientation)) },
                 onScale = { onScale(it) },
+                onAspect = { aspectOpen = true },
                 onToggleTestSignal = { testSignalOn = !testSignalOn },
                 onEdit = { enterEdit() },
                 onSettings = { session = session.copy(settingsOpen = true) },
@@ -644,6 +661,22 @@ fun DashboardScreen(
                         null,
                     )
                 },
+            )
+        }
+
+        // The frame-aspect setting (issues #39, #58): an override re-maps the
+        // page frame through the same pinned-aspect the host already obeys, so
+        // letterbox, edit overlay and backgrounds follow; "match Baseline"
+        // clears it. The dialog outlives the chrome's own hide timer.
+        if (aspectOpen) {
+            FrameAspectDialog(
+                current = entry.aspect,
+                baseline = baselineAspect,
+                onPick = { picked ->
+                    onAspect(picked)
+                    aspectOpen = false
+                },
+                onDismiss = { aspectOpen = false },
             )
         }
 

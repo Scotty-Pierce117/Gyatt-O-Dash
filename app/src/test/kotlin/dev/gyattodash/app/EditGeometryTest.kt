@@ -144,6 +144,150 @@ class EditGeometryTest {
         )
     }
 
+    // -- aspect modes (issues #39, #58) -----------------------------------------
+
+    @Test
+    fun `a fresh selection is locked and a long press cycles the four modes`() {
+        val fresh = AspectModeState().select("page-main::fixture-tach")
+        assertEquals(AspectMode.Locked, fresh.mode)
+        assertEquals(AspectMode.Free, fresh.cycle().mode)
+        assertEquals(AspectMode.Width, fresh.cycle().cycle().mode)
+        assertEquals(AspectMode.Height, fresh.cycle().cycle().cycle().mode)
+        // The ring loops rather than sticking at its last step.
+        assertEquals(AspectMode.Locked, fresh.cycle().cycle().cycle().cycle().mode)
+    }
+
+    @Test
+    fun `deselecting or selecting another instance re-asserts locked`() {
+        val cycled = AspectModeState().select("a").cycle().cycle()
+        assertEquals(AspectMode.Width, cycled.mode)
+
+        // A recomposition is not a new interaction: the same instance keeps it.
+        assertEquals(AspectMode.Width, cycled.select("a").mode)
+        // Another instance starts locked…
+        assertEquals(AspectMode.Locked, cycled.select("b").mode)
+        // …and so does the same one after a deselect, per interaction.
+        assertEquals(AspectMode.Locked, cycled.select(null).select("a").mode)
+    }
+
+    @Test
+    fun `locked keeps the start ratio while the dragged axis snaps`() {
+        // The tach's authored rect, 795x370 page units: the shape the lock
+        // exists to protect (issue #39's resolution).
+        val start = LayoutRect(0.10, 0.10, 0.795, 0.37)
+        val grown = EditGeometry.resize(start, Corner.BottomRight, 0.103, 0.0, AspectMode.Locked)
+
+        // The axis the finger moved lands on the 1% grid…
+        assertEquals(0.90, grown.w, 1e-9)
+        // …and the other side follows the ratio (to the 6 decimals stored).
+        assertEquals(start.w / start.h, grown.w / grown.h, 1e-5)
+        // The anchor does not move.
+        assertEquals(0.10, grown.x, 1e-9)
+        assertEquals(0.10, grown.y, 1e-9)
+    }
+
+    @Test
+    fun `a locked corner follows the dominant axis and keeps the ratio`() {
+        val start = LayoutRect(0.10, 0.10, 0.20, 0.40)
+
+        val taller = EditGeometry.resize(start, Corner.BottomRight, 0.0, 0.10, AspectMode.Locked)
+        assertEquals(0.50, taller.h, 1e-9)
+        assertEquals(0.25, taller.w, 1e-9)
+
+        // From the top-left the opposite (bottom-right) corner is the anchor.
+        val wider = EditGeometry.resize(
+            LayoutRect(0.30, 0.30, 0.40, 0.20),
+            Corner.TopLeft,
+            -0.10,
+            0.0,
+            AspectMode.Locked,
+        )
+        assertEquals(0.50, wider.w, 1e-9)
+        assertEquals(0.25, wider.h, 1e-9)
+        assertEquals(0.70, wider.right, 1e-9)
+        assertEquals(0.50, wider.bottom, 1e-9)
+    }
+
+    @Test
+    fun `locked growth stops at the page edge with the ratio intact`() {
+        // Tall gauge dragged far right: the height reaches the page first, so
+        // the width follows the ratio instead of the finger.
+        val start = LayoutRect(0.10, 0.10, 0.20, 0.60)
+        val grown = EditGeometry.resize(start, Corner.BottomRight, 1.0, 0.0, AspectMode.Locked)
+
+        assertEquals(0.90, grown.h, 1e-9)
+        assertEquals(1.0, grown.bottom, 1e-9)
+        assertEquals(0.30, grown.w, 1e-9)
+        assertEquals(start.w / start.h, grown.w / grown.h, 1e-5)
+    }
+
+    @Test
+    fun `width and height modes move one axis only`() {
+        val start = LayoutRect(0.10, 0.20, 0.20, 0.30)
+
+        val wide = EditGeometry.resize(start, Corner.BottomRight, 0.10, 0.40, AspectMode.Width)
+        assertEquals(0.30, wide.w, 1e-9)
+        assertEquals(0.10, wide.x, 1e-9)
+        // The vertical part of the drag is inert, not applied and then undone.
+        assertEquals(0.20, wide.y, 1e-9)
+        assertEquals(0.30, wide.h, 1e-9)
+
+        val tall = EditGeometry.resize(start, Corner.BottomRight, 0.40, 0.10, AspectMode.Height)
+        assertEquals(0.40, tall.h, 1e-9)
+        assertEquals(0.20, tall.y, 1e-9)
+        assertEquals(0.10, tall.x, 1e-9)
+        assertEquals(0.20, tall.w, 1e-9)
+
+        // A top-left corner moves the left edge, still without touching y.
+        val fromLeft = EditGeometry.resize(start, Corner.TopLeft, -0.05, -0.10, AspectMode.Width)
+        assertEquals(0.05, fromLeft.x, 1e-9)
+        assertEquals(0.25, fromLeft.w, 1e-9)
+        assertEquals(0.20, fromLeft.y, 1e-9)
+        assertEquals(0.30, fromLeft.h, 1e-9)
+    }
+
+    @Test
+    fun `pinch honors the mode`() {
+        val start = LayoutRect(0.20, 0.20, 0.20, 0.10) // centre (0.30, 0.25)
+
+        val wide = EditGeometry.scaleBy(start, 2.0, AspectMode.Width)
+        assertEquals(0.40, wide.w, 1e-9)
+        assertEquals(0.10, wide.x, 1e-9)
+        assertEquals(0.10, wide.h, 1e-9)
+        assertEquals(0.20, wide.y, 1e-9)
+
+        val tall = EditGeometry.scaleBy(start, 2.0, AspectMode.Height)
+        assertEquals(0.20, tall.h, 1e-9)
+        assertEquals(0.15, tall.y, 1e-9)
+        assertEquals(0.20, tall.w, 1e-9)
+    }
+
+    @Test
+    fun `a locked pinch keeps the ratio at the page edge`() {
+        val start = LayoutRect(0.10, 0.40, 0.80, 0.20) // 4:1
+
+        val grown = EditGeometry.scaleBy(start, 2.0, AspectMode.Locked)
+        // Two independent clamps would have made this 1.0 x 0.4; one factor
+        // stops where the width does and the height follows.
+        assertEquals(1.0, grown.w, 1e-9)
+        assertEquals(0.25, grown.h, 1e-9)
+    }
+
+    @Test
+    fun `a shaped gesture is committed as measured, a free one on the grid`() {
+        // What a locked resize produces: one side on the grid, one derived.
+        val locked = LayoutRect(0.10, 0.10, 0.90, 0.418859)
+        val patch = Overrides().with("page", "gauge", InstanceOverride(layout = locked))
+
+        assertEquals(locked, patch.normalized(AspectMode.Locked).patch("page", "gauge")!!.layout)
+        // The free-form path still owns the 1% grid.
+        assertEquals(
+            0.42,
+            patch.normalized(AspectMode.Free).patch("page", "gauge")!!.layout!!.h,
+            1e-9,
+        )
+    }
+
     // -- the fixed page frame (ADR 0005) ----------------------------------------
 
     @Test

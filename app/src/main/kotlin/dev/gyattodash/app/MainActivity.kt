@@ -352,6 +352,12 @@ fun App(
                 entries = entries.map { if (it.id == open.id) it.copy(scale = scale) else it }
                 scope.launch(Dispatchers.IO) { store.setScale(open.id, scale) }
             },
+            onAspect = { aspect ->
+                // The frame aspect is phone-side entry metadata like the two
+                // above: the documents and the Baseline do not know it.
+                entries = entries.map { if (it.id == open.id) it.copy(aspect = aspect) else it }
+                scope.launch(Dispatchers.IO) { store.setAspect(open.id, aspect) }
+            },
         )
     }
 

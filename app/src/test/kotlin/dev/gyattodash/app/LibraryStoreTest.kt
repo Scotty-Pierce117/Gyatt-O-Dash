@@ -80,6 +80,53 @@ class LibraryStoreTest {
 
         // ADR 0005: the frame is a per-entry fact the app queries at load.
         assertEquals(2.1667, store.frameAspect(entry), 1e-9)
+        // A fresh install has no override: matching the Baseline is the default.
+        assertNull(entry.aspect)
+        assertEquals(store.frameAspect(entry), store.baselineAspect(entry), 1e-9)
+    }
+
+    @Test
+    fun `the frame aspect override is stored, resolved and cleared`() {
+        val store = newStore()
+        val entry = (store.importText(fixtureText()) as ImportResult.Ok).entry
+
+        store.setAspect(entry.id, 16.0 / 9.0)
+        val overridden = store.entry(entry.id)!!
+        assertEquals(16.0 / 9.0, overridden.aspect!!, 1e-9)
+        // The override is what the host is handed…
+        assertEquals(16.0 / 9.0, store.frameAspect(overridden), 1e-9)
+        // …while the Baseline still records the authored shape.
+        assertEquals(2.1667, store.baselineAspect(overridden), 1e-9)
+        // Phone-side metadata only: the export re-bundles the Baseline's own
+        // viewport, not the override (ADR 0005 keeps storage unchanged).
+        assertEquals(
+            2.1667,
+            Json.parseToJsonElement(store.exportText(entry.id).text)
+                .jsonObject["viewport"]!!.jsonObject["aspect"]!!.jsonPrimitive.content.toDouble(),
+            1e-9,
+        )
+
+        // It persists: a fresh store over the same library reads it back.
+        assertEquals(16.0 / 9.0, LibraryStore(library).entry(entry.id)!!.aspect!!, 1e-9)
+
+        // "Match Baseline" clears it and the derivation returns.
+        store.setAspect(entry.id, null)
+        val cleared = store.entry(entry.id)!!
+        assertNull(cleared.aspect)
+        assertEquals(2.1667, store.frameAspect(cleared), 1e-9)
+    }
+
+    @Test
+    fun `an aspect that cannot describe a frame is refused, not stored`() {
+        val store = newStore()
+        val entry = (store.importText(fixtureText()) as ImportResult.Ok).entry
+
+        for (bad in listOf(0.0, -2.0, Double.NaN, Double.POSITIVE_INFINITY)) {
+            store.setAspect(entry.id, 1.0)
+            store.setAspect(entry.id, bad)
+            assertNull("$bad is not a frame aspect", store.entry(entry.id)!!.aspect)
+            assertEquals(2.1667, store.frameAspect(store.entry(entry.id)!!), 1e-9)
+        }
     }
 
     @Test
@@ -197,6 +244,33 @@ class LibraryStoreTest {
         assertEquals("fill", store.entry(resolved.entry.id)!!.scale)
         assertNotNull(store.load(store.entry(first.entry.id)!!))
         assertNotNull(store.load(store.entry(resolved.entry.id)!!))
+    }
+
+    @Test
+    fun `the aspect override survives a re-import and a split starts clear`() {
+        val store = newStore()
+        val first = store.importText(fixtureText()) as ImportResult.Ok
+        store.setAspect(first.entry.id, 1.0)
+
+        // The prompt already carries the phone's settings…
+        val pending = (store.importText(reworkedText()) as ImportResult.NeedsDecision).pending
+        assertEquals(1.0, pending.existing!!.aspect!!, 1e-9)
+
+        // …the default keeps them…
+        val kept = store.resolve(pending, ReimportChoice.KeepEdits) as ImportResult.Ok
+        assertEquals(1.0, store.entry(kept.entry.id)!!.aspect!!, 1e-9)
+        assertEquals(1.0, store.frameAspect(store.entry(kept.entry.id)!!), 1e-9)
+
+        // …adopting keeps them too (the documents are what it replaces)…
+        val again = (store.importText(fixtureText()) as ImportResult.NeedsDecision).pending
+        val adopted = store.resolve(again, ReimportChoice.Adopt) as ImportResult.Ok
+        assertEquals(1.0, store.entry(adopted.entry.id)!!.aspect!!, 1e-9)
+
+        // …and a split is a new entry on the new bundle: no inherited override.
+        val both = (store.importText(reworkedText()) as ImportResult.NeedsDecision).pending
+        val split = store.resolve(both, ReimportChoice.KeepBoth) as ImportResult.Ok
+        assertNull(store.entry(split.entry.id)!!.aspect)
+        assertEquals(1.0, store.entry(first.entry.id)!!.aspect!!, 1e-9)
     }
 
     @Test
@@ -382,6 +456,7 @@ class LibraryStoreTest {
         val entry = (store.importText(fixtureText()) as ImportResult.Ok).entry
         store.setOrientation(entry.id, "portrait")
         store.setScale(entry.id, "fit")
+        store.setAspect(entry.id, 1.0)
         store.markOpened(entry.id)
         // A torn write, or the disk's last gasp: the index is gone, the
         // documents are not.
@@ -396,9 +471,11 @@ class LibraryStoreTest {
         assertEquals(7, recovered.gauges)
         assertEquals(7, recovered.instances)
         // The phone-owned settings are the acceptable loss: orientation comes
-        // back from the bundle's hint, and scale from the import default.
+        // back from the bundle's hint, and scale and the frame aspect from
+        // their defaults.
         assertEquals("landscape", recovered.orientation)
         assertEquals("fill", recovered.scale)
+        assertNull(recovered.aspect)
         // The rebuilt index was written back, so the library is whole again.
         assertTrue(library.resolve("index.json").readText().contains("\"format-fixture\""))
         assertNotNull(reopened.load(recovered))
