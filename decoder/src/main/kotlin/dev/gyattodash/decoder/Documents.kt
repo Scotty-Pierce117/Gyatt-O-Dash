@@ -138,18 +138,42 @@ class DocumentStore(private val root: File) {
     fun isLive(id: String): Boolean = hasDocuments(id) || legacyBundleFile(id).isFile
 
     /**
-     * Migration completeness: the dash document parses and every gauge the
-     * bundle carried has its own file **that parses too**.
+     * Migration completeness: the dash document parses, no gauge document on
+     * disk is torn, and every expected gauge has its own file **that parses**.
      *
      * Existence is not proof. A truncated gauge document would otherwise make
      * the migration skip the thaw, delete the legacy pair, and leave the entry
      * with a recovery path that no longer exists. Checked before a thaw is
      * skipped, so a half-written directory (an interrupted migration) is redone
      * rather than trusted.
+     *
+     * When no expected ids are given, the dash's own placed gauges are the
+     * expectation — the self-contained form a re-import uses to decide whether
+     * the entry already has documents.
      */
-    fun documentsComplete(id: String, expectedGaugeIds: Collection<String>): Boolean {
+    fun documentsComplete(
+        id: String,
+        expectedGaugeIds: Collection<String> = placedGaugeIds(id),
+    ): Boolean {
         if (dashDocument(id) == null) return false
+        if (gaugeFiles(id).any { file -> parseObjectOrNull(file.readText()) == null }) return false
         return expectedGaugeIds.all { gaugeId -> reads(gaugeFile(id, gaugeId)) }
+    }
+
+    /** The gauges a dash document places, in document order. */
+    private fun placedGaugeIds(id: String): List<String> {
+        val dash = dashDocument(id) ?: return emptyList()
+        val pages = (dash["pages"] as? JsonArray) ?: return emptyList()
+        val out = LinkedHashSet<String>()
+        for (element in pages) {
+            val page = element as? JsonObject ?: continue
+            val items = page["items"] as? JsonArray ?: continue
+            for (itemElement in items) {
+                val ref = (itemElement as? JsonObject)?.string("gauge_ref") ?: continue
+                out.add(ref)
+            }
+        }
+        return out.toList()
     }
 
     /** A document that exists and parses, or false — never throws. */
@@ -185,6 +209,9 @@ class DocumentStore(private val root: File) {
 
         root.mkdirs()
         entryDir(bundle.dashboardId).mkdirs()
+        // A thaw replaces the document set: a gauge the bundle does not carry
+        // must not survive as an orphan (Fix 9's rule, applied to every thaw).
+        gaugeDir(bundle.dashboardId).deleteRecursively()
         gaugeDir(bundle.dashboardId).mkdirs()
         writeAtomically(baselineFile(bundle.dashboardId), bundleBytes)
         // A real Baseline supersedes any from-scratch clone.

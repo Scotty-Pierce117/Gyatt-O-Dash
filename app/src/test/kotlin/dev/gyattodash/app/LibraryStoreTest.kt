@@ -442,6 +442,26 @@ class LibraryStoreTest {
     }
 
     @Test
+    fun `an interrupted thaw is repaired instead of prompted`() {
+        val store = newStore()
+        val entry = (store.importText(fixtureText()) as ImportResult.Ok).entry
+        // An import that died mid-thaw: one gauge document is empty, another
+        // never landed.
+        library.resolve("${entry.id}/gauges/fixture-tach.json").writeText("")
+        library.resolve("${entry.id}/gauges/fixture-boost.json").delete()
+
+        val again = store.importText(fixtureText())
+
+        // A document set that can never render is not "keep my edits": the
+        // fresh thaw path repairs it from the bundle the user picked.
+        assertTrue("a torn document set is not a decision", again is ImportResult.Ok)
+        again as ImportResult.Ok
+        assertTrue(again.replaced)
+        assertEquals(7, library.resolve("${entry.id}/gauges").listFiles()!!.size)
+        assertTrue(store.open(entry.id) is OpenResult.Ready)
+    }
+
+    @Test
     fun `an entry whose documents are gone is treated as absent`() {
         val root = tmp.newFolder("gone")
         val store = LibraryStore(root)

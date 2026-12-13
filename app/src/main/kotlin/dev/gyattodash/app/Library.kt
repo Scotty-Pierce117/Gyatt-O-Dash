@@ -381,10 +381,15 @@ class LibraryStore(private val root: File) {
         }
 
         val id = bundle.dashboardId
-        if (documents.hasDocuments(id)) {
+        if (documents.documentsComplete(id)) {
             // ADR 0004: a re-import against standing documents is the user's
             // decision, so nothing is written before the prompt is answered.
             // Dismissing it installs nothing at all.
+            //
+            // "Standing" means complete and readable. A half-written thaw (an
+            // interrupted import) must not be offered as "keep my edits": the
+            // document set can never render, and the fresh-thaw path below
+            // repairs it from the bundle the user just picked.
             return ImportResult.NeedsDecision(
                 PendingImport(
                     id = id,

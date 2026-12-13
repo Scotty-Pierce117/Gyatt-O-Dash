@@ -516,6 +516,42 @@ class DocumentsTest {
     }
 
     @Test
+    fun `documentsComplete reads the dash's own placed gauges when none are given`() {
+        val store = newStore()
+        val fixture = bundle()
+        store.thaw(fixture, fixtureFile().readBytes(), null)
+        assertTrue(store.documentsComplete(fixture.dashboardId))
+
+        // A placed gauge without a readable document is incomplete.
+        store.gaugeFile(fixture.dashboardId, "fixture-tach").delete()
+        assertFalse(store.documentsComplete(fixture.dashboardId))
+
+        store.gaugeFile(fixture.dashboardId, "fixture-tach")
+            .writeText(fixture.gaugesJson.first { it.gaugeId() == "fixture-tach" })
+        assertTrue(store.documentsComplete(fixture.dashboardId))
+
+        // A torn document is incomplete even when the dash does not place it:
+        // a torn thaw is a torn thaw.
+        store.gaugeFile(fixture.dashboardId, "fixture-unplaced")
+            .writeText("""{"id":"fixture-unplaced",""")
+        assertFalse(store.documentsComplete(fixture.dashboardId))
+    }
+
+    @Test
+    fun `thaw clears gauge documents the new bundle does not carry`() {
+        val store = newStore()
+        val fixture = bundle()
+        store.thaw(fixture, fixtureFile().readBytes(), null)
+        store.gaugeFile(fixture.dashboardId, "phone-added")
+            .writeText("""{"id":"phone-added","name":"Mine"}""")
+
+        store.thaw(fixture, fixtureFile().readBytes(), null)
+
+        assertFalse(store.gaugeFile(fixture.dashboardId, "phone-added").exists())
+        assertEquals(7, store.gaugeDocuments(fixture.dashboardId).size)
+    }
+
+    @Test
     fun `a corrupt bundle is left in place with its sidecar`() {
         val store = newStore()
         installLegacy(store, "broken", "{ this is not a bundle", """{"pages":{}}""")
