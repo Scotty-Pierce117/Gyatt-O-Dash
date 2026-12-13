@@ -249,7 +249,9 @@ object Backgrounds {
 
     /**
      * The body of every tag (`<...>`) in a lower-cased document. Quotes are
-     * respected so a `>` inside an attribute value does not end the tag early.
+     * respected so a `>` inside an attribute value does not end the tag early,
+     * and a `<` outside quotes restarts the scan: it was text, not a tag, so a
+     * stray `<` cannot swallow a real element that follows it.
      */
     private fun svgTagBodies(lower: String): List<String> {
         val out = ArrayList<String>()
@@ -262,16 +264,24 @@ object Backgrounds {
             val bodyStart = i + 1
             var j = bodyStart
             var quote: Char? = null
+            var reopened = false
             while (j < lower.length) {
                 val c = lower[j]
                 if (quote != null) {
                     if (c == quote) quote = null
                 } else if (c == '"' || c == '\'') {
                     quote = c
+                } else if (c == '<') {
+                    reopened = true
+                    break
                 } else if (c == '>') {
                     break
                 }
                 j += 1
+            }
+            if (reopened) {
+                i = j
+                continue
             }
             out.add(lower.substring(bodyStart, j.coerceAtMost(lower.length)))
             i = j + 1

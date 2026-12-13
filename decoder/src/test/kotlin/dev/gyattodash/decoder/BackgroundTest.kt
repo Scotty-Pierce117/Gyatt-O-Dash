@@ -169,6 +169,8 @@ class BackgroundTest {
             "<svg><svg:script>alert(1)</svg:script></svg>",
             "<svg><x:foreignObject/></svg>",
             "<svg><svg:iframe src=\"x\"/></svg>",
+            // A stray `<` in text must not hide the tag that follows it.
+            "<svg><style>a<b</style><svg:script>alert(1)</svg:script></svg>",
         )
         for (payload in payloads) {
             val check = Backgrounds.prepare(svg(payload))
