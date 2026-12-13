@@ -41,7 +41,7 @@
     values: {},               // lowercased channel name -> number (ECU channels)
     deviceValues: {},         // lowercased channel name -> number (phone sensors)
     mode: 'test',
-    testSignal: true,         // user toggle; ignored while the link is Live
+    testSignal: false,        // user toggle; off at start, ignored while Live
     scale: 'fill',            // 'fill' stretches the frame, 'fit' letterboxes it
     aspect: DEFAULT_ASPECT,   // the page frame's width / height (ADR 0005)
     aspectPinned: false,      // Kotlin pushed the entry's decoded frame aspect

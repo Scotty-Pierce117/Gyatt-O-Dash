@@ -373,6 +373,19 @@ async function verifyTestSignal(bundle) {
   const pair = addSharedChannelPair(signalBundle);
   const harness = await loadHost(signalBundle);
 
+  // A cold start is parked: the toggle is session state that begins off, so the
+  // first paint's gauges carry no test-signal provider at all.
+  const sweeping = harness.hosts.filter(
+    (host) => typeof host.options.valueProvider === 'function',
+  );
+  if (sweeping.length) {
+    throw new Error(`${sweeping.length} gauge(s) swept before the toggle was turned on`);
+  }
+
+  // The chrome bar's chip turns it on, which rebuilds the surface with the
+  // synthetic providers.
+  harness.host.setTestSignal(true);
+
   const providerA = hostFor(harness.hosts, pair.a).options.valueProvider;
   const providerB = hostFor(harness.hosts, pair.b).options.valueProvider;
   if (typeof providerA !== 'function' || typeof providerB !== 'function') {
@@ -995,7 +1008,7 @@ console.log(`    canvas: ${canvas.aspect.toFixed(4)} frame, fit ` +
   `neighbours independent, off-frame clips`);
 console.log(`    background: ${background.asset} painted in ${background.page}, ` +
   `survives ${background.rebuilds} rebuilds, bad assets warn`);
-console.log(`    test signal: ${testSignal.pair.join(' + ')} agree, ` +
+console.log(`    test signal: parked at a cold start; ${testSignal.pair.join(' + ')} agree, ` +
   `${testSignal.lamps} lamp channel(s) switch`);
 console.log(`    dash edits: ${dashEdits.gauge} -> ${dashEdits.channel} / ` +
   `${dashEdits.preset} motion, geometry without a rebuild`);
