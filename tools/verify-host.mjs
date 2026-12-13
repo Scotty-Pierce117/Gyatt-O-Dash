@@ -827,6 +827,29 @@ async function verifyCanvas(bundle) {
   harness.host.setMode('test');
   near(harness.host.frame().aspect, 1, 'a second rebuild dropped the pinned aspect');
 
+  // …and it is the frame, not just a number: the per-dashboard aspect override
+  // (issues #39, #58) re-maps the page. In `fit` a full-page instance must
+  // letterbox at the pushed shape — a 1:1 frame on this 4:3 stage leaves side
+  // bars — which is what makes the setting mean something.
+  harness.host.setScale('fit');
+  push(withLayout(first.gauge_ref, full));
+  const square = rectFor(first.gauge_ref);
+  const squareW = Math.min(1, (STAGE_HEIGHT * 1) / STAGE_WIDTH);
+  const squareH = Math.min(1, STAGE_WIDTH / 1 / STAGE_HEIGHT);
+  near(square.w, squareW, 'override frame width');
+  near(square.h, squareH, 'override frame height');
+  near(square.x, (1 - squareW) / 2, 'override frame x');
+  near(square.y, (1 - squareH) / 2, 'override frame y');
+  if (squareW >= 1) {
+    throw new Error('the harness stage is not 4:3, so the override letterbox is untested');
+  }
+  if (Math.abs(square.w - fit.w) < 0.01 || Math.abs(square.h - fit.h) < 0.01) {
+    throw new Error('the override left the bundle-derived frame unchanged');
+  }
+  const published = harness.host.frame();
+  near(published.w, squareW, 'the published frame does not match the override');
+  near(published.h, squareH, 'the published frame does not match the override');
+
   return { aspect, frameW, frameH };
 }
 
