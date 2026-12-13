@@ -273,6 +273,13 @@ class LibraryStore(private val root: File) {
     /** The live dash document text, or null when the entry has none. */
     fun dashJson(id: String): String? = documents.dashJson(id)
 
+    /**
+     * Why the entry cannot be edited (a skipped migration, a torn document), or
+     * null when its dash document is readable. The edit surface shows this
+     * verbatim.
+     */
+    fun editBlocker(id: String): String? = documents.editBlocker(id)
+
     /** Commits a sparse patch map into the dash document; returns the new text. */
     fun patchDash(id: String, patchesJson: String): String? = documents.patchDash(id, patchesJson)
 

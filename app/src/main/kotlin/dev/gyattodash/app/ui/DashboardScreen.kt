@@ -189,11 +189,12 @@ fun DashboardScreen(
 
     fun enterEdit() {
         // A bundle the migration had to skip renders from its legacy file but
-        // has no document to write into: refuse the edit surface loudly, so
-        // an edit can never land in nothing.
-        if (store.dashJson(entry.id) == null) {
-            error = "This dashboard could not be thawed into documents, so it " +
-                "cannot be edited. Re-import it to repair."
+        // has no document to write into, and a torn document cannot be edited
+        // either: refuse the edit surface loudly, naming the repair, so an
+        // edit can never land in nothing.
+        val blocker = store.editBlocker(entry.id)
+        if (blocker != null) {
+            error = blocker
             return
         }
         chromeVisible = false

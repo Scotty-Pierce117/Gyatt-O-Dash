@@ -28,9 +28,18 @@ class MainActivity : ComponentActivity() {
         // ADR 0004's one-time upgrade: every frozen <id>.gdash +
         // <id>.overrides.json pair thaws into documents with its patches
         // baked in. Idempotent and interrupt-safe, so it runs at every
-        // launch and only acts when the old files are still there.
-        runCatching { store.migrate() }
+        // launch and only acts when the old files are still there. Every skip
+        // is logged with its reason: a silently skipped entry is a dashboard
+        // the user will find frozen on the next launch with no explanation.
+        val migration = runCatching { store.migrate() }
             .onFailure { Diag.event("library", "migration failed: $it") }
+            .getOrNull()
+        migration?.migrated?.forEach { id ->
+            Diag.event("library", "migrated $id")
+        }
+        migration?.skipped?.forEach { skip ->
+            Diag.event("library", "migration skipped ${skip.id}: ${skip.reason}")
+        }
         val settingsStore = SettingsStore(this)
         setContent {
             var settings by remember { mutableStateOf(settingsStore.load()) }

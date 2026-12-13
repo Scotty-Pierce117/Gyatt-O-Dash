@@ -699,12 +699,36 @@ class DocumentStore(private val root: File) {
     }
 
     /**
+     * Why the entry's edit surface cannot open, or null when its dash document
+     * is readable.
+     *
+     * A skipped migration and a torn document are different problems with
+     * different repairs, so they get different words: the user needs to know
+     * whether to re-import or whether their file is damaged.
+     */
+    fun editBlocker(id: String): String? {
+        if (dashFile(id).isFile) {
+            return try {
+                readDash(id)
+                null
+            } catch (e: DocumentException) {
+                e.message
+            }
+        }
+        return if (legacyBundleFile(id).isFile) {
+            "This dashboard could not be migrated to this version's documents, " +
+                "so it cannot be edited. Re-import the .gdash to repair it."
+        } else {
+            "This dashboard has no documents to edit. Re-import it to repair it."
+        }
+    }
+
+    /**
      * Whether the dash document has moved away from the Baseline at all. An
      * entry with no Baseline (a from-scratch dashboard) has nothing to differ
      * from, so it answers false — there is no reset target to enable.
      */
-    fun dashDiffers(id: String): Boolean {
-        val dash = dashDocument(id) ?: return false
+    fun dashDiffers(id: String): Boolean {        val dash = dashDocument(id) ?: return false
         val baseline = baselineDash(id) ?: return false
         return dash != baseline
     }

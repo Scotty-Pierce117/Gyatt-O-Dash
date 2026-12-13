@@ -146,6 +146,38 @@ class DocumentsTest {
         assertFalse(File(tmp, "library/format-fixture/escaped.json").exists())
     }
 
+    @Test
+    fun `a skipped legacy entry says it was not migrated`() {
+        val store = newStore()
+        installLegacy(store, "format-fixture", fixtureText(), "{ not json")
+        val report = store.migrateAll()
+        assertEquals(listOf("format-fixture"), report.skipped.map { it.id })
+
+        val blocker = store.editBlocker("format-fixture")
+
+        assertTrue(blocker!!.contains("could not be migrated"), blocker)
+        // Viewing is still allowed: the legacy bundle renders.
+        assertEquals(fixtureText(), store.composeBundle("format-fixture"))
+        // Exporting is not: there are no documents to re-bundle, and the
+        // message names the repair instead of failing with a parse surprise.
+        val error = assertFailsWith<ExportException> {
+            store.exportText("format-fixture", "0.0.1")
+        }
+        assertTrue(error.message!!.contains("Re-import"), error.message!!)
+    }
+
+    @Test
+    fun `a healthy entry has no edit blocker, a torn one names the damage`() {
+        val store = newStore()
+        val fixture = bundle()
+        store.thaw(fixture, fixtureFile().readBytes(), null)
+        assertNull(store.editBlocker(fixture.dashboardId))
+
+        store.dashFile(fixture.dashboardId).writeText("""{"name":""")
+        val blocker = store.editBlocker(fixture.dashboardId)
+        assertTrue(blocker!!.contains("could not be read"), blocker)
+    }
+
     // -- bake (each override kind lands in the document fields) -----------------
 
     @Test
