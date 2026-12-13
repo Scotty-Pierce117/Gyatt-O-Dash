@@ -12,6 +12,8 @@ import dev.gyattodash.decoder.DocumentStore
 import dev.gyattodash.decoder.DocumentStore.MigrationReport
 import dev.gyattodash.decoder.Exports
 import dev.gyattodash.decoder.GaugeEdits
+import dev.gyattodash.decoder.GroupEdits
+import dev.gyattodash.decoder.Thresholds
 import dev.gyattodash.decoder.writeAtomically
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -450,6 +452,69 @@ class LibraryStore(private val root: File) {
 
     fun setGaugeUnits(id: String, gaugeId: String, units: String?): GaugeEdits.Outcome =
         documents.setGaugeUnits(id, gaugeId, units)
+
+    /** The gauge's standalone thresholds, zone jitter and fade (issue #60). */
+    fun setGaugeThresholds(
+        id: String,
+        gaugeId: String,
+        thresholds: Thresholds.Values,
+        jitter: Double?,
+        fadeMs: Double?,
+    ): GaugeEdits.Outcome =
+        documents.setGaugeThresholds(id, gaugeId, thresholds, jitter, fadeMs)
+
+    /** One base state colour of a standalone gauge. */
+    fun setGaugeStateColour(
+        id: String,
+        gaugeId: String,
+        token: String,
+        colour: String?,
+    ): GaugeEdits.Outcome = documents.setGaugeStateColour(id, gaugeId, token, colour)
+
+    /** The placement's group, every group for the join list, and its colours. */
+    fun groupSection(id: String, pageId: String, gaugeRef: String): GroupEdits.Section? =
+        documents.groupSection(id, pageId, gaugeRef)
+
+    fun createGroup(
+        id: String,
+        pageId: String,
+        gaugeRef: String,
+        name: String,
+        channel: String,
+        thresholds: Thresholds.Values,
+        jitter: Map<String, Double?>,
+        fadeMs: Double?,
+    ): GroupEdits.Outcome =
+        documents.createGroup(id, pageId, gaugeRef, name, channel, thresholds, jitter, fadeMs)
+
+    fun joinGroup(
+        id: String,
+        pageId: String,
+        gaugeRef: String,
+        groupId: String,
+    ): GroupEdits.Outcome = documents.joinGroup(id, pageId, gaugeRef, groupId)
+
+    fun leaveGroup(id: String, pageId: String, gaugeRef: String): GroupEdits.Outcome =
+        documents.leaveGroup(id, pageId, gaugeRef)
+
+    fun setGroupThresholds(
+        id: String,
+        groupId: String,
+        thresholds: Thresholds.Values,
+        jitter: Map<String, Double?>,
+        fadeMs: Double?,
+    ): GroupEdits.Outcome =
+        documents.setGroupThresholds(id, groupId, thresholds, jitter, fadeMs)
+
+    /** One state colour on a group member's placement. */
+    fun setMemberStateColour(
+        id: String,
+        pageId: String,
+        gaugeRef: String,
+        state: String,
+        colour: String?,
+    ): GroupEdits.Outcome =
+        documents.setMemberStateColour(id, pageId, gaugeRef, state, colour)
 
 
     /**

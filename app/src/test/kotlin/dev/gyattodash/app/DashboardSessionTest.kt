@@ -22,9 +22,22 @@ class DashboardSessionTest {
             editMode = true,
             selectedKey = "p1::g1",
             editorOpen = true,
+            groupEditorOpen = true,
             backgroundPageId = "p1",
         )
         assertEquals(live, live.normalized())
+    }
+
+    @Test
+    fun `a group editor is only restored on top of the gauge editor`() {
+        // The group surface is reached from the gauge editor; one without the
+        // other is not a state a tap can make.
+        val restored = DashboardSession(
+            editMode = true,
+            selectedKey = "p1::g1",
+            groupEditorOpen = true,
+        ).normalized()
+        assertEquals(DashboardSession(editMode = true, selectedKey = "p1::g1"), restored)
     }
 
     @Test
@@ -123,6 +136,7 @@ class DashboardSessionTest {
             editMode = true,
             selectedKey = "p1::g1",
             editorOpen = true,
+            groupEditorOpen = true,
             pickerOpen = true,
             backgroundPageId = "p2",
         )
@@ -151,6 +165,7 @@ class DashboardSessionTest {
                     "editMode" to true,
                     "selectedKey" to 7,
                     "editorOpen" to "yes",
+                    "groupEditorOpen" to "yes",
                     "pickerOpen" to null,
                     "backgroundPageId" to false,
                     "settingsOpen" to true,

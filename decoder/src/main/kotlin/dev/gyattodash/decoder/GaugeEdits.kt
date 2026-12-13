@@ -6,11 +6,15 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
 
 /**
- * The gauge editor's document edits (issue #60): the display range a gauge is
- * drawn against, and the units it is read out in.
+ * The gauge editor's document edits (issue #60).
  *
- * Both are facts of the **gauge document**, not of a placement: two instances
- * of one gauge share its scale and its units the way they share its renderer.
+ * The display range and units are facts of the **gauge document**, not of a
+ * placement: two instances of one gauge share its scale and its units the way
+ * they share its renderer. The standalone thresholds are the same kind of fact
+ * (the gauge's own `data` boundaries, its zone-slot `jitter` and `fade_ms`, and
+ * its base palette state colours), while a group member's thresholds live on
+ * the dash-level group and its state colours on the placement's `state_style`.
+ *
  * The dash document carries the placements and their per-instance overrides;
  * these land beside it, and an export re-bundles them with everything else
  * (ADR 0004 — the documents are what the phone authored).
@@ -27,6 +31,14 @@ object GaugeEdits {
         val min: Double?,
         val max: Double?,
         val units: String?,
+        /** The standalone thresholds (`data.low_crit` … `data.crit`). */
+        val thresholds: Thresholds.Values = Thresholds.Values(),
+        /** The zone slot's hysteresis (`motion.elements.zone.jitter`). */
+        val zoneJitter: Double? = null,
+        /** The zone slot's fade (`motion.elements.zone.fade_ms`, 0 = instant). */
+        val zoneFadeMs: Double? = null,
+        /** The gauge's base state palette (`style.palette`), keyed by token. */
+        val palette: Map<String, String> = emptyMap(),
     ) {
         /** Whether the document carries a usable range to seed the fields from. */
         val hasRange: Boolean get() = min != null && max != null
@@ -41,15 +53,25 @@ object GaugeEdits {
         data class Refused(val message: String) : Outcome
     }
 
-    /** The range and units of one gauge document; a missing range reads as nulls. */
+    /** The range, units and threshold facts of one gauge document. */
     fun facts(gauge: JsonObject): Facts {
         val data = gauge["data"] as? JsonObject
         val range = data?.get("range") as? JsonObject
         fun number(key: String): Double? = (range?.get(key) as? JsonPrimitive)?.doubleOrNull
+        val zone = zoneOf(gauge)
+        val palette = (gauge["style"] as? JsonObject)?.get("palette") as? JsonObject
         return Facts(
             min = number("min"),
             max = number("max"),
             units = data?.text("units"),
+            thresholds = data?.let(Thresholds::of) ?: Thresholds.Values(),
+            zoneJitter = (zone?.get("jitter") as? JsonPrimitive)?.doubleOrNull,
+            zoneFadeMs = (zone?.get("fade_ms") as? JsonPrimitive)?.doubleOrNull,
+            palette = StateColours.TOKENS.mapNotNull { token ->
+                (palette?.get(token) as? JsonPrimitive)?.contentOrNull
+                    ?.takeIf { it.isNotBlank() }
+                    ?.let { token to it }
+            }.toMap(),
         )
     }
 
@@ -92,6 +114,77 @@ object GaugeEdits {
         }
     }
 
+    /**
+     * The gauge document with its standalone thresholds, zone jitter and zone
+     * fade replaced in one edit. A null threshold or margin removes the field
+     * (the model's boundaries are optional; an absent boundary is skipped by
+     * the order rule).
+     */
+    fun withThresholds(
+        gauge: JsonObject,
+        thresholds: Thresholds.Values,
+        jitter: Double?,
+        fadeMs: Double?,
+    ): JsonObject = withZoneMotion(
+        withData(gauge) { Thresholds.write(it, thresholds) },
+        jitter,
+        fadeMs,
+    )
+
+    /**
+     * The gauge document with the zone slot's jitter/fade replaced. The zone is
+     * `motion.elements.zone`; empty objects left behind by a removal are pruned
+     * so the document does not carry a meaningless shell.
+     */
+    fun withZoneMotion(gauge: JsonObject, jitter: Double?, fadeMs: Double?): JsonObject {
+        val motion = (gauge["motion"] as? JsonObject) ?: JsonObject(emptyMap())
+        val elements = (motion["elements"] as? JsonObject) ?: JsonObject(emptyMap())
+        val zone = (elements["zone"] as? JsonObject) ?: JsonObject(emptyMap())
+
+        var nextZone = zone
+        nextZone = if (jitter == null) JsonObject(nextZone - "jitter")
+        else JsonObject(nextZone + ("jitter" to JsonPrimitive(jitter)))
+        nextZone = if (fadeMs == null) JsonObject(nextZone - "fade_ms")
+        else JsonObject(nextZone + ("fade_ms" to JsonPrimitive(fadeMs)))
+
+        val nextElements = if (nextZone.isEmpty()) JsonObject(elements - "zone")
+        else JsonObject(elements + ("zone" to nextZone))
+        val nextMotion = if (nextElements.isEmpty()) JsonObject(motion - "elements")
+        else JsonObject(motion + ("elements" to nextElements))
+        return if (nextMotion.isEmpty()) {
+            JsonObject(gauge - "motion")
+        } else {
+            JsonObject(gauge + ("motion" to nextMotion))
+        }
+    }
+
+    /**
+     * The gauge document with one base state colour replaced (`style.palette`).
+     * This is the standalone gauge's shared state layer; a group member stores
+     * its own in `state_style` instead, so one placement can paint differently.
+     */
+    fun withStateColour(gauge: JsonObject, token: String, colour: String?): JsonObject {
+        val style = (gauge["style"] as? JsonObject) ?: JsonObject(emptyMap())
+        val palette = (style["palette"] as? JsonObject) ?: JsonObject(emptyMap())
+        val value = colour?.trim()?.takeIf { it.isNotEmpty() }
+        val nextPalette = if (value == null) {
+            JsonObject(palette - token)
+        } else {
+            JsonObject(palette + (token to JsonPrimitive(value)))
+        }
+        val nextStyle = if (nextPalette.isEmpty()) JsonObject(style - "palette")
+        else JsonObject(style + ("palette" to nextPalette))
+        return if (nextStyle.isEmpty()) {
+            JsonObject(gauge - "style")
+        } else {
+            JsonObject(gauge + ("style" to nextStyle))
+        }
+    }
+
+    private fun zoneOf(gauge: JsonObject): JsonObject? =
+        (((gauge["motion"] as? JsonObject)?.get("elements") as? JsonObject)
+            ?.get("zone")) as? JsonObject
+
     private fun withData(gauge: JsonObject, edit: (JsonObject) -> JsonObject): JsonObject {
         // A gauge without `data` is not a document the model accepts; it is
         // still the user's file, so the edit repairs the block it writes into
@@ -101,9 +194,7 @@ object GaugeEdits {
     }
 
     /** 0.0 prints as "0": the message is read by a person, not a parser. */
-    private fun number(value: Double): String =
-        if (value == value.toLong().toDouble()) value.toLong().toString() else value.toString()
+    private fun number(value: Double): String = Thresholds.number(value)
 
-    private fun JsonObject.text(key: String): String? =
-        (this[key] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+    private fun JsonObject.text(key: String): String? = Thresholds.text(this, key)
 }

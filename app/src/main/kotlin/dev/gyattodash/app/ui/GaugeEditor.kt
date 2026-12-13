@@ -1,7 +1,10 @@
 package dev.gyattodash.app
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -10,10 +13,14 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -31,10 +38,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import dev.gyattodash.decoder.Bundle
+import dev.gyattodash.decoder.ChannelEntry
 import dev.gyattodash.decoder.GaugeEdits
+import dev.gyattodash.decoder.GroupEdits
+import dev.gyattodash.decoder.StateColours
+import dev.gyattodash.decoder.Thresholds
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -97,15 +109,17 @@ internal val MOTION_PRESETS = listOf(
  * other's press.
  *
  * Stage 1 carries **Binding** (the channel picker, the display range and the
- * units) and **Motion** (the six presets). The thresholds, the group section
- * and the readout family's typography arrive in the next stages of #60, so
- * their sections are marked as placeholders rather than shipped as controls
- * that do nothing.
+ * units) and **Motion** (the six presets). Stage 2 adds **Thresholds** (a
+ * standalone gauge's four boundaries, zone jitter and fade), **Group** (create
+ * around this gauge, join, leave; a member reads the group's thresholds and
+ * links to the group's own surface) and the four **state colours**. The
+ * readout family's typography is the last stage and stays a placeholder.
  *
  * Every write goes through the store's atomic document path: the channel is the
- * instance's `channel_override` in the dash document, while the range and units
- * are the gauge document's `data.range`/`data.units` — both binding facts, so
- * the host rebuilds the gauge they change.
+ * instance's `channel_override` in the dash document, the range/units and a
+ * standalone gauge's thresholds are the gauge document's facts, and groups,
+ * membership and member colours are dash-document facts. All of them are
+ * binding facts, so the host rebuilds the gauge they change.
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -113,8 +127,11 @@ internal fun GaugeEditorSheet(
     gauge: GaugeInfo,
     binding: String?,
     preset: String?,
-    /** The gauge document's live range and units; null when it has no document. */
+    /** The gauge document's live facts; null when it has no document. */
     facts: GaugeEdits.Facts?,
+    /** The placement's group facts; null when the dash document cannot be read. */
+    group: GroupEdits.Section?,
+    channels: List<ChannelEntry>,
     /** False on a from-scratch dashboard: it has no Baseline to reset to. */
     canReset: Boolean,
     /** A refused write, in the store's words. */
@@ -123,6 +140,18 @@ internal fun GaugeEditorSheet(
     onPickChannel: () -> Unit,
     onPreset: (String) -> Unit,
     onApply: (min: Double, max: Double, units: String?) -> Unit,
+    onApplyThresholds: (Thresholds.Values, jitter: Double?, fadeMs: Double?) -> Unit,
+    onCreateGroup: (
+        name: String,
+        channel: String,
+        thresholds: Thresholds.Values,
+        jitter: Map<String, Double?>,
+        fadeMs: Double?,
+    ) -> Unit,
+    onJoinGroup: (String) -> Unit,
+    onLeaveGroup: () -> Unit,
+    onEditGroup: () -> Unit,
+    onStateColour: (token: String, colour: String) -> Unit,
     onReset: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -302,7 +331,40 @@ internal fun GaugeEditorSheet(
             Spacer(Modifier.height(20.dp))
             HorizontalDivider()
             Spacer(Modifier.height(16.dp))
-            Placeholder("Thresholds and group", "Not editable yet.")
+            ThresholdsSection(
+                facts = facts,
+                group = group?.group,
+                message = message,
+                onApplyThresholds = onApplyThresholds,
+            )
+
+            Spacer(Modifier.height(20.dp))
+            HorizontalDivider()
+            Spacer(Modifier.height(16.dp))
+            GroupSection(
+                gaugeName = gauge.name,
+                binding = binding,
+                facts = facts,
+                group = group,
+                channels = channels,
+                message = message,
+                onCreateGroup = onCreateGroup,
+                onJoinGroup = onJoinGroup,
+                onLeaveGroup = onLeaveGroup,
+                onEditGroup = onEditGroup,
+            )
+
+            Spacer(Modifier.height(20.dp))
+            HorizontalDivider()
+            Spacer(Modifier.height(16.dp))
+            StateColoursSection(
+                group = group,
+                palette = facts?.palette.orEmpty(),
+                onStateColour = onStateColour,
+            )
+
+            Spacer(Modifier.height(20.dp))
+            HorizontalDivider()
             Spacer(Modifier.height(16.dp))
             Placeholder("Typography", "Not editable yet.")
 
@@ -313,6 +375,868 @@ internal fun GaugeEditorSheet(
         }
     }
 }
+
+/**
+ * The group's own surface (issue #60): a member's editor links here instead of
+ * duplicating an editable copy of the shared thresholds. The group owns the
+ * thresholds and jitter; the fade is written to every member's zone motion
+ * because the model has no group fade slot.
+ */
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+internal fun GroupEditorSheet(
+    group: GroupEdits.Facts,
+    message: String?,
+    onDismiss: () -> Unit,
+    onApply: (Thresholds.Values, jitter: Map<String, Double?>, fadeMs: Double?) -> Unit,
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var lowCritText by remember(group) { mutableStateOf(numberText(group.thresholds.lowCrit)) }
+    var lowWarnText by remember(group) { mutableStateOf(numberText(group.thresholds.lowWarn)) }
+    var warnText by remember(group) { mutableStateOf(numberText(group.thresholds.warn)) }
+    var critText by remember(group) { mutableStateOf(numberText(group.thresholds.crit)) }
+    var jitterLowCrit by remember(group) { mutableStateOf(numberText(group.jitter["low_crit"])) }
+    var jitterLowWarn by remember(group) { mutableStateOf(numberText(group.jitter["low_warn"])) }
+    var jitterWarn by remember(group) { mutableStateOf(numberText(group.jitter["warn"])) }
+    var jitterCrit by remember(group) { mutableStateOf(numberText(group.jitter["crit"])) }
+    var fadeText by remember(group) { mutableStateOf(numberText(group.fadeMs)) }
+    var localError by remember(group) { mutableStateOf<String?>(null) }
+
+    fun apply() {
+        val thresholds = Thresholds.Values(
+            lowCrit = lowCritText.trim().toDoubleOrNull(),
+            lowWarn = lowWarnText.trim().toDoubleOrNull(),
+            warn = warnText.trim().toDoubleOrNull(),
+            crit = critText.trim().toDoubleOrNull(),
+        )
+        if (listOf(lowCritText, lowWarnText, warnText, critText).any { it.isNotBlank() } &&
+            listOf(lowCritText, lowWarnText, warnText, critText).any {
+                it.isNotBlank() && it.trim().toDoubleOrNull() == null
+            }
+        ) {
+            localError = "Every non-blank threshold must be a number."
+            return
+        }
+        val jitter = mapOf(
+            "low_crit" to jitterLowCrit.trim().toDoubleOrNull(),
+            "low_warn" to jitterLowWarn.trim().toDoubleOrNull(),
+            "warn" to jitterWarn.trim().toDoubleOrNull(),
+            "crit" to jitterCrit.trim().toDoubleOrNull(),
+        )
+        if (listOf(jitterLowCrit, jitterLowWarn, jitterWarn, jitterCrit)
+                .any { it.isNotBlank() && it.trim().toDoubleOrNull() == null }
+        ) {
+            localError = "Every non-blank jitter must be a number."
+            return
+        }
+        val fade = fadeText.trim().toDoubleOrNull()
+        if (fadeText.isNotBlank() && fade == null) {
+            localError = "The fade must be a number of milliseconds."
+            return
+        }
+        var problem = Thresholds.problem(thresholds) ?: Thresholds.fadeProblem(fade)
+        if (problem == null) {
+            for (boundary in Thresholds.BOUNDARIES) {
+                problem = Thresholds.marginProblem(jitter[boundary], "$boundary jitter")
+                if (problem != null) break
+            }
+        }
+        localError = problem
+        if (localError != null) return
+        onApply(thresholds, jitter, fade)
+    }
+
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 28.dp),
+        ) {
+            Text("Group · ${group.id}", style = MaterialTheme.typography.headlineSmall)
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "Channel ${group.channel} · ${group.memberCount} " +
+                    if (group.memberCount == 1) "member" else "members",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "The group owns the thresholds and jitter. Members keep their own " +
+                    "state colours; the fade below applies to every member.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
+            Spacer(Modifier.height(16.dp))
+            ThresholdFields(
+                lowCrit = lowCritText,
+                lowWarn = lowWarnText,
+                warn = warnText,
+                crit = critText,
+                onChange = { boundary, text ->
+                    when (boundary) {
+                        "low_crit" -> lowCritText = text
+                        "low_warn" -> lowWarnText = text
+                        "warn" -> warnText = text
+                        "crit" -> critText = text
+                    }
+                    localError = null
+                },
+                onError = { localError = it },
+            )
+
+            Spacer(Modifier.height(12.dp))
+            Text(
+                "Jitter (hysteresis, channel units)",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(6.dp))
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                listOf(
+                    "Low crit" to jitterLowCrit,
+                    "Low warn" to jitterLowWarn,
+                    "Warn" to jitterWarn,
+                    "Crit" to jitterCrit,
+                ).forEachIndexed { index, (label, value) ->
+                    OutlinedTextField(
+                        value = value,
+                        onValueChange = {
+                            when (index) {
+                                0 -> jitterLowCrit = it
+                                1 -> jitterLowWarn = it
+                                2 -> jitterWarn = it
+                                3 -> jitterCrit = it
+                            }
+                            localError = null
+                        },
+                        modifier = Modifier.width(150.dp),
+                        singleLine = true,
+                        label = { Text(label) },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(12.dp))
+            OutlinedTextField(
+                value = fadeText,
+                onValueChange = {
+                    fadeText = it
+                    localError = null
+                },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                label = { Text("Fade (ms)") },
+                supportingText = { Text("0 swaps instantly; blank removes the override.") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+            )
+
+            val shown = localError ?: message
+            shown?.let {
+                Spacer(Modifier.height(4.dp))
+                Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+            }
+
+            Spacer(Modifier.height(8.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+            ) {
+                TextButton(onClick = onDismiss) { Text("Back to gauge") }
+                Spacer(Modifier.width(8.dp))
+                Button(onClick = { apply() }) { Text("Apply group") }
+            }
+        }
+    }
+}
+
+// -- thresholds ----------------------------------------------------------------
+
+@Composable
+private fun ThresholdsSection(
+    facts: GaugeEdits.Facts?,
+    group: GroupEdits.Facts?,
+    message: String?,
+    onApplyThresholds: (Thresholds.Values, Double?, Double?) -> Unit,
+) {
+    Text("Thresholds", style = MaterialTheme.typography.titleMedium)
+    Spacer(Modifier.height(4.dp))
+    if (group != null) {
+        Text(
+            "This gauge is in the group \"${group.id}\". The group owns these values; " +
+                "edit them at the group so every member stays in step.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.height(8.dp))
+        ValeRow("Low critical", numberText(group.thresholds.lowCrit))
+        ValeRow("Low warning", numberText(group.thresholds.lowWarn))
+        ValeRow("Warning", numberText(group.thresholds.warn))
+        ValeRow("Critical", numberText(group.thresholds.crit))
+        ValeRow("Jitter", jitterText(group.jitter))
+        ValeRow("Fade", group.fadeMs?.let { "${numberText(it)} ms" } ?: "Instant")
+        return
+    }
+    if (facts == null) {
+        Text(
+            "This gauge has no document to hold thresholds.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.error,
+        )
+        return
+    }
+
+    Text(
+        "Four boundaries, low to high. A boundary may be blank; the present ones " +
+            "must still ascend.",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    Spacer(Modifier.height(8.dp))
+    var lowCrit by remember(facts) { mutableStateOf(numberText(facts.thresholds.lowCrit)) }
+    var lowWarn by remember(facts) { mutableStateOf(numberText(facts.thresholds.lowWarn)) }
+    var warn by remember(facts) { mutableStateOf(numberText(facts.thresholds.warn)) }
+    var crit by remember(facts) { mutableStateOf(numberText(facts.thresholds.crit)) }
+    var jitter by remember(facts) { mutableStateOf(numberText(facts.zoneJitter)) }
+    var fade by remember(facts) { mutableStateOf(numberText(facts.zoneFadeMs)) }
+    var localError by remember(facts) { mutableStateOf<String?>(null) }
+
+    fun apply() {
+        val texts = listOf(lowCrit, lowWarn, warn, crit)
+        if (texts.any { it.isNotBlank() && it.trim().toDoubleOrNull() == null }) {
+            localError = "Every non-blank threshold must be a number."
+            return
+        }
+        val values = Thresholds.Values(
+            lowCrit = lowCrit.trim().toDoubleOrNull(),
+            lowWarn = lowWarn.trim().toDoubleOrNull(),
+            warn = warn.trim().toDoubleOrNull(),
+            crit = crit.trim().toDoubleOrNull(),
+        )
+        val jitterValue = jitter.trim().toDoubleOrNull()
+        if (jitter.isNotBlank() && jitterValue == null) {
+            localError = "Jitter must be a number of channel units."
+            return
+        }
+        val fadeValue = fade.trim().toDoubleOrNull()
+        if (fade.isNotBlank() && fadeValue == null) {
+            localError = "The fade must be a number of milliseconds."
+            return
+        }
+        localError = Thresholds.problem(values)
+            ?: Thresholds.marginProblem(jitterValue, "Jitter")
+            ?: Thresholds.fadeProblem(fadeValue)
+        if (localError != null) return
+        onApplyThresholds(values, jitterValue, fadeValue)
+    }
+
+    ThresholdFields(
+        lowCrit = lowCrit,
+        lowWarn = lowWarn,
+        warn = warn,
+        crit = crit,
+        onChange = { boundary, text ->
+            when (boundary) {
+                "low_crit" -> lowCrit = text
+                "low_warn" -> lowWarn = text
+                "warn" -> warn = text
+                "crit" -> crit = text
+            }
+            localError = null
+        },
+        onError = { localError = it },
+    )
+    Spacer(Modifier.height(8.dp))
+    Row(modifier = Modifier.fillMaxWidth()) {
+        OutlinedTextField(
+            value = jitter,
+            onValueChange = {
+                jitter = it
+                localError = null
+            },
+            modifier = Modifier.weight(1f),
+            singleLine = true,
+            label = { Text("Jitter") },
+            supportingText = { Text("Hysteresis on every boundary") },
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+        )
+        Spacer(Modifier.width(12.dp))
+        OutlinedTextField(
+            value = fade,
+            onValueChange = {
+                fade = it
+                localError = null
+            },
+            modifier = Modifier.weight(1f),
+            singleLine = true,
+            label = { Text("Fade (ms)") },
+            supportingText = { Text("0 = instant") },
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+        )
+    }
+    val shown = localError ?: message
+    shown?.let {
+        Spacer(Modifier.height(4.dp))
+        Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+    }
+    Spacer(Modifier.height(8.dp))
+    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+        Button(onClick = { apply() }) { Text("Apply thresholds") }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ThresholdFields(
+    lowCrit: String,
+    lowWarn: String,
+    warn: String,
+    crit: String,
+    onChange: (boundary: String, text: String) -> Unit,
+    onError: (String?) -> Unit,
+) {
+    val fields = listOf(
+        "low_crit" to ("Low critical" to lowCrit),
+        "low_warn" to ("Low warning" to lowWarn),
+        "warn" to ("Warning" to warn),
+        "crit" to ("Critical" to crit),
+    )
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        fields.forEach { (boundary, labelAndValue) ->
+            val (label, value) = labelAndValue
+            OutlinedTextField(
+                value = value,
+                onValueChange = {
+                    onChange(boundary, it)
+                    onError(null)
+                },
+                modifier = Modifier.width(150.dp),
+                singleLine = true,
+                label = { Text(label) },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+            )
+        }
+    }
+}
+
+// -- groups --------------------------------------------------------------------
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun GroupSection(
+    gaugeName: String,
+    binding: String?,
+    facts: GaugeEdits.Facts?,
+    group: GroupEdits.Section?,
+    channels: List<ChannelEntry>,
+    message: String?,
+    onCreateGroup: (
+        String,
+        String,
+        Thresholds.Values,
+        Map<String, Double?>,
+        Double?,
+    ) -> Unit,
+    onJoinGroup: (String) -> Unit,
+    onLeaveGroup: () -> Unit,
+    onEditGroup: () -> Unit,
+) {
+    Text("Group", style = MaterialTheme.typography.titleMedium)
+    Spacer(Modifier.height(4.dp))
+    if (group == null) {
+        Text(
+            "This dashboard's document could not be read, so its groups are not available.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.error,
+        )
+        return
+    }
+
+    val member = group.group
+    if (member != null) {
+        Text(
+            "A group shares one channel binding and one threshold set across its members. " +
+                "This gauge is a member of \"${member.id}\".",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.height(8.dp))
+        ValeRow("Channel", member.channel)
+        ValeRow("Members", member.memberCount.toString())
+        message?.let {
+            Spacer(Modifier.height(4.dp))
+            Text(
+                it,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+            )
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(onClick = onEditGroup) { Text("Edit group") }
+            TextButton(onClick = onLeaveGroup) { Text("Leave group") }
+        }
+        return
+    }
+
+    group.dangling?.let { dangling ->
+        Text(
+            "This gauge says it belongs to \"$dangling\", but that group does not list " +
+                "it. Join a group below, or leave to clear the stale reference.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.error,
+        )
+        Spacer(Modifier.height(4.dp))
+        TextButton(onClick = onLeaveGroup) { Text("Clear the stale group reference") }
+    }
+
+    var creating by remember { mutableStateOf(false) }
+    if (!creating) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(onClick = { creating = true }) { Text("Create a group around this gauge") }
+        }
+        Spacer(Modifier.height(12.dp))
+        Text(
+            "Or join an existing group",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        if (group.groups.isEmpty()) {
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "This dashboard has no groups yet.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        } else {
+            group.groups.forEach { candidate ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(candidate.id, style = MaterialTheme.typography.bodyLarge)
+                        Text(
+                            "${candidate.channel} · ${candidate.memberCount} " +
+                                if (candidate.memberCount == 1) "member" else "members",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    TextButton(onClick = { onJoinGroup(candidate.id) }) { Text("Join") }
+                }
+            }
+        }
+        message?.let {
+            Spacer(Modifier.height(4.dp))
+            Text(
+                it,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+            )
+        }
+        return
+    }
+
+    // The create form, inline: name, channel (the searchable picker reused),
+    // thresholds, per-boundary jitter and fade. Defaults are this gauge's own
+    // facts, so "around this gauge" starts from what it already shows.
+    var name by remember(facts) { mutableStateOf("") }
+    var channel by remember(facts) { mutableStateOf(binding ?: "") }
+    var picking by remember { mutableStateOf(false) }
+    var lowCrit by remember(facts) { mutableStateOf(numberText(facts?.thresholds?.lowCrit)) }
+    var lowWarn by remember(facts) { mutableStateOf(numberText(facts?.thresholds?.lowWarn)) }
+    var warn by remember(facts) { mutableStateOf(numberText(facts?.thresholds?.warn)) }
+    var crit by remember(facts) { mutableStateOf(numberText(facts?.thresholds?.crit)) }
+    var jitterCrit by remember(facts) { mutableStateOf("") }
+    var jitterLowCrit by remember(facts) { mutableStateOf("") }
+    var jitterLowWarn by remember(facts) { mutableStateOf("") }
+    var jitterWarn by remember(facts) { mutableStateOf("") }
+    var fade by remember(facts) { mutableStateOf(numberText(facts?.zoneFadeMs)) }
+    var localError by remember(facts) { mutableStateOf<String?>(null) }
+
+    fun create() {
+        val texts = listOf(lowCrit, lowWarn, warn, crit)
+        if (texts.any { it.isNotBlank() && it.trim().toDoubleOrNull() == null }) {
+            localError = "Every non-blank threshold must be a number."
+            return
+        }
+        val values = Thresholds.Values(
+            lowCrit = lowCrit.trim().toDoubleOrNull(),
+            lowWarn = lowWarn.trim().toDoubleOrNull(),
+            warn = warn.trim().toDoubleOrNull(),
+            crit = crit.trim().toDoubleOrNull(),
+        )
+        val jitter = mapOf(
+            "low_crit" to jitterLowCrit.trim().toDoubleOrNull(),
+            "low_warn" to jitterLowWarn.trim().toDoubleOrNull(),
+            "warn" to jitterWarn.trim().toDoubleOrNull(),
+            "crit" to jitterCrit.trim().toDoubleOrNull(),
+        )
+        if (listOf(jitterLowCrit, jitterLowWarn, jitterWarn, jitterCrit)
+                .any { it.isNotBlank() && it.trim().toDoubleOrNull() == null }
+        ) {
+            localError = "Every non-blank jitter must be a number."
+            return
+        }
+        val fadeValue = fade.trim().toDoubleOrNull()
+        if (fade.isNotBlank() && fadeValue == null) {
+            localError = "The fade must be a number of milliseconds."
+            return
+        }
+        localError = Thresholds.problem(values) ?: Thresholds.fadeProblem(fadeValue)
+        if (localError != null) return
+        onCreateGroup(name, channel, values, jitter, fadeValue)
+    }
+
+    Text(
+        "Create a group around $gaugeName",
+        style = MaterialTheme.typography.bodyLarge,
+    )
+    Spacer(Modifier.height(8.dp))
+    OutlinedTextField(
+        value = name,
+        onValueChange = {
+            name = it
+            localError = null
+        },
+        modifier = Modifier.fillMaxWidth(),
+        singleLine = true,
+        label = { Text("Name") },
+        placeholder = { Text("e.g. Coolant alarm") },
+        supportingText = { Text("Stored as the group's id, e.g. coolant-alarm.") },
+    )
+    Spacer(Modifier.height(8.dp))
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { picking = true }
+            .padding(vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                "Channel",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Text(channel.ifBlank { "Unbound" }, style = MaterialTheme.typography.bodyLarge)
+        }
+        Text("Choose", color = MaterialTheme.colorScheme.primary)
+    }
+    if (picking) {
+        ChannelPicker(
+            gaugeName = "Group channel",
+            channels = channels,
+            current = channel,
+            deviceNote = null,
+            onDismiss = { picking = false },
+            onPick = {
+                channel = it.name
+                picking = false
+            },
+        )
+    }
+    ThresholdFields(
+        lowCrit = lowCrit,
+        lowWarn = lowWarn,
+        warn = warn,
+        crit = crit,
+        onChange = { boundary, text ->
+            when (boundary) {
+                "low_crit" -> lowCrit = text
+                "low_warn" -> lowWarn = text
+                "warn" -> warn = text
+                "crit" -> crit = text
+            }
+            localError = null
+        },
+        onError = { localError = it },
+    )
+    Spacer(Modifier.height(8.dp))
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        listOf(
+            "Low crit jitter" to jitterLowCrit,
+            "Low warn jitter" to jitterLowWarn,
+            "Warn jitter" to jitterWarn,
+            "Crit jitter" to jitterCrit,
+        ).forEachIndexed { index, (label, value) ->
+            OutlinedTextField(
+                value = value,
+                onValueChange = {
+                    when (index) {
+                        0 -> jitterLowCrit = it
+                        1 -> jitterLowWarn = it
+                        2 -> jitterWarn = it
+                        3 -> jitterCrit = it
+                    }
+                    localError = null
+                },
+                modifier = Modifier.width(160.dp),
+                singleLine = true,
+                label = { Text(label) },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+            )
+        }
+    }
+    Spacer(Modifier.height(8.dp))
+    OutlinedTextField(
+        value = fade,
+        onValueChange = {
+            fade = it
+            localError = null
+        },
+        modifier = Modifier.fillMaxWidth(),
+        singleLine = true,
+        label = { Text("Fade (ms)") },
+        supportingText = { Text("The colour cross-fade every member shares.") },
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+    )
+    val shown = localError ?: message
+    shown?.let {
+        Spacer(Modifier.height(4.dp))
+        Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+    }
+    Spacer(Modifier.height(8.dp))
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.End,
+    ) {
+        TextButton(onClick = { creating = false }) { Text("Cancel") }
+        Spacer(Modifier.width(8.dp))
+        Button(onClick = { create() }) { Text("Create group") }
+    }
+}
+
+// -- state colours -------------------------------------------------------------
+
+@Composable
+private fun StateColoursSection(
+    group: GroupEdits.Section?,
+    palette: Map<String, String>,
+    onStateColour: (String, String) -> Unit,
+) {
+    Text("State colours", style = MaterialTheme.typography.titleMedium)
+    Spacer(Modifier.height(4.dp))
+    if (group == null) {
+        Text(
+            "This dashboard's document could not be read, so its colours are not available.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.error,
+        )
+        return
+    }
+    Text(
+        if (group?.group != null) {
+            "Each member paints its own five states. These colours are this placement's; " +
+                "the group owns the thresholds, not the look."
+        } else {
+            "These colours belong to the gauge's base palette, so every placement of it " +
+                "shares them."
+        },
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    Spacer(Modifier.height(8.dp))
+    var picking by remember { mutableStateOf<String?>(null) }
+    for (token in StateColours.TOKENS) {
+        val current = group?.stateColours?.get(token) ?: palette[token]
+        StateColourRow(
+            token = token,
+            colour = current,
+            onClick = { picking = token },
+        )
+    }
+    val token = picking
+    if (token != null) {
+        val current = group?.stateColours?.get(token) ?: palette[token]
+            ?: DEFAULT_STATE_COLOURS[token] ?: "#ffffff"
+        ColourPickerDialog(
+            token = token,
+            initial = current,
+            onDismiss = { picking = null },
+            onPick = {
+                picking = null
+                onStateColour(token, it)
+            },
+        )
+    }
+}
+
+private val DEFAULT_STATE_COLOURS = mapOf(
+    "low_crit" to "#8b5cf6",
+    "low_warn" to "#38bdf8",
+    "warn" to "#f59e0b",
+    "crit" to "#ef4444",
+)
+
+/** A small palette offered before the hex field; any CSS colour is accepted. */
+private val COLOUR_SWATCHES = listOf(
+    "#ef4444", "#f59e0b", "#eab308", "#84cc16",
+    "#22c55e", "#14b8a6", "#38bdf8", "#3b82f6",
+    "#8b5cf6", "#d946ef", "#ec4899", "#f8fafc",
+    "#94a3b8", "#334155", "#10161d", "#000000",
+)
+
+@Composable
+private fun StateColourRow(token: String, colour: String?, onClick: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(30.dp)
+                .background(parseColour(colour) ?: MaterialTheme.colorScheme.surfaceVariant, CircleShape)
+                .border(1.dp, MaterialTheme.colorScheme.outline, CircleShape),
+        )
+        Spacer(Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(stateLabel(token), style = MaterialTheme.typography.bodyLarge)
+        }
+        Text(
+            colour ?: "Default",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.width(8.dp))
+        Text("Change", color = MaterialTheme.colorScheme.primary)
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ColourPickerDialog(
+    token: String,
+    initial: String,
+    onDismiss: () -> Unit,
+    onPick: (String) -> Unit,
+) {
+    var hex by remember { mutableStateOf(initial) }
+    var error by remember { mutableStateOf<String?>(null) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("${stateLabel(token)} colour") },
+        text = {
+            Column {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    COLOUR_SWATCHES.forEach { swatch ->
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .background(parseColour(swatch) ?: Color.Gray, RoundedCornerShape(6.dp))
+                                .border(
+                                    if (swatch.equals(hex.trim(), ignoreCase = true)) 3.dp else 1.dp,
+                                    MaterialTheme.colorScheme.outline,
+                                    RoundedCornerShape(6.dp),
+                                )
+                                .clickable {
+                                    hex = swatch
+                                    error = null
+                                },
+                        )
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+                OutlinedTextField(
+                    value = hex,
+                    onValueChange = {
+                        hex = it
+                        error = StateColours.problem(token, it)
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    isError = error != null,
+                    label = { Text("Colour") },
+                    supportingText = { error?.let { message -> Text(message) } },
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    val problem = StateColours.problem(token, hex)
+                    if (problem != null) {
+                        error = problem
+                    } else {
+                        onPick(hex.trim())
+                    }
+                },
+            ) { Text("Apply") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}
+
+/** The six-digit/three-digit hex forms Compose can preview; others draw grey. */
+private fun parseColour(value: String?): Color? {
+    val text = value?.trim() ?: return null
+    if (!text.startsWith("#")) return null
+    val hex = text.substring(1)
+    return when (hex.length) {
+        3, 4 -> runCatching {
+            Color(
+                red = "${hex[0]}${hex[0]}".toInt(16),
+                green = "${hex[1]}${hex[1]}".toInt(16),
+                blue = "${hex[2]}${hex[2]}".toInt(16),
+            )
+        }.getOrNull()
+        6, 8 -> runCatching { Color(("ff" + hex.take(6)).toLong(16)) }.getOrNull()
+        else -> null
+    }
+}
+
+private fun stateLabel(token: String): String = when (token) {
+    "low_crit" -> "Low critical"
+    "low_warn" -> "Low warning"
+    "warn" -> "Warning"
+    "crit" -> "Critical"
+    else -> token
+}
+
+@Composable
+private fun ValeRow(label: String, value: String) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 3.dp),
+    ) {
+        Text(
+            label,
+            modifier = Modifier.weight(1f),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Text(value.ifBlank { "—" }, style = MaterialTheme.typography.bodyMedium)
+    }
+}
+
+private fun jitterText(jitter: Map<String, Double?>): String =
+    Thresholds.BOUNDARIES
+        .mapNotNull { boundary -> jitter[boundary]?.let { "$boundary ${numberText(it)}" } }
+        .joinToString(", ")
+        .ifBlank { "1% of range" }
 
 /** A section whose controls arrive with a later stage of the editor. */
 @Composable

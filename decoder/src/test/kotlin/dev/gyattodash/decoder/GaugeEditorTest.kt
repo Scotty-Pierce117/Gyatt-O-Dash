@@ -79,7 +79,12 @@ class GaugeEditorTest {
 
         // The document on disk is what changed: the editor reads it back.
         assertEquals(
-            GaugeEdits.Facts(min = -500.0, max = 9000.0, units = "rpm"),
+            GaugeEdits.Facts(
+                min = -500.0,
+                max = 9000.0,
+                units = "rpm",
+                thresholds = Thresholds.Values(warn = 6500.0, crit = 7200.0),
+            ),
             store.gaugeFacts(id, tach),
         )
         assertEquals(
@@ -112,7 +117,12 @@ class GaugeEditorTest {
             "a refused range must not rewrite the document",
         )
         assertEquals(
-            GaugeEdits.Facts(min = 0.0, max = 8000.0, units = "rpm"),
+            GaugeEdits.Facts(
+                min = 0.0,
+                max = 8000.0,
+                units = "rpm",
+                thresholds = Thresholds.Values(warn = 6500.0, crit = 7200.0),
+            ),
             store.gaugeFacts(id, tach),
         )
     }

@@ -683,7 +683,28 @@
       var gauge = byId[String(ref)];
       var data = gauge && gauge.data;
       if (!data) return '';
-      return JSON.stringify([data.range || null, data.units == null ? '' : data.units]);
+      // Everything a host is constructed from on the gauge side: the scale and
+      // units (the static layer), the standalone thresholds and their zone
+      // hysteresis/fade (the state layer), and the base state palette the
+      // colour pickers write. A push that moves any of them must rebuild.
+      var motion = gauge.motion && gauge.motion.elements && gauge.motion.elements.zone;
+      var palette = gauge.style && gauge.style.palette;
+      return JSON.stringify([
+        data.range || null,
+        data.units == null ? '' : data.units,
+        data.low_crit == null ? null : data.low_crit,
+        data.low_warn == null ? null : data.low_warn,
+        data.warn == null ? null : data.warn,
+        data.crit == null ? null : data.crit,
+        motion && motion.jitter != null ? motion.jitter : null,
+        motion && motion.fade_ms != null ? motion.fade_ms : null,
+        palette ? [
+          palette.warn == null ? null : palette.warn,
+          palette.crit == null ? null : palette.crit,
+          palette.low_warn == null ? null : palette.low_warn,
+          palette.low_crit == null ? null : palette.low_crit,
+        ] : null,
+      ]);
     }
     var out = [['groups', dash && dash.groups ? JSON.stringify(dash.groups) : '']];
     pages.forEach(function (page) {

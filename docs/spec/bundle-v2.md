@@ -119,8 +119,9 @@ Four model facts worth stating:
   `jitter` (1 % of the range when absent). A member's `state_style` holds the
   sparse per-state style/motion, and `motion.elements.zone.fade_ms` cross-fades
   its palette when the state changes. The phone carries all of it verbatim, the
-  host evaluates a member against the group's five states, and there is no
-  group editor on the phone yet
+  host evaluates a member against the group's five states, and the gauge editor
+  creates, joins, leaves and edits groups on the phone — a member's editor shows
+  the group's thresholds read-only and links to the group's own surface
   ([#45](https://github.com/Scotty-Pierce117/Gyatt-O-Dash/issues/45)). The
   group's channel should also be a channel its gauges bind: the export closure is
   built from gauges, so a group-only channel is not polled.

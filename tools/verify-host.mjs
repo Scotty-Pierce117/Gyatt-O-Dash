@@ -611,6 +611,37 @@ async function verifyGaugeEdits(bundle) {
     throw new Error('the rebuilt host does not carry the edited units');
   }
 
+  // The standalone thresholds and the zone slot's jitter/fade are binding
+  // facts too: the state layer is resolved once, in the constructor.
+  const thresholdedBefore = harness.hosts.length;
+  const thresholded = JSON.parse(JSON.stringify(reunit));
+  thresholded.data.low_crit = 400;
+  thresholded.data.low_warn = 900;
+  thresholded.data.warn = 6100;
+  thresholded.data.crit = 7300;
+  thresholded.motion = { elements: { zone: { jitter: 12, fade_ms: 150 } } };
+  harness.host.setGauges([thresholded]);
+  if (harness.hosts.length <= thresholdedBefore) {
+    throw new Error('a threshold edit did not rebuild the GaugeHost');
+  }
+  const thresholdHost = hostFor(harness.hosts, item.gauge_ref).options.gauge;
+  if (thresholdHost.data.warn !== 6100 || thresholdHost.motion?.elements?.zone?.jitter !== 12) {
+    throw new Error('the rebuilt host does not carry the edited thresholds and jitter');
+  }
+
+  // A base state colour (the standalone gauge's palette layer) is the third
+  // binding fact the editor writes to a gauge document.
+  const paletteBefore = harness.hosts.length;
+  const coloured = JSON.parse(JSON.stringify(thresholded));
+  coloured.style = { palette: { warn: '#00ff00', crit: '#ff0000' } };
+  harness.host.setGauges([coloured]);
+  if (harness.hosts.length <= paletteBefore) {
+    throw new Error('a gauge palette edit did not rebuild the GaugeHost');
+  }
+  if (hostFor(harness.hosts, item.gauge_ref).options.gauge?.style?.palette?.warn !== '#00ff00') {
+    throw new Error('the rebuilt host does not carry the edited state colour');
+  }
+
   // Unusable input is reported, not thrown; an unknown gauge is not added.
   const reportsBefore = harness.reports.length;
   harness.host.setGauges('{ not a list');
@@ -1031,6 +1062,172 @@ async function verifyGroups() {
   return { member: GROUP_MEMBER, nonMember: GROUP_NON_MEMBER, states: Object.keys(seen), fadeMs: FADE_MS };
 }
 
+// --- a group authored through the store (issue #60, stage 2) -----------------
+
+const STORE_GROUP = 'tach-alarm';
+const STORE_MEMBER = 'fixture-tach';
+const STORE_FADE = 200;
+const STORE_COLOURS = {
+  low_crit: '#a78bfa',
+  low_warn: '#38bdf8',
+  warn: '#ff0000',
+  crit: '#ff2d55',
+};
+
+/**
+ * The document the phone's store writes for "create a group around this
+ * gauge": one entry in `dash.groups` with the channel, the four boundaries,
+ * per-boundary jitter and the member ref; the instance's `group` hint; the
+ * member's zone fade in `motion_overrides`; and the four state colours on the
+ * member's `state_style`. This is the authored shape, not a hand-built demo:
+ * the decoder's `ThresholdEditorTest` pins the same fields from Kotlin.
+ */
+function withStoreAuthoredGroup(bundle) {
+  const copy = JSON.parse(JSON.stringify(bundle));
+  const page = copy.dash?.pages?.[0];
+  if (!page) throw new Error('fixture has no page to hang the authored group on');
+  const item = (page.items ?? []).find((entry) => entry.gauge_ref === STORE_MEMBER);
+  if (!item) throw new Error(`fixture places no ${STORE_MEMBER} to make a group member`);
+  const gauge = (copy.gauges ?? []).find((entry) => entry.id === STORE_MEMBER);
+  if (!gauge) throw new Error(`fixture has no gauge ${STORE_MEMBER}`);
+
+  // `GroupEdits.create` in the decoder: slugged id, channel binding, the four
+  // boundaries, the authored jitter and one member; the instance's hint is set
+  // in the same write, and the group fade lands on the member.
+  copy.dash.groups = [{
+    id: STORE_GROUP,
+    channel: gauge.data.channel,
+    low_crit: 500,
+    low_warn: 1000,
+    warn: 6000,
+    crit: 7000,
+    jitter: { warn: 15, crit: 10 },
+    members: [{ page_id: page.id, gauge_ref: STORE_MEMBER }],
+  }];
+  item.group = STORE_GROUP;
+  item.motion_overrides = { elements: { zone: { fade_ms: STORE_FADE } } };
+
+  // `GroupEdits.withStateColour`: one entry per state, each only the colour it
+  // changes. The normal look (and the fade's start) comes from the gauge
+  // palette, as it does for an untouched gauge.
+  item.state_style = {
+    low_crit: { style: { palette: { low_crit: STORE_COLOURS.low_crit } } },
+    low_warn: { style: { palette: { low_warn: STORE_COLOURS.low_warn } } },
+    warn: { style: { palette: { warn: STORE_COLOURS.warn } } },
+    crit: { style: { palette: { crit: STORE_COLOURS.crit } } },
+  };
+  gauge.style = {
+    ...(gauge.style ?? {}),
+    palette: {
+      ...(gauge.style?.palette ?? {}),
+      value: '#00ff00',
+      warn: '#0000ff',
+    },
+  };
+  return { page, group: copy.dash.groups[0], bundle: copy };
+}
+
+/** A store-authored group drives the member through all five states and fades. */
+async function verifyStoreAuthoredGroup() {
+  const { page, group, bundle: authored } = withStoreAuthoredGroup(
+    JSON.parse(readFileSync(bundlePath, 'utf8')),
+  );
+  const harness = await loadHost(authored);
+
+  // The wiring pin: the authored document reached the host's options intact.
+  const options = hostFor(harness.hosts, STORE_MEMBER).options;
+  if (JSON.stringify(options.groups) !== JSON.stringify(authored.dash.groups)) {
+    throw new Error('host.js did not pass the store-authored groups to GaugeHost: ' +
+      `got ${JSON.stringify(options.groups)}, want ${JSON.stringify(authored.dash.groups)}`);
+  }
+  if (options.instance?.group !== STORE_GROUP) {
+    throw new Error(`the member's group hint did not reach the host: ${options.instance?.group}`);
+  }
+  if (options.pageId !== page.id) {
+    throw new Error(`host.js passed pageId ${JSON.stringify(options.pageId)}, not ${page.id}`);
+  }
+
+  const values = { [group.channel]: 0 };
+  const real = new GaugeCore.GaugeHost({
+    canvas: makeCanvas(),
+    gauge: options.gauge,
+    dashboardDefaults: options.dashboardDefaults,
+    instance: options.instance,
+    groups: options.groups,
+    pageId: options.pageId,
+    valueProvider: null,
+    inputValueProvider: null,
+    channelSource: { getValue: (name) => values[String(name)] },
+    createSandboxRunner,
+    createStaticCanvas: (w, h) => {
+      const c = makeCanvas();
+      c.width = w;
+      c.height = h;
+      return c;
+    },
+  });
+  real.resize(240, 120, 1);
+
+  if (real.groupBinding?.id !== STORE_GROUP) {
+    throw new Error(`the authored member resolved no group (${real.groupBinding?.id})`);
+  }
+
+  const seen = {};
+  let now = 2000;
+  const settle = (value, expected, token) => {
+    values[group.channel] = value;
+    now += 16;
+    real.render(now);
+    if (real.zoneLevel !== expected) {
+      throw new Error(`the authored group at ${value} reports ${real.zoneLevel}, not ${expected}`);
+    }
+    // The authored base fade runs on every transition; let it finish before
+    // reading the target palette.
+    now += STORE_FADE + 16;
+    real.render(now);
+    if (token) {
+      const colour = real.resolvedStyle.palette[token.key];
+      if (colour !== token.colour) {
+        throw new Error(`state ${expected} paints ${token.key} ${colour}, not ${token.colour}`);
+      }
+      seen[expected] = colour;
+    }
+  };
+
+  settle(100, 'low_crit', { key: 'lowCrit', colour: STORE_COLOURS.low_crit });
+  settle(800, 'low_warn', { key: 'lowWarn', colour: STORE_COLOURS.low_warn });
+  settle(3000, 'normal', { key: 'value', colour: '#00ff00' });
+
+  // Entering warn runs the member's authored 200 ms fade from the base colour.
+  now += 16;
+  values[group.channel] = 6500;
+  if (real.render(now) !== true) throw new Error('the authored fade did not keep the frame loop alive');
+  const fadeStart = now;
+  if (real.zoneLevel !== 'warn') throw new Error(`6500 reports ${real.zoneLevel}, not warn`);
+  if (real.resolvedStyle.palette.warn !== '#0000ff') {
+    throw new Error(`the fade did not start from the base warn colour: ${real.resolvedStyle.palette.warn}`);
+  }
+  seen.warn = STORE_COLOURS.warn;
+
+  now = fadeStart + STORE_FADE / 2;
+  real.render(now);
+  if (real.resolvedStyle.palette.warn !== '#800080') {
+    throw new Error(`halfway through the authored fade warn is ${real.resolvedStyle.palette.warn}`);
+  }
+  now = fadeStart + STORE_FADE;
+  real.render(now);
+  if (real.resolvedStyle.palette.warn !== STORE_COLOURS.warn) {
+    throw new Error(`the authored fade did not finish: ${real.resolvedStyle.palette.warn}`);
+  }
+
+  settle(7500, 'crit', { key: 'crit', colour: STORE_COLOURS.crit });
+
+  if (new Set(Object.values(seen)).size !== 5) {
+    throw new Error(`the authored group did not paint five distinct states: ${JSON.stringify(seen)}`);
+  }
+  return { member: STORE_MEMBER, states: Object.keys(seen), fadeMs: STORE_FADE };
+}
+
 // --- the live-mode seam ------------------------------------------------------
 
 /**
@@ -1433,6 +1630,7 @@ const fonts = await verifyFonts(bundle);
 const frameGate = await verifyFrameGate(bundle);
 const modeStability = await verifyModeStability(bundle);
 const groups = await verifyGroups();
+const authoredGroup = await verifyStoreAuthoredGroup();
 
 console.log(`ok: ${rendered} gauges rendered from ${bundlePath.split(/[\\/]/).pop()}`);
 console.log(`    engine ${(readFileSync(enginePath).length / 1024).toFixed(0)} KB, ` +
@@ -1455,3 +1653,5 @@ console.log(`    frame gate: ${frameGate.fps} fps skips a 16 ms tick, draws the 
 console.log(`    mode seam: ${modeStability.hosts} hosts steady across repeated live-refresh pushes`);
 console.log(`    groups: ${groups.member} five states (${groups.states.join('/')}), ` +
   `${groups.fadeMs} ms fade, ${groups.nonMember} keeps its own thresholds`);
+console.log(`    authored group: ${authoredGroup.member} sweeps ` +
+  `${authoredGroup.states.join('/')} with a ${authoredGroup.fadeMs} ms fade`);

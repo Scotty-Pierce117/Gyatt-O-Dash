@@ -726,6 +726,131 @@ class DocumentStore(private val root: File) {
         return GaugeEdits.Outcome.Written(next.toString())
     }
 
+    /**
+     * The gauge's standalone thresholds (`data.low_crit` … `data.crit`), its
+     * zone jitter and zone fade, in one atomic gauge-document write. The order
+     * rule is the model's (`Thresholds.problem`); a refusal writes nothing.
+     */
+    fun setGaugeThresholds(
+        id: String,
+        gaugeId: String,
+        thresholds: Thresholds.Values,
+        jitter: Double?,
+        fadeMs: Double?,
+    ): GaugeEdits.Outcome {
+        Thresholds.problem(thresholds)?.let { return GaugeEdits.Outcome.Refused(it) }
+        Thresholds.marginProblem(jitter, "Jitter")?.let { return GaugeEdits.Outcome.Refused(it) }
+        Thresholds.fadeProblem(fadeMs)?.let { return GaugeEdits.Outcome.Refused(it) }
+        return writeGauge(id, gaugeId) {
+            GaugeEdits.withThresholds(it, thresholds, jitter, fadeMs)
+        }
+    }
+
+    /**
+     * One base state colour of a standalone gauge (`style.palette`). This is
+     * the gauge's shared state layer; a group member's own colours live on the
+     * placement (`state_style`) and are written by [setMemberStateColour].
+     */
+    fun setGaugeStateColour(
+        id: String,
+        gaugeId: String,
+        token: String,
+        colour: String?,
+    ): GaugeEdits.Outcome {
+        StateColours.problem(token, colour)?.let { return GaugeEdits.Outcome.Refused(it) }
+        return writeGauge(id, gaugeId) { GaugeEdits.withStateColour(it, token, colour) }
+    }
+
+    // -- the gauge editor: groups (issue #60) -----------------------------------
+
+    /**
+     * This placement's group facts, every group the dashboard carries (for the
+     * join list) and the placement's own state colours.
+     *
+     * @throws DocumentException when the dash document exists and cannot be read.
+     */
+    fun groupSection(id: String, pageId: String, gaugeRef: String): GroupEdits.Section? =
+        readDash(id)?.let { GroupEdits.section(it, pageId, gaugeRef) }
+
+    /** Creates a group around this placement; one atomic dash write. */
+    fun createGroup(
+        id: String,
+        pageId: String,
+        gaugeRef: String,
+        name: String,
+        channel: String,
+        thresholds: Thresholds.Values,
+        jitter: Map<String, Double?>,
+        fadeMs: Double?,
+    ): GroupEdits.Outcome = writeDash(id) { dash ->
+        GroupEdits.create(dash, pageId, gaugeRef, name, channel, thresholds, jitter, fadeMs)
+    }
+
+    /** Joins an existing group; the previous group is pruned when it empties. */
+    fun joinGroup(
+        id: String,
+        pageId: String,
+        gaugeRef: String,
+        groupId: String,
+    ): GroupEdits.Outcome = writeDash(id) { dash ->
+        GroupEdits.join(dash, pageId, gaugeRef, groupId)
+    }
+
+    /** Leaves the placement's group; an empty group is deleted. */
+    fun leaveGroup(id: String, pageId: String, gaugeRef: String): GroupEdits.Outcome =
+        writeDash(id) { dash -> GroupEdits.leave(dash, pageId, gaugeRef) }
+
+    /**
+     * Rewrites one group's thresholds and jitter, and the fade its members
+     * share (stored per member — the model has no group fade slot).
+     */
+    fun setGroupThresholds(
+        id: String,
+        groupId: String,
+        thresholds: Thresholds.Values,
+        jitter: Map<String, Double?>,
+        fadeMs: Double?,
+    ): GroupEdits.Outcome = writeDash(id) { dash ->
+        GroupEdits.update(dash, groupId, thresholds, jitter, fadeMs)
+    }
+
+    /** One state colour on a member placement (`state_style`). One dash write. */
+    fun setMemberStateColour(
+        id: String,
+        pageId: String,
+        gaugeRef: String,
+        state: String,
+        colour: String?,
+    ): GroupEdits.Outcome = writeDash(id) { dash ->
+        GroupEdits.withStateColour(dash, pageId, gaugeRef, state, colour)
+    }
+
+    /**
+     * Reads, edits and writes the dash document in one step, refusing by name
+     * when it is absent or torn. The edit's own refusal writes nothing.
+     */
+    private fun writeDash(
+        id: String,
+        edit: (JsonObject) -> GroupEdits.Outcome,
+    ): GroupEdits.Outcome {
+        val dash = try {
+            readDash(id)
+        } catch (e: DocumentException) {
+            return GroupEdits.Outcome.Refused(
+                e.message ?: "This dashboard's document could not be read.",
+            )
+        } ?: return GroupEdits.Outcome.Refused(
+            "This dashboard has no document to edit. Re-import it to repair it.",
+        )
+        return when (val outcome = edit(dash)) {
+            is GroupEdits.Outcome.Written -> {
+                writeAtomically(dashFile(id), outcome.text)
+                outcome
+            }
+            is GroupEdits.Outcome.Refused -> outcome
+        }
+    }
+
     // -- edits (patches baked into the dash document) ---------------------------
 
     /**
@@ -1122,7 +1247,21 @@ class DocumentStore(private val root: File) {
         (patch["motion"] as? JsonObject)?.let { motion ->
             val preset = (motion["preset"] as? JsonPrimitive)?.contentOrNull
             FeelPresets.spec(preset.orEmpty())?.let { spec ->
-                next = JsonObject(next + ("motion_overrides" to spec))
+                // The preset owns the feel fields it defines; every other
+                // authored motion fact (the zone slot's fade/jitter, a spike,
+                // a blink) survives a preset change. Stale fields from the
+                // previous preset are dropped so `ema` cannot leave a spring's
+                // stiffness behind.
+                val existing = next["motion_overrides"] as? JsonObject
+                    ?: JsonObject(emptyMap())
+                val presetFields = FeelPresets.specs.values.flatMap { it.keys }.toSet()
+                val merged = buildMap {
+                    existing.forEach { (key, value) ->
+                        if (key !in presetFields) put(key, value)
+                    }
+                    spec.forEach { (key, value) -> put(key, value) }
+                }
+                next = JsonObject(next + ("motion_overrides" to JsonObject(merged)))
             }
         }
 

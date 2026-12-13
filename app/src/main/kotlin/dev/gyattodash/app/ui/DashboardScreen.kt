@@ -50,6 +50,8 @@ import dev.gyattodash.app.ui.captureThumbnail
 import dev.gyattodash.decoder.Bundle
 import dev.gyattodash.decoder.DocumentStore
 import dev.gyattodash.decoder.GaugeEdits
+import dev.gyattodash.decoder.GroupEdits
+import dev.gyattodash.decoder.Thresholds
 import dev.gyattodash.decoder.deviceChannels
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -200,6 +202,27 @@ fun DashboardScreen(
             runCatching { store.gaugeFacts(entry.id, ref) }.getOrNull()
         }
     }
+    // The placement's group facts come from the dash document (issue #60): the
+    // group owns the thresholds, so a member's editor reads them here and links
+    // to the group's own surface instead of carrying a second editable copy.
+    var groupVersion by remember(entry.id) { mutableStateOf(0) }
+    val groupSection = remember(
+        entry.id,
+        session.selectedKey,
+        editorOpen,
+        dashJson,
+        groupVersion,
+    ) {
+        val instance = selected
+        if (instance == null) {
+            null
+        } else {
+            runCatching { store.groupSection(entry.id, instance.pageId, instance.gaugeRef) }
+                .getOrNull()
+        }
+    }
+    val groupEditorOpen = session.groupEditorOpen && sheetSelected &&
+        groupSection?.group != null
     val backgroundOpen = backgroundDraft != null
     val documentInstance = selected?.let { instance ->
         dashDoc?.let { DocumentStore.instanceOf(it, instance.pageId, instance.gaugeRef) }
@@ -333,6 +356,18 @@ fun DashboardScreen(
     }
 
     /**
+     * The gauge document's facts are binding facts (host.js's signature): the
+     * static layer is drawn against them, so the host rebuilds. Passed as a
+     * quoted document, the way `setDash` carries one.
+     */
+    fun pushGaugeDocument(text: String) {
+        webViewRef.value?.evaluateJavascript(
+            "window.GyattHost && GyattHost.setGauges(${JSONObject.quote("[$text]")})",
+            null,
+        )
+    }
+
+    /**
      * One gauge-document write from the editor (issue #60): the display range
      * and the units, each at most one atomic write, and one push of the
      * document the host rebuilds from.
@@ -364,13 +399,40 @@ fun DashboardScreen(
         val text = written ?: return
         dirty = true
         gaugeVersion += 1
-        // The range and units are binding facts (host.js's signature): the
-        // static layer is drawn against them, so the gauge is rebuilt. Passed as
-        // a quoted document, the way `setDash` carries one.
-        webViewRef.value?.evaluateJavascript(
-            "window.GyattHost && GyattHost.setGauges(${JSONObject.quote("[$text]")})",
-            null,
-        )
+        pushGaugeDocument(text)
+    }
+
+    /** One gauge-document write's result, in the editor's words. */
+    fun applyGaugeOutcome(outcome: GaugeEdits.Outcome): Boolean = when (outcome) {
+        is GaugeEdits.Outcome.Refused -> {
+            editorMessage = outcome.message
+            false
+        }
+        is GaugeEdits.Outcome.Written -> {
+            editorMessage = null
+            dirty = true
+            gaugeVersion += 1
+            pushGaugeDocument(outcome.text)
+            true
+        }
+    }
+
+    /**
+     * One dash-document write's result: groups, membership and state colours
+     * are binding facts too, so the `dashJson` assignment rebuilds the hosts.
+     */
+    fun applyDashOutcome(outcome: GroupEdits.Outcome): Boolean = when (outcome) {
+        is GroupEdits.Outcome.Refused -> {
+            editorMessage = outcome.message
+            false
+        }
+        is GroupEdits.Outcome.Written -> {
+            editorMessage = null
+            dashJson = outcome.text
+            dirty = true
+            groupVersion += 1
+            true
+        }
     }
 
     fun leaveDashboard() {
@@ -643,7 +705,11 @@ fun DashboardScreen(
                     onOpenEditor = {
                         // A body hold selects the gauge it opens (issue #60).
                         editorMessage = null
-                        session = session.copy(selectedKey = it.key, editorOpen = true)
+                        session = session.copy(
+                            selectedKey = it.key,
+                            editorOpen = true,
+                            groupEditorOpen = false,
+                        )
                     },
                     onManipulating = { manipulating = it },
                     onLayout = { instance, rect, commit, mode ->
@@ -801,43 +867,147 @@ fun DashboardScreen(
         val sheetGauge = selectedGauge
         if (sheetInstance != null && sheetGauge != null) {
             if (editorOpen) {
-                GaugeEditorSheet(
-                    gauge = sheetGauge,
-                    binding = selectedBinding,
-                    preset = selectedPreset,
-                    facts = editorFacts,
-                    canReset = hasBaseline,
-                    message = editorMessage,
-                    onDismiss = {
-                        editorMessage = null
-                        session = session.copy(editorOpen = false)
-                    },
-                    onPickChannel = { session = session.copy(pickerOpen = true) },
-                    onPreset = { id ->
-                        patch(sheetInstance.pageId, sheetInstance.gaugeRef, persist = true) {
-                            it.copy(motion = MotionOverride(id))
-                        }
-                    },
-                    onApply = { min, max, units ->
-                        applyGauge(sheetGauge.id, min, max, units)
-                    },
-                    onReset = {
-                        // The Baseline's instance is restored into the
-                        // document. The gauge document's own facts (its range
-                        // and units) are not a placement and are left alone —
-                        // "Reset all" in the edit bar restores the whole set.
-                        store.resetInstance(
-                            entry.id,
-                            sheetInstance.pageId,
-                            sheetInstance.gaugeRef,
-                        )
-                        pending = pending.without(sheetInstance.pageId, sheetInstance.gaugeRef)
-                        dashJson = store.dashJson(entry.id).orEmpty()
-                        dirty = true
-                        editorMessage = null
-                        session = session.copy(editorOpen = false)
-                    },
-                )
+                val memberGroup = groupSection?.group
+                if (groupEditorOpen && memberGroup != null) {
+                    GroupEditorSheet(
+                        group = memberGroup,
+                        message = editorMessage,
+                        onDismiss = {
+                            editorMessage = null
+                            session = session.copy(groupEditorOpen = false)
+                        },
+                        onApply = { thresholds, jitter, fade ->
+                            applyDashOutcome(
+                                store.setGroupThresholds(
+                                    entry.id,
+                                    memberGroup.id,
+                                    thresholds,
+                                    jitter,
+                                    fade,
+                                ),
+                            )
+                        },
+                    )
+                } else {
+                    GaugeEditorSheet(
+                        gauge = sheetGauge,
+                        binding = selectedBinding,
+                        preset = selectedPreset,
+                        facts = editorFacts,
+                        group = groupSection,
+                        channels = catalogue,
+                        canReset = hasBaseline,
+                        message = editorMessage,
+                        onDismiss = {
+                            editorMessage = null
+                            session = session.copy(editorOpen = false, groupEditorOpen = false)
+                        },
+                        onPickChannel = { session = session.copy(pickerOpen = true) },
+                        onPreset = { id ->
+                            patch(sheetInstance.pageId, sheetInstance.gaugeRef, persist = true) {
+                                it.copy(motion = MotionOverride(id))
+                            }
+                        },
+                        onApply = { min, max, units ->
+                            applyGauge(sheetGauge.id, min, max, units)
+                        },
+                        onApplyThresholds = { thresholds, jitter, fade ->
+                            applyGaugeOutcome(
+                                store.setGaugeThresholds(
+                                    entry.id,
+                                    sheetGauge.id,
+                                    thresholds,
+                                    jitter,
+                                    fade,
+                                ),
+                            )
+                        },
+                        onCreateGroup = { name, channel, thresholds, jitter, fade ->
+                            applyDashOutcome(
+                                store.createGroup(
+                                    entry.id,
+                                    sheetInstance.pageId,
+                                    sheetInstance.gaugeRef,
+                                    name,
+                                    channel,
+                                    thresholds,
+                                    jitter,
+                                    fade,
+                                ),
+                            )
+                        },
+                        onJoinGroup = { groupId ->
+                            applyDashOutcome(
+                                store.joinGroup(
+                                    entry.id,
+                                    sheetInstance.pageId,
+                                    sheetInstance.gaugeRef,
+                                    groupId,
+                                ),
+                            )
+                        },
+                        onLeaveGroup = {
+                            val left = applyDashOutcome(
+                                store.leaveGroup(
+                                    entry.id,
+                                    sheetInstance.pageId,
+                                    sheetInstance.gaugeRef,
+                                ),
+                            )
+                            if (left) session = session.copy(groupEditorOpen = false)
+                        },
+                        onEditGroup = {
+                            editorMessage = null
+                            session = session.copy(groupEditorOpen = true)
+                        },
+                        onStateColour = { token, colour ->
+                            val member = groupSection?.group
+                            if (member != null) {
+                                // A member owns its per-state look on the
+                                // placement; the group owns only the thresholds.
+                                applyDashOutcome(
+                                    store.setMemberStateColour(
+                                        entry.id,
+                                        sheetInstance.pageId,
+                                        sheetInstance.gaugeRef,
+                                        token,
+                                        colour,
+                                    ),
+                                )
+                            } else {
+                                // A standalone gauge's state colours are its
+                                // base palette, shared by every placement.
+                                applyGaugeOutcome(
+                                    store.setGaugeStateColour(
+                                        entry.id,
+                                        sheetGauge.id,
+                                        token,
+                                        colour,
+                                    ),
+                                )
+                            }
+                        },
+                        onReset = {
+                            // The Baseline's instance is restored into the
+                            // document. The gauge document's own facts (its range
+                            // and units) are not a placement and are left alone —
+                            // "Reset all" in the edit bar restores the whole set.
+                            store.resetInstance(
+                                entry.id,
+                                sheetInstance.pageId,
+                                sheetInstance.gaugeRef,
+                            )
+                            pending = pending.without(
+                                sheetInstance.pageId,
+                                sheetInstance.gaugeRef,
+                            )
+                            dashJson = store.dashJson(entry.id).orEmpty()
+                            dirty = true
+                            editorMessage = null
+                            session = session.copy(editorOpen = false, groupEditorOpen = false)
+                        },
+                    )
+                }
             }
 
             if (pickerOpen) {
