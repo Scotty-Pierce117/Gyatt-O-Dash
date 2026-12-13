@@ -83,7 +83,7 @@ class DocumentStore(private val root: File) {
 
     /** Every gauge document on disk, in a stable (file-name) order. */
     fun gaugeDocuments(id: String): List<JsonObject> = gaugeFiles(id).mapNotNull { file ->
-        parse(file.readText()) as? JsonObject
+        parseObjectOrNull(file.readText())
     }
 
     /**
@@ -106,7 +106,7 @@ class DocumentStore(private val root: File) {
             ?: emptyList()
 
     fun dashDocument(id: String): JsonObject? =
-        dashFile(id).takeIf { it.isFile }?.let { parse(it.readText()) as? JsonObject }
+        dashFile(id).takeIf { it.isFile }?.let { file -> parseObjectOrNull(file.readText()) }
 
     /**
      * The dash document, distinguishing absent from unreadable: a file that
@@ -132,22 +132,29 @@ class DocumentStore(private val root: File) {
     }
 
     private fun baselineDocument(id: String): JsonObject? =
-        baselineFile(id).takeIf { it.isFile }?.let { parse(it.readText()) as? JsonObject }
+        baselineFile(id).takeIf { it.isFile }?.let { file -> parseObjectOrNull(file.readText()) }
 
     /** The documents carry the user's edits, so an entry lives while they do. */
     fun isLive(id: String): Boolean = hasDocuments(id) || legacyBundleFile(id).isFile
 
     /**
      * Migration completeness: the dash document parses and every gauge the
-     * bundle carried has its own file. Checked before a thaw is skipped, so a
-     * half-written directory (an interrupted migration) is redone rather than
-     * trusted.
+     * bundle carried has its own file **that parses too**.
+     *
+     * Existence is not proof. A truncated gauge document would otherwise make
+     * the migration skip the thaw, delete the legacy pair, and leave the entry
+     * with a recovery path that no longer exists. Checked before a thaw is
+     * skipped, so a half-written directory (an interrupted migration) is redone
+     * rather than trusted.
      */
     fun documentsComplete(id: String, expectedGaugeIds: Collection<String>): Boolean {
-        if (!dashFile(id).isFile) return false
         if (dashDocument(id) == null) return false
-        return expectedGaugeIds.all { gaugeId -> gaugeFile(id, gaugeId).isFile }
+        return expectedGaugeIds.all { gaugeId -> reads(gaugeFile(id, gaugeId)) }
     }
+
+    /** A document that exists and parses, or false — never throws. */
+    private fun reads(file: File): Boolean =
+        file.isFile && parseObjectOrNull(file.readText()) != null
 
     // -- thaw (import / migration) ---------------------------------------------
 

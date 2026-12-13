@@ -413,6 +413,50 @@ class DocumentsTest {
     }
 
     @Test
+    fun `documentsComplete proves readability, not existence`() {
+        val store = newStore()
+        val fixture = bundle()
+        val ids = fixture.gaugesJson.map { it.gaugeId() }
+        store.thaw(fixture, fixtureFile().readBytes(), null)
+        assertTrue(store.documentsComplete(fixture.dashboardId, ids))
+
+        // A truncated JSON document exists and is a file: that is not enough.
+        store.gaugeFile(fixture.dashboardId, "fixture-tach").writeText("""{"id":"fixture-tach","name":""")
+        assertFalse(store.documentsComplete(fixture.dashboardId, ids))
+
+        // The same for an empty one.
+        store.gaugeFile(fixture.dashboardId, "fixture-tach").writeText("")
+        assertFalse(store.documentsComplete(fixture.dashboardId, ids))
+
+        // And the dash is held to the same standard.
+        store.gaugeFile(fixture.dashboardId, "fixture-tach")
+            .writeText(fixture.gaugesJson.first { it.gaugeId() == "fixture-tach" })
+        assertTrue(store.documentsComplete(fixture.dashboardId, ids))
+        store.dashFile(fixture.dashboardId).writeText("""{"pages":[""")
+        assertFalse(store.documentsComplete(fixture.dashboardId, ids))
+    }
+
+    @Test
+    fun `a torn gauge document redraws the thaw while the legacy pair exists`() {
+        val store = newStore()
+        val fixture = bundle()
+        installLegacy(store, "format-fixture", fixtureText(), null)
+        // A completed thaw whose gauge document was torn afterwards — the state
+        // an interrupted disk leaves behind, with the legacy pair still there.
+        store.thaw(fixture, fixtureFile().readBytes(), null)
+        store.gaugeFile(fixture.dashboardId, "fixture-tach").writeText("""{"id":""")
+        installLegacy(store, "format-fixture", fixtureText(), null)
+
+        val report = store.migrateAll()
+
+        // Trusting existence here would delete the legacy pair and leave the
+        // entry with a torn document and no way back.
+        assertTrue(report.migrated.contains("format-fixture"))
+        assertTrue(store.documentsComplete(fixture.dashboardId, fixture.gaugesJson.map { it.gaugeId() }))
+        assertFalse(store.legacyBundleFile(fixture.dashboardId).exists())
+    }
+
+    @Test
     fun `a corrupt bundle is left in place with its sidecar`() {
         val store = newStore()
         installLegacy(store, "broken", "{ this is not a bundle", """{"pages":{}}""")
