@@ -17,9 +17,30 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.GyattODash">
 
+        <!--
+            Rotation, screen-size and keyboard changes are handled here: they
+            are the dash's normal life and never need a rebuild.
+
+            uiMode is handled for a different reason. On a car head unit the
+            day/night switch follows the headlights, so at dusk the system
+            would otherwise recreate the activity mid-edit and drop the
+            session. This app is dark by design (ui/Theme.kt: a fixed dark
+            scheme, or Material You's *dark* scheme when dynamic colour is on),
+            so a day/night change has no visual consequence to rebuild for.
+
+            fontScale is deliberately NOT listed: text genuinely needs a new
+            layout, so the activity still recreates, and the edit session and
+            settings overlay survive it through rememberSaveable
+            (DashboardSession.kt).
+
+            Tradeoff, on the record: with uiMode handled here, any future light
+            theme must observe configuration changes itself (for example
+            Activity.onConfigurationChanged / LocalConfiguration) instead of
+            relying on the recreation this entry suppresses.
+        -->
         <activity
             android:name=".MainActivity"
-            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|uiMode"
             android:exported="true"
             android:theme="@style/Theme.GyattODash">
             <intent-filter>
