@@ -720,6 +720,10 @@ class DocumentStore(private val root: File) {
             ?: emptyList()
         if (!hasDocuments(id)) return false
         entryDir(id).mkdirs()
+        // The Baseline is the whole document set: a gauge it does not carry
+        // must not survive the reset as an orphan — a spare document that an
+        // export would then ship as an unreferenced gauge. Same rule as adopt.
+        gaugeDir(id).deleteRecursively()
         gaugeDir(id).mkdirs()
         writeDocuments(id, dash, gauges)
         return true

@@ -720,6 +720,26 @@ class DocumentsTest {
     }
 
     @Test
+    fun `reset all removes gauge documents the baseline does not carry`() {
+        val store = newStore()
+        val fixture = bundle()
+        store.thaw(fixture, fixtureFile().readBytes(), null)
+        // A gauge the phone added (or one a newer Baseline dropped) that the
+        // Baseline knows nothing about.
+        store.gaugeFile(fixture.dashboardId, "phone-added")
+            .writeText("""{"id":"phone-added","name":"Mine","data":{"channel":"fuelTankLevel"}}""")
+
+        assertTrue(store.resetToBaseline(fixture.dashboardId))
+
+        // The reset restores a complete document set: no orphan left to travel
+        // in an export as an unreferenced gauge.
+        assertFalse(store.gaugeFile(fixture.dashboardId, "phone-added").exists())
+        assertEquals(7, store.gaugeDocuments(fixture.dashboardId).size)
+        val exported = store.exportText(fixture.dashboardId, "0.0.1")
+        assertFalse(exported.contains("phone-added"))
+    }
+
+    @Test
     fun `reset instance restores one item from the baseline`() {
         val store = newStore()
         val fixture = bundle()
