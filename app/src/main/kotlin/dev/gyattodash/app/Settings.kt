@@ -10,7 +10,9 @@ import java.io.File
  *
  * `null` means "the default", never "zero": the frame rate falls back to the
  * display's own rate and the poll rate to today's unpaced link, so a fresh
- * install behaves exactly as it did before settings existed.
+ * install behaves exactly as it did before settings existed. Appearance is the
+ * exception: a fresh dash shows the system palette, and only an explicit off —
+ * or a device too old to offer it — keeps the fixed dark scheme.
  */
 @Serializable
 data class Settings(
@@ -18,8 +20,11 @@ data class Settings(
     val frameRateFps: Int? = null,
     /** `null` = no artificial pacing; otherwise 1..20 Hz. */
     val pollHz: Int? = null,
-    /** Material You colours from the system; the fixed dark scheme is the fallback. */
-    val dynamicColor: Boolean = false,
+    /**
+     * Material You colours from the system, on unless turned off; the fixed dark
+     * scheme is the fallback (and the only scheme before Android 12).
+     */
+    val dynamicColor: Boolean = true,
 )
 
 /**

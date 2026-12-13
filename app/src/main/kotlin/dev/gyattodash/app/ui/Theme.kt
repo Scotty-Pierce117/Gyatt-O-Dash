@@ -9,9 +9,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 
 /**
- * The fixed dark scheme. Material You / dynamic colour is an opt-in from the
- * settings screen; this is the fallback the dash keeps when it is off, and the
- * only scheme on devices too old to offer system colours.
+ * The fixed dark scheme. Material You / dynamic colour is on unless the user
+ * turns it off in the settings screen; this is the fallback the dash keeps when
+ * it is off, and the only scheme on devices too old to offer system colours.
  *
  * The tonal roles are enumerated rather than derived so surfaces, outlines and
  * containers read as current Material 3 instead of legacy two-tone dark.
@@ -67,9 +67,11 @@ private val FixedDarkScheme = darkColorScheme(
  * The dash theme. With [dynamicColor] on and the system able to supply colours,
  * the M3 scheme comes from Material You; it is always the *dark* one, because
  * a car dash has one mode. Otherwise the fixed dark scheme above applies.
+ * [dynamicColor] matches the settings' default; the app always passes the
+ * stored value explicitly.
  */
 @Composable
-fun GyattTheme(dynamicColor: Boolean = false, content: @Composable () -> Unit) {
+fun GyattTheme(dynamicColor: Boolean = true, content: @Composable () -> Unit) {
     val context = LocalContext.current
     val scheme = if (dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
         dynamicDarkColorScheme(context)

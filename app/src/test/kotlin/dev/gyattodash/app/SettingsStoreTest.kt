@@ -24,8 +24,30 @@ class SettingsStoreTest {
 
         assertNull("no cap means the display's own rate", settings.frameRateFps)
         assertNull("no target means the unpaced link", settings.pollHz)
-        assertEquals(false, settings.dynamicColor)
+        assertEquals("dynamic colour is on unless turned off", true, settings.dynamicColor)
         assertEquals(Settings(), settings)
+    }
+
+    @Test
+    fun `an absent dynamic colour field resolves to on`() {
+        // A settings file written before the field existed, or by hand: only
+        // the field's absence, not a stored value, means "the default".
+        val root = tmp.newFolder("absent")
+        File(root, "settings.json").writeText("""{ "pollHz": 10 }""")
+
+        val settings = SettingsStore(root).load()
+
+        assertEquals(10, settings.pollHz)
+        assertEquals(true, settings.dynamicColor)
+    }
+
+    @Test
+    fun `dynamic colour turned off stays off`() {
+        val root = tmp.newFolder("off")
+        SettingsStore(root).setDynamicColor(false)
+
+        // A new process must not re-apply the default over the user's choice.
+        assertEquals(false, SettingsStore(root).load().dynamicColor)
     }
 
     @Test
@@ -76,7 +98,7 @@ class SettingsStoreTest {
 
         assertEquals(Settings(), store.load())
         // And the next write heals it.
-        store.setDynamicColor(true)
-        assertEquals(true, SettingsStore(root).load().dynamicColor)
+        store.setDynamicColor(false)
+        assertEquals(false, SettingsStore(root).load().dynamicColor)
     }
 }
