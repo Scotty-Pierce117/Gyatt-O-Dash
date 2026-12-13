@@ -685,6 +685,272 @@ async function verifyFrameGate(bundle) {
   return { fps: 30, perFrame };
 }
 
+// --- dash-level groups (five states, per-state style, fade) ------------------
+
+/**
+ * A group-carrying dash: the shape LibreTune's `fixtures/dashboards/groups-demo`
+ * authors, hung on this fixture's own coolant gauge so the pin runs against the
+ * bundle the harness already ships. `fixture-boost` stays out of the group,
+ * which is what proves membership — not merely "a group exists" — decides the
+ * gate.
+ */
+const GROUP_MEMBER = 'fixture-coolant';
+const GROUP_NON_MEMBER = 'fixture-boost';
+const GROUP_CHANNEL = 'coolant';
+/** The member's state colours, all five distinct, so a state is visible. */
+const GROUP_STATES = {
+  low_crit: '#a78bfa',
+  low_warn: '#38bdf8',
+  normal: '#0000ff',
+  warn: '#ff0000',
+  crit: '#ff2d55',
+};
+const FADE_MS = 200;
+
+function withCoolantGroup(bundle) {
+  const pages = bundle.dash?.pages ?? [];
+  const page = pages[0];
+  if (!page) throw new Error('fixture has no page to hang a group on');
+  const item = (page.items ?? []).find((entry) => entry.gauge_ref === GROUP_MEMBER);
+  if (!item) throw new Error(`fixture places no ${GROUP_MEMBER} to make a group member`);
+
+  // The group owns the channel binding and all four boundaries, with the
+  // per-boundary margins the demo authors (1 % of range where absent).
+  const group = {
+    id: 'coolant',
+    channel: GROUP_CHANNEL,
+    fallbacks: ['clt', 'CLT'],
+    range: { min: 0, max: 280 },
+    low_crit: 32,
+    low_warn: 150,
+    warn: 230,
+    crit: 250,
+    jitter: { low_warn: 2, warn: 1.5, crit: 1 },
+    members: [{ page_id: page.id, gauge_ref: GROUP_MEMBER }],
+  };
+  bundle.dash.groups = [group];
+
+  item.group = group.id;
+  // A known base palette makes the fade measurable: the warn state's colour is
+  // the target, this is where it starts.
+  const gauge = (bundle.gauges ?? []).find((g) => g.id === GROUP_MEMBER);
+  if (!gauge) throw new Error(`fixture has no gauge ${GROUP_MEMBER}`);
+  gauge.style = {
+    ...(gauge.style ?? {}),
+    palette: { ...(gauge.style?.palette ?? {}), warn: GROUP_STATES.normal },
+  };
+
+  item.state_style = {
+    low_crit: { style: { palette: { low_crit: GROUP_STATES.low_crit } } },
+    low_warn: { style: { palette: { low_warn: GROUP_STATES.low_warn } } },
+    warn: {
+      style: { palette: { warn: GROUP_STATES.warn } },
+      motion: { elements: { zone: { fade_ms: FADE_MS } } },
+    },
+    crit: { style: { palette: { crit: GROUP_STATES.crit, glow: GROUP_STATES.crit } } },
+  };
+  return { page, group };
+}
+
+/**
+ * The shipped engine, driven through the exact options `host.js` built the
+ * gauge with. The recording host asserts the **wiring** (groups and page id
+ * reach `GaugeHost`); this asserts the **behaviour** those options buy: a
+ * member evaluates against the group's thresholds through all five states,
+ * shows each state's own colour, blends over the member's `fade_ms`, and a
+ * gauge that is not a member keeps its own thresholds.
+ */
+async function verifyGroups() {
+  // A pristine document, not the shared one: earlier checks push edits into
+  // it (a channel override on the tach), and this pin is about a group, not
+  // about whatever those left behind.
+  const grouped = JSON.parse(readFileSync(bundlePath, 'utf8'));
+  const { page, group } = withCoolantGroup(grouped);
+
+  const harness = await loadHost(grouped);
+
+  // The wiring pin: a document that carries groups and per-state style must
+  // reach the engine, or the whole group model is silently inert on the phone.
+  const memberOptions = hostFor(harness.hosts, GROUP_MEMBER).options;
+  if (JSON.stringify(memberOptions.groups) !== JSON.stringify(grouped.dash.groups)) {
+    throw new Error('host.js did not pass the dash-level groups to GaugeHost: ' +
+      `got ${JSON.stringify(memberOptions.groups)}, want ${JSON.stringify(grouped.dash.groups)}`);
+  }
+  if (memberOptions.pageId !== page.id) {
+    throw new Error(`host.js passed pageId ${JSON.stringify(memberOptions.pageId)}, not ${page.id}`);
+  }
+  if (!memberOptions.instance?.state_style) {
+    throw new Error('host.js did not pass the instance (state_style) to GaugeHost');
+  }
+
+  const values = { [GROUP_CHANNEL]: 10, MAPValue: 255 };
+  const real = new GaugeCore.GaugeHost({
+    canvas: makeCanvas(),
+    gauge: memberOptions.gauge,
+    dashboardDefaults: memberOptions.dashboardDefaults,
+    instance: memberOptions.instance,
+    groups: memberOptions.groups,
+    pageId: memberOptions.pageId,
+    valueProvider: null,
+    inputValueProvider: null,
+    channelSource: { getValue: (name) => values[String(name)] },
+    createSandboxRunner,
+    createStaticCanvas: (w, h) => {
+      const c = makeCanvas();
+      c.width = w;
+      c.height = h;
+      return c;
+    },
+  });
+  real.resize(240, 120, 1);
+
+  if (real.groupBinding?.id !== group.id) {
+    throw new Error(`the member resolved no group (groupBinding ${real.groupBinding?.id})`);
+  }
+
+  const seen = {};
+  let now = 1000;
+  const settle = (value, expected, colourKey, colour) => {
+    if (value !== undefined) values[GROUP_CHANNEL] = value;
+    now += 16;
+    real.render(now);
+    if (real.zoneLevel !== expected) {
+      throw new Error(`group member at ${values[GROUP_CHANNEL]} reports ${real.zoneLevel}, not ${expected}`);
+    }
+    const palette = real.resolvedStyle.palette;
+    if (palette[colourKey] !== colour) {
+      throw new Error(`state ${expected} paints ${colourKey} ${palette[colourKey]}, not ${colour}`);
+    }
+    seen[expected] = palette[colourKey];
+  };
+
+  // Five states, in order, at values inside the group's own thresholds.
+  settle(10, 'low_crit', 'lowCrit', GROUP_STATES.low_crit);
+  settle(100, 'low_warn', 'lowWarn', GROUP_STATES.low_warn);
+  settle(200, 'normal', 'warn', GROUP_STATES.normal);
+
+  // Entering warn starts the member's own 200 ms palette fade.
+  now += 16;
+  values[GROUP_CHANNEL] = 235;
+  if (real.render(now) !== true) throw new Error('a fading zone did not keep the frame loop alive');
+  const fadeStart = now;
+  if (real.zoneLevel !== 'warn') throw new Error(`235 °F reports ${real.zoneLevel}, not warn`);
+  if (real.resolvedStyle.palette.warn !== GROUP_STATES.normal) {
+    throw new Error(`the fade did not start from the base warn colour: ${real.resolvedStyle.palette.warn}`);
+  }
+  seen.warn = GROUP_STATES.warn;
+
+  now = fadeStart + FADE_MS / 2;
+  real.render(now);
+  if (real.resolvedStyle.palette.warn !== '#800080') {
+    throw new Error(`halfway through the fade warn is ${real.resolvedStyle.palette.warn}, not #800080`);
+  }
+
+  now = fadeStart + FADE_MS;
+  real.render(now);
+  if (real.resolvedStyle.palette.warn !== GROUP_STATES.warn) {
+    throw new Error(`the fade did not finish: warn is ${real.resolvedStyle.palette.warn}`);
+  }
+
+  // The group's margins hold the state inside the band: 229 is still within
+  // warn's 1.5-unit margin, 227 clears it.
+  values[GROUP_CHANNEL] = 229;
+  now += 16;
+  real.render(now);
+  if (real.zoneLevel !== 'warn') throw new Error('the group margin did not hold at 229');
+
+  values[GROUP_CHANNEL] = 227;
+  now += 16;
+  real.render(now);
+  if (real.zoneLevel !== 'normal') throw new Error('the group margin did not release at 227');
+
+  values[GROUP_CHANNEL] = 255;
+  now += 16;
+  real.render(now);
+  if (real.zoneLevel !== 'crit') throw new Error(`255 °F reports ${real.zoneLevel}, not crit`);
+  if (real.resolvedStyle.palette.crit !== GROUP_STATES.crit) {
+    throw new Error(`crit paints ${real.resolvedStyle.palette.crit}, not ${GROUP_STATES.crit}`);
+  }
+  seen.crit = GROUP_STATES.crit;
+
+  const distinct = new Set(Object.values(seen));
+  if (distinct.size !== 5) {
+    throw new Error(`the five states did not paint five distinct colours: ${JSON.stringify(seen)}`);
+  }
+
+  // A non-member keeps its own `data` thresholds: 255 kPa is its own *warn*
+  // (its `data.warn` is 200 and it carries no `crit`), while the group would
+  // have called the same value crit. That difference is membership.
+  const otherOptions = hostFor(harness.hosts, GROUP_NON_MEMBER).options;
+  const other = new GaugeCore.GaugeHost({
+    canvas: makeCanvas(),
+    gauge: otherOptions.gauge,
+    dashboardDefaults: otherOptions.dashboardDefaults,
+    instance: otherOptions.instance,
+    groups: otherOptions.groups,
+    pageId: otherOptions.pageId,
+    valueProvider: null,
+    inputValueProvider: null,
+    channelSource: { getValue: (name) => values[String(name)] },
+    createSandboxRunner,
+    createStaticCanvas: (w, h) => {
+      const c = makeCanvas();
+      c.width = w;
+      c.height = h;
+      return c;
+    },
+  });
+  other.resize(240, 120, 1);
+  if (other.groupBinding !== null) throw new Error(`${GROUP_NON_MEMBER} resolved a group it is not a member of`);
+  if (other.zoneLevel !== 'warn') {
+    throw new Error(`the non-member read the group's thresholds (${other.zoneLevel} at 255 kPa, its own warn)`);
+  }
+  values.MAPValue = 150;
+  // A non-member is judged on the smoothed needle, so the ramp has to settle.
+  for (let frame = 0; frame < 120; frame += 1) {
+    now += 16;
+    other.render(now);
+  }
+  if (other.zoneLevel !== 'normal') {
+    throw new Error(`the non-member ignored its own warn threshold (${other.zoneLevel} at 150 kPa)`);
+  }
+
+  // A pushed document that moves a group threshold (or a member's per-state
+  // style) must rebuild the hosts: both are resolved once, in the constructor,
+  // so a surviving host would keep judging against the old thresholds and
+  // painting the old state colours.
+  let pushed = JSON.parse(JSON.stringify(grouped.dash));
+  const pushDash = (mutate) => {
+    const before = harness.hosts.length;
+    const doc = JSON.parse(JSON.stringify(pushed));
+    mutate(doc);
+    pushed = doc;
+    harness.host.setDash(doc);
+    return harness.hosts.length > before;
+  };
+
+  if (!pushDash((doc) => { doc.groups[0].warn = 225; })) {
+    throw new Error('a pushed group threshold did not rebuild the hosts');
+  }
+  const retuned = hostFor(harness.hosts, GROUP_MEMBER).options;
+  if (retuned.groups?.[0]?.warn !== 225) {
+    throw new Error(`the rebuilt host still reads warn ${retuned.groups?.[0]?.warn}, not 225`);
+  }
+
+  if (!pushDash((doc) => {
+    doc.pages[0].items.find((entry) => entry.gauge_ref === GROUP_MEMBER)
+      .state_style.warn.style.palette.warn = '#00ff00';
+  })) {
+    throw new Error('a pushed instance state_style did not rebuild the hosts');
+  }
+  const restyled = hostFor(harness.hosts, GROUP_MEMBER).options;
+  if (restyled.instance?.state_style?.warn?.style?.palette?.warn !== '#00ff00') {
+    throw new Error('the rebuilt host did not carry the pushed state_style');
+  }
+
+  return { member: GROUP_MEMBER, nonMember: GROUP_NON_MEMBER, states: Object.keys(seen), fadeMs: FADE_MS };
+}
+
 // --- the live-mode seam ------------------------------------------------------
 
 /**
@@ -1085,6 +1351,7 @@ const dashEdits = await verifyDashEdits(bundle);
 const fonts = await verifyFonts(bundle);
 const frameGate = await verifyFrameGate(bundle);
 const modeStability = await verifyModeStability(bundle);
+const groups = await verifyGroups();
 
 console.log(`ok: ${rendered} gauges rendered from ${bundlePath.split(/[\\/]/).pop()}`);
 console.log(`    engine ${(readFileSync(enginePath).length / 1024).toFixed(0)} KB, ` +
@@ -1103,3 +1370,5 @@ console.log(`    fonts: ${fonts.faces} face(s) decoded before the static paint, 
   `${fonts.rejected} rejected and reported`);
 console.log(`    frame gate: ${frameGate.fps} fps skips a 16 ms tick, draws the 34 ms one`);
 console.log(`    mode seam: ${modeStability.hosts} hosts steady across repeated live-refresh pushes`);
+console.log(`    groups: ${groups.member} five states (${groups.states.join('/')}), ` +
+  `${groups.fadeMs} ms fade, ${groups.nonMember} keeps its own thresholds`);
