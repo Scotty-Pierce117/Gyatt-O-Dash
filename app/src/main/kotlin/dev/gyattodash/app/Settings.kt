@@ -42,6 +42,11 @@ class SettingsStore(private val root: File) {
     private val json = Json {
         ignoreUnknownKeys = true
         prettyPrint = true
+        // Every field is written, even when it equals its current default: a
+        // choice must be recorded as a choice. With defaults elided, an "off"
+        // under a default of `false` left no trace, and the later flip of that
+        // default silently overrode the user (the dynamic-colour incident).
+        encodeDefaults = true
     }
 
     fun load(): Settings = try {

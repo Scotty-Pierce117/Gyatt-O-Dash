@@ -3,6 +3,7 @@ package dev.gyattodash.app
 import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -88,6 +89,22 @@ class SettingsStoreTest {
         assertNull(settings.frameRateFps)
         assertNull(settings.pollHz)
         assertEquals(false, settings.dynamicColor)
+    }
+
+    @Test
+    fun `a choice is written to the file even when it equals the default`() {
+        // The blind spot the dynamic-colour flip exposed: the tests above only
+        // read values back through the same serializer, so an elided default
+        // looked identical to a stored choice. The file text is the contract.
+        val root = tmp.newFolder("explicit")
+        SettingsStore(root).setDynamicColor(false)
+
+        val text = File(root, "settings.json").readText()
+        assertTrue(
+            "an explicit off must name the field: $text",
+            text.contains("\"dynamicColor\""),
+        )
+        assertTrue("and record the value: $text", text.contains("\"dynamicColor\": false"))
     }
 
     @Test
