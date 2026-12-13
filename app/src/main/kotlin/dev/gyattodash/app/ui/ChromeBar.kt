@@ -125,7 +125,7 @@ internal fun ChromeBar(
 
             Spacer(Modifier.height(4.dp))
             Text(
-                linkLabel(linkState, expectedSignature),
+                linkLabel(linkState, expectedSignature, testSignalOn),
                 modifier = Modifier.padding(horizontal = 6.dp),
                 style = MaterialTheme.typography.labelSmall,
                 color = when (linkState) {
@@ -182,8 +182,17 @@ private fun PageIndicator(pageCount: Int, currentPage: Int, onPage: (Int) -> Uni
     }
 }
 
-internal fun linkLabel(state: LinkState, expectedSignature: String?): String = when (state) {
-    LinkState.Idle -> "test signal"
+/**
+ * The status line under the controls. The idle state has no link to speak of,
+ * so it reports whether the sweep is actually on: cold start parks the dash and
+ * only the toggle (or a live link) makes the gauges move.
+ */
+internal fun linkLabel(
+    state: LinkState,
+    expectedSignature: String?,
+    testSignalOn: Boolean,
+): String = when (state) {
+    LinkState.Idle -> if (testSignalOn) "test signal" else "test signal off"
     LinkState.Connecting -> "connecting…"
     is LinkState.Reconnecting -> "reconnecting… (try ${state.attempt})"
     is LinkState.Live -> {

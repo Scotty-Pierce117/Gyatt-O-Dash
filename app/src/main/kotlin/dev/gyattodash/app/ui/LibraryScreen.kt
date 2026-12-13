@@ -383,7 +383,7 @@ private fun EmptyState(onImport: () -> Unit) {
         FilledTonalButton(onClick = onImport) { Text("Import a bundle") }
         Spacer(Modifier.height(12.dp))
         Text(
-            "A dashboard runs a test signal until an ECU is connected.",
+            "A dashboard runs a test signal once you switch it on from the chrome bar.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
