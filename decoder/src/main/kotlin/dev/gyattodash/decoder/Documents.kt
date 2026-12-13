@@ -592,6 +592,39 @@ class DocumentStore(private val root: File) {
 
     // -- reading the documents' facts -------------------------------------------
 
+    /**
+     * The entry's **page-frame aspect** (ADR 0005): `viewport.aspect` from the
+     * Baseline (or the cloned `manifest.json` for a phone-authored entry),
+     * derived from the orientation hint when the bundle records none.
+     *
+     * [orientationHint] is the phone's current setting, which may override the
+     * bundle's hint; when it is null the stored hint is used. The frame itself
+     * never changes with the window — this is the design aspect, queried once
+     * at load and handed to the host and the edit overlay.
+     */
+    fun frameAspect(id: String, orientationHint: String? = null): Double {
+        val envelope = envelopeRoot(id)
+        val manifest = if (envelope == null) manifestRoot(id) else null
+        val orientation = orientationHint?.takeIf { it.isNotBlank() }
+            ?: envelope?.string("orientation")
+            ?: manifest?.string("orientation")
+        val viewport = envelope?.get("viewport") ?: manifest?.get("viewport")
+        return Frames.resolve(viewport, orientation)
+    }
+
+    /** The imported (or legacy) bundle's envelope, when one is readable. */
+    private fun envelopeRoot(id: String): JsonObject? {
+        val text = baselineFile(id).takeIf { it.isFile }?.readText()
+            ?: legacyBundleFile(id).takeIf { it.isFile }?.readText()
+            ?: return null
+        return runCatching { parse(text) as? JsonObject }.getOrNull()
+    }
+
+    /** A from-scratch entry's cloned hints (`source`, `viewport`, orientation). */
+    private fun manifestRoot(id: String): JsonObject? =
+        manifestFile(id).takeIf { it.isFile }
+            ?.let { file -> runCatching { parse(file.readText()) as? JsonObject }.getOrNull() }
+
     /** The instance's effective channel remaps, for the decoder's poll math. */
     fun channelOverrides(id: String): List<ChannelOverride> =
         dashDocument(id)?.let(::channelOverridesOf) ?: emptyList()
