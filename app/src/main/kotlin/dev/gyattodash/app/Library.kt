@@ -391,6 +391,11 @@ class LibraryStore(private val root: File) {
         }
 
         root.mkdirs()
+        // Read the index before the thaw writes the entry: a rebuild-on-read
+        // would otherwise see the documents this import is about to create and
+        // report a fresh install as a replacement.
+        val existing = readIndex().entries.firstOrNull { it.id == id }
+        val hadStorage = documents.isLive(id) || documents.hasBaseline(id)
         // A fresh install — or the frozen-bundle era's pair, whose patches
         // bake into the thawed documents and whose files go away. A sidecar
         // that cannot be read refuses the install before anything is written:
@@ -402,10 +407,9 @@ class LibraryStore(private val root: File) {
             thumbFile(id).delete()
 
             val index = readIndex()
-            val previous = index.entries.firstOrNull { it.id == id }
-            val entry = entryFor(id, freshSummary, bundle.orientation, bundle.iniSignature, previous)
+            val entry = entryFor(id, freshSummary, bundle.orientation, bundle.iniSignature, existing)
             writeIndex(index.copy(entries = index.entries.filterNot { it.id == entry.id } + entry))
-            ImportResult.Ok(entry, replaced = previous != null)
+            ImportResult.Ok(entry, replaced = existing != null || hadStorage)
         } catch (e: DocumentException) {
             ImportResult.Failed(e.message ?: "The bundle could not be installed.")
         } catch (e: Exception) {
@@ -497,20 +501,81 @@ class LibraryStore(private val root: File) {
         writeIndex(index.copy(entries = index.entries.filterNot { it.id == entry.id } + entry))
     }
 
-    private fun readIndex(): LibraryIndex = try {
-        if (indexFile.isFile) {
+    private fun readIndex(): LibraryIndex {
+        if (!indexFile.isFile) {
+            // No index is not an empty library: every entry's documents are
+            // still on disk, and a legacy library has never had an index.
+            return rebuiltIndex()
+        }
+        return try {
             val index = json.decodeFromString<LibraryIndex>(indexFile.readText())
             // The documents are the truth: an entry whose storage is gone is
             // dead — a clean-break upgrade renames them away. Treat it as
             // absent so the library opens empty rather than auto-opening into
             // a dead screen; re-importing the same id heals the entry in place.
             index.copy(entries = index.entries.filter { documents.isLive(it.id) })
-        } else {
-            LibraryIndex()
+        } catch (e: Exception) {
+            // A corrupt index must not brick the app, and it must not open an
+            // empty library either: the documents are the truth, so read them
+            // back. The healed index is persisted, so the next read is cheap.
+            val recovered = rebuiltIndex()
+            runCatching { writeIndex(recovered) }
+            recovered
         }
-    } catch (e: Exception) {
-        // A corrupt index must not brick the app; the storage is the truth.
-        LibraryIndex()
+    }
+
+    /**
+     * The library as storage describes it: every `<id>/dash.json` or
+     * `<id>.baseline.gdash` (or a legacy `<id>.gdash` the migration skipped)
+     * becomes an entry, with its facts taken from the documents and, when
+     * those cannot be read, from the Baseline's bundle.
+     *
+     * The phone-owned settings that only the index knew — orientation, scale,
+     * last used — fall back to the bundle's hint, `fill` and none. That is an
+     * acceptable loss next to losing the dashboards themselves, and the first
+     * settings write records them again.
+     */
+    private fun rebuiltIndex(): LibraryIndex {
+        val dirIds = root.listFiles { file -> file.isDirectory }
+            ?.map { it.name }
+            .orEmpty()
+        val fileIds = root.listFiles { file -> file.isFile && file.name.endsWith(".gdash") }
+            ?.map { it.name.removeSuffix(".baseline.gdash").removeSuffix(".gdash") }
+            .orEmpty()
+
+        val entries = (dirIds + fileIds)
+            .distinct()
+            .sorted()
+            .filter { id -> documents.isLive(id) || documents.hasBaseline(id) }
+            .mapNotNull(::rebuiltEntry)
+        return LibraryIndex(entries = entries)
+    }
+
+    /** One rebuilt entry's facts, or null when nothing about it can be read. */
+    private fun rebuiltEntry(id: String): LibraryEntry? {
+        val facts = documents.sourceFacts(id)
+        val summary = documents.summary(id) ?: facts?.summary ?: return null
+        val stamp = (documents.dashFile(id).takeIf { it.isFile }
+            ?: documents.baselineFile(id).takeIf { it.isFile }
+            ?: documents.legacyBundleFile(id))
+            .lastModified()
+        return LibraryEntry(
+            id = id,
+            name = summary.name,
+            importedAt = if (stamp > 0) {
+                Instant.ofEpochMilli(stamp).toString()
+            } else {
+                Instant.now().toString()
+            },
+            pages = summary.pages,
+            gauges = summary.gauges,
+            instances = summary.instances,
+            orientation = facts?.orientation ?: "sensor",
+            // `fill` is the import default; the per-entry choice is the loss
+            // this rebuild accepts.
+            scale = "fill",
+            signature = facts?.signature,
+        )
     }
 
     private fun writeIndex(index: LibraryIndex) {

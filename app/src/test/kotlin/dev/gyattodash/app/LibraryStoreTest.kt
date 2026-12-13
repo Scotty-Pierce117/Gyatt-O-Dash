@@ -377,6 +377,71 @@ class LibraryStoreTest {
     }
 
     @Test
+    fun `a corrupt index is rebuilt from the documents, not opened empty`() {
+        val store = newStore()
+        val entry = (store.importText(fixtureText()) as ImportResult.Ok).entry
+        store.setOrientation(entry.id, "portrait")
+        store.setScale(entry.id, "fit")
+        store.markOpened(entry.id)
+        // A torn write, or the disk's last gasp: the index is gone, the
+        // documents are not.
+        library.resolve("index.json").writeText("""{"entries":[{"id":"format-fixture","name":""")
+
+        val reopened = LibraryStore(library)
+        val recovered = reopened.entries().single()
+
+        // Every fact the documents carry is back; the entry is not lost.
+        assertEquals(entry.id, recovered.id)
+        assertEquals("Format Fixture", recovered.name)
+        assertEquals(7, recovered.gauges)
+        assertEquals(7, recovered.instances)
+        // The phone-owned settings are the acceptable loss: orientation comes
+        // back from the bundle's hint, and scale from the import default.
+        assertEquals("landscape", recovered.orientation)
+        assertEquals("fill", recovered.scale)
+        // The rebuilt index was written back, so the library is whole again.
+        assertTrue(library.resolve("index.json").readText().contains("\"format-fixture\""))
+        assertNotNull(reopened.load(recovered))
+    }
+
+    @Test
+    fun `a legacy library with no index is visible after the migration`() {
+        val root = tmp.newFolder("legacy-no-index")
+        root.resolve("format-fixture.gdash").writeText(fixtureText())
+        val store = LibraryStore(root)
+
+        assertEquals("format-fixture", store.entries().single().id)
+        assertEquals(listOf("format-fixture"), store.migrate().migrated)
+
+        // The documents are the truth: the migrated entry is listed even
+        // though no index.json has ever existed.
+        val entry = store.entries().single()
+        assertEquals("format-fixture", entry.id)
+        assertEquals("Format Fixture", entry.name)
+        assertEquals(7, entry.gauges)
+        assertEquals("landscape", entry.orientation)
+        assertNotNull(store.load(entry))
+        // Opening records the last-used mark, which writes the index.
+        store.markOpened(entry.id)
+        assertEquals(entry.id, LibraryStore(root).lastUsed()?.id)
+    }
+
+    @Test
+    fun `an entry with an unreadable document is listed and refuses to open`() {
+        val store = newStore()
+        val entry = (store.importText(fixtureText()) as ImportResult.Ok).entry
+        library.resolve("${entry.id}/dash.json").writeText("""{"name":"Torn","pages":[""")
+
+        // The library must not hide the entry: it still exists, and re-import
+        // is the repair.
+        assertEquals(listOf(entry.id), store.entries().map { it.id })
+        val opened = store.open(entry.id)
+        assertTrue("a torn document must not render its Baseline", opened is OpenResult.Unreadable)
+        val failure = opened as OpenResult.Unreadable
+        assertTrue(failure.message, failure.message.contains("could not be read"))
+    }
+
+    @Test
     fun `an entry whose documents are gone is treated as absent`() {
         val root = tmp.newFolder("gone")
         val store = LibraryStore(root)

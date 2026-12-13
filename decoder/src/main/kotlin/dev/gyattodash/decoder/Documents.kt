@@ -800,6 +800,26 @@ class DocumentStore(private val root: File) {
     // -- reading the documents' facts -------------------------------------------
 
     /**
+     * The bundle-level facts of the entry's Baseline — or of a legacy file the
+     * migration had to skip — when one can be read. Used to describe an entry
+     * whose documents cannot be read (a torn thaw) or to rebuild an index.
+     */
+    data class SourceFacts(
+        val summary: DashboardSummary,
+        val orientation: String,
+        val signature: String?,
+    )
+
+    fun sourceFacts(id: String): SourceFacts? {
+        val text = baselineFile(id).takeIf { it.isFile }?.readText()
+            ?: legacyBundleFile(id).takeIf { it.isFile }?.readText()
+            ?: return null
+        val bundle = runCatching { Bundle.parse(text) }.getOrNull() ?: return null
+        val summary = runCatching { Bundles.summary(bundle) }.getOrNull() ?: return null
+        return SourceFacts(summary, bundle.orientation, bundle.iniSignature)
+    }
+
+    /**
      * The entry's **page-frame aspect** (ADR 0005): `viewport.aspect` from the
      * Baseline (or the cloned `manifest.json` for a phone-authored entry),
      * derived from the orientation hint when the bundle records none.
