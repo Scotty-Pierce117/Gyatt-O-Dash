@@ -105,7 +105,7 @@ assets embedded (images and subset fonts travel base64; a gauge's assets live in
 does **not** implement the model's strict parser: it reads the fields it knows and
 ignores the rest, so a bundle from a newer desktop still renders.
 
-Three model facts worth stating:
+Four model facts worth stating:
 
 - `LayoutRect` is normalized `0..1` within its page, and `anchor` records how an
   instance reacts to an aspect change. The current readers place instances by
@@ -113,6 +113,17 @@ Three model facts worth stating:
   ([ADR 0005](../adr/0005-the-page-is-a-fixed-canvas.md)).
 - A gauge instance references a gauge by ULID (`gauge_ref`); every reference must
   resolve inside the same bundle. A dangling reference is a **fatal** import error.
+- `DashFile.groups` (Dec 2026) is the dash-level threshold model: one channel
+  binding plus the ascending `low_crit < low_warn < warn < crit` set for its
+  `members` (a `page_id` + `gauge_ref` pair each), with optional per-boundary
+  `jitter` (1 % of the range when absent). A member's `state_style` holds the
+  sparse per-state style/motion, and `motion.elements.zone.fade_ms` cross-fades
+  its palette when the state changes. The phone carries all of it verbatim, the
+  host evaluates a member against the group's five states, and there is no
+  group editor on the phone yet
+  ([#45](https://github.com/Scotty-Pierce117/Gyatt-O-Dash/issues/45)). The
+  group's channel should also be a channel its gauges bind: the export closure is
+  built from gauges, so a group-only channel is not polled.
 - `Page.background { color?, image? }` paints the page frame, clipped to it:
   `color` is a CSS colour and `image` is an asset id into
   `DashFile.assets.images` (`{ id, kind: png | gif | svg, data }`). Gauges paint
@@ -365,6 +376,19 @@ an arithmetic expression channel, and expression ordering. Its `block_size` (226
 `byte_order` (little) come from that INI; an MS3 export would carry 512 and big-endian.
 The v2 regeneration adds the `catalogue` (from the same INI) and the new identity
 fields.
+
+`fixtures/groups-demo.gdash` is the second committed fixture, for the dash-level
+`groups` model. Its `dash` and `gauges` are LibreTune's
+`packages/gauge-core/fixtures/dashboards/groups-demo/` copies verbatim, hung on the
+format fixture's envelope and its two channels (`coolant`, `oilPressure`); regenerate it
+with
+
+```bash
+node docs/spec/fixtures/build-groups-fixture.mjs
+```
+
+`GroupsVerbatimTest` holds it to importing, migrating, composing and exporting with the
+group, its members and their `state_style` unchanged.
 
 The fixture is a **format** fixture. Proving the decoder against real bytes is the job of
 the golden vectors above, whose expected values come from LibreTune itself.

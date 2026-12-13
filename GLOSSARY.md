@@ -51,6 +51,14 @@ _Avoid_: painter, skin, widget type
 A named quantity the ECU publishes, such as `rpm` or `map`.
 _Avoid_: signal, value, parameter
 
+**Group**:
+A dashboard-level rule (Dec 2026) that owns one **channel** binding and the
+ascending thresholds — `low_crit`, `low_warn`, `warn`, `crit`, with per-boundary
+**jitter** — for its **members**, the instances named by page and `gauge_ref`. A
+member is judged against the group and can style each of its five states; a
+gauge that is not a member keeps its own thresholds.
+_Avoid_: band, threshold set, alarm group
+
 **Bundle**:
 The single file that crosses between apps: a **dashboard**, its **gauges**,
 their artwork, and the **manifest**. An envelope, not storage — importing
