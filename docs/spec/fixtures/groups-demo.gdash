@@ -1,0 +1,376 @@
+{
+  "kind": "gdash",
+  "format_version": 2,
+  "min_reader": 2,
+  "dashboard_id": "groups-demo",
+  "exported_at": "2026-12-13T00:00:00Z",
+  "exporter": {
+    "app": "LibreTune",
+    "version": "groups-fixture"
+  },
+  "source": {
+    "ini_file": "demo.ini",
+    "ini_signature": "rusEFI 2025062409.2025.06.26.epicECU.2089451084"
+  },
+  "viewport": {
+    "aspect": 2.1667,
+    "safe_insets": {
+      "top": 0,
+      "right": 0,
+      "bottom": 0,
+      "left": 0
+    }
+  },
+  "orientation": "landscape",
+  "dash": {
+    "schema_version": 2,
+    "name": "Groups Demo",
+    "pages": [
+      {
+        "id": "main",
+        "name": "Main",
+        "background": {
+          "color": "#0b0e13"
+        },
+        "items": [
+          {
+            "gauge_ref": "01J8DASHGRPCDT100000000000",
+            "layout": {
+              "x": 0.02,
+              "y": 0.02,
+              "w": 0.46,
+              "h": 0.44
+            },
+            "group": "coolant",
+            "state_style": {
+              "low_warn": {
+                "style": {
+                  "palette": {
+                    "low_warn": "#38bdf8"
+                  }
+                }
+              },
+              "low_crit": {
+                "style": {
+                  "palette": {
+                    "low_crit": "#a78bfa"
+                  }
+                }
+              },
+              "warn": {
+                "style": {
+                  "palette": {
+                    "warn": "#ffb020"
+                  }
+                }
+              },
+              "crit": {
+                "style": {
+                  "palette": {
+                    "crit": "#ff2d55",
+                    "glow": "#ff2d55"
+                  }
+                }
+              }
+            }
+          },
+          {
+            "gauge_ref": "01J8DASHGRPCDT200000000000",
+            "layout": {
+              "x": 0.52,
+              "y": 0.02,
+              "w": 0.46,
+              "h": 0.44
+            },
+            "group": "coolant",
+            "state_style": {
+              "warn": {
+                "style": {
+                  "palette": {
+                    "warn": "#ffb020"
+                  }
+                }
+              },
+              "crit": {
+                "style": {
+                  "palette": {
+                    "crit": "#ff2d55"
+                  }
+                }
+              }
+            }
+          },
+          {
+            "gauge_ref": "01J8DASHGRPCDT300000000000",
+            "layout": {
+              "x": 0.02,
+              "y": 0.52,
+              "w": 0.46,
+              "h": 0.44
+            },
+            "group": "coolant",
+            "state_style": {
+              "warn": {
+                "style": {
+                  "palette": {
+                    "warn": "#ffb020"
+                  }
+                },
+                "motion": {
+                  "blink": {
+                    "enabled": true,
+                    "period_ms": 600,
+                    "duty": 0.5
+                  }
+                }
+              },
+              "crit": {
+                "style": {
+                  "palette": {
+                    "crit": "#ff2d55"
+                  }
+                }
+              }
+            }
+          },
+          {
+            "gauge_ref": "01J8DASHGRPSTD100000000000",
+            "layout": {
+              "x": 0.52,
+              "y": 0.52,
+              "w": 0.46,
+              "h": 0.44
+            }
+          }
+        ]
+      }
+    ],
+    "groups": [
+      {
+        "id": "coolant",
+        "channel": "coolant",
+        "fallbacks": [
+          "clt",
+          "CLT"
+        ],
+        "range": {
+          "min": 0,
+          "max": 280
+        },
+        "low_crit": 32,
+        "low_warn": 150,
+        "warn": 230,
+        "crit": 250,
+        "jitter": {
+          "low_warn": 2,
+          "warn": 1.5,
+          "crit": 1
+        },
+        "members": [
+          {
+            "page_id": "main",
+            "gauge_ref": "01J8DASHGRPCDT100000000000"
+          },
+          {
+            "page_id": "main",
+            "gauge_ref": "01J8DASHGRPCDT200000000000"
+          },
+          {
+            "page_id": "main",
+            "gauge_ref": "01J8DASHGRPCDT300000000000"
+          }
+        ]
+      }
+    ]
+  },
+  "gauges": [
+    {
+      "schema_version": 2,
+      "id": "01J8DASHGRPCDT100000000000",
+      "name": "Coolant",
+      "data": {
+        "channel": "coolant",
+        "fallbacks": [
+          "clt",
+          "CLT"
+        ],
+        "units": "°F",
+        "range": {
+          "min": 0,
+          "max": 280
+        },
+        "digits": 0
+      },
+      "renderer": {
+        "id": "v-bar"
+      },
+      "style": {
+        "palette": {
+          "face": "#10161d",
+          "face_accent": "#17202a",
+          "needle": "#7dd3fc",
+          "hub": "#334155",
+          "trim": "#64748b",
+          "label": "#cbd5e1",
+          "value": "#f1f5f9",
+          "warn": "#f59e0b",
+          "crit": "#ef4444",
+          "low_warn": "#4FC3F7",
+          "low_crit": "#8b5cf6",
+          "plate": "#0b0f14",
+          "glow": "#38bdf8"
+        }
+      },
+      "motion": {
+        "preset": "responsive",
+        "elements": {
+          "zone": {
+            "fade_ms": 320
+          }
+        }
+      }
+    },
+    {
+      "schema_version": 2,
+      "id": "01J8DASHGRPCDT200000000000",
+      "name": "Coolant Dial",
+      "data": {
+        "channel": "coolant",
+        "fallbacks": [
+          "clt",
+          "CLT"
+        ],
+        "units": "°F",
+        "range": {
+          "min": 0,
+          "max": 280
+        },
+        "digits": 0
+      },
+      "renderer": {
+        "id": "analog-dial"
+      },
+      "style": {
+        "palette": {
+          "face": "#10161d",
+          "face_accent": "#17202a",
+          "needle": "#e2e8f0",
+          "hub": "#334155",
+          "trim": "#64748b",
+          "label": "#cbd5e1",
+          "value": "#f1f5f9",
+          "warn": "#f59e0b",
+          "crit": "#ef4444",
+          "low_warn": "#4FC3F7",
+          "low_crit": "#8b5cf6",
+          "plate": "#0b0f14",
+          "glow": "#38bdf8"
+        }
+      },
+      "motion": {
+        "preset": "analog"
+      }
+    },
+    {
+      "schema_version": 2,
+      "id": "01J8DASHGRPCDT300000000000",
+      "name": "COOLANT HOT",
+      "data": {
+        "channel": "coolant",
+        "fallbacks": [
+          "clt",
+          "CLT"
+        ],
+        "units": "°F",
+        "range": {
+          "min": 0,
+          "max": 280
+        },
+        "on_when": {
+          "op": "gte",
+          "value": 230
+        }
+      },
+      "renderer": {
+        "id": "led"
+      },
+      "style": {
+        "palette": {
+          "label": "#cbd5e1",
+          "warn": "#f59e0b",
+          "crit": "#ef4444",
+          "low_warn": "#4FC3F7",
+          "low_crit": "#8b5cf6",
+          "glow": "#ff2d55"
+        },
+        "lamp": {
+          "text_only": true,
+          "label": true,
+          "value": false
+        }
+      },
+      "motion": {
+        "blink": {
+          "enabled": false
+        }
+      }
+    },
+    {
+      "schema_version": 2,
+      "id": "01J8DASHGRPSTD100000000000",
+      "name": "Oil Pressure",
+      "data": {
+        "channel": "oilPressure",
+        "fallbacks": [
+          "oilPress",
+          "oilpressure"
+        ],
+        "units": "psi",
+        "range": {
+          "min": 0,
+          "max": 120
+        },
+        "warn": 90,
+        "crit": 110,
+        "digits": 0
+      },
+      "renderer": {
+        "id": "h-bar"
+      },
+      "motion": {
+        "preset": "responsive"
+      }
+    }
+  ],
+  "channels": {
+    "envelope": "msEnvelope_1.0",
+    "byte_order": "little",
+    "block_size": 2268,
+    "has_status_byte": true,
+    "crc": "crc32-ieee",
+    "entries": [
+      {
+        "name": "coolant",
+        "source": "raw",
+        "raw": {
+          "offset": 12,
+          "type": "i16"
+        },
+        "scale": 0.01,
+        "translate": 0,
+        "units": "deg C"
+      },
+      {
+        "name": "oilPressure",
+        "source": "raw",
+        "raw": {
+          "offset": 38,
+          "type": "u16"
+        },
+        "scale": 0.03333333333333333,
+        "translate": 0,
+        "units": "kPa"
+      }
+    ]
+  }
+}
