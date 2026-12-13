@@ -83,7 +83,7 @@ fun DashboardScreen(
     var chromeVisible by remember { mutableStateOf(false) }
     val idleState = remember { MutableStateFlow<LinkState>(LinkState.Idle) }
     var serviceStarted by remember { mutableStateOf(false) }
-    var testSignalOn by remember { mutableStateOf(true) }
+    var testSignalOn by remember { mutableStateOf(TEST_SIGNAL_DEFAULT) }
     var surfaceReady by remember { mutableStateOf(false) }
     var sensorHint by remember { mutableStateOf<String?>(null) }
     // The dash document is the edit surface (ADR 0004): `pending` holds the

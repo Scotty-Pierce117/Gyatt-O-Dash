@@ -19,6 +19,13 @@ class TestSignalModeTest {
     )
 
     @Test
+    fun `a cold start parks the gauges`() {
+        // The test signal is session state and starts off: a launch with no
+        // ECU attached must not look like a live link.
+        assertEquals(TestSignalMode.Parked, testSignalMode(LinkState.Idle, TEST_SIGNAL_DEFAULT))
+    }
+
+    @Test
     fun `no link with the toggle on sweeps`() {
         assertEquals(TestSignalMode.Sweep, testSignalMode(LinkState.Idle, true))
         assertEquals(TestSignalMode.Sweep, testSignalMode(LinkState.Failed("down"), true))
