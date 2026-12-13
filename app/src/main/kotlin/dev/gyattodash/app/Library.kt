@@ -77,6 +77,13 @@ sealed interface ImportResult {
     data class NeedsDecision(val pending: PendingImport) : ImportResult
 }
 
+/** Creating a from-scratch dashboard: its entry, or why nothing was written. */
+sealed interface CreateResult {
+    data class Ok(val entry: LibraryEntry) : CreateResult
+
+    data class Failed(val message: String) : CreateResult
+}
+
 /**
  * The library: each dashboard's documents plus its Baseline, under one root,
  * with a small index.
@@ -124,6 +131,52 @@ class LibraryStore(private val root: File) {
     }
 
     fun entry(id: String): LibraryEntry? = readIndex().entries.firstOrNull { it.id == id }
+
+    /** Whether the entry has an imported Baseline ("Reset to Baseline" applies). */
+    fun hasBaseline(id: String): Boolean = documents.hasBaseline(id)
+
+    /**
+     * The entries a **new** dashboard can take its decode contract from: those
+     * with a Baseline. A from-scratch entry has no Baseline, so it is not
+     * offered as a source (ADR 0004: the contract comes from an imported
+     * bundle's manifest + catalogue).
+     */
+    fun channelSources(): List<LibraryEntry> = entries().filter { documents.hasBaseline(it.id) }
+
+    /**
+     * Creates a phone-authored dashboard that clones [donorId]'s decode
+     * contract (ADR 0004). The id is a collision-free slug of the name; the
+     * documents are one empty page and no gauges; there is no Baseline, so
+     * export re-bundles against the clone. Nothing here renders.
+     */
+    fun create(name: String, donorId: String): CreateResult {
+        val clean = name.trim()
+        if (clean.isEmpty()) return CreateResult.Failed("Give the dashboard a name.")
+        return try {
+            val created = documents.createAuthored(clean, donorId)
+            val entry = LibraryEntry(
+                id = created.id,
+                name = created.summary.name,
+                importedAt = Instant.now().toString(),
+                pages = created.summary.pages,
+                gauges = created.summary.gauges,
+                instances = created.summary.instances,
+                // The donor's hint, exactly as importing its bundle would set
+                // it; sensor when the donor carried none. The user owns it from
+                // the first open.
+                orientation = created.orientation,
+                scale = "fill",
+                signature = created.signature,
+            )
+            val index = readIndex()
+            writeIndex(index.copy(entries = index.entries + entry))
+            CreateResult.Ok(entry)
+        } catch (e: BundleException) {
+            CreateResult.Failed(e.message ?: "The dashboard could not be created.")
+        } catch (e: Exception) {
+            CreateResult.Failed("The dashboard could not be created: ${e.message}")
+        }
+    }
 
     /** The live bundle: the Baseline's envelope with the current documents. */
     fun load(entry: LibraryEntry): Bundle? =

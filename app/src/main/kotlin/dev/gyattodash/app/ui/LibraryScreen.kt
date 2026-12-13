@@ -17,13 +17,16 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -52,6 +55,8 @@ import java.io.File
 @Composable
 fun LibraryScreen(
     entries: List<LibraryEntry>,
+    /** Imported entries a new dashboard can clone its channels from. */
+    donors: List<LibraryEntry>,
     message: String?,
     exportError: String?,
     pendingImport: PendingImport?,
@@ -61,10 +66,26 @@ fun LibraryScreen(
     onChooseReimport: (ReimportChoice) -> Unit,
     onDismissReimport: () -> Unit,
     onImport: () -> Unit,
+    onCreateDashboard: (name: String, donorId: String) -> Unit,
     onOpen: (LibraryEntry) -> Unit,
     onExport: (LibraryEntry) -> Unit,
     onShareLog: () -> Unit,
 ) {
+    var newDashboardOpen by remember { mutableStateOf(false) }
+
+    // ADR 0004: a from-scratch dashboard clones an imported entry's decode
+    // contract. With no imported entry there is nothing to clone, so the
+    // dialog explains the import that has to come first.
+    if (newDashboardOpen) {
+        NewDashboardDialog(
+            donors = donors,
+            onDismiss = { newDashboardOpen = false },
+            onCreate = { name, donorId ->
+                newDashboardOpen = false
+                onCreateDashboard(name, donorId)
+            },
+        )
+    }
     // ADR 0004: a re-import never replaces silently. Nothing is installed
     // until this is answered; dismissing it installs nothing at all.
     if (pendingImport != null) {
@@ -96,6 +117,7 @@ fun LibraryScreen(
             TopAppBar(
                 title = { Text("Dashboards") },
                 actions = {
+                    TextButton(onClick = { newDashboardOpen = true }) { Text("New") }
                     TextButton(onClick = onShareLog) { Text("Log") }
                     FilledTonalButton(
                         onClick = onImport,
@@ -153,6 +175,103 @@ fun LibraryScreen(
             }
         }
     }
+}
+
+/**
+ * ADR 0004's "From-scratch dashes clone a manifest": a phone-authored
+ * dashboard takes its channel contract from an imported entry, never from a
+ * new export. With no imported entry there is nothing to clone, so the dialog
+ * says so and offers only Cancel.
+ */
+@Composable
+private fun NewDashboardDialog(
+    donors: List<LibraryEntry>,
+    onDismiss: () -> Unit,
+    onCreate: (name: String, donorId: String) -> Unit,
+) {
+    var name by remember { mutableStateOf("") }
+    var donorId by remember(donors) { mutableStateOf(donors.firstOrNull()?.id) }
+    val canCreate = name.isNotBlank() && donorId != null
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("New dashboard") },
+        text = {
+            if (donors.isEmpty()) {
+                Text(
+                    "A new dashboard needs a channel source. Import a .gdash bundle " +
+                        "from LibreTune first — the new dashboard copies its channels " +
+                        "(the decode contract) and its catalogue.",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            } else {
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                    OutlinedTextField(
+                        value = name,
+                        onValueChange = { name = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        label = { Text("Name") },
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    Text(
+                        "Channels source",
+                        style = MaterialTheme.typography.labelLarge,
+                    )
+                    Text(
+                        "The new dashboard copies this dashboard's channels and catalogue. " +
+                            "Compass and G-meter channels are always available.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    donors.forEach { donor ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { donorId = donor.id }
+                                .padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            RadioButton(
+                                selected = donor.id == donorId,
+                                onClick = { donorId = donor.id },
+                            )
+                            Text(
+                                donor.name,
+                                modifier = Modifier.padding(start = 4.dp),
+                                style = MaterialTheme.typography.bodyLarge,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "The dashboard starts as one empty page.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            if (donors.isNotEmpty()) {
+                TextButton(
+                    enabled = canCreate,
+                    onClick = { donorId?.let { onCreate(name.trim(), it) } },
+                ) {
+                    Text("Create")
+                }
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+        shape = RoundedCornerShape(28.dp),
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        titleContentColor = MaterialTheme.colorScheme.onSurface,
+        textContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+        tonalElevation = 6.dp,
+    )
 }
 
 /**

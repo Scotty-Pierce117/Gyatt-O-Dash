@@ -245,6 +245,88 @@ class LibraryStoreTest {
     }
 
     @Test
+    fun `creating a from-scratch dashboard clones the donor's channels and starts empty`() {
+        val store = newStore()
+        val donor = (store.importText(fixtureText()) as ImportResult.Ok).entry
+        assertEquals(
+            "a fresh library offers only the imported entry",
+            listOf(donor.id),
+            store.channelSources().map { it.id },
+        )
+
+        val result = store.create("Phone Dash", donor.id)
+        assertTrue(result is CreateResult.Ok)
+        val entry = (result as CreateResult.Ok).entry
+
+        assertEquals("phone-dash", entry.id)
+        assertEquals("Phone Dash", entry.name)
+        // One empty page, no gauges, no instances.
+        assertEquals(1, entry.pages)
+        assertEquals(0, entry.gauges)
+        assertEquals(0, entry.instances)
+        // A fresh import of the donor bundle would start landscape too.
+        assertEquals("landscape", entry.orientation)
+        assertEquals(donor.signature, entry.signature)
+
+        // ADR 0004: no Baseline; the clone is the decode contract.
+        assertFalse(store.hasBaseline(entry.id))
+        assertFalse(library.resolve("phone-dash.baseline.gdash").exists())
+        assertTrue(library.resolve("phone-dash/dash.json").isFile)
+        assertTrue(library.resolve("phone-dash/channels.json").isFile)
+        assertEquals(0, library.resolve("phone-dash/gauges").listFiles()!!.size)
+
+        assertEquals(2, store.entries().size)
+        assertNotNull(store.load(entry))
+        assertTrue(store.bundleText(entry.id)!!.contains("\"channels\""))
+        // A from-scratch entry has no Baseline, so it is not a channels source.
+        assertEquals(listOf(donor.id), store.channelSources().map { it.id })
+    }
+
+    @Test
+    fun `a created dashboard exports and imports cleanly into a fresh library`() {
+        val store = newStore()
+        val donor = (store.importText(fixtureText()) as ImportResult.Ok).entry
+        val created = (store.create("Phone Dash", donor.id) as CreateResult.Ok).entry
+
+        val file = store.export(created.id)
+        val bundle = Bundle.parse(file.readText())
+        assertEquals("phone-dash", bundle.dashboardId)
+        // An empty authored dash is a valid bundle with an empty closure.
+        assertEquals(0, bundle.gaugesJson.size)
+        assertEquals(0, bundle.channels.entries.size)
+
+        val fresh = LibraryStore(tmp.newFolder("fresh"))
+        val reimported = fresh.importText(file.readText())
+        assertTrue(reimported is ImportResult.Ok)
+        val entry = (reimported as ImportResult.Ok).entry
+        assertEquals("phone-dash", entry.id)
+        assertEquals(1, entry.pages)
+        assertEquals(0, entry.gauges)
+        assertTrue("an imported copy gains a Baseline", fresh.hasBaseline(entry.id))
+        assertNotNull(fresh.load(entry))
+    }
+
+    @Test
+    fun `creating refuses a blank name and a donor without a baseline`() {
+        val store = newStore()
+        val donor = (store.importText(fixtureText()) as ImportResult.Ok).entry
+        assertTrue(store.create("   ", donor.id) is CreateResult.Failed)
+
+        val created = (store.create("First", donor.id) as CreateResult.Ok).entry
+        val refused = store.create("Second", created.id)
+        assertTrue(refused is CreateResult.Failed)
+        assertTrue((refused as CreateResult.Failed).message.contains("Baseline"))
+        assertEquals(2, store.entries().size)
+    }
+
+    @Test
+    fun `an empty library offers no channels source`() {
+        val store = newStore()
+        assertEquals(0, store.entries().size)
+        assertTrue(store.channelSources().isEmpty())
+    }
+
+    @Test
     fun `last used survives a reload`() {
         val store = newStore()
         val entry = (store.importText(fixtureText()) as ImportResult.Ok).entry

@@ -122,6 +122,8 @@ fun DashboardScreen(
     }
     val gauges = remember(bundle) { bundle?.gaugeInfo().orEmpty() }
     val catalogue = bundle?.channels?.catalogue.orEmpty()
+    // A from-scratch dashboard has no Baseline: nothing to reset to (ADR 0004).
+    val hasBaseline = remember(entry.id) { store.hasBaseline(entry.id) }
     // The count is a bundle fact, recorded by the library at import.
     val pageCount = entry.pages
 
@@ -465,7 +467,8 @@ fun DashboardScreen(
                 )
                 EditTopBar(
                     gaugeName = selectedGauge?.name,
-                    canReset = pending.pages.isNotEmpty() || store.dashDiffers(entry.id),
+                    canReset = hasBaseline &&
+                        (pending.pages.isNotEmpty() || store.dashDiffers(entry.id)),
                     onDone = { exitEdit() },
                     onResetAll = {
                         // "Reset all" is now "Reset to Baseline": the whole
@@ -579,6 +582,7 @@ fun DashboardScreen(
                 gauge = sheetGauge,
                 binding = selectedBinding,
                 preset = selectedPreset,
+                canReset = hasBaseline,
                 onDismiss = { propertiesOpen = false },
                 onPickChannel = { pickerOpen = true },
                 onPreset = { id ->

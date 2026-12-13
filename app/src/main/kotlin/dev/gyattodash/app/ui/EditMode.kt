@@ -501,6 +501,8 @@ internal fun InstancePropertiesSheet(
     gauge: GaugeInfo,
     binding: String?,
     preset: String?,
+    /** False on a from-scratch dashboard: it has no Baseline to reset to. */
+    canReset: Boolean,
     onDismiss: () -> Unit,
     onPickChannel: () -> Unit,
     onPreset: (String) -> Unit,
@@ -517,7 +519,11 @@ internal fun InstancePropertiesSheet(
             Text(gauge.name, style = MaterialTheme.typography.headlineSmall)
             Spacer(Modifier.height(4.dp))
             Text(
-                "Saves into the dashboard's documents; the Baseline stays untouched.",
+                if (canReset) {
+                    "Saves into the dashboard's documents; the Baseline stays untouched."
+                } else {
+                    "Saves into the dashboard's documents."
+                },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -570,7 +576,9 @@ internal fun InstancePropertiesSheet(
             }
 
             Spacer(Modifier.height(20.dp))
-            TextButton(onClick = onReset) { Text("Reset to Baseline") }
+            if (canReset) {
+                TextButton(onClick = onReset) { Text("Reset to Baseline") }
+            }
         }
     }
 }

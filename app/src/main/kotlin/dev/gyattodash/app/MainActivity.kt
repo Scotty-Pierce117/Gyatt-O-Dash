@@ -112,10 +112,14 @@ fun App(
     }
 
     val open = openId?.let { id -> entries.firstOrNull { it.id == id } }
+    // ADR 0004: a from-scratch dashboard clones an imported entry's contract,
+    // so only entries with a Baseline are offered as a channels source.
+    val donors = remember(entries) { store.channelSources() }
 
     if (open == null) {
         LibraryScreen(
             entries = entries,
+            donors = donors,
             message = message,
             exportError = exportError,
             pendingImport = pendingImport,
@@ -130,6 +134,16 @@ fun App(
             },
             onDismissReimport = { pendingImport = null },
             onImport = { picker.launch(arrayOf("application/json", "application/octet-stream", "text/plain", "*/*")) },
+            onCreateDashboard = { name, donorId ->
+                scope.launch {
+                    val result = withContext(Dispatchers.IO) { store.create(name, donorId) }
+                    entries = store.entries()
+                    message = when (result) {
+                        is CreateResult.Ok -> "Created \"${result.entry.name}\"."
+                        is CreateResult.Failed -> result.message
+                    }
+                }
+            },
             onOpen = { entry ->
                 openId = entry.id
                 scope.launch(Dispatchers.IO) { store.markOpened(entry.id) }
