@@ -653,10 +653,19 @@
    * the document.
    */
 
-  /** Per-instance binding facts, so a document diff knows what must rebuild. */
+  /**
+   * Per-instance binding facts, so a document diff knows what must rebuild.
+   *
+   * `state_style` and the group membership are host-construction inputs as
+   * much as the channel and motion are: the per-state layers and the very
+   * thresholds a member is judged against are resolved once, in the
+   * constructor. The dash's `groups` are part of the same fact — their
+   * thresholds, channel and margins never reach a gate that only compared
+   * placements.
+   */
   function bindingSignature(dash) {
     var pages = (dash && dash.pages) || [];
-    var out = [];
+    var out = [['groups', dash && dash.groups ? JSON.stringify(dash.groups) : '']];
     pages.forEach(function (page) {
       (page && page.items || []).forEach(function (item) {
         out.push([
@@ -664,6 +673,8 @@
           item.gauge_ref,
           typeof item.channel_override === 'string' ? item.channel_override : '',
           item.motion_overrides ? JSON.stringify(item.motion_overrides) : '',
+          item.state_style ? JSON.stringify(item.state_style) : '',
+          typeof item.group === 'string' ? item.group : '',
         ]);
       });
     });
@@ -1016,6 +1027,11 @@
             gauge: gauge,
             dashboardDefaults: dash.defaults || null,
             instance: item,
+            // Dash-level groups own one channel binding and the threshold set
+            // for their members; the page id is half of the membership key
+            // (the same gauge placed on two pages is two members).
+            groups: dash.groups || null,
+            pageId: page.id,
             valueProvider: makeValueProvider(gauge, plans),
             inputValueProvider: makeInputProvider(gauge, plans),
             channelSource: channelSource(),
