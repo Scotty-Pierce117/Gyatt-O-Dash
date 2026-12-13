@@ -117,35 +117,62 @@ const tick = () => new Promise((resolve) => setImmediate(resolve));
 
 // --- load host.js itself with a recording GaugeHost -------------------------
 
-function makeElement() {
+const STAGE_WIDTH = 400;
+const STAGE_HEIGHT = 300;
+
+/**
+ * A tiny layout model: percentages are relative to the parent, so a gauge
+ * inside the page frame reports the same screen rect a browser would. The
+ * stage is the root, 400x300 (4:3 — a deliberate mismatch with the fixture's
+ * 19.5:9 frame, so `fit` must letterbox).
+ */
+function rectOf(node) {
+  if (!node.parentElement) {
+    return { left: 0, top: 0, width: STAGE_WIDTH, height: STAGE_HEIGHT };
+  }
+  const parent = rectOf(node.parentElement);
+  const number = (value) => {
+    const parsed = parseFloat(String(value ?? '0'));
+    return Number.isFinite(parsed) ? parsed : 0;
+  };
   return {
+    left: parent.left + (number(node.style.left) / 100) * parent.width,
+    top: parent.top + (number(node.style.top) / 100) * parent.height,
+    width: (number(node.style.width) / 100) * parent.width,
+    height: (number(node.style.height) / 100) * parent.height,
+  };
+}
+
+function makeElement() {
+  const node = {
     style: {},
     children: [],
     className: '',
     textContent: '',
-    clientWidth: 400,
-    clientHeight: 300,
+    parentElement: null,
+    get clientWidth() {
+      return rectOf(node).width;
+    },
+    get clientHeight() {
+      return rectOf(node).height;
+    },
     getBoundingClientRect() {
-      const percent = (value) => parseFloat(String(value ?? '0')) || 0;
-      return {
-        left: (percent(this.style.left) / 100) * 400,
-        top: (percent(this.style.top) / 100) * 300,
-        width: (percent(this.style.width) / 100) * 400,
-        height: (percent(this.style.height) / 100) * 300,
-      };
+      return rectOf(node);
     },
     appendChild(child) {
-      this.children.push(child);
+      child.parentElement = node;
+      node.children.push(child);
       return child;
     },
     addEventListener() {},
     set innerHTML(value) {
-      this.children.length = 0;
+      node.children.length = 0;
     },
     get innerHTML() {
       return '';
     },
   };
+  return node;
 }
 
 async function loadHost(bundle, options = {}) {
@@ -661,6 +688,74 @@ async function verifyModeStability(bundle) {
   return { hosts: live };
 }
 
+// --- the fixed page canvas (ADR 0005) ----------------------------------------
+
+/**
+ * The page is a fixed frame, not the union of its item rects: `fill` stretches
+ * the dashboard's design aspect to the stage, `fit` letterboxes it, and one
+ * instance's geometry never moves another's. The harness stage is 4:3 while
+ * the fixture is 19.5:9, so both mappings are exercised on a real mismatch.
+ */
+async function verifyCanvas(bundle) {
+  const harness = await loadHost(bundle);
+  const aspect =
+    bundle.viewport?.aspect ?? (bundle.orientation === 'portrait' ? 9 / 19.5 : 19.5 / 9);
+  const original = JSON.parse(JSON.stringify(bundle.dash));
+  const pageIndex = original.pages.findIndex((page) => (page.items ?? []).length >= 2);
+  if (pageIndex < 0) throw new Error('fixture has no page with two instances');
+  const [first, second] = original.pages[pageIndex].items;
+
+  const push = (dash) => harness.host.setDash(JSON.stringify(dash));
+  const withLayout = (ref, layout) => {
+    const dash = JSON.parse(JSON.stringify(original));
+    const item = dash.pages[pageIndex].items.find((entry) => entry.gauge_ref === ref);
+    item.layout = layout;
+    return dash;
+  };
+  const rectFor = (ref) => harness.host.instances().find((entry) => entry.gauge_ref === ref).screen;
+  const near = (actual, expected, label) => {
+    if (Math.abs(actual - expected) > 1e-9) {
+      throw new Error(`${label}: ${actual} != ${expected}`);
+    }
+  };
+
+  const full = { x: 0, y: 0, w: 1, h: 1 };
+
+  // fit: a full-page instance is exactly the centred, aspect-correct frame.
+  harness.host.setScale('fit');
+  push(withLayout(first.gauge_ref, full));
+  const fit = rectFor(first.gauge_ref);
+  const frameW = Math.min(1, (STAGE_HEIGHT * aspect) / STAGE_WIDTH);
+  const frameH = Math.min(1, STAGE_WIDTH / aspect / STAGE_HEIGHT);
+  near(fit.w, frameW, 'fit frame width');
+  near(fit.h, frameH, 'fit frame height');
+  near(fit.x, (1 - frameW) / 2, 'fit frame x');
+  near(fit.y, (1 - frameH) / 2, 'fit frame y');
+
+  // fill: the same document covers the whole stage.
+  harness.host.setScale('fill');
+  const filled = rectFor(first.gauge_ref);
+  near(filled.x, 0, 'fill x');
+  near(filled.y, 0, 'fill y');
+  near(filled.w, 1, 'fill width');
+  near(filled.h, 1, 'fill height');
+
+  // Neither mapping may derive the page from its items: resizing one gauge
+  // leaves every neighbour's screen rect untouched.
+  for (const mode of ['fill', 'fit']) {
+    harness.host.setScale(mode);
+    push(original);
+    const otherBefore = rectFor(second.gauge_ref);
+    push(withLayout(first.gauge_ref, { x: 0.31, y: 0.32, w: 0.4, h: 0.41 }));
+    const otherAfter = rectFor(second.gauge_ref);
+    for (const key of ['x', 'y', 'w', 'h']) {
+      near(otherAfter[key], otherBefore[key], `${mode}: a neighbour's ${key} moved`);
+    }
+  }
+
+  return { aspect, frameW, frameH };
+}
+
 // --- drive the bundle the way host.js does ----------------------------------
 
 const bundle = JSON.parse(readFileSync(bundlePath, 'utf8'));
@@ -720,6 +815,7 @@ if (painterGauges > 0 && runnerCalls === 0) {
 }
 
 const testSignal = await verifyTestSignal(bundle);
+const canvas = await verifyCanvas(bundle);
 const dashEdits = await verifyDashEdits(bundle);
 const fonts = await verifyFonts(bundle);
 const frameGate = await verifyFrameGate(bundle);
@@ -729,6 +825,9 @@ console.log(`ok: ${rendered} gauges rendered from ${bundlePath.split(/[\\/]/).po
 console.log(`    engine ${(readFileSync(enginePath).length / 1024).toFixed(0)} KB, ` +
   `${bundle.channels?.entries?.length ?? 0} channels, ` +
   `${painterGauges} custom painter(s) ran`);
+console.log(`    canvas: ${canvas.aspect.toFixed(4)} frame, fit ` +
+  `${canvas.frameW.toFixed(3)}x${canvas.frameH.toFixed(3)} of the stage, ` +
+  `neighbours independent`);
 console.log(`    test signal: ${testSignal.pair.join(' + ')} agree, ` +
   `${testSignal.lamps} lamp channel(s) switch`);
 console.log(`    dash edits: ${dashEdits.gauge} -> ${dashEdits.channel} / ` +

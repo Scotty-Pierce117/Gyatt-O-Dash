@@ -24,8 +24,12 @@
   var SWITCH_PERIOD_MS = 3600; // one on state plus one off state
   var SWEEP_DWELL = 0.12;     // fraction of the sweep resting at each end
   var GOLDEN = 0.6180339887498949; // spaces switch phases evenly
-  var MIN_SCALE = 0.25;
-  var MAX_SCALE = 4;
+
+  /**
+   * The reference frame: the Galaxy S26 Ultra's 19.5:9 landscape panel. A
+   * bundle without `viewport.aspect` is laid out as if designed for it.
+   */
+  var DEFAULT_ASPECT = 19.5 / 9;
 
   var state = {
     bundle: null,
@@ -38,7 +42,8 @@
     deviceValues: {},         // lowercased channel name -> number (phone sensors)
     mode: 'test',
     testSignal: true,         // user toggle; ignored while the link is Live
-    scale: 'fill',            // 'fill' stretches to the screen, 'fit' letterboxes
+    scale: 'fill',            // 'fill' stretches the frame, 'fit' letterboxes it
+    aspect: DEFAULT_ASPECT,   // the page frame's width / height (ADR 0005)
     editMode: false,
     frameRate: null,          // null = the display's own rate; otherwise a cap
     lastFrameAt: 0,           // timestamp of the last drawn frame
@@ -73,9 +78,16 @@
     return r;
   }
 
-  function isFullPage(layout) {
-    var l = layout || {};
-    return (l.w || 0) >= 0.99 && (l.h || 0) >= 0.99;
+  /**
+   * The dashboard's design frame (ADR 0005): `viewport.aspect` when the bundle
+   * carries one, else the orientation's panel shape. Every page is laid out
+   * as a 0..1 canvas of this aspect.
+   */
+  function bundleAspect(bundle) {
+    var aspect = bundle && bundle.viewport && bundle.viewport.aspect;
+    if (finiteNumber(aspect) && aspect > 0) return aspect;
+    if (bundle && bundle.orientation === 'portrait') return 9 / 19.5;
+    return DEFAULT_ASPECT;
   }
 
   /** Channel lookup is case-insensitive and trims, matching the desktop. */
@@ -421,76 +433,42 @@
 
   // --- layout ---------------------------------------------------------------
 
-  /**
-   * The union of the items that are not full-page backgrounds.
-   *
-   * A cluster shell spans the page but draws its binnacle in a band, so the
-   * shell is useless for measuring; the instruments are what define the content.
-   */
-  function contentBox(items) {
-    var x0 = 1, y0 = 1, x1 = 0, y1 = 0, any = false;
-    items.forEach(function (entry) {
-      if (entry.full) return;
-      var l = entry.layout || {};
-      var x = typeof l.x === 'number' ? l.x : 0;
-      var y = typeof l.y === 'number' ? l.y : 0;
-      var w = typeof l.w === 'number' ? l.w : 0;
-      var h = typeof l.h === 'number' ? l.h : 0;
-      x0 = Math.min(x0, x);
-      y0 = Math.min(y0, y);
-      x1 = Math.max(x1, x + w);
-      y1 = Math.max(y1, y + h);
-      any = true;
-    });
-    if (!any || x1 <= x0 || y1 <= y0) return { x0: 0, y0: 0, w: 1, h: 1 };
-    return { x0: x0, y0: y0, w: x1 - x0, h: y1 - y0 };
-  }
-
-  function clamp(value) {
-    return Math.min(MAX_SCALE, Math.max(MIN_SCALE, value));
+  /** The page frame in normalized stage coordinates. */
+  function pageFrame(stageW, stageH) {
+    if (state.scale !== 'fit') return { x: 0, y: 0, w: 1, h: 1 };
+    var aspect = state.aspect > 0 ? state.aspect : DEFAULT_ASPECT;
+    // The largest aspect-correct rectangle that fits the stage, centred.
+    // One dimension is always the full stage; the other letterboxes.
+    var w = Math.min(1, (stageH * aspect) / stageW);
+    var h = Math.min(1, stageW / aspect / stageH);
+    return { x: (1 - w) / 2, y: (1 - h) / 2, w: w, h: h };
   }
 
   /**
-   * Maps the content box onto the screen and repositions every item — including
-   * the full-page shell, so artwork and instruments stay registered.
-   *
-   * `fill` scales x and y independently (the cluster is much wider than a phone
-   * screen, so filling without cropping means stretching); `fit` scales both by
-   * the smaller ratio and letterboxes. Either way the item boxes are resized
-   * before the canvases are measured, so each gauge renders at its final pixel
-   * size instead of being a scaled bitmap.
+   * Maps the fixed page frame onto the stage and places every instance
+   * relative to the frame (percentages of the page, never of the union of
+   * neighbour rects). `fill` stretches the frame; `fit` scales it uniformly
+   * and leaves letterbox bars. Moving or resizing one gauge cannot move
+   * another (ADR 0005).
    */
   function applyLayout() {
     var stage = document.getElementById('stage');
     var stageW = stage.clientWidth || 1;
     var stageH = stage.clientHeight || 1;
+    var frame = pageFrame(stageW, stageH);
 
     state.pages.forEach(function (page) {
-      var box = contentBox(page.items);
-      var sx;
-      var sy;
-      var ox;
-      var oy;
-
-      if (state.scale === 'fit') {
-        var s = clamp(Math.min(stageW / (box.w * stageW), stageH / (box.h * stageH)));
-        sx = s;
-        sy = s;
-        ox = (1 - box.w * s) / 2 - box.x0 * s;
-        oy = (1 - box.h * s) / 2 - box.y0 * s;
-      } else {
-        sx = clamp(1 / box.w);
-        sy = clamp(1 / box.h);
-        ox = -box.x0 * sx;
-        oy = -box.y0 * sy;
-      }
+      page.wrap.style.left = (frame.x * 100) + '%';
+      page.wrap.style.top = (frame.y * 100) + '%';
+      page.wrap.style.width = (frame.w * 100) + '%';
+      page.wrap.style.height = (frame.h * 100) + '%';
 
       page.items.forEach(function (entry) {
         var l = entry.layout || {};
-        entry.box.style.left = ((l.x || 0) * sx + ox) * 100 + '%';
-        entry.box.style.top = ((l.y || 0) * sy + oy) * 100 + '%';
-        entry.box.style.width = (l.w || 0) * sx * 100 + '%';
-        entry.box.style.height = (l.h || 0) * sy * 100 + '%';
+        entry.box.style.left = ((l.x || 0) * 100) + '%';
+        entry.box.style.top = ((l.y || 0) * 100) + '%';
+        entry.box.style.width = ((l.w || 0) * 100) + '%';
+        entry.box.style.height = ((l.h || 0) * 100) + '%';
       });
     });
 
@@ -556,7 +534,6 @@
         entry.rawItem = item;
         entry.item = item;
         entry.layout = item.layout || { x: 0, y: 0, w: 1, h: 1 };
-        entry.full = isFullPage(entry.layout);
         entry.z = typeof item.z === 'number' ? item.z : 0;
         entry.box.style.zIndex = String(entry.z);
       });
@@ -745,6 +722,7 @@
   function buildHosts(bundle) {
     var stage = document.getElementById('stage');
     stage.innerHTML = '';
+    state.aspect = bundleAspect(bundle);
     var previousPage = state.page;
     state.pages = [];
     state.page = 0;
@@ -775,7 +753,6 @@
         var entry = {
           box: box,
           layout: layout,
-          full: isFullPage(layout),
           host: null,
           rawItem: rawItem,
           item: item,
@@ -974,7 +951,7 @@
       state.testSignal = next;
       if (state.bundle && state.mode === 'test') { buildHosts(state.bundle); }
     },
-    /** 'fill' stretches the content to the screen; 'fit' letterboxes it. */
+    /** 'fill' stretches the page frame; 'fit' scales it and letterboxes. */
     setScale: function (mode) {
       if (mode !== 'fill' && mode !== 'fit') return;
       state.scale = mode;
