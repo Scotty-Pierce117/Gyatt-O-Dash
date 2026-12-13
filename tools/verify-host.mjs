@@ -804,6 +804,14 @@ async function verifyCanvas(bundle) {
   near(visible.top, frameRect.top + 0.2 * frameRect.height, 'clip top edge');
   near(visible.height, 0.3 * frameRect.height, 'clipped height');
 
+  // The aspect Kotlin parses is pinned: a rebuild (a mode switch) must not
+  // fall back to the bundle's value and move the frame under the editor.
+  if (!harness.host.setAspect(1)) throw new Error('setAspect rejected a positive aspect');
+  harness.host.setMode('channels');
+  near(harness.host.frame().aspect, 1, 'a rebuild dropped the pinned aspect');
+  harness.host.setMode('test');
+  near(harness.host.frame().aspect, 1, 'a second rebuild dropped the pinned aspect');
+
   return { aspect, frameW, frameH };
 }
 
