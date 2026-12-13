@@ -209,13 +209,16 @@ class DocumentStore(private val root: File) {
 
         root.mkdirs()
         entryDir(bundle.dashboardId).mkdirs()
-        // A thaw replaces the document set: a gauge the bundle does not carry
-        // must not survive as an orphan (Fix 9's rule, applied to every thaw).
-        gaugeDir(bundle.dashboardId).deleteRecursively()
         gaugeDir(bundle.dashboardId).mkdirs()
         writeAtomically(baselineFile(bundle.dashboardId), bundleBytes)
         // A real Baseline supersedes any from-scratch clone.
         discardAuthoredSource(bundle.dashboardId)
+        // A thaw replaces the document set: a gauge the bundle does not carry
+        // must not survive as an orphan (Fix 9's rule, applied to every thaw).
+        // Done only once the Baseline is durable, so a failed write above
+        // leaves the previous documents exactly as they were.
+        gaugeDir(bundle.dashboardId).deleteRecursively()
+        gaugeDir(bundle.dashboardId).mkdirs()
         writeDocuments(bundle.dashboardId, patched, bundle.gaugesJson.mapNotNull(::gaugeObject))
         discardLegacy(bundle.dashboardId)
     }
