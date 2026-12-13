@@ -118,6 +118,115 @@ class DocumentStore(private val root: File) {
         baselineFile(id).writeBytes(bundleBytes)
     }
 
+    // -- re-import: the three-way choice ---------------------------------------
+    //
+    // ADR 0004: "Re-import prompts, never silently replaces." A bundle whose
+    // `dashboard_id` already has documents is one decision the caller makes:
+    // swap only the Baseline (default), adopt the bundle over the documents
+    // (destructive), or install it beside them under a derived id. All three
+    // live here, in plain files, so the rules test on the JVM and the UI only
+    // dispatches.
+
+    /** Where a keep-both install landed; the entry facts come from its documents. */
+    data class InstalledEntry(val id: String, val summary: DashboardSummary)
+
+    /**
+     * Default: the new bundle becomes `<id>.baseline.gdash`, the entry's
+     * documents are left exactly as they are. Returns the standing documents'
+     * facts, because those — not the new bundle — are what the entry shows.
+     */
+    fun reimportNewBaseline(id: String, bundleText: String): DashboardSummary {
+        val bundle = ownedBundle(id, bundleText)
+        writeBaseline(id, bundleText.toByteArray(Charsets.UTF_8))
+        return summary(id) ?: Bundles.summary(bundle)
+    }
+
+    /**
+     * Adopt: the new bundle's `dash` and `gauges` are thawed **over** the
+     * entry's documents and the same bytes become the Baseline. The phone's
+     * edits are discarded, including gauge documents the new bundle does not
+     * carry — which is why the prompt labels this choice as destructive.
+     */
+    fun reimportAdopt(id: String, bundleText: String): DashboardSummary {
+        val bundle = ownedBundle(id, bundleText)
+        val bytes = bundleText.toByteArray(Charsets.UTF_8)
+        root.mkdirs()
+        entryDir(id).mkdirs()
+        // writeDocuments only adds; a gauge the new version dropped must not
+        // survive an adoption as an orphan document.
+        gaugeDir(id).deleteRecursively()
+        gaugeDir(id).mkdirs()
+        baselineFile(id).writeBytes(bytes)
+        writeDocuments(id, dashObjectOf(bundle), bundle.gaugesJson.mapNotNull(::gaugeObject))
+        discardLegacy(id)
+        return Bundles.summary(bundle)
+    }
+
+    /**
+     * Keep both: the new bundle lands as a separate entry beside the original,
+     * with a derived, collision-free id (`<id>-2`, `<id>-3`, …), its own
+     * freshly thawed documents and its own Baseline. The original entry and its
+     * documents are not touched.
+     *
+     * The copy's Baseline carries the derived `dashboard_id`: an entry's
+     * identity is its id, and a copy that still answered to the original id
+     * would collide with it again on export and re-import.
+     */
+    fun reimportKeepBoth(id: String, bundleText: String): InstalledEntry {
+        val bundle = ownedBundle(id, bundleText)
+        val derived = derivedId(id)
+        val bytes = withDashboardId(bundleText, derived).toByteArray(Charsets.UTF_8)
+        root.mkdirs()
+        entryDir(derived).mkdirs()
+        gaugeDir(derived).mkdirs()
+        baselineFile(derived).writeBytes(bytes)
+        writeDocuments(derived, dashObjectOf(bundle), bundle.gaugesJson.mapNotNull(::gaugeObject))
+        discardLegacy(derived)
+        return InstalledEntry(derived, Bundles.summary(bundle))
+    }
+
+    /** Whether installing under this id would land on an existing entry. */
+    fun isIdTaken(id: String): Boolean =
+        entryDir(id).exists() || baselineFile(id).isFile || legacyBundleFile(id).isFile
+
+    /**
+     * The first free `<id>-n` with n ≥ 2. `dashboard_id` is capped at 64
+     * characters by the format, so a long base is trimmed rather than producing
+     * an id [Bundle.parse] would refuse.
+     */
+    private fun derivedId(id: String): String {
+        var n = 2
+        while (true) {
+            val suffix = "-$n"
+            val candidate = id.take(64 - suffix.length) + suffix
+            if (!isIdTaken(candidate)) return candidate
+            n++
+        }
+    }
+
+    /** The bundle being re-imported must be the entry's own dashboard. */
+    private fun ownedBundle(id: String, bundleText: String): Bundle {
+        val bundle = Bundle.parse(bundleText)
+        if (bundle.dashboardId != id) {
+            throw BundleException(
+                "bundle is \"${bundle.dashboardId}\", not the entry \"$id\"",
+            )
+        }
+        return bundle
+    }
+
+    /** The same bundle with its identity replaced, field order preserved. */
+    private fun withDashboardId(bundleText: String, id: String): String {
+        val root = parse(bundleText) as? JsonObject
+            ?: throw BundleException("bundle is not a JSON object")
+        return JsonObject(
+            buildMap {
+                putAll(root)
+                put("dashboard_id", JsonPrimitive(id))
+            },
+        ).toString()
+    }
+
     /**
      * A re-import against an entry whose documents stand needs its entry facts
      * (name, counts) from those documents, not from the new bundle.
