@@ -658,6 +658,74 @@ class DocumentStore(private val root: File) {
         return name
     }
 
+    // -- the gauge editor (issue #60) --------------------------------------------
+
+    /**
+     * One gauge document as it stands on disk, or null when this entry has no
+     * such document.
+     *
+     * @throws DocumentException when the file exists and cannot be read: a
+     *   gauge the editor would silently re-create from nothing is the user's
+     *   data gone, not a fresh start.
+     */
+    fun gaugeDocument(id: String, gaugeId: String): JsonObject? {
+        val file = gaugeFile(id, gaugeId)
+        if (!file.isFile) return null
+        return parseObjectOrNull(file.readText()) ?: throw DocumentException(
+            "This dashboard's gauge document \"${file.name}\" could not be read. " +
+                "Re-import it to repair it.",
+        )
+    }
+
+    /** The range and units the editor shows for one gauge; null without a document. */
+    fun gaugeFacts(id: String, gaugeId: String): GaugeEdits.Facts? =
+        gaugeDocument(id, gaugeId)?.let(GaugeEdits::facts)
+
+    /**
+     * The gauge's display range: the scale every instance of it is drawn
+     * against. One atomic document write, and a refused range writes nothing —
+     * the same rule the model validates at import (see [GaugeEdits]).
+     */
+    fun setGaugeRange(id: String, gaugeId: String, min: Double, max: Double): GaugeEdits.Outcome {
+        GaugeEdits.rangeProblem(min, max)?.let { return GaugeEdits.Outcome.Refused(it) }
+        return writeGauge(id, gaugeId) { GaugeEdits.withRange(it, min, max) }
+    }
+
+    /** The gauge's units; blank removes them. One atomic document write. */
+    fun setGaugeUnits(id: String, gaugeId: String, units: String?): GaugeEdits.Outcome =
+        writeGauge(id, gaugeId) { GaugeEdits.withUnits(it, units) }
+
+    /**
+     * Reads, edits and writes one gauge document in a single step. A missing
+     * or unreadable document is a refusal the editor shows: a gauge edit must
+     * never invent the file it was meant to change.
+     */
+    private fun writeGauge(
+        id: String,
+        gaugeId: String,
+        edit: (JsonObject) -> JsonObject,
+    ): GaugeEdits.Outcome {
+        // The id names a file under the entry. Bundle.parse refuses such ids on
+        // the way in; this is the same rule at the write boundary, so a
+        // hand-edited document cannot make the editor write outside the entry.
+        if (!FILE_ID_PATTERN.matches(gaugeId)) {
+            return GaugeEdits.Outcome.Refused(
+                "That gauge's id is not a safe document name; " +
+                    "re-import the dashboard to repair it.",
+            )
+        }
+        val gauge = try {
+            gaugeDocument(id, gaugeId)
+        } catch (e: DocumentException) {
+            return GaugeEdits.Outcome.Refused(e.message ?: "That gauge document could not be read.")
+        } ?: return GaugeEdits.Outcome.Refused(
+            "This dashboard has no document for that gauge; re-import it to repair it.",
+        )
+        val next = edit(gauge)
+        writeAtomically(gaugeFile(id, gaugeId), next.toString())
+        return GaugeEdits.Outcome.Written(next.toString())
+    }
+
     // -- edits (patches baked into the dash document) ---------------------------
 
     /**
