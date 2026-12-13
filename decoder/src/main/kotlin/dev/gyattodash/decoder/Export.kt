@@ -85,16 +85,14 @@ object Exports {
 
         // Baseline gauge order first, so an untouched entry reproduces the
         // Baseline's `gauges` array and `entries` order; gauges the phone
-        // added follow, in document order.
+        // added follow, in document order. Zero gauges is a valid authored
+        // dashboard (an empty page), and its closure is empty.
         val orderedIds = LinkedHashSet<String>()
         for (gauge in (baseline["gauges"] as? JsonArray)?.filterIsInstance<JsonObject>().orEmpty()) {
             gauge.string("id")?.let(orderedIds::add)
         }
         for (gauge in gauges) gauge.string("id")?.let(orderedIds::add)
         val ordered = orderedIds.mapNotNull(byId::get)
-        if (ordered.isEmpty()) {
-            throw ExportException("This dashboard has no gauge documents to export.")
-        }
 
         val overrides = instanceOverrides(dash, byId)
 

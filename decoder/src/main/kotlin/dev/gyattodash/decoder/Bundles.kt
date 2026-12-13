@@ -40,12 +40,15 @@ object Bundles {
      * Every `gauge_ref` must resolve inside the same bundle. Refusals name the
      * offending page and reference, because "invalid bundle" alone is useless
      * to someone holding a file a friend sent them.
+     *
+     * A bundle with **no gauges** is legal: a phone-authored dashboard starts
+     * as one empty page (ADR 0004), and zero gauges reach nothing. Only a
+     * reference that cannot be resolved is a hole.
      */
     fun validateReferences(bundle: Bundle) {
         val known = bundle.gaugesJson
             .mapNotNull { (json.parseToJsonElement(it) as? JsonObject)?.get("id")?.content() }
             .toSet()
-        if (known.isEmpty()) throw BundleException("bundle carries no gauges")
 
         for (page in pagesOf(dashObject(bundle))) {
             val pageObj = page as? JsonObject ?: continue

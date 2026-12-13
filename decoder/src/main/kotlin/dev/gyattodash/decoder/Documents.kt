@@ -2,6 +2,7 @@ package dev.gyattodash.decoder
 
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -18,6 +19,12 @@ import java.io.File
  * byte-untouched as the entry's **Baseline** — read-only, the reset target.
  * There is no override sidecar in this design: a patch is baked into the dash
  * document when it lands, and "reset to bundle" reads the Baseline instead.
+ *
+ * A **from-scratch** dashboard (one the phone authored) has no Baseline: it
+ * takes its decode contract from a donor entry instead, cloned verbatim into
+ * `dashboards/<id>/channels.json` with the donor's `source`/`viewport` beside
+ * it in `manifest.json`. The copy is self-contained, so deleting the donor
+ * cannot break the entry.
  *
  * Everything here is plain JSON and `File` handling so it tests on the JVM
  * exactly the way [LibraryStore] does — the Android-facing store delegates to
@@ -37,6 +44,21 @@ class DocumentStore(private val root: File) {
     /** The imported bundle, kept byte-untouched. This is the Baseline. */
     fun baselineFile(id: String): File = File(root, "$id.baseline.gdash")
 
+    /**
+     * A **from-scratch** entry's cloned `channels` block (ADR 0004). It takes
+     * the place of a Baseline: the same decode contract, copied verbatim from
+     * a donor entry rather than imported from a desktop export. An entry has
+     * either this or a Baseline, never both.
+     */
+    fun channelsFile(id: String): File = File(entryDir(id), "channels.json")
+
+    /**
+     * The envelope-level hints a from-scratch entry borrows with its channels
+     * block: `source` (the INI the channels describe) and `viewport`. Written
+     * beside the clone so export needs no donor at all.
+     */
+    fun manifestFile(id: String): File = File(entryDir(id), "manifest.json")
+
     /** The frozen-bundle era's files, deleted once the documents stand. */
     fun legacyBundleFile(id: String): File = File(root, "$id.gdash")
     fun sidecarFile(id: String): File = File(root, "$id.overrides.json")
@@ -45,6 +67,9 @@ class DocumentStore(private val root: File) {
 
     /** A thawed entry: a dash document and its gauge documents on disk. */
     fun hasDocuments(id: String): Boolean = dashFile(id).isFile && gaugeDir(id).isDirectory
+
+    /** Whether the entry has an imported, reset-target Baseline. */
+    fun hasBaseline(id: String): Boolean = baselineFile(id).isFile
 
     /** Every gauge document on disk, in a stable (file-name) order. */
     fun gaugeDocuments(id: String): List<JsonObject> = gaugeFiles(id).mapNotNull { file ->
@@ -105,6 +130,8 @@ class DocumentStore(private val root: File) {
         entryDir(bundle.dashboardId).mkdirs()
         gaugeDir(bundle.dashboardId).mkdirs()
         baselineFile(bundle.dashboardId).writeBytes(bundleBytes)
+        // A real Baseline supersedes any from-scratch clone.
+        discardAuthoredSource(bundle.dashboardId)
         writeDocuments(bundle.dashboardId, patched, bundle.gaugesJson.mapNotNull(::gaugeObject))
         discardLegacy(bundle.dashboardId)
     }
@@ -116,6 +143,141 @@ class DocumentStore(private val root: File) {
     fun writeBaseline(id: String, bundleBytes: ByteArray) {
         root.mkdirs()
         baselineFile(id).writeBytes(bundleBytes)
+        discardAuthoredSource(id)
+    }
+
+    // -- from-scratch authoring (no Baseline) -----------------------------------
+
+    /** A dashboard the phone authored: its id and the facts its documents hold. */
+    data class AuthoredEntry(
+        val id: String,
+        val summary: DashboardSummary,
+        /** The donor's recorded INI signature, shown like an import's would be. */
+        val signature: String?,
+        /** The donor's orientation hint; `sensor` when it had none. */
+        val orientation: String,
+    )
+
+    /**
+     * Creates a dashboard that never saw a desktop export (ADR 0004:
+     * "From-scratch dashes clone a manifest").
+     *
+     * The documents are a minimal valid `DashFile` — one empty page, no gauge
+     * documents — and the donor's `channels` block is cloned **verbatim** into
+     * [channelsFile]. It is a copy, never a pointer: deleting the donor leaves
+     * this entry self-contained. There is deliberately **no Baseline**, so
+     * nothing offers "Reset to Baseline" and the export re-bundles against the
+     * clone instead.
+     *
+     * `source` and `viewport` travel with the clone in [manifestFile]; they
+     * describe the INI the channels came from, not the donor's dashboard.
+     * Orientation takes the donor's hint, exactly as a fresh import would —
+     * `sensor` when the donor carried none.
+     *
+     * @throws BundleException when the donor has no Baseline or no channels.
+     */
+    fun createAuthored(name: String, donorId: String): AuthoredEntry {
+        val donor = donorContract(donorId)
+        val id = firstFree(Manifests.slug(name))
+
+        root.mkdirs()
+        entryDir(id).mkdirs()
+        gaugeDir(id).mkdirs()
+        try {
+            dashFile(id).writeText(Manifests.minimalDash(name).toString())
+            channelsFile(id).writeText(donor.channels)
+            manifestFile(id).writeText(donor.hints.toString())
+        } catch (e: Exception) {
+            // A half-written entry is worse than none: it would burn the id and
+            // show an entry with no decode contract. The id was free, so the
+            // directory is ours to remove.
+            entryDir(id).deleteRecursively()
+            throw e
+        }
+
+        return AuthoredEntry(
+            id = id,
+            summary = summary(id) ?: error("the authored documents just written could not be read"),
+            signature = donor.signature,
+            orientation = donor.orientation,
+        )
+    }
+
+    /** What a from-scratch entry borrows from its donor, and only that. */
+    private class DonorContract(
+        val channels: String,
+        val hints: JsonObject,
+        val signature: String?,
+        val orientation: String,
+    )
+
+    /**
+     * The donor is an imported entry: its Baseline is the one place the decode
+     * contract is known to be complete (a from-scratch entry has no Baseline
+     * and is not offered as a source).
+     */
+    private fun donorContract(donorId: String): DonorContract {
+        val text = baselineFile(donorId).takeIf { it.isFile }?.readText()
+            ?: throw BundleException(
+                "That dashboard has no Baseline, so it has no channels to copy. " +
+                    "Import a .gdash bundle first.",
+            )
+        val root = parse(text) as? JsonObject
+            ?: throw BundleException("That dashboard's Baseline is not a bundle this app can read.")
+        val channels = Manifests.channelsBlock(text)
+            ?: (root["channels"] as? JsonObject)?.toString()
+            ?: throw BundleException("That dashboard's Baseline has no channels block.")
+        val signature = ((root["source"] as? JsonObject)?.get("ini_signature") as? JsonPrimitive)
+            ?.contentOrNull
+        // The same hint a fresh import of this bundle would start from.
+        val orientation = (root["orientation"] as? JsonPrimitive)
+            ?.content
+            ?.takeIf { it in setOf("landscape", "portrait", "sensor") }
+            ?: "sensor"
+        val hints = buildMap<String, JsonElement> {
+            root["source"]?.let { put("source", it) }
+            root["viewport"]?.let { put("viewport", it) }
+            put("orientation", JsonPrimitive(orientation))
+        }
+        return DonorContract(channels, JsonObject(hints), signature, orientation)
+    }
+
+    /**
+     * The from-scratch entry's reader-side bundle: its cloned channels
+     * contract with its live documents lifted in, so the host and
+     * [Bundle.parse] see the same shape an import produces.
+     */
+    private fun authoredBundle(
+        id: String,
+        dash: JsonObject,
+        gauges: List<JsonObject>,
+    ): JsonObject? {
+        val channels = channelsFile(id).takeIf { it.isFile }?.let { file ->
+            runCatching { parse(file.readText()) as? JsonObject }.getOrNull()
+        } ?: return null
+        val manifest = manifestFile(id).takeIf { it.isFile }?.let { file ->
+            runCatching { parse(file.readText()) as? JsonObject }.getOrNull()
+        }
+        return JsonObject(
+            buildMap {
+                put("kind", JsonPrimitive("gdash"))
+                put("format_version", JsonPrimitive(2))
+                put("min_reader", JsonPrimitive(2))
+                put("dashboard_id", JsonPrimitive(id))
+                manifest?.get("source")?.let { put("source", it) }
+                manifest?.get("viewport")?.let { put("viewport", it) }
+                put("orientation", manifest?.get("orientation") ?: JsonPrimitive("sensor"))
+                put("dash", dash)
+                put("gauges", JsonArray(gauges))
+                put("channels", channels)
+            },
+        )
+    }
+
+    /** The clone is redundant once a real Baseline exists. */
+    private fun discardAuthoredSource(id: String) {
+        channelsFile(id).delete()
+        manifestFile(id).delete()
     }
 
     // -- re-import: the three-way choice ---------------------------------------
@@ -157,6 +319,7 @@ class DocumentStore(private val root: File) {
         gaugeDir(id).deleteRecursively()
         gaugeDir(id).mkdirs()
         baselineFile(id).writeBytes(bytes)
+        discardAuthoredSource(id)
         writeDocuments(id, dashObjectOf(bundle), bundle.gaugesJson.mapNotNull(::gaugeObject))
         discardLegacy(id)
         return Bundles.summary(bundle)
@@ -174,7 +337,7 @@ class DocumentStore(private val root: File) {
      */
     fun reimportKeepBoth(id: String, bundleText: String): InstalledEntry {
         val bundle = ownedBundle(id, bundleText)
-        val derived = derivedId(id)
+        val derived = firstFree(id)
         val bytes = withDashboardId(bundleText, derived).toByteArray(Charsets.UTF_8)
         root.mkdirs()
         entryDir(derived).mkdirs()
@@ -190,15 +353,16 @@ class DocumentStore(private val root: File) {
         entryDir(id).exists() || baselineFile(id).isFile || legacyBundleFile(id).isFile
 
     /**
-     * The first free `<id>-n` with n ≥ 2. `dashboard_id` is capped at 64
-     * characters by the format, so a long base is trimmed rather than producing
-     * an id [Bundle.parse] would refuse.
+     * The first free `<id>-n` with n ≥ 2 — keep-both's derived id. `dashboard_id`
+     * is capped at 64 characters by the format, so a long base is trimmed
+     * rather than producing an id [Bundle.parse] would refuse.
      */
-    private fun derivedId(id: String): String {
+    private fun firstFree(base: String): String {
+        if (!isIdTaken(base)) return base
         var n = 2
         while (true) {
             val suffix = "-$n"
-            val candidate = id.take(64 - suffix.length) + suffix
+            val candidate = base.take(64 - suffix.length).trimEnd('-') + suffix
             if (!isIdTaken(candidate)) return candidate
             n++
         }
@@ -356,10 +520,15 @@ class DocumentStore(private val root: File) {
         return true
     }
 
-    /** Whether the dash document has moved away from the Baseline at all. */
+    /**
+     * Whether the dash document has moved away from the Baseline at all. An
+     * entry with no Baseline (a from-scratch dashboard) has nothing to differ
+     * from, so it answers false — there is no reset target to enable.
+     */
     fun dashDiffers(id: String): Boolean {
         val dash = dashDocument(id) ?: return false
-        return dash != baselineDash(id)
+        val baseline = baselineDash(id) ?: return false
+        return dash != baseline
     }
 
     // -- composition ------------------------------------------------------------
@@ -370,14 +539,17 @@ class DocumentStore(private val root: File) {
      * documents lifted in. Shapes are identical, so nothing downstream can
      * tell the difference except that the values are the phone's.
      *
-     * An entry without documents (a bundle the migration had to skip) still
-     * renders from its legacy bundle text.
+     * A from-scratch entry has no Baseline; its cloned `channels` block plays
+     * the envelope's part. An entry without documents or without either source
+     * (a bundle the migration had to skip) still renders from its legacy file.
      */
     fun composeBundle(id: String): String? {
         val text = baselineFile(id).takeIf { it.isFile }?.readText()
             ?: legacyBundleFile(id).takeIf { it.isFile }?.readText()
-            ?: return null
         val dash = dashDocument(id) ?: return text
+        if (text == null) {
+            return authoredBundle(id, dash, gaugeDocuments(id))?.toString()
+        }
         val rootObject = parse(text) as? JsonObject ?: return text
         val gauges = gaugeDocuments(id)
         return JsonObject(
@@ -396,19 +568,26 @@ class DocumentStore(private val root: File) {
      * share sheet: the Baseline's envelope and `channels` block, the documents
      * as `dash`/`gauges`, and `entries` recomputed as the documents' closure.
      *
+     * A from-scratch entry re-bundles against its cloned contract instead: the
+     * same channels block, the donor's `source`/`viewport`, its own
+     * `dashboard_id`, and a closure drawn from the clone's catalogue. An empty
+     * authored dash exports an empty closure — zero gauges reach nothing.
+     *
      * @throws ExportException when a gauge binds to a channel neither the
      *   catalogue nor the device channels supply.
      */
     fun exportText(id: String, exporterVersion: String): String {
-        val baseline = baselineFile(id).takeIf { it.isFile }?.readText()
-            ?: throw ExportException(
-                "This dashboard has no Baseline, so there is no channel contract to export against.",
-            )
         val dash = dashDocument(id)
             ?: throw ExportException(
                 "This dashboard could not be thawed into documents. Re-import it to repair it.",
             )
-        return Exports.bundle(baseline, dash, gaugeDocuments(id), exporterVersion).text
+        val gauges = gaugeDocuments(id)
+        val baseline = baselineFile(id).takeIf { it.isFile }?.readText()
+            ?: authoredBundle(id, dash, gauges)?.toString()
+            ?: throw ExportException(
+                "This dashboard has no Baseline, so there is no channel contract to export against.",
+            )
+        return Exports.bundle(baseline, dash, gauges, exporterVersion).text
     }
 
     // -- reading the documents' facts -------------------------------------------
