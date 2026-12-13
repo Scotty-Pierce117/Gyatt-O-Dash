@@ -116,7 +116,8 @@ Three model facts worth stating:
 - `Page.background { color?, image? }` paints the page frame, clipped to it:
   `color` is a CSS colour and `image` is an asset id into
   `DashFile.assets.images` (`{ id, kind: png | gif | svg, data }`). Gauges paint
-  above it. An unknown asset id draws nothing and warns; the image obeys the same
+  above it. An unknown asset id draws nothing and warns. An imported bundle's
+  assets pass through as they are; an image authored on the phone obeys the same
   256 KiB warning / 2 MiB refusal budgets and SVG safety rules as gauge art.
 
 ## `channels` — the decode contract
