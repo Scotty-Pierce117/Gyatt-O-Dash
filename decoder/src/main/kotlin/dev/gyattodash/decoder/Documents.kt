@@ -1093,22 +1093,43 @@ class DocumentStore(private val root: File) {
             return JsonObject(dash + ("pages" to JsonArray(newPages)))
         }
 
-        /** Every channel remap a dash document carries, ready for the decoder. */
+        /**
+         * Every instance binding a dash document implies, ready for the
+         * decoder.
+         *
+         * A remap is per instance, so the list is per instance: a gauge placed
+         * twice with one instance remapped yields the remap **and** a blank
+         * binding for the other instance, which keeps its authored channel.
+         * An entry for an instance of a gauge no instance remapped would say
+         * nothing, so those are omitted (an override-free dash is empty).
+         */
         fun channelOverridesOf(dash: JsonObject): List<ChannelOverride> {
             val pages = dash["pages"] as? JsonArray ?: return emptyList()
-            val out = ArrayList<ChannelOverride>()
+            class Instance(val page: String?, val ref: String, val channel: String?)
+            val instances = ArrayList<Instance>()
             for (element in pages) {
                 val page = element as? JsonObject ?: continue
+                val pageId = (page["id"] as? JsonPrimitive)?.contentOrNull
                 val items = page["items"] as? JsonArray ?: continue
                 for (itemElement in items) {
                     val item = itemElement as? JsonObject ?: continue
                     val ref = item.string("gauge_ref") ?: continue
-                    (item["channel_override"] as? JsonPrimitive)?.contentOrNull
+                    val channel = (item["channel_override"] as? JsonPrimitive)
+                        ?.contentOrNull
                         ?.takeIf { it.isNotBlank() }
-                        ?.let { out.add(ChannelOverride(ref, it)) }
+                    instances.add(Instance(pageId, ref, channel))
                 }
             }
-            return out
+            val remappedGauges = instances.filter { it.channel != null }.mapTo(HashSet()) { it.ref }
+            if (remappedGauges.isEmpty()) return emptyList()
+            return instances.mapNotNull { instance ->
+                when {
+                    instance.channel != null -> ChannelOverride(instance.ref, instance.channel, instance.page)
+                    instance.ref in remappedGauges ->
+                        ChannelOverride(instance.ref, "", instance.page)
+                    else -> null
+                }
+            }
         }
     }
 }

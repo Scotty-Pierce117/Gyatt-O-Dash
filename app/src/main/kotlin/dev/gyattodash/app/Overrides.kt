@@ -88,15 +88,14 @@ data class Overrides(
     }
 
     /** Every channel edit not yet baked, ready for the decoder seam. */
-    fun channelOverrides(): List<ChannelOverride> = pages.values
-        .flatMap { instances ->
+    fun channelOverrides(): List<ChannelOverride> = pages.entries
+        .flatMap { (pageId, instances) ->
             instances.mapNotNull { (gaugeRef, patch) ->
-                patch.channel?.let { ChannelOverride(gaugeRef, it) }
+                patch.channel?.let { ChannelOverride(gaugeRef, it, pageId) }
             }
         }
-        .associateBy { it.gauge }
-        .values
-        .toList()
+        // One binding per instance: two instances of a gauge are two bindings.
+        .distinctBy { it.page to it.gauge }
 
     /** The shape [dev.gyattodash.decoder.DocumentStore] bakes, as JSON text. */
     fun toJson(): String = json.encodeToString(serializer(), this)

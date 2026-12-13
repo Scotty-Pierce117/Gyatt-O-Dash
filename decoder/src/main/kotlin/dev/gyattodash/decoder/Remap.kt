@@ -7,14 +7,23 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 
 /**
- * A phone-side remap of one gauge's channel binding.
+ * A phone-side binding for one placed instance.
  *
  * Only the channel name travels: the overrides store and editor are a
- * separate issue. The gauge is identified by the ULID in its `id` field; a
- * name that the catalogue does not carry simply contributes no entry, which is
- * how an unresolved (device) channel stays out of the ECU map.
+ * separate issue. The gauge is identified by the ULID in its `id` field and
+ * the placement by [page]; a gauge may be placed more than once, and each
+ * instance binds independently. A blank [channel] means "this instance keeps
+ * the gauge's authored binding" and is only used to say so about an instance
+ * of a gauge that another instance has remapped. A name that the catalogue
+ * does not carry simply contributes no entry, which is how an unresolved
+ * (device) channel stays out of the ECU map.
  */
-data class ChannelOverride(val gauge: String, val channel: String)
+data class ChannelOverride(
+    val gauge: String,
+    val channel: String,
+    /** The page the instance sits on; null for a caller that has no page. */
+    val page: String? = null,
+)
 
 private val json = Json { ignoreUnknownKeys = true }
 
@@ -23,20 +32,30 @@ private val json = Json { ignoreUnknownKeys = true }
  * overrides the phone holds.
  *
  * With no overrides this is exactly `channels.entries` — the authored closure,
- * untouched. With an override, the affected gauge contributes its effective
- * binding instead of its authored primary, and the result is the closure of
- * those bindings drawn from the catalogue in its evaluation order. An
- * expression brings its inputs (transitively); its raw dependencies are what
- * the poll slices then cover.
+ * untouched. With overrides, every **instance** contributes its effective
+ * binding: a gauge placed twice where only one instance is remapped keeps the
+ * other instance's authored channel too, because both instances are on screen
+ * and both need their bytes. The result is the closure of those bindings drawn
+ * from the catalogue in its evaluation order; an expression brings its inputs
+ * (transitively), and its raw dependencies are what the poll slices then cover.
  */
 fun Bundle.effectiveEntries(
     overrides: Collection<ChannelOverride> = emptyList(),
 ): List<ChannelEntry> {
     if (overrides.isEmpty()) return channels.entries
 
-    val remapped = HashMap<String, String>()
+    // Per gauge, every instance's binding — not one channel per gauge: a
+    // replacement would lose the binding of the instance that was not edited.
+    // A blank channel marks an instance of a remapped gauge that still uses
+    // its authored binding.
+    val bindings = LinkedHashMap<String, MutableList<String>>()
+    val keepsAuthored = HashSet<String>()
     for (override in overrides) {
-        if (override.channel.isNotBlank()) remapped[override.gauge] = override.channel
+        if (override.channel.isNotBlank()) {
+            bindings.getOrPut(override.gauge) { ArrayList() }.add(override.channel)
+        } else {
+            keepsAuthored.add(override.gauge)
+        }
     }
 
     // The catalogue is the dump; when a hand-trimmed bundle omits it, the
@@ -61,9 +80,17 @@ fun Bundle.effectiveEntries(
             ?: continue
         val data = gauge["data"] as? JsonObject ?: continue
         val id = (gauge["id"] as? JsonPrimitive)?.contentOrNull
-        val primary = id?.let { remapped[it] }
-            ?: (data["channel"] as? JsonPrimitive)?.contentOrNull
-        requireChannel(primary)
+        val remapped = id?.let { bindings[it] }.orEmpty()
+        if (remapped.isEmpty()) {
+            requireChannel((data["channel"] as? JsonPrimitive)?.contentOrNull)
+        } else {
+            for (binding in remapped) requireChannel(binding)
+            // Another instance of the same gauge was not edited: it is still
+            // on screen, so its authored channel stays in the poll.
+            if (id != null && id in keepsAuthored) {
+                requireChannel((data["channel"] as? JsonPrimitive)?.contentOrNull)
+            }
+        }
 
         (data["fallbacks"] as? JsonArray)?.forEach { fallback ->
             requireChannel((fallback as? JsonPrimitive)?.contentOrNull)

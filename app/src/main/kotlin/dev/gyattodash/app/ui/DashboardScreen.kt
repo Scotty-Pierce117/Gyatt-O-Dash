@@ -117,13 +117,19 @@ fun DashboardScreen(
         dashDoc?.let { DocumentStore.channelOverridesOf(it) }.orEmpty()
     }
     val pendingOverrides = remember(pending) { pending.channelOverrides() }
-    // A String key keeps the supervisor from being rebuilt on every drag
-    // tick: only a binding change reroutes the poll.
+    // Pending previews replace the same instance's saved binding; every other
+    // instance of the same gauge keeps its own. The key keeps the supervisor
+    // from being rebuilt on every drag tick: only a binding change reroutes
+    // the poll.
     val channelKey = remember(documentOverrides, pendingOverrides) {
-        (documentOverrides + pendingOverrides).joinToString("|") { "${it.gauge}=${it.channel}" }
+        (documentOverrides + pendingOverrides)
+            .joinToString("|") { "${it.page}/${it.gauge}=${it.channel}" }
     }
     val channelOverrides = remember(channelKey) {
-        (documentOverrides + pendingOverrides).associateBy { it.gauge }.values.toList()
+        val pendingInstances = pendingOverrides.map { it.page to it.gauge }.toSet()
+        (documentOverrides.filterNot { (it.page to it.gauge) in pendingInstances } +
+            pendingOverrides)
+            .distinct()
     }
     val gauges = remember(bundle) { bundle?.gaugeInfo().orEmpty() }
     val catalogue = bundle?.channels?.catalogue.orEmpty()
