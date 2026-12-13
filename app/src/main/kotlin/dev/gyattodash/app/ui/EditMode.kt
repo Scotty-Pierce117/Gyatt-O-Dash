@@ -214,9 +214,11 @@ internal fun EditOverlay(
                         val hit = instanceAt(down.position, latestInstances.value, width, height)
                         // Only the frame is editable: a `fit` dash's letterbox
                         // is not part of the page, and nothing is placed there.
+                        // No frame reported yet means no selection: the gate
+                        // fails closed rather than treating the stage as page.
                         val inFrame = latestFrame.value?.let {
                             insideFrame(down.position, it, width, height)
-                        } ?: true
+                        } ?: false
                         val startCorner = if (inFrame) corner else null
                         val startHit = if (inFrame) hit else null
                         val wasSelected = startHit != null && startHit.key == latestSelected.value

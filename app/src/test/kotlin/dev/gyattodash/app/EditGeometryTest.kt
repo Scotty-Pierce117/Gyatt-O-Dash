@@ -76,6 +76,19 @@ class EditGeometryTest {
     }
 
     @Test
+    fun `a move starts from a rect wider than the page without throwing`() {
+        // ADR 0005 lets an instance be larger than the frame; the first drag
+        // used to throw on the negative coerceIn lower bound.
+        val wide = LayoutRect(-0.2, 0.1, 1.4, 0.3)
+        val moved = EditGeometry.move(wide, 0.1, 0.05)
+
+        assertEquals(1.4, moved.rect.w, 1e-9)
+        assertEquals(0.3, moved.rect.h, 1e-9)
+        assertEquals(0.0, moved.rect.x, 1e-9)
+        assertEquals(0.15, moved.rect.y, 1e-9)
+    }
+
+    @Test
     fun `dragging a corner scales from the opposite corner`() {
         val start = LayoutRect(0.10, 0.10, 0.20, 0.20)
 

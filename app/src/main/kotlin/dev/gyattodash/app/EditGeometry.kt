@@ -114,9 +114,11 @@ object EditGeometry {
             horizontal = line
         }
 
-        val clampedX = x.coerceIn(0.0, 1.0 - start.w)
+        // A rect wider (or taller) than the page is legitimate (ADR 0005 clips
+        // it at the frame), so the lower bound is 0, not a negative value.
+        val clampedX = x.coerceIn(0.0, (1.0 - start.w).coerceAtLeast(0.0))
         if (abs(clampedX - x) > EPSILON) vertical = null
-        val clampedY = y.coerceIn(0.0, 1.0 - start.h)
+        val clampedY = y.coerceIn(0.0, (1.0 - start.h).coerceAtLeast(0.0))
         if (abs(clampedY - y) > EPSILON) horizontal = null
 
         return SnapResult(

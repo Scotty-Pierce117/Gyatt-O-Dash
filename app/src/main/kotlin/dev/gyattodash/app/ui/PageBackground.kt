@@ -41,6 +41,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -250,12 +251,23 @@ internal fun PageBackgroundSheet(
 
             val previewData = pending?.data
                 ?: if (!removeImage && draft.hasImage) draft.imageData else null
-            val previewBitmap = remember(previewData) {
-                previewData?.let { data ->
-                    runCatching {
-                        val bytes = Base64.getDecoder().decode(data)
-                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-                    }.getOrNull()
+            val previewKind = when {
+                previewData == null -> null
+                pending != null -> pending?.kind ?: "png"
+                else -> draft.imageKind
+            }
+            // Decode off the main thread: a stored background may be megabytes,
+            // and an SVG has no bitmap preview at all.
+            val previewBitmap by produceState<Bitmap?>(null, previewData, previewKind) {
+                value = if (previewData == null || previewKind == "svg") {
+                    null
+                } else {
+                    withContext(Dispatchers.Default) {
+                        runCatching {
+                            val bytes = Base64.getDecoder().decode(previewData)
+                            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                        }.getOrNull()
+                    }
                 }
             }
             Box(
@@ -276,7 +288,11 @@ internal fun PageBackgroundSheet(
                     )
                 } else {
                     Text(
-                        "No background image",
+                        if (previewData != null && previewKind == "svg") {
+                            "SVG background"
+                        } else {
+                            "No background image"
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
