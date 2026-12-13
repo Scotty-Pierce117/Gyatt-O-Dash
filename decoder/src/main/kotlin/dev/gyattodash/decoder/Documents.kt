@@ -129,7 +129,7 @@ class DocumentStore(private val root: File) {
         root.mkdirs()
         entryDir(bundle.dashboardId).mkdirs()
         gaugeDir(bundle.dashboardId).mkdirs()
-        baselineFile(bundle.dashboardId).writeBytes(bundleBytes)
+        writeAtomically(baselineFile(bundle.dashboardId), bundleBytes)
         // A real Baseline supersedes any from-scratch clone.
         discardAuthoredSource(bundle.dashboardId)
         writeDocuments(bundle.dashboardId, patched, bundle.gaugesJson.mapNotNull(::gaugeObject))
@@ -142,7 +142,7 @@ class DocumentStore(private val root: File) {
      */
     fun writeBaseline(id: String, bundleBytes: ByteArray) {
         root.mkdirs()
-        baselineFile(id).writeBytes(bundleBytes)
+        writeAtomically(baselineFile(id), bundleBytes)
         discardAuthoredSource(id)
     }
 
@@ -184,9 +184,9 @@ class DocumentStore(private val root: File) {
         entryDir(id).mkdirs()
         gaugeDir(id).mkdirs()
         try {
-            dashFile(id).writeText(Manifests.minimalDash(name).toString())
-            channelsFile(id).writeText(donor.channels)
-            manifestFile(id).writeText(donor.hints.toString())
+            writeAtomically(dashFile(id), Manifests.minimalDash(name).toString())
+            writeAtomically(channelsFile(id), donor.channels)
+            writeAtomically(manifestFile(id), donor.hints.toString())
         } catch (e: Exception) {
             // A half-written entry is worse than none: it would burn the id and
             // show an entry with no decode contract. The id was free, so the
@@ -318,7 +318,7 @@ class DocumentStore(private val root: File) {
         // survive an adoption as an orphan document.
         gaugeDir(id).deleteRecursively()
         gaugeDir(id).mkdirs()
-        baselineFile(id).writeBytes(bytes)
+        writeAtomically(baselineFile(id), bytes)
         discardAuthoredSource(id)
         writeDocuments(id, dashObjectOf(bundle), bundle.gaugesJson.mapNotNull(::gaugeObject))
         discardLegacy(id)
@@ -342,7 +342,7 @@ class DocumentStore(private val root: File) {
         root.mkdirs()
         entryDir(derived).mkdirs()
         gaugeDir(derived).mkdirs()
-        baselineFile(derived).writeBytes(bytes)
+        writeAtomically(baselineFile(derived), bytes)
         writeDocuments(derived, dashObjectOf(bundle), bundle.gaugesJson.mapNotNull(::gaugeObject))
         discardLegacy(derived)
         return InstalledEntry(derived, Bundles.summary(bundle))
@@ -408,10 +408,10 @@ class DocumentStore(private val root: File) {
     }
 
     private fun writeDocuments(id: String, dash: JsonObject, gauges: List<JsonObject>) {
-        dashFile(id).writeText(dash.toString())
+        writeAtomically(dashFile(id), dash.toString())
         for (gauge in gauges) {
             val gaugeId = (gauge["id"] as? JsonPrimitive)?.contentOrNull ?: continue
-            gaugeFile(id, gaugeId).writeText(gauge.toString())
+            writeAtomically(gaugeFile(id, gaugeId), gauge.toString())
         }
     }
 
@@ -486,7 +486,7 @@ class DocumentStore(private val root: File) {
         val patches = parsePatches(patchesJson) ?: return null
         val dash = dashDocument(id) ?: return null
         val next = bake(dash, patches)
-        dashFile(id).writeText(next.toString())
+        writeAtomically(dashFile(id), next.toString())
         return next.toString()
     }
 
@@ -502,7 +502,7 @@ class DocumentStore(private val root: File) {
         val item = instanceOf(baseline, pageId, gaugeRef) ?: return dashJson(id)
         val dash = dashDocument(id) ?: return null
         val next = withInstance(dash, pageId, gaugeRef, item)
-        dashFile(id).writeText(next.toString())
+        writeAtomically(dashFile(id), next.toString())
         return next.toString()
     }
 
@@ -536,7 +536,7 @@ class DocumentStore(private val root: File) {
         ) {
             next = Backgrounds.withoutImageAsset(next, previousImage)
         }
-        dashFile(id).writeText(next.toString())
+        writeAtomically(dashFile(id), next.toString())
         return next.toString()
     }
 
@@ -547,7 +547,7 @@ class DocumentStore(private val root: File) {
     fun clearPageBackgroundImage(id: String, pageId: String): String? {
         val dash = dashDocument(id) ?: return null
         val next = Backgrounds.withoutPageBackgroundImage(dash, pageId)
-        dashFile(id).writeText(next.toString())
+        writeAtomically(dashFile(id), next.toString())
         return next.toString()
     }
 

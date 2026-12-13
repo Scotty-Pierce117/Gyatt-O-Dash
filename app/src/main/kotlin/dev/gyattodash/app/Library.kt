@@ -9,6 +9,7 @@ import dev.gyattodash.decoder.Bundles
 import dev.gyattodash.decoder.DashboardSummary
 import dev.gyattodash.decoder.DocumentStore
 import dev.gyattodash.decoder.DocumentStore.MigrationReport
+import dev.gyattodash.decoder.writeAtomically
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -276,8 +277,7 @@ class LibraryStore(private val root: File) {
     fun export(id: String): File {
         val file = exportFile(id)
         val text = documents.exportText(id, BuildConfig.VERSION_NAME)
-        file.parentFile?.mkdirs()
-        file.writeText(text)
+        writeAtomically(file, text)
         return file
     }
 
@@ -461,6 +461,9 @@ class LibraryStore(private val root: File) {
 
     private fun writeIndex(index: LibraryIndex) {
         root.mkdirs()
-        indexFile.writeText(json.encodeToString(LibraryIndex.serializer(), index))
+        writeAtomically(
+            indexFile,
+            json.encodeToString(LibraryIndex.serializer(), index),
+        )
     }
 }
