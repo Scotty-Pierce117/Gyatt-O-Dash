@@ -429,13 +429,24 @@ fun DashboardScreen(
 
     DashboardWindowEffects()
 
-    // Back leaves editing, not the dashboard; a car user should never lose the
-    // dash to a stray system gesture while a gauge is selected.
-    BackHandler(enabled = editMode && !propertiesOpen && !pickerOpen && !backgroundOpen && pendingRemap == null) {
+    // Back's route in one place: a sheet owns Back itself, then settings, then
+    // the edit surface, then the dashboard. Leaving the dashboard lands on the
+    // library (issue #46) — only the library screen finishes the activity. A
+    // car user still cannot lose the dash to a stray gesture while a gauge is
+    // selected, and the edit surface still takes two Backs to get out of.
+    val back = dashboardBack(
+        editMode = editMode,
+        editSheetOpen = propertiesOpen || pickerOpen || backgroundOpen || pendingRemap != null,
+        settingsOpen = settingsOpen,
+    )
+    BackHandler(enabled = back == DashboardBack.CloseSettings) {
+        settingsOpen = false
+    }
+    BackHandler(enabled = back == DashboardBack.LeaveEdit) {
         exitEdit()
     }
-    BackHandler(enabled = settingsOpen) {
-        settingsOpen = false
+    BackHandler(enabled = back == DashboardBack.CloseDashboard) {
+        leaveDashboard()
     }
 
     Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
@@ -716,9 +727,9 @@ private fun sameUnits(a: String?, b: String?): Boolean {
 
 /**
  * Shares the rolling diagnostics log through the same FileProvider contract the
- * library screen uses.
+ * library screen uses. Both settings surfaces offer it, so it lives here.
  */
-private fun shareDiagnostics(context: Context) {
+internal fun shareDiagnostics(context: Context) {
     val file = Diag.file(context)
     if (!file.isFile || file.length() == 0L) {
         Diag.event("diag", "share requested with no log yet")

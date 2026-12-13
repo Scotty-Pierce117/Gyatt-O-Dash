@@ -3,6 +3,7 @@ package dev.gyattodash.app
 import android.os.Bundle
 import android.content.Intent
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.core.content.FileProvider
 import androidx.compose.runtime.Composable
@@ -58,7 +59,14 @@ fun App(
     onSettings: (Settings) -> Unit,
 ) {
     var entries by remember { mutableStateOf(store.entries()) }
-    var openId by rememberSaveable { mutableStateOf(store.lastUsed()?.id) }
+    // Cold launch lands on the library (issue #46). The index still records the
+    // last-used dashboard — `markOpened` below and `LibraryStore.lastUsed()`
+    // keep that mark for a future resume affordance — but remembering is not
+    // resuming: nothing auto-opens, and opening a dash stays one tap.
+    var openId by rememberSaveable { mutableStateOf<String?>(null) }
+    // Settings is app-scoped, so the library can open the same surface the
+    // dashboard chrome does, with Back returning here.
+    var settingsOpen by remember { mutableStateOf(false) }
     val context = LocalContext.current
     // A failed export names the gauge and the channel; it is not a banner.
     var exportError by remember { mutableStateOf<String?>(null) }
@@ -116,6 +124,9 @@ fun App(
     // so only entries with a Baseline are offered as a channels source.
     val donors = remember(entries) { store.channelSources() }
 
+    // One activity, two surfaces: opening and closing a dashboard swaps state
+    // instead of stacking destinations, so repeated open/Back cycles cannot
+    // leave duplicate libraries behind the user (issue #46).
     if (open == null) {
         LibraryScreen(
             entries = entries,
@@ -199,13 +210,31 @@ fun App(
                     }.onFailure { message = "Could not share the log: ${it.message}" }
                 }
             },
+            onSettings = { settingsOpen = true },
         )
+        if (settingsOpen) {
+            // The library's Settings entry (issue #46): the same app-scoped
+            // surface the dashboard chrome opens. Drawn over the library, so a
+            // Back — the bar's or the system's — returns to it untouched.
+            BackHandler(enabled = true) { settingsOpen = false }
+            SettingsScreen(
+                frameRateFps = settings.frameRateFps,
+                pollHz = settings.pollHz,
+                dynamicColor = settings.dynamicColor,
+                onFrameRate = { onSettings(settings.copy(frameRateFps = it)) },
+                onPollHz = { onSettings(settings.copy(pollHz = it)) },
+                onDynamicColor = { onSettings(settings.copy(dynamicColor = it)) },
+                onShareDiagnostics = { shareDiagnostics(context) },
+                onBack = { settingsOpen = false },
+            )
+        }
     } else {
         DashboardScreen(
             entry = open,
             bundle = remember(open.id) { store.load(open) },
             bundleJson = remember(open.id) { store.bundleText(open.id) },
-            store = store,            settings = settings,
+            store = store,
+            settings = settings,
             onSettings = onSettings,
             onBack = {
                 openId = null

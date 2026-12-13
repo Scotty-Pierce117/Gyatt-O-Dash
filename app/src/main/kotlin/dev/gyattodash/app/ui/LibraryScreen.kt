@@ -20,11 +20,15 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
@@ -70,6 +74,7 @@ fun LibraryScreen(
     onOpen: (LibraryEntry) -> Unit,
     onExport: (LibraryEntry) -> Unit,
     onShareLog: () -> Unit,
+    onSettings: () -> Unit,
 ) {
     var newDashboardOpen by remember { mutableStateOf(false) }
 
@@ -119,11 +124,14 @@ fun LibraryScreen(
                 actions = {
                     TextButton(onClick = { newDashboardOpen = true }) { Text("New") }
                     TextButton(onClick = onShareLog) { Text("Log") }
-                    FilledTonalButton(
-                        onClick = onImport,
-                        modifier = Modifier.padding(end = 12.dp),
-                    ) {
+                    FilledTonalButton(onClick = onImport) {
                         Text("Import")
+                    }
+                    // Settings is app-scoped — frame rate, poll rate, appearance
+                    // — so it belongs on the home screen too, not only behind a
+                    // dashboard's chrome bar (issue #46).
+                    IconButton(onClick = onSettings) {
+                        Icon(Icons.Filled.Settings, contentDescription = "Settings")
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(

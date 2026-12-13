@@ -336,13 +336,33 @@ class LibraryStoreTest {
     }
 
     @Test
-    fun `last used survives a reload`() {
+    fun `the last-used mark survives a reload`() {
         val store = newStore()
         val entry = (store.importText(fixtureText()) as ImportResult.Ok).entry
-        assertNull(store.lastUsed())
+        assertNull("a fresh library remembers nothing", store.lastUsed())
 
         store.markOpened(entry.id)
-        assertTrue(store.lastUsed()?.id == entry.id)
+        assertEquals(entry.id, store.lastUsed()?.id)
+
+        // The mark lives in the index, not in memory: the next launch reads it
+        // back. It is read-only bookkeeping — the app opens on the library
+        // whatever it says (issue #46).
+        assertEquals(entry.id, LibraryStore(library).lastUsed()?.id)
+    }
+
+    @Test
+    fun `opening another dashboard moves the last-used mark`() {
+        val store = newStore()
+        val donor = (store.importText(fixtureText()) as ImportResult.Ok).entry
+        val created = (store.create("Phone Dash", donor.id) as CreateResult.Ok).entry
+
+        store.markOpened(donor.id)
+        assertEquals(donor.id, store.lastUsed()?.id)
+
+        store.markOpened(created.id)
+        assertEquals(created.id, store.lastUsed()?.id)
+        // The mark moved; it was not duplicated, and a fresh reader agrees.
+        assertEquals(created.id, LibraryStore(library).lastUsed()?.id)
     }
 
     @Test
