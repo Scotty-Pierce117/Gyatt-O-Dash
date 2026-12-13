@@ -7,6 +7,26 @@ plugins {
     kotlin("plugin.serialization")
 }
 
+// Release signing is driven entirely from the environment so that no secret
+// ever lands in the tree. CI sets the four variables from repository secrets
+// (see .github/workflows/release.yml); a developer with the keystore does the
+// same locally from a shell that is never committed (README, "Signing").
+//
+// When any of them is missing the release build simply stays unsigned: a
+// contributor with no keystore can still run `:app:assembleRelease`, it just
+// produces an `app-release-unsigned.apk` that cannot be installed. Debug builds
+// are untouched and keep the standard debug key.
+val releaseKeystorePath: String? = System.getenv("GYATT_RELEASE_KEYSTORE")
+val releaseKeystorePassword: String? = System.getenv("GYATT_RELEASE_KEYSTORE_PASSWORD")
+val releaseKeyAlias: String? = System.getenv("GYATT_RELEASE_KEY_ALIAS")
+val releaseKeyPassword: String? = System.getenv("GYATT_RELEASE_KEY_PASSWORD")
+
+val hasReleaseSigning =
+    !releaseKeystorePath.isNullOrBlank() &&
+        !releaseKeystorePassword.isNullOrBlank() &&
+        !releaseKeyAlias.isNullOrBlank() &&
+        !releaseKeyPassword.isNullOrBlank()
+
 android {
     namespace = "dev.gyattodash.app"
     compileSdk = 35
@@ -22,6 +42,21 @@ android {
         versionName = "0.6.3"
     }
 
+    signingConfigs {
+        // Defined only when the environment supplied the keystore. Creating it
+        // unconditionally would make every build fail with "keystore not found"
+        // on a machine that has no release key, which is the normal case for a
+        // contributor.
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = file(releaseKeystorePath!!)
+                storePassword = releaseKeystorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
@@ -29,6 +64,9 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
             )
+            // Unsigned (signingConfig null) when the env vars are absent, so a
+            // local `assembleRelease` still builds without the release key.
+            signingConfig = if (hasReleaseSigning) signingConfigs.getByName("release") else null
         }
     }
 

@@ -14,3 +14,11 @@ node_modules/
 # OS
 .DS_Store
 Thumbs.db
+
+# Release signing material. The keystore lives outside the tree
+# (~/.gydash-signing) and CI gets it from the KEYSTORE_BASE64 secret; these
+# patterns are a backstop so that a keystore dropped here by accident can never
+# be committed. See README "Signing".
+*.jks
+*.keystore
+.gydash-signing/
