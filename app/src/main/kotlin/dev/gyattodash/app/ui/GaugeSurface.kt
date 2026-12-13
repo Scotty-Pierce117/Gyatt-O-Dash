@@ -49,6 +49,8 @@ fun GaugeSurface(
     onShowChrome: () -> Unit = {},
     onViewReady: (WebView) -> Unit = {},
     dashJson: String = "{}",
+    /** In-flight drag rects for the geometry-only preview seam; "" is idle. */
+    layoutPreview: String = "",
     editMode: Boolean = false,
     onInstances: (String) -> Unit = {},
     onFrame: (String) -> Unit = {},
@@ -92,10 +94,21 @@ fun GaugeSurface(
         )
     }
 
-    // Edits are live: every committed (or previewed) dash document is pushed
-    // as the document the host lays out from — there is no patch layer.
+    // Edits are live: a committed dash document is pushed as the document the
+    // host lays out from — there is no patch layer.
     LaunchedEffect(dashJson) {
         webViewRef.value?.setDash(dashJson)
+    }
+
+    // A drag preview is geometry only. The document — with its background
+    // asset — is not read, re-serialised or pushed per touch move: the host
+    // repositions the boxes it already built.
+    LaunchedEffect(layoutPreview) {
+        if (layoutPreview.isEmpty()) return@LaunchedEffect
+        webViewRef.value?.evaluateJavascript(
+            "window.GyattHost && GyattHost.setLayouts(${JSONObject.quote(layoutPreview)})",
+            null,
+        )
     }
 
     LaunchedEffect(editMode) {
@@ -220,8 +233,9 @@ fun GaugeSurface(
 
 /** The dash document is an object literal the host lays out from directly. */
 private fun WebView.setDash(json: String) {
-    // A 350 KB bundle text is why the bundle is *served*; the dash document is
-    // small (the gauges' base64 payload is not in it), so a literal is fine.
+    // Pushed on load and on commit only. It can carry a multi-megabyte
+    // background asset, so a drag preview never goes through here (see
+    // GyattHost.setLayouts); a plain literal is still fine at commit rate.
     evaluateJavascript(
         "window.GyattHost && GyattHost.setDash(${JSONObject.quote(json)})",
         null,

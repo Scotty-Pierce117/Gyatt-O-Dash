@@ -4,8 +4,11 @@
  * Contract with Kotlin:
  *   - the bundle is fetched from `/bundle.gdash` (intercepted on the native side);
  *     its `dash` object is the live document the phone edits (ADR 0004),
- *   - Kotlin pushes the current dash document with `GyattHost.setDash` after
- *     every committed or previewed edit — there is no patch layer,
+ *   - Kotlin pushes the current dash document with `GyattHost.setDash` when the
+ *     surface loads and after every committed edit — there is no patch layer,
+ *   - a drag preview is geometry only: `GyattHost.setLayouts` repositions the
+ *     boxes that are already built, so a touch move never re-sends the document
+ *     (and its multi-megabyte background asset),
  *   - `GyattBridge.report(message)` surfaces anything that went wrong, on screen
  *     as well as in logcat, because a phone in a car has no adb,
  *   - `GyattBridge.loaded(pageCount)` tells Kotlin the surface is live, which is
@@ -49,6 +52,12 @@
     frameRate: null,          // null = the display's own rate; otherwise a cap
     lastFrameAt: 0,           // timestamp of the last drawn frame
     ready: false,
+    // A background is warned about once per (page, asset): applyLayout runs at
+    // drag rate, and Diag flushes every line it is handed.
+    backgroundWarnings: {},
+    // Composed data URLs keyed by (page, image id, payload length). A geometry
+    // push must not re-trim and re-validate a multi-megabyte base64 string.
+    backgroundCache: {},
   };
 
   function report(kind, message) {
@@ -492,39 +501,86 @@
    *
    * A missing asset id or an unusable payload is a warning, never a crash: the
    * colour is still drawn and the dash keeps rendering (bundle-v2's
-   * "warnings, never fatal").
+   * "warnings, never fatal"). The warning is remembered per (page, asset)
+   * because this runs on every layout, which includes every drag tick.
    */
   function applyPageBackground(page) {
     var wrap = page.wrap;
-    var dash = state.dash || {};
     var bg = (page.doc && page.doc.background) || {};
     var color = typeof bg.color === 'string' ? bg.color.trim() : '';
+    var imageId = typeof bg.image === 'string' ? bg.image : '';
+
+    var url = '';
+    if (imageId) {
+      var resolved = resolveBackgroundImage(page, imageId);
+      if (resolved.url) {
+        url = resolved.url;
+        // A repaired asset may break again; let that warn once more.
+        delete state.backgroundWarnings[String(page.pageId || '?') + '\u0000' + imageId];
+      } else {
+        warnBackground(page, imageId, resolved.warning);
+      }
+    }
+
+    // Re-setting the same multi-megabyte CSS string on every tick would make
+    // the browser re-parse it; the colour + asset + length is the whole input.
+    var key = color + '\u0000' + imageId + '\u0000' + url.length;
+    if (page.backgroundKey === key) return;
+    page.backgroundKey = key;
 
     wrap.style.backgroundColor = color;
-    wrap.style.backgroundImage = '';
+    wrap.style.backgroundImage = url ? 'url("' + url + '")' : '';
     wrap.style.backgroundSize = 'cover';
     wrap.style.backgroundPosition = 'center';
     wrap.style.backgroundRepeat = 'no-repeat';
-
-    var imageId = typeof bg.image === 'string' ? bg.image : '';
-    if (!imageId) return;
-    var asset = imageAsset(dash, imageId);
-    if (!asset) {
-      report('warning', 'page ' + (page.pageId || '?') + ': background image "' + imageId + '" is not in the dashboard assets');
-      return;
-    }
-    var data = base64Payload(asset.data);
-    if (!data) {
-      report('warning', 'page ' + (page.pageId || '?') + ': background image "' + imageId + '" has no decodable data');
-      return;
-    }
-    wrap.style.backgroundImage = 'url("data:' + imageMime(asset.kind) + ';base64,' + data + '")';
   }
 
   /**
-   * Re-resolves every page's background from the live document: a page switch,
-   * a mode rebuild and a background edit all land here, so a background edit
-   * survives `setDash` without a host rebuild.
+   * The composed data URL for one page's asset, or a warning when it cannot be
+   * built. The URL is cached by (page, image id, payload length): a geometry
+   * push re-resolves the same asset many times per second.
+   */
+  function resolveBackgroundImage(page, imageId) {
+    var asset = imageAsset(state.dash || {}, imageId);
+    if (!asset) {
+      return { warning: 'background image "' + imageId + '" is not in the dashboard assets' };
+    }
+    var rawData = asset.data;
+    // `length` is O(1); trimming here would scan the multi-megabyte payload on
+    // every drag tick just to look up the cache.
+    var length = typeof rawData === 'string' ? rawData.length : 0;
+    var key = String(page.pageId) + '\u0000' + imageId + '\u0000' + length;
+    var cached = state.backgroundCache[key];
+    if (cached) return { url: cached };
+
+    var data = base64Payload(rawData);
+    if (!data) {
+      return { warning: 'background image "' + imageId + '" has no decodable data' };
+    }
+    var url = 'data:' + imageMime(asset.kind) + ';base64,' + data;
+    state.backgroundCache[key] = url;
+    return { url: url };
+  }
+
+  /**
+   * One warning per (page, asset). A later successful resolve clears the pair,
+   * so a repaired asset that breaks again warns again.
+   */
+  function warnBackground(page, imageId, message) {
+    var key = String(page.pageId || '?') + '\u0000' + imageId;
+    if (state.backgroundWarnings[key]) return;
+    state.backgroundWarnings[key] = true;
+    report('warning', 'page ' + (page.pageId || '?') + ': ' + message);
+  }
+
+  /**
+   * Re-resolves page backgrounds from the live document: a page switch, a mode
+   * rebuild and a background edit all land here, so a background edit survives
+   * `setDash` without a host rebuild.
+   *
+   * Only the visible page is materialised. Hidden pages would otherwise each
+   * hold a multi-megabyte CSS string and a decoded bitmap for the life of the
+   * surface; a switch paints the page that comes forward.
    */
   function applyPageBackgrounds() {
     var dash = state.dash || {};
@@ -535,8 +591,9 @@
     state.pages.forEach(function (page) {
       var doc = byId[String(page.pageId)];
       if (doc) page.doc = doc;
-      applyPageBackground(page);
     });
+    var active = state.pages[state.page];
+    if (active) applyPageBackground(active);
   }
 
 
@@ -642,6 +699,69 @@
     return ok;
   }
 
+  /** Applies one in-memory rect per built instance; false if one is unknown. */
+  function applyPlacements(placements) {
+    var byKey = {};
+    placements.forEach(function (placement) {
+      if (!placement || placement.gauge_ref == null) return;
+      byKey[String(placement.page_id) + '\u0000' + String(placement.gauge_ref)] = placement;
+    });
+    var applied = 0;
+    state.pages.forEach(function (page) {
+      page.items.forEach(function (entry) {
+        var placement = byKey[String(entry.pageId) + '\u0000' + String(entry.gaugeRef)];
+        if (!placement) return;
+        var l = placement.layout || {};
+        entry.layout = {
+          x: finiteNumber(l.x) ? l.x : 0,
+          y: finiteNumber(l.y) ? l.y : 0,
+          w: finiteNumber(l.w) ? l.w : 0,
+          h: finiteNumber(l.h) ? l.h : 0,
+        };
+        applied += 1;
+      });
+    });
+    return applied === placements.length;
+  }
+
+  /**
+   * The drag preview's seam: reposition already-built boxes from in-memory
+   * rects, with no document, no asset work and no rebuild. `input` is
+   * `[{ page_id, gauge_ref, layout }]`; null, an empty string or an empty
+   * array restores the geometry of the pushed document (a preview that was
+   * cancelled rather than committed).
+   */
+  function setLayouts(input) {
+    var placements = input;
+    if (typeof input === 'string') {
+      if (!input.trim()) {
+        placements = null;
+      } else {
+        try {
+          placements = JSON.parse(input);
+        } catch (e) {
+          report('error', 'layouts: ' + (e && e.message ? e.message : e));
+          return false;
+        }
+      }
+    }
+
+    if (placements == null || (Array.isArray(placements) && placements.length === 0)) {
+      if (!state.ready) return false;
+      updateEntryLayouts(state.dash || {});
+      applyLayout();
+      return true;
+    }
+    if (!Array.isArray(placements)) {
+      report('error', 'layouts: not a list of placements');
+      return false;
+    }
+    if (!state.ready) return false;
+    if (!applyPlacements(placements)) return false;
+    applyLayout();
+    return true;
+  }
+
   function currentInstances() {
     var page = state.pages[state.page];
     var stage = document.getElementById('stage');
@@ -700,7 +820,8 @@
    * A binding change (channel_override or motion_overrides) rebuilds the
    * hosts so the static layer and the motion layer are constructed from the
    * pushed values; a geometry-only push repositions the existing boxes, which
-   * is what a drag preview needs at touch frequency.
+   * is what a drag preview needs at touch frequency. A drag preview itself
+   * arrives through [setLayouts], never as a document.
    */
   function setDash(input) {
     var value = input;
@@ -1118,9 +1239,16 @@
     },
     /**
      * The pushed dash document (object or JSON text). Safe to call before the
-     * bundle lands: the build then lays out from it from the start.
+     * bundle lands: the build then lays out from it from the start. The full
+     * document is pushed on load and on commit, not per drag tick.
      */
     setDash: setDash,
+    /**
+     * The drag preview's geometry-only seam: `[{ page_id, gauge_ref, layout }]`
+     * (JSON text or an array), or null/empty to restore the document's own
+     * geometry. Never carries the document or its assets.
+     */
+    setLayouts: setLayouts,
     /** The current page's instance rects, for the native edit overlay. */
     instances: currentInstances,
     /** JSON object of channel name -> number; names are matched case-insensitively. */

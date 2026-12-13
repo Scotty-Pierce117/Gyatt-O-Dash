@@ -105,6 +105,10 @@ fun DashboardScreen(
     var pendingRemap by remember { mutableStateOf<PendingRemap?>(null) }
     var dirty by remember { mutableStateOf(false) }
     var manipulating by remember { mutableStateOf(false) }
+    // The in-flight drag rects, pushed to the host through its geometry-only
+    // seam. Empty means "the document is the geometry" — a commit re-pushes
+    // the document, and leaving edit mode restores it.
+    var layoutPreview by remember(entry.id) { mutableStateOf("") }
     // The poll target is read by the link loop every cycle, so changing it in
     // settings never tears the connection down.
     val pollRate = remember { PollRate() }
@@ -170,8 +174,9 @@ fun DashboardScreen(
     /**
      * One instance edit, written on commit only.
      *
-     * While a gesture runs, the pending patch composes a preview document in
-     * memory and the surface re-lays-out from it. On commit the patch is
+     * While a gesture runs, the pending patch holds the rect in memory and the
+     * host repositions its existing boxes from it (`setLayouts`); the document
+     * is neither read nor re-serialised per touch move. On commit the patch is
      * baked into `dash.json` — the document then carries the values directly
      * and the patch layer has nothing left to hold (ADR 0004).
      */
@@ -183,8 +188,6 @@ fun DashboardScreen(
     ) {
         val existing = pending.patch(pageId, gaugeRef) ?: InstanceOverride()
         pending = pending.with(pageId, gaugeRef, transform(existing))
-        dashJson = store.patchedDashJson(entry.id, pending.toJson())
-            ?: store.dashJson(entry.id).orEmpty()
         if (persist) {
             store.patchDash(entry.id, pending.normalized().toJson())
             pending = Overrides.EMPTY
@@ -215,6 +218,14 @@ fun DashboardScreen(
         propertiesOpen = false
         pickerOpen = false
         backgroundOpen = false
+        if (layoutPreview.isNotEmpty()) {
+            // A drag that never committed: the host goes back to the document.
+            layoutPreview = ""
+            webViewRef.value?.evaluateJavascript(
+                "window.GyattHost && GyattHost.setLayouts(null)",
+                null,
+            )
+        }
         if (pending != Overrides.EMPTY) {
             // A gesture that never committed: show the document again.
             pending = Overrides.EMPTY
@@ -490,6 +501,7 @@ fun DashboardScreen(
                 onShowChrome = { chromeVisible = true },
                 onViewReady = { webViewRef.value = it },
                 dashJson = dashJson,
+                layoutPreview = layoutPreview,
                 editMode = editMode,
                 onInstances = { json ->
                     if (editMode && !manipulating) {
@@ -519,6 +531,9 @@ fun DashboardScreen(
                         placed = placed.map {
                             if (it.key == instance.key) it.withLayout(rect) else it
                         }
+                        // The drag itself moves the host's boxes through the
+                        // geometry-only seam; only a commit sends the document.
+                        layoutPreview = if (commit) "" else layoutPreviewFor(instance, rect)
                     },
                 )
                 EditTopBar(
@@ -732,6 +747,25 @@ fun DashboardScreen(
         }
     }
 }
+
+/**
+ * One instance's in-flight rect as the host's geometry-only preview payload.
+ * Deliberately tiny: it is sent on every touch move, and it never includes the
+ * document or its assets.
+ */
+private fun layoutPreviewFor(instance: PlacedInstance, rect: LayoutRect): String =
+    "[" + JSONObject()
+        .put("page_id", instance.pageId)
+        .put("gauge_ref", instance.gaugeRef)
+        .put(
+            "layout",
+            JSONObject()
+                .put("x", rect.x)
+                .put("y", rect.y)
+                .put("w", rect.w)
+                .put("h", rect.h),
+        )
+        .toString() + "]"
 
 /** Units are compared case-insensitively; absent means "no units" on both sides. */
 private fun sameUnits(a: String?, b: String?): Boolean {

@@ -323,6 +323,8 @@ async function loadHost(bundle, options = {}) {
     events,
     reports,
     faces,
+    /** The stage node: one `.page` wrapper per document page, in order. */
+    stage,
     frameAt(ms) {
       // A real rAF timestamp is never 0; host.js uses 0 as "not started yet".
       frame(1000 + ms);
@@ -851,14 +853,26 @@ async function verifyBackground(bundle) {
   };
   page.background = { color: '#123456', image: assetId };
 
+  // A second page shares the same artwork. It must not be materialised until
+  // it is the page on screen: hidden pages would each hold the multi-megabyte
+  // data URL (and its decoded bitmap) for the life of the surface.
+  const secondId = 'page-second';
+  fixture.dash.pages.push({
+    ...JSON.parse(JSON.stringify(page)),
+    id: secondId,
+    name: 'Second',
+  });
+
   const harness = await loadHost(fixture);
 
-  // The page wrapper is the gauge box's parent: the host keeps one per page.
+  // The stage's children are the page wrappers, in document order: a page may
+  // share a gauge instance with another page, so locate it by page, not by
+  // gauge_ref.
   const wrapFor = (pageId) => {
-    const doc = fixture.dash.pages.find((candidate) => candidate.id === pageId);
-    const item = (doc?.items ?? [])[0];
-    if (!item) throw new Error(`page ${pageId} has no instance to locate its wrapper`);
-    return hostFor(harness.hosts, item.gauge_ref).options.canvas.parentElement.parentElement;
+    const index = fixture.dash.pages.findIndex((candidate) => candidate.id === pageId);
+    const wrap = index < 0 ? null : harness.stage.children[index];
+    if (!wrap) throw new Error(`page ${pageId} has no wrapper`);
+    return wrap;
   };
 
   const expectBackground = (pageId, color, label) => {
@@ -883,6 +897,16 @@ async function verifyBackground(bundle) {
 
   expectBackground(page.id, '#123456', 'first paint');
 
+  // Backgrounds are lazy: only the visible page is composed.
+  const secondWrap = wrapFor(secondId);
+  if (secondWrap.style.backgroundImage) {
+    throw new Error('a hidden page materialised its background data URL');
+  }
+  harness.host.setPage(1);
+  expectBackground(secondId, '#123456', 'page switch');
+  harness.host.setPage(0);
+  expectBackground(page.id, '#123456', 'switch back');
+
   // A mode rebuild reconstructs every page wrapper from the live document.
   harness.host.setMode('channels');
   expectBackground(page.id, '#123456', 'mode rebuild');
@@ -895,6 +919,34 @@ async function verifyBackground(bundle) {
   recoloured.pages[0].background = { color: '#654321', image: assetId };
   harness.host.setDash(JSON.stringify(recoloured));
   expectBackground(page.id, '#654321', 'document push');
+
+  // The drag preview is geometry only: one rect, no document and no asset
+  // push. It must move the box and leave the background exactly as it was.
+  const firstItem = (page.items ?? [])[0];
+  const preview = [{ page_id: page.id, gauge_ref: firstItem.gauge_ref, layout: { x: 0.05, y: 0.06, w: 0.2, h: 0.2 } }];
+  const hostsBeforePreview = harness.hosts.length;
+  if (!harness.host.setLayouts(preview)) {
+    throw new Error('the geometry-only preview rejected a built instance');
+  }
+  if (harness.hosts.length !== hostsBeforePreview) {
+    throw new Error('a geometry-only preview rebuilt the GaugeHost');
+  }
+  const previewRect = harness.host.instances().find((rect) => rect.gauge_ref === firstItem.gauge_ref);
+  if (previewRect?.layout.x !== 0.05 || previewRect?.layout.y !== 0.06) {
+    throw new Error('a geometry-only preview did not reach the laid-out instance');
+  }
+  expectBackground(page.id, '#654321', 'geometry-only preview');
+  if (!harness.host.setLayouts(null)) throw new Error('setLayouts(null) was rejected');
+  const restoredRect = harness.host.instances().find((rect) => rect.gauge_ref === firstItem.gauge_ref);
+  if (restoredRect?.layout.x !== (firstItem.layout?.x ?? 0)) {
+    throw new Error('setLayouts(null) did not restore the document geometry');
+  }
+
+  // Unknown instance: reject the preview rather than blanking the surface.
+  if (harness.host.setLayouts([{ page_id: page.id, gauge_ref: 'not-built', layout: { x: 0, y: 0, w: 1, h: 1 } }])) {
+    throw new Error('a preview naming an unbuilt instance was accepted');
+  }
+  expectBackground(page.id, '#654321', 'rejected preview');
 
   // Unknown asset id: warn, draw the colour, never crash.
   const missing = JSON.parse(JSON.stringify(recoloured));
@@ -911,6 +963,18 @@ async function verifyBackground(bundle) {
   if (harness.reports.length <= reportsBefore ||
       !harness.reports[harness.reports.length - 1].includes('not-there')) {
     throw new Error('an unknown background asset id was never reported');
+  }
+
+  // The same (page, asset) pair warns once: applyLayout runs on every drag
+  // tick, and every line reaches Diag.
+  const warningsForMissing = () =>
+    harness.reports.filter((message) => message.includes('not-there')).length;
+  const warned = warningsForMissing();
+  for (let i = 0; i < 6; i += 1) harness.host.setDash(JSON.stringify(missing));
+  if (warningsForMissing() !== warned) {
+    throw new Error(
+      `a broken background warned ${warningsForMissing() - warned} more times over 6 layouts`,
+    );
   }
 
   // Undecodable payload: same warning rule.
@@ -1006,8 +1070,8 @@ console.log(`    engine ${(readFileSync(enginePath).length / 1024).toFixed(0)} K
 console.log(`    canvas: ${canvas.aspect.toFixed(4)} frame, fit ` +
   `${canvas.frameW.toFixed(3)}x${canvas.frameH.toFixed(3)} of the stage, ` +
   `neighbours independent, off-frame clips`);
-console.log(`    background: ${background.asset} painted in ${background.page}, ` +
-  `survives ${background.rebuilds} rebuilds, bad assets warn`);
+console.log(`    background: ${background.asset} painted lazily in ${background.page}, ` +
+  `survives ${background.rebuilds} rebuilds, preview keeps it, bad assets warn once`);
 console.log(`    test signal: parked at a cold start; ${testSignal.pair.join(' + ')} agree, ` +
   `${testSignal.lamps} lamp channel(s) switch`);
 console.log(`    dash edits: ${dashEdits.gauge} -> ${dashEdits.channel} / ` +
