@@ -36,7 +36,7 @@ The frame is the contract; the items are placed in it.
 - **Storage is unchanged in this iteration.** The frame is not a new `.gdash`
   field: `viewport.aspect` is the recorded frame. A per-dashboard override
   lands with #39; the desktop prep
-  ([LibreTune #69](https://github.com/Scotty-Pierce117/LibreTune/issues/69))
+  ([LibreTune #68](https://github.com/Scotty-Pierce117/LibreTune/issues/68))
   makes the designer canvas and the export record the same value, with a
   model field when the desktop effort starts.
 
@@ -63,5 +63,5 @@ The frame is the contract; the items are placed in it.
   `docs/spec/devices.md` now say it defines the page frame.
 - **Desktop prep:** the designer canvas takes the dashboard's frame aspect
   and the phone-frame overlay becomes that frame; export records the same
-  value. Filed as LibreTune #69.
+  value. Filed as LibreTune #68.
 - **Page background (#41) has a defined area to cover:** the frame, clipped.
