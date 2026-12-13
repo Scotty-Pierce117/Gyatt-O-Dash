@@ -40,6 +40,7 @@ _Avoid_: export, package, project
 **Baseline**:
 The imported **bundle** an entry keeps read-only: what its documents thawed
 from, the target of "reset", and the reference a re-import is offered against.
+A phone-authored dashboard has none — it clones a **Manifest** instead.
 _Avoid_: original, snapshot, source of truth
 
 **Manifest**:
@@ -62,8 +63,9 @@ The byte link to the ECU — USB-OTG serial or Bluetooth SPP.
 _Avoid_: driver, connection, port
 
 **Library**:
-The set of **dashboards** installed on the phone, each a document with its
-**Baseline**.
+The set of **dashboards** installed on the phone: each a set of documents, with
+its **Baseline** when it came from a **bundle** or a cloned **Manifest** when
+it was authored on the phone.
 _Avoid_: dashboard list, collection
 
 **Test signal**:

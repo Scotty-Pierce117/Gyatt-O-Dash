@@ -301,7 +301,11 @@ rules above are unchanged — only who computes them). `format_version` stays `2
 `exporter.app` carries the writing app's name. LibreTune reads a phone export by
 lifting `dash` and `gauges` verbatim into its library and regenerating the manifest
 from its own INI. A from-scratch phone dashboard has no Baseline: it clones another
-entry's manifest + catalogue as its channels source.
+entry's manifest + catalogue as its channels source. The block is **copied** into
+the entry's own storage, never referenced, so deleting the donor cannot break it;
+its exports carry the donor's `source` and `viewport`, and its own `dashboard_id`.
+An empty authored dashboard (one page, no gauges) is valid — its closure is empty,
+because zero gauges reach nothing.
 
 ## Golden vectors
 
