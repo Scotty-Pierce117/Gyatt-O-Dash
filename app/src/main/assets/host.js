@@ -454,6 +454,92 @@
     return { x: (1 - w) / 2, y: (1 - h) / 2, w: w, h: h };
   }
 
+  // --- page backgrounds -------------------------------------------------------
+
+  /** MIME for a dashboard image asset kind (the engine's AssetCache mapping). */
+  function imageMime(kind) {
+    if (kind === 'svg') return 'image/svg+xml';
+    if (kind === 'gif') return 'image/gif';
+    return 'image/png';
+  }
+
+  /** The base64 payload, or null when it cannot safely become a data URL. */
+  function base64Payload(value) {
+    if (typeof value !== 'string') return null;
+    var text = value.trim();
+    if (!text || text.length % 4 === 1) return null;
+    if (!/^[A-Za-z0-9+/]+={0,2}$/.test(text)) return null;
+    return text;
+  }
+
+  /** A dashboard-owned image asset by id (`DashFile.assets.images`). */
+  function imageAsset(dash, id) {
+    if (typeof id !== 'string' || !id) return null;
+    var assets = dash && dash.assets;
+    var images = assets && assets.images;
+    if (!Array.isArray(images)) return null;
+    for (var i = 0; i < images.length; i += 1) {
+      if (images[i] && images[i].id === id) return images[i];
+    }
+    return null;
+  }
+
+  /**
+   * Paints one page's `background` inside its frame (ADR 0005). The colour is
+   * the page element's own background (the stage's colour shows when absent);
+   * a dashboard image asset becomes a cover-sized data URL behind every gauge.
+   * The page's existing `overflow: hidden` is the clip.
+   *
+   * A missing asset id or an unusable payload is a warning, never a crash: the
+   * colour is still drawn and the dash keeps rendering (bundle-v2's
+   * "warnings, never fatal").
+   */
+  function applyPageBackground(page) {
+    var wrap = page.wrap;
+    var dash = state.dash || {};
+    var bg = (page.doc && page.doc.background) || {};
+    var color = typeof bg.color === 'string' ? bg.color.trim() : '';
+
+    wrap.style.backgroundColor = color;
+    wrap.style.backgroundImage = '';
+    wrap.style.backgroundSize = 'cover';
+    wrap.style.backgroundPosition = 'center';
+    wrap.style.backgroundRepeat = 'no-repeat';
+
+    var imageId = typeof bg.image === 'string' ? bg.image : '';
+    if (!imageId) return;
+    var asset = imageAsset(dash, imageId);
+    if (!asset) {
+      report('warning', 'page ' + (page.pageId || '?') + ': background image "' + imageId + '" is not in the dashboard assets');
+      return;
+    }
+    var data = base64Payload(asset.data);
+    if (!data) {
+      report('warning', 'page ' + (page.pageId || '?') + ': background image "' + imageId + '" has no decodable data');
+      return;
+    }
+    wrap.style.backgroundImage = 'url("data:' + imageMime(asset.kind) + ';base64,' + data + '")';
+  }
+
+  /**
+   * Re-resolves every page's background from the live document: a page switch,
+   * a mode rebuild and a background edit all land here, so a background edit
+   * survives `setDash` without a host rebuild.
+   */
+  function applyPageBackgrounds() {
+    var dash = state.dash || {};
+    var byId = {};
+    (dash.pages || []).forEach(function (page) {
+      if (page && page.id != null) byId[String(page.id)] = page;
+    });
+    state.pages.forEach(function (page) {
+      var doc = byId[String(page.pageId)];
+      if (doc) page.doc = doc;
+      applyPageBackground(page);
+    });
+  }
+
+
   /**
    * Maps the fixed page frame onto the stage and places every instance
    * relative to the frame (percentages of the page, never of the union of
@@ -486,6 +572,7 @@
     });
 
     resizeAll();
+    applyPageBackgrounds();
     publishFrame(frame);
     publishInstances();
   }
@@ -829,6 +916,7 @@
       state.pages.push({
         wrap: wrap,
         pageId: page.id,
+        doc: page,
         items: items.filter(function (i) { return i.host; }),
       });
     });
@@ -882,6 +970,8 @@
     var next = ((index % state.pages.length) + state.pages.length) % state.pages.length;
     state.pages.forEach(function (p, i) { p.wrap.style.display = i === next ? 'block' : 'none'; });
     state.page = next;
+    // A background belongs to a page: re-resolve it as the page comes forward.
+    applyPageBackgrounds();
     resizeAll();
     publishInstances();
   }

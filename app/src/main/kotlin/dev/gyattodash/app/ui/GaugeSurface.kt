@@ -161,7 +161,12 @@ fun GaugeSurface(
                         @JavascriptInterface
                         fun report(message: String) {
                             Diag.event("js", message)
-                            this@apply.post { latestError.value(message) }
+                            // Warnings (a missing optional asset, a fallback)
+                            // belong in the log, not in a strip that covers the
+                            // dash; errors stay on screen, as before.
+                            if (!message.startsWith("warning:")) {
+                                this@apply.post { latestError.value(message) }
+                            }
                         }
 
                         @JavascriptInterface

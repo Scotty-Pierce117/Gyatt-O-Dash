@@ -815,6 +815,111 @@ async function verifyCanvas(bundle) {
   return { aspect, frameW, frameH };
 }
 
+// --- page backgrounds (#41) --------------------------------------------------
+
+const BACKGROUND_PNG =
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9Zl1sAAAAASUVORK5CYII=';
+
+/**
+ * A dashboard-level image asset is painted inside the page frame: the colour
+ * is the page element's background, the image a cover-sized data URL under
+ * every gauge, and both survive a rebuild and a document push. A missing or
+ * undecodable asset warns and leaves the colour, never a blank dash.
+ */
+async function verifyBackground(bundle) {
+  const fixture = JSON.parse(JSON.stringify(bundle));
+  const page = fixture.dash?.pages?.[0];
+  if (!page) throw new Error('fixture has no page to carry a background');
+
+  const assetId = 'fixture-bg';
+  fixture.dash.assets = {
+    ...(fixture.dash.assets ?? {}),
+    images: [...(fixture.dash.assets?.images ?? []), { id: assetId, kind: 'png', data: BACKGROUND_PNG }],
+  };
+  page.background = { color: '#123456', image: assetId };
+
+  const harness = await loadHost(fixture);
+
+  // The page wrapper is the gauge box's parent: the host keeps one per page.
+  const wrapFor = (pageId) => {
+    const doc = fixture.dash.pages.find((candidate) => candidate.id === pageId);
+    const item = (doc?.items ?? [])[0];
+    if (!item) throw new Error(`page ${pageId} has no instance to locate its wrapper`);
+    return hostFor(harness.hosts, item.gauge_ref).options.canvas.parentElement.parentElement;
+  };
+
+  const expectBackground = (pageId, color, label) => {
+    const wrap = wrapFor(pageId);
+    if (wrap.style.backgroundColor !== color) {
+      throw new Error(`${label}: page colour is ${JSON.stringify(wrap.style.backgroundColor)}, expected ${color}`);
+    }
+    const image = String(wrap.style.backgroundImage ?? '');
+    if (!image.startsWith('url("data:image/png;base64,')) {
+      throw new Error(`${label}: background image is ${JSON.stringify(image)}`);
+    }
+    if (!image.includes(BACKGROUND_PNG)) {
+      throw new Error(`${label}: the data URL does not carry the asset's bytes`);
+    }
+    if (wrap.style.backgroundSize !== 'cover') {
+      throw new Error(`${label}: background is ${JSON.stringify(wrap.style.backgroundSize)}, not cover`);
+    }
+    if (wrap.style.overflow !== 'hidden') {
+      throw new Error(`${label}: the page is not clipping its background`);
+    }
+  };
+
+  expectBackground(page.id, '#123456', 'first paint');
+
+  // A mode rebuild reconstructs every page wrapper from the live document.
+  harness.host.setMode('channels');
+  expectBackground(page.id, '#123456', 'mode rebuild');
+  harness.host.setMode('test');
+  expectBackground(page.id, '#123456', 'second rebuild');
+
+  // A background edit is a plain document push: no host rebuild, but the
+  // wrapper must repaint from the new page object.
+  const recoloured = JSON.parse(JSON.stringify(fixture.dash));
+  recoloured.pages[0].background = { color: '#654321', image: assetId };
+  harness.host.setDash(JSON.stringify(recoloured));
+  expectBackground(page.id, '#654321', 'document push');
+
+  // Unknown asset id: warn, draw the colour, never crash.
+  const missing = JSON.parse(JSON.stringify(recoloured));
+  missing.pages[0].background = { color: '#0a0b0c', image: 'not-there' };
+  const reportsBefore = harness.reports.length;
+  harness.host.setDash(JSON.stringify(missing));
+  const missingWrap = wrapFor(page.id);
+  if (missingWrap.style.backgroundImage !== '') {
+    throw new Error('an unknown background asset id still painted an image');
+  }
+  if (missingWrap.style.backgroundColor !== '#0a0b0c') {
+    throw new Error('an unknown background asset id dropped the colour');
+  }
+  if (harness.reports.length <= reportsBefore ||
+      !harness.reports[harness.reports.length - 1].includes('not-there')) {
+    throw new Error('an unknown background asset id was never reported');
+  }
+
+  // Undecodable payload: same warning rule.
+  const corrupt = JSON.parse(JSON.stringify(fixture.dash));
+  corrupt.assets.images = [...corrupt.assets.images, { id: 'broken-bg', kind: 'png', data: 'not base64!!' }];
+  corrupt.pages[0].background = { color: '#222222', image: 'broken-bg' };
+  const corruptBefore = harness.reports.length;
+  harness.host.setDash(JSON.stringify(corrupt));
+  const corruptWrap = wrapFor(page.id);
+  if (corruptWrap.style.backgroundImage !== '') {
+    throw new Error('an undecodable background payload still painted an image');
+  }
+  if (corruptWrap.style.backgroundColor !== '#222222') {
+    throw new Error('an undecodable background payload dropped the colour');
+  }
+  if (harness.reports.length <= corruptBefore) {
+    throw new Error('an undecodable background payload was never reported');
+  }
+
+  return { page: page.id, asset: assetId, rebuilds: 2 };
+}
+
 // --- drive the bundle the way host.js does ----------------------------------
 
 const bundle = JSON.parse(readFileSync(bundlePath, 'utf8'));
@@ -875,6 +980,7 @@ if (painterGauges > 0 && runnerCalls === 0) {
 
 const testSignal = await verifyTestSignal(bundle);
 const canvas = await verifyCanvas(bundle);
+const background = await verifyBackground(bundle);
 const dashEdits = await verifyDashEdits(bundle);
 const fonts = await verifyFonts(bundle);
 const frameGate = await verifyFrameGate(bundle);
@@ -887,6 +993,8 @@ console.log(`    engine ${(readFileSync(enginePath).length / 1024).toFixed(0)} K
 console.log(`    canvas: ${canvas.aspect.toFixed(4)} frame, fit ` +
   `${canvas.frameW.toFixed(3)}x${canvas.frameH.toFixed(3)} of the stage, ` +
   `neighbours independent, off-frame clips`);
+console.log(`    background: ${background.asset} painted in ${background.page}, ` +
+  `survives ${background.rebuilds} rebuilds, bad assets warn`);
 console.log(`    test signal: ${testSignal.pair.join(' + ')} agree, ` +
   `${testSignal.lamps} lamp channel(s) switch`);
 console.log(`    dash edits: ${dashEdits.gauge} -> ${dashEdits.channel} / ` +
