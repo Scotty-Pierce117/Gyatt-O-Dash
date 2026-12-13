@@ -14,6 +14,13 @@ _Avoid_: gauge set, layout, screen
 One screen of a **dashboard**; its **instances** are placed by normalized rectangles.
 _Avoid_: tab, section, view
 
+**Page frame**:
+The fixed normalized `0..1` canvas a **page** is laid out in, at the dashboard's
+design aspect (`viewport.aspect`). The app maps the whole frame to the window;
+an **instance** is placed in the frame, never in a box derived from its
+neighbours.
+_Avoid_: content box, bounding box, viewport
+
 **Gauge**:
 A single instrument bound to one **channel** and drawn by one **renderer**.
 _Avoid_: widget, element, control

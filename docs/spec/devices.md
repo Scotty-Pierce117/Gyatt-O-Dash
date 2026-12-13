@@ -24,8 +24,8 @@ This file records the devices we design and test against, and what each number m
 Consequences worth stating plainly:
 
 - A dashboard authored at 19.5:9 fills this phone edge to edge, in landscape, with no letterboxing.
-- The bundle's `viewport.aspect` is a **designer hint** — what the phone frame in LibreTune looks like. It is never used to clamp or stretch at runtime; the app lays out against its real window.
-- `viewport.safe_insets` is likewise a **preview hint**. The app applies the real insets from `WindowInsets` / the display cutout at runtime, because only the phone knows where its hole is and which way it is being held.
+- The bundle's `viewport.aspect` is the dashboard's **page frame**: every page is a fixed normalized `0..1` canvas of that shape ([ADR 0005](../adr/0005-the-page-is-a-fixed-canvas.md)). The app maps the whole frame to its real window — the `fill` setting stretches it, `fit` scales it uniformly and letterboxes. It is still not a device clamp: nothing is cropped or expanded because the window differs, and the stored layout never changes.
+- `viewport.safe_insets` is a **preview hint** only. The app applies the real insets from `WindowInsets` / the display cutout at runtime, because only the phone knows where its hole is and which way it is being held.
 
 ## Adding a device
 

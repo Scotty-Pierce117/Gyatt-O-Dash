@@ -1,0 +1,67 @@
+# The page is a fixed canvas
+
+The host used to lay each page out as the union of its item rectangles: the
+content box was normalized to the screen, and every gauge was repositioned
+inside it. That made the page a function of its contents — resizing or moving
+one gauge moved and rescaled every other gauge — and it meant `anchor` (how an
+instance reacts to an aspect change) could never mean anything stable.
+
+## Decision
+
+Every page is a fixed normalized `0..1` canvas — the **page frame** — at the
+dashboard's design aspect:
+
+- `viewport.aspect` from the bundle (the entry's Baseline or its cloned
+  manifest), when present and positive;
+- `9:19.5` when the dashboard's `orientation` is `portrait` and there is none;
+- `19.5:9` otherwise (the reference device, `docs/spec/devices.md`).
+
+The frame is the contract; the items are placed in it.
+
+- **Nothing is derived from the items.** An instance is placed by its own
+  `layout` rect. Its neighbours never affect it; moving or resizing one gauge
+  cannot move another.
+- **The frame is mapped to the window, not the other way round.** The
+  per-dashboard `scale` keeps its names and meaning: `fill` stretches the
+  frame to the window (independent x/y, so a different aspect distorts);
+  `fit` scales it uniformly and centres it, leaving letterbox bars.
+- **Editing is WYSIWYG.** The edit surface uses the same mapping as the
+  viewer, so a `fit` dashboard is edited inside its visible frame. Rect
+  coordinates stay normalized and inside `0..1`; the editor clamps.
+- **Edges clip.** Content outside the frame is clipped by the page, never
+  allowed to enlarge it.
+- **`anchor` is deferred.** With `fit` the page scales uniformly, so anchor is
+  moot; per-instance edge anchoring belongs with the stretch/crop modes
+  ([#39](https://github.com/Scotty-Pierce117/Gyatt-O-Dash/issues/39)).
+- **Storage is unchanged in this iteration.** The frame is not a new `.gdash`
+  field: `viewport.aspect` is the recorded frame. A per-dashboard override
+  lands with #39; the desktop prep
+  ([LibreTune #69](https://github.com/Scotty-Pierce117/LibreTune/issues/69))
+  makes the designer canvas and the export record the same value, with a
+  model field when the desktop effort starts.
+
+## Considered Options
+
+- **Keep the content-box union and anchor instances.** Fixes individual
+  layouts but keeps "the page" dependent on what is placed: adding, hiding or
+  failing to build a gauge still reflows the dashboard, and the same document
+  renders differently depending on which gauges a device could build.
+- **Fixed pixel canvas.** Rejected: v2 `layout` rects are normalized, so
+  pixels would be a second coordinate system with no model support.
+
+## Consequences
+
+- **Existing entries render as authored.** Removing the union changes the
+  picture for every imported dash, for the better: the desktop places items as
+  percentages of its canvas, and the export's aspect is that canvas's shape.
+  No document migration is needed; bundles without an aspect fall back as
+  above.
+- **A full-page shell spans the frame**, not the device: a `19.5:9` shell is
+  letterboxed in `fit` and stretched in `fill`.
+- **The viewport hint gains a runtime job.** It is still not a device clamp —
+  the app always maps the whole frame — but `docs/spec/bundle-v2.md` and
+  `docs/spec/devices.md` now say it defines the page frame.
+- **Desktop prep:** the designer canvas takes the dashboard's frame aspect
+  and the phone-frame overlay becomes that frame; export records the same
+  value. Filed as LibreTune #69.
+- **Page background (#41) has a defined area to cover:** the frame, clipped.

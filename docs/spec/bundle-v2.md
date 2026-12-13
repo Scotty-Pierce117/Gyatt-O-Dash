@@ -56,7 +56,8 @@ mid-flight, which the runbook forbids.
    dashboard can reach — primary channels, fallbacks, named inputs, and their
    expressions' inputs, transitively. **`catalogue` (new in v2) is the dump**:
    every output channel the INI publishes, for the remap picker.
-6. **Layout stays normalized.** The bundle never pins pixels; `viewport` is a hint.
+6. **Layout stays normalized.** The bundle never pins pixels; `viewport` is
+   the dashboard's design frame, not a device clamp.
 
 ## Shape
 
@@ -92,7 +93,7 @@ mid-flight, which the runbook forbids.
 | `exporter` | `{app, version}` of whatever wrote the file. Shown in import errors and the app's about screen. |
 | `source.ini_file` | Basename only, for humans. Never a path. |
 | `source.ini_signature` | The definition signature the channels were extracted from. Compared at connect time. |
-| `viewport.aspect` | Width ÷ height, e.g. `2.1667` for 19.5:9 landscape — the Galaxy S26 Ultra reference device (`docs/spec/devices.md`). The designer's phone frame. **A hint only: the app lays out against its real window.** |
+| `viewport.aspect` | Width ÷ height of the dashboard's **page frame**, e.g. `2.1667` for 19.5:9 landscape — the Galaxy S26 Ultra reference device (`docs/spec/devices.md`). Every page is a fixed normalized `0..1` canvas of this aspect ([ADR 0005](../adr/0005-the-page-is-a-fixed-canvas.md)); the app maps the whole frame to its real window (`fill` stretches, `fit` letterboxes). It never clamps the window or changes the stored layout. |
 | `viewport.safe_insets` | Fractions of width/height to keep clear (notch, rounded corners). All `0` when unknown. **A preview hint only** — the app applies the real `WindowInsets` at runtime. |
 | `orientation` | `"landscape" \| "portrait" \| "sensor"`. A hint the user can override per dashboard. |
 
@@ -105,8 +106,10 @@ ignores the rest, so a bundle from a newer desktop still renders.
 
 Two model facts the phone does rely on:
 
-- `LayoutRect` is normalized `0..1` within its page, and `anchor` decides how an instance
-  reacts to an aspect change.
+- `LayoutRect` is normalized `0..1` within its page, and `anchor` records how an
+  instance reacts to an aspect change. The current readers place instances by
+  their rect in the page frame and do not implement `anchor` yet
+  ([ADR 0005](../adr/0005-the-page-is-a-fixed-canvas.md)).
 - A gauge instance references a gauge by ULID (`gauge_ref`); every reference must
   resolve inside the same bundle. A dangling reference is a **fatal** import error.
 
