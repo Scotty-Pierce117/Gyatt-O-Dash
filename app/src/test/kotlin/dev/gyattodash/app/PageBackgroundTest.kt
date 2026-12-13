@@ -115,4 +115,15 @@ class PageBackgroundTest {
         assertEquals("second", pageIdAt(dash, 1))
         assertNull(pageIdAt(dash, 2))
     }
+
+    @Test
+    fun `a photo is sampled down to the long-edge target before it is decoded`() {
+        // A 48 MP sensor (8160x6120) needs a 4x sample to reach 2048 px; a
+        // smaller-than-target image is decoded whole.
+        assertEquals(4, sampleSizeFor(8160, 6120, MAX_BACKGROUND_EDGE))
+        assertEquals(2, sampleSizeFor(3000, 2000, MAX_BACKGROUND_EDGE))
+        assertEquals(1, sampleSizeFor(2048, 1536, MAX_BACKGROUND_EDGE))
+        assertEquals(1, sampleSizeFor(0, 0, MAX_BACKGROUND_EDGE))
+        assertEquals(1, sampleSizeFor(4000, 3000, 0))
+    }
 }

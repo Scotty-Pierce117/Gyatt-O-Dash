@@ -1,8 +1,10 @@
 package dev.gyattodash.app
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.Bitmap.CompressFormat
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -50,7 +52,9 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.exifinterface.media.ExifInterface
 import dev.gyattodash.decoder.Backgrounds
+import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.util.Base64
@@ -156,10 +160,13 @@ internal fun PageBackgroundSheet(
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
             error = null
-            val bytes = withContext(Dispatchers.IO) { readBackgroundBytes(context, uri) }
-            if (bytes == null) {
-                error = "That image could not be read."
-                return@launch
+            val read = withContext(Dispatchers.IO) { readBackgroundBytes(context, uri) }
+            val bytes = when (read) {
+                is BackgroundBytes.Refused -> {
+                    error = read.message
+                    return@launch
+                }
+                is BackgroundBytes.Ok -> read.bytes
             }
             when (val check = withContext(Dispatchers.Default) { Backgrounds.prepare(bytes) }) {
                 is Backgrounds.Check.Accepted -> {
@@ -233,7 +240,8 @@ internal fun PageBackgroundSheet(
             Text("Image", style = MaterialTheme.typography.titleMedium)
             Spacer(Modifier.height(4.dp))
             Text(
-                "PNG, JPEG, GIF or SVG (a JPEG is stored as PNG). " +
+                "PNG, JPEG, GIF, HEIC, WEBP or SVG. Photos are stored as PNG; " +
+                    "large photos are downscaled to ~2048 px. " +
                     "Warns above 256 KiB, refused above 2 MiB.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -359,31 +367,132 @@ private fun colorOf(hex: String): Color = try {
 }
 
 /**
- * Reads the picked document, capped so a huge file cannot exhaust memory. A
- * JPEG is re-encoded to PNG: the v2 image model carries png/gif/svg only, and
- * a re-encoded photo still reaches desktop authoring as a valid asset.
+ * Reads the picked document, capped so a huge file cannot exhaust memory. PNG,
+ * GIF and SVG bytes travel unchanged; every other image the platform can decode
+ * (JPEG, HEIC, WEBP) is probed and downsampled before it is decoded, then
+ * auto-oriented and re-encoded as PNG: v2's image model carries png/gif/svg
+ * only, and a full-resolution phone photo would otherwise exhaust the heap.
  */
-private fun readBackgroundBytes(context: Context, uri: Uri): ByteArray? {
+private fun readBackgroundBytes(context: Context, uri: Uri): BackgroundBytes {
     val raw = try {
         context.contentResolver.openInputStream(uri)?.use(::readLimited)
     } catch (e: Exception) {
         null
-    } ?: return null
-    if (!Backgrounds.isJpeg(raw)) return raw
+    } ?: return BackgroundBytes.Refused(COULD_NOT_READ)
+    return when (raw) {
+        is LimitedRead.TooLarge -> BackgroundBytes.Refused(
+            "That image is larger than 8 MB. Choose a smaller one.",
+        )
+        is LimitedRead.Bytes -> transcodeIfNeeded(raw.value)
+    }
+}
 
-    val bitmap = BitmapFactory.decodeByteArray(raw, 0, raw.size) ?: return null
+private const val COULD_NOT_READ = "That image could not be read."
+
+private sealed class BackgroundBytes {
+    data class Ok(val bytes: ByteArray) : BackgroundBytes()
+    data class Refused(val message: String) : BackgroundBytes()
+}
+
+private sealed class LimitedRead {
+    data class Bytes(val value: ByteArray) : LimitedRead()
+    object TooLarge : LimitedRead()
+}
+
+/** The long edge a stored photo is brought down to (see [sampleSizeFor]). */
+internal const val MAX_BACKGROUND_EDGE = 2048
+
+/**
+ * The smallest integer [BitmapFactory.Options.inSampleSize] that brings the
+ * long edge to at most [maxEdge], so a 48–50 MP photo decodes to ~2048 px
+ * instead of hundreds of megabytes of ARGB.
+ */
+internal fun sampleSizeFor(width: Int, height: Int, maxEdge: Int): Int {
+    if (width <= 0 || height <= 0 || maxEdge <= 0) return 1
+    val longest = maxOf(width, height)
+    if (longest <= maxEdge) return 1
+    return (longest + maxEdge - 1) / maxEdge
+}
+
+private fun transcodeIfNeeded(raw: ByteArray): BackgroundBytes {
+    if (Backgrounds.isPng(raw) || Backgrounds.isGif(raw) || Backgrounds.isSvg(raw)) {
+        return BackgroundBytes.Ok(raw)
+    }
+
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(raw, 0, raw.size, bounds)
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+        // Not an image the platform knows: pass it through so the decoder's own
+        // "not a PNG, GIF or SVG" refusal is what the sheet shows.
+        return BackgroundBytes.Ok(raw)
+    }
+
+    val options = BitmapFactory.Options().apply {
+        inSampleSize = sampleSizeFor(bounds.outWidth, bounds.outHeight, MAX_BACKGROUND_EDGE)
+    }
+    val decoded = try {
+        BitmapFactory.decodeByteArray(raw, 0, raw.size, options)
+    } catch (e: OutOfMemoryError) {
+        null
+    } ?: return BackgroundBytes.Refused("That photo is too large to decode. Choose a smaller one.")
+
+    val bitmap = orient(decoded, exifOrientation(raw))
     return try {
         ByteArrayOutputStream().use { out ->
-            if (bitmap.compress(CompressFormat.PNG, 100, out)) out.toByteArray() else null
+            if (bitmap.compress(CompressFormat.PNG, 100, out)) {
+                BackgroundBytes.Ok(out.toByteArray())
+            } else {
+                BackgroundBytes.Refused(COULD_NOT_READ)
+            }
         }
     } finally {
         bitmap.recycle()
+        if (bitmap !== decoded) decoded.recycle()
     }
+}
+
+/**
+ * Applies the EXIF orientation to the decoded bitmap: a phone photo is stored
+ * landscape with `Orientation=6/8` and must be turned upright before it is
+ * embedded, since the document has no rotate field.
+ */
+private fun orient(bitmap: Bitmap, orientation: Int): Bitmap {
+    val matrix = Matrix()
+    when (orientation) {
+        ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.setScale(-1f, 1f)
+        ExifInterface.ORIENTATION_ROTATE_180 -> matrix.setRotate(180f)
+        ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.setScale(1f, -1f)
+        ExifInterface.ORIENTATION_TRANSPOSE -> {
+            matrix.setRotate(90f)
+            matrix.postScale(-1f, 1f)
+        }
+        ExifInterface.ORIENTATION_ROTATE_90 -> matrix.setRotate(90f)
+        ExifInterface.ORIENTATION_TRANSVERSE -> {
+            matrix.setRotate(-90f)
+            matrix.postScale(-1f, 1f)
+        }
+        ExifInterface.ORIENTATION_ROTATE_270 -> matrix.setRotate(-90f)
+        else -> return bitmap
+    }
+    return try {
+        Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+    } catch (e: OutOfMemoryError) {
+        bitmap
+    }
+}
+
+private fun exifOrientation(raw: ByteArray): Int = try {
+    ExifInterface(ByteArrayInputStream(raw)).getAttributeInt(
+        ExifInterface.TAG_ORIENTATION,
+        ExifInterface.ORIENTATION_NORMAL,
+    )
+} catch (e: Exception) {
+    ExifInterface.ORIENTATION_NORMAL
 }
 
 private const val RAW_IMAGE_CAP = 8 * 1024 * 1024
 
-private fun readLimited(stream: InputStream): ByteArray? {
+private fun readLimited(stream: InputStream): LimitedRead {
     val buffer = ByteArray(RAW_IMAGE_CAP + 1)
     var read = 0
     while (read < buffer.size) {
@@ -391,5 +500,9 @@ private fun readLimited(stream: InputStream): ByteArray? {
         if (count < 0) break
         read += count
     }
-    return if (read > RAW_IMAGE_CAP) null else buffer.copyOf(read)
+    return if (read > RAW_IMAGE_CAP) {
+        LimitedRead.TooLarge
+    } else {
+        LimitedRead.Bytes(buffer.copyOf(read))
+    }
 }
