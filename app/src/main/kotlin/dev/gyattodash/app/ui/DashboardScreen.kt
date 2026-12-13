@@ -332,6 +332,17 @@ fun DashboardScreen(
         view.evaluateJavascript("window.GyattHost && GyattHost.setFrameRate($fps)", null)
     }
 
+    // The library's picture is taken once the first frames have settled. It is
+    // a composition-scoped wait rather than a `postDelayed` on the view: a Back
+    // inside the delay would otherwise draw a WebView the surface has already
+    // destroyed (GaugeSurface disposes it on the way out).
+    LaunchedEffect(surfaceReady) {
+        if (!surfaceReady || captured) return@LaunchedEffect
+        delay(1_500)
+        val view = webViewRef.value ?: return@LaunchedEffect
+        captured = captureThumbnail(view, store.thumbFile(entry.id))
+    }
+
     // While the chrome is up, follow the page the host is showing so the
     // indicator can highlight it after a tap-advance. Nothing to do otherwise.
     LaunchedEffect(chromeVisible, editMode, settingsOpen, pageCount, webViewRef.value) {
@@ -465,15 +476,6 @@ fun DashboardScreen(
                 testSignalOn = testSignalOn,
                 onLoaded = {
                     surfaceReady = true
-                    val view = webViewRef.value
-                    if (view != null && !captured) {
-                        // Let the first frames settle before keeping a picture.
-                        view.postDelayed({
-                            if (!captured) {
-                                captured = captureThumbnail(view, store.thumbFile(entry.id))
-                            }
-                        }, 1_500)
-                    }
                 },
                 onError = { error = it },
                 onShowChrome = { chromeVisible = true },

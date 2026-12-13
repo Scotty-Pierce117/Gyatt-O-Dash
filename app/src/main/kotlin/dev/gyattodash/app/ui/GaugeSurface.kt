@@ -5,12 +5,14 @@ import dev.gyattodash.app.Diag
 import android.annotation.SuppressLint
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.view.ViewGroup
 import android.webkit.JavascriptInterface
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -199,6 +201,21 @@ fun GaugeSurface(
             }
         },
     )
+
+    // Every open/Back round trip leaves composition with its own WebView, so
+    // the view is torn down here: an undestroyed one strands its Chromium
+    // renderer and JS bridge for the life of the process. The bridge object is
+    // only reachable from the WebView, so destroying it releases both.
+    DisposableEffect(Unit) {
+        onDispose {
+            webViewRef.value?.let { view ->
+                (view.parent as? ViewGroup)?.removeView(view)
+                view.removeAllViews()
+                view.destroy()
+            }
+            webViewRef.value = null
+        }
+    }
 }
 
 /** The dash document is an object literal the host lays out from directly. */
