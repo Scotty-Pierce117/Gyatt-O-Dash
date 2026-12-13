@@ -90,6 +90,23 @@ sealed interface CreateResult {
 }
 
 /**
+ * Renaming a library entry (issue #57): the updated entry, or why nothing was
+ * written. The entry is the whole record because the library sorts by name, so
+ * a rename re-orders what the caller lists next.
+ */
+sealed interface RenameResult {
+    data class Ok(val entry: LibraryEntry) : RenameResult
+
+    data class Failed(val message: String) : RenameResult
+}
+
+/**
+ * The longest dashboard name the library accepts. It matches the 64-character
+ * `dashboard_id` cap: a name and its slug travel together into every export.
+ */
+const val MAX_DASHBOARD_NAME_LENGTH = 64
+
+/**
  * A re-bundled export before it has a destination: the bundle text and the
  * bindings that resolved nowhere. The library's save flow streams the text
  * straight into the document the user picked (issue #56), so this path needs
@@ -296,6 +313,52 @@ class LibraryStore(private val root: File) {
                 },
             ),
         )
+    }
+
+    /**
+     * Renames an entry (issue #57). The dash document's own `name` is the
+     * source of truth — it is what an export carries back to LibreTune and
+     * what a rebuilt index reads — so it is written first, then the index
+     * entry follows through the same atomic index write as every other
+     * setting. The id does not move: identity is the bundle's `dashboard_id`,
+     * and renaming must not orphan the documents.
+     *
+     * A blank name is refused rather than repaired, and the length cap is the
+     * id cap because the two travel together into every export. The library
+     * sorts by name, so a rename re-orders [entries] — expected, not a bug.
+     */
+    fun rename(id: String, name: String): RenameResult {
+        val clean = name.trim()
+        if (clean.isEmpty()) return RenameResult.Failed("Give the dashboard a name.")
+        if (clean.length > MAX_DASHBOARD_NAME_LENGTH) {
+            return RenameResult.Failed(
+                "Names are limited to $MAX_DASHBOARD_NAME_LENGTH characters.",
+            )
+        }
+        val existing = entry(id)
+            ?: return RenameResult.Failed("This dashboard is not in the library any more.")
+
+        return try {
+            // A torn or missing document is refused with its repair: renaming
+            // is a document write, and there is nothing readable to write to.
+            val stored = documents.rename(id, clean)
+                ?: return RenameResult.Failed(
+                    editBlocker(id) ?: "This dashboard could not be renamed.",
+                )
+            val index = readIndex()
+            val renamed = (index.entries.firstOrNull { it.id == id } ?: existing)
+                .copy(name = stored)
+            writeIndex(
+                index.copy(
+                    entries = index.entries.map { if (it.id == id) renamed else it },
+                ),
+            )
+            RenameResult.Ok(renamed)
+        } catch (e: DocumentException) {
+            RenameResult.Failed(e.message ?: "This dashboard could not be renamed.")
+        } catch (e: Exception) {
+            RenameResult.Failed("The dashboard could not be renamed: ${e.message}")
+        }
     }
 
     // -- the dash document, the surface edits live in ---------------------------

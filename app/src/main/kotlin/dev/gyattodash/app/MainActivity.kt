@@ -144,19 +144,7 @@ fun App(
                 // The unresolved-channel banner is unchanged and lands here, on
                 // the file that actually exists; a cancelled picker never shows
                 // it because no file was written.
-                if (pending.unresolved.isNotEmpty()) {
-                    val names = pending.unresolved
-                        .map { it.channel }
-                        .distinctBy { it.lowercase() }
-                    val shown = if (names.size > 6) {
-                        names.take(6).joinToString(", ") + ", +${names.size - 6} more"
-                    } else {
-                        names.joinToString(", ")
-                    }
-                    message = "Exported \"${pending.name}\". " +
-                        "${names.size} channel(s) not in this Baseline will render " +
-                        "unbound: $shown."
-                }
+                unresolvedMessage(pending.name, pending.unresolved)?.let { message = it }
             }.onFailure {
                 Diag.event("export", "saving \"${pending.name}\" failed: ${it.message}")
                 exportError = "The export could not be saved: ${it.message}"
@@ -251,6 +239,53 @@ fun App(
                     }
                 }
             },
+            onShare = { entry ->
+                scope.launch {
+                    // Issue #57: Share reuses the store's own export file —
+                    // `dashboards/exports/<id>.gdash`, which the FileProvider's
+                    // root already exposes — so the save path is untouched and
+                    // never writes a copy the user did not choose.
+                    val shared = withContext(Dispatchers.IO) {
+                        runCatching { store.export(entry.id) }
+                    }
+                    shared.onSuccess { outcome ->
+                        runCatching {
+                            val uri = FileProvider.getUriForFile(
+                                context,
+                                "${context.packageName}.files",
+                                outcome.file,
+                            )
+                            val send = Intent(Intent.ACTION_SEND).apply {
+                                type = "application/json"
+                                putExtra(Intent.EXTRA_STREAM, uri)
+                                putExtra(Intent.EXTRA_SUBJECT, entry.name)
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            }
+                            context.startActivity(Intent.createChooser(send, "Share dashboard"))
+                        }.onFailure {
+                            Diag.event("export", "sharing \"${entry.name}\" failed: ${it.message}")
+                            exportError = "The export could not be shared: ${it.message}"
+                        }
+                        // #55's rule is about the export, not the route: the
+                        // file exists, so what it could not resolve is named.
+                        unresolvedMessage(entry.name, outcome.unresolved)?.let { message = it }
+                    }.onFailure {
+                        exportError = it.message ?: "The export failed."
+                    }
+                }
+            },
+            onRename = { entry, name ->
+                scope.launch {
+                    val result = withContext(Dispatchers.IO) { store.rename(entry.id, name) }
+                    // The library sorts by name, so a rename is also a re-order:
+                    // re-read rather than patching the list in place.
+                    entries = store.entries()
+                    message = when (result) {
+                        is RenameResult.Ok -> "Renamed to \"${result.entry.name}\"."
+                        is RenameResult.Failed -> result.message
+                    }
+                }
+            },
             onShareLog = {
                 val file = Diag.file(context)
                 if (!file.isFile || file.length() == 0L) {
@@ -342,3 +377,23 @@ private data class PendingExport(
     val text: String,
     val unresolved: List<Exports.Unresolved>,
 )
+
+/**
+ * The report for an export that landed: which channels the Baseline does not
+ * carry and will render unbound, named so a typo'd binding is findable
+ * (issue #55). Null when every binding resolved — a clean export says nothing.
+ *
+ * Shared by both routes (issue #57): the document-picker save and Share land
+ * the same bundle, so they say the same thing about it.
+ */
+private fun unresolvedMessage(name: String, unresolved: List<Exports.Unresolved>): String? {
+    if (unresolved.isEmpty()) return null
+    val names = unresolved.map { it.channel }.distinctBy { it.lowercase() }
+    val shown = if (names.size > 6) {
+        names.take(6).joinToString(", ") + ", +${names.size - 6} more"
+    } else {
+        names.joinToString(", ")
+    }
+    return "Exported \"$name\". ${names.size} channel(s) not in this Baseline will render " +
+        "unbound: $shown."
+}

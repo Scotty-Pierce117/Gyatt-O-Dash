@@ -596,6 +596,147 @@ class LibraryStoreTest {
         assertFalse(store.exportFile(entry.id).exists())
     }
 
+    // -- share and rename (issue #57) -------------------------------------------
+
+    @Test
+    fun `the share route writes the export file where the FileProvider can reach it`() {
+        val store = newStore()
+        val entry = (store.importText(fixtureText()) as ImportResult.Ok).entry
+        store.patchDash(
+            entry.id,
+            """{"pages":{"page-main":{"fixture-tach":{"channel":"preview"}}}}""",
+        )
+
+        // Issue #57: Share sends the store's own copy — the concrete file
+        // #56's save path deliberately does not write — and its suggested name
+        // is the dashboard id, exactly as the picker's default is.
+        val shared = store.export(entry.id)
+
+        assertTrue(shared.file.isFile)
+        assertEquals(library.resolve("exports/${entry.id}.gdash"), shared.file)
+        assertEquals("${entry.id}.gdash", shared.file.name)
+        // #55 unchanged: the file lands and the binding it could not resolve is
+        // named, not fatal; the gauge still travels.
+        assertEquals(listOf("preview"), shared.unresolved.map { it.channel })
+        val bundle = Bundle.parse(shared.file.readText())
+        assertEquals(entry.id, bundle.dashboardId)
+        assertTrue(bundle.channels.entries.none { it.name.equals("preview", ignoreCase = true) })
+        assertTrue(shared.file.readText().contains("\"preview\""))
+        // The save route and the share route land the same bundle, so they
+        // report the same skips.
+        assertEquals(store.exportText(entry.id).unresolved, shared.unresolved)
+        // Writing the share copy does not disturb the entry's documents.
+        assertNotNull(store.load(entry))
+    }
+
+    @Test
+    fun `renaming writes the document first and the index follows`() {
+        val store = newStore()
+        val entry = (store.importText(fixtureText()) as ImportResult.Ok).entry
+
+        val result = store.rename(entry.id, "  Highway Dash  ")
+
+        assertTrue(result is RenameResult.Ok)
+        val renamed = (result as RenameResult.Ok).entry
+        assertEquals("Highway Dash", renamed.name)
+        // Identity is the bundle's dashboard_id and does not move with the
+        // name: the documents stay where they are.
+        assertEquals(entry.id, renamed.id)
+        // Everything else on the record survives — counts, phone settings,
+        // signature, import stamp.
+        assertEquals(entry.pages, renamed.pages)
+        assertEquals(entry.gauges, renamed.gauges)
+        assertEquals(entry.instances, renamed.instances)
+        assertEquals(entry.orientation, renamed.orientation)
+        assertEquals(entry.scale, renamed.scale)
+        assertEquals(entry.signature, renamed.signature)
+        assertEquals(entry.importedAt, renamed.importedAt)
+
+        // The dash document is the source of truth...
+        val dash = Json.parseToJsonElement(
+            library.resolve("${entry.id}/dash.json").readText(),
+        ).jsonObject
+        assertEquals("Highway Dash", dash["name"]!!.jsonPrimitive.content)
+        // ...and a fresh reader takes the name from the index the rename just
+        // wrote, not from this store's memory.
+        assertEquals("Highway Dash", LibraryStore(library).entry(entry.id)!!.name)
+        // The Baseline is what was imported; a rename does not rewrite it.
+        assertTrue(
+            library.resolve("${entry.id}.baseline.gdash").readText()
+                .contains("\"Format Fixture\""),
+        )
+    }
+
+    @Test
+    fun `the export carries the new name`() {
+        val store = newStore()
+        val entry = (store.importText(fixtureText()) as ImportResult.Ok).entry
+        store.rename(entry.id, "Highway Dash")
+
+        val exported = Bundle.parse(store.export(entry.id).file.readText())
+
+        val dash = Json.parseToJsonElement(exported.dashJson!!).jsonObject
+        assertEquals("Highway Dash", dash["name"]!!.jsonPrimitive.content)
+        // The name is metadata; identity is still the bundle's id, so a desktop
+        // import lands in place rather than as a new dashboard.
+        assertEquals(entry.id, exported.dashboardId)
+    }
+
+    @Test
+    fun `a blank or over-long rename is refused and nothing is written`() {
+        val store = newStore()
+        val entry = (store.importText(fixtureText()) as ImportResult.Ok).entry
+        val dashBefore = library.resolve("${entry.id}/dash.json").readText()
+        val indexBefore = library.resolve("index.json").readText()
+
+        for (refused in listOf("", "   ", "n".repeat(MAX_DASHBOARD_NAME_LENGTH + 1))) {
+            assertTrue(
+                "accepted ${refused.length} characters",
+                store.rename(entry.id, refused) is RenameResult.Failed,
+            )
+        }
+
+        assertEquals("a refused rename must not touch the document",
+            dashBefore, library.resolve("${entry.id}/dash.json").readText())
+        assertEquals("a refused rename must not touch the index",
+            indexBefore, library.resolve("index.json").readText())
+        assertEquals(entry.name, store.entry(entry.id)!!.name)
+        // The cap is a limit, not an error: the maximum is accepted.
+        assertTrue(
+            store.rename(entry.id, "n".repeat(MAX_DASHBOARD_NAME_LENGTH)) is RenameResult.Ok,
+        )
+    }
+
+    @Test
+    fun `the library re-sorts by name after a rename, from-scratch entries included`() {
+        val store = newStore()
+        val imported = (store.importText(fixtureText()) as ImportResult.Ok).entry
+        val created = (store.create("Zeppelin", imported.id) as CreateResult.Ok).entry
+        assertEquals(
+            listOf("Format Fixture", "Zeppelin"),
+            store.entries().map { it.name },
+        )
+
+        // A from-scratch entry renames identically: its dash document carries
+        // the authored name, and that is what is rewritten.
+        val result = store.rename(created.id, "Aardvark")
+        assertEquals("Aardvark", (result as RenameResult.Ok).entry.name)
+        val dash = Json.parseToJsonElement(
+            library.resolve("${created.id}/dash.json").readText(),
+        ).jsonObject
+        assertEquals("Aardvark", dash["name"]!!.jsonPrimitive.content)
+
+        // The library sorts by name, so the rename is also a re-order.
+        assertEquals(
+            listOf("Aardvark", "Format Fixture"),
+            store.entries().map { it.name },
+        )
+        // And the renamed entry's export carries the name it was given.
+        val exported = Bundle.parse(store.exportText(created.id).text)
+        val exportedDash = Json.parseToJsonElement(exported.dashJson!!).jsonObject
+        assertEquals("Aardvark", exportedDash["name"]!!.jsonPrimitive.content)
+    }
+
     /**
      * A later export of the same dashboard: renamed, so the tests can tell the
      * old documents from the new bundle's. Keeps every field the reader needs.

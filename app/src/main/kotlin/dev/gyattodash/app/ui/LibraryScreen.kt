@@ -73,10 +73,17 @@ fun LibraryScreen(
     onCreateDashboard: (name: String, donorId: String) -> Unit,
     onOpen: (LibraryEntry) -> Unit,
     onExport: (LibraryEntry) -> Unit,
+    onShare: (LibraryEntry) -> Unit,
+    onRename: (LibraryEntry, String) -> Unit,
     onShareLog: () -> Unit,
     onSettings: () -> Unit,
 ) {
     var newDashboardOpen by remember { mutableStateOf(false) }
+    // The card's action dialog (issue #57): save through the picker (the
+    // primary path), share, or rename — one entry point, so the card keeps its
+    // single row.
+    var actionsFor by remember { mutableStateOf<LibraryEntry?>(null) }
+    var renameFor by remember { mutableStateOf<LibraryEntry?>(null) }
 
     // ADR 0004: a from-scratch dashboard clones an imported entry's decode
     // contract. With no imported entry there is nothing to clone, so the
@@ -98,6 +105,34 @@ fun LibraryScreen(
             pending = pendingImport,
             onChoose = onChooseReimport,
             onDismiss = onDismissReimport,
+        )
+    }
+    actionsFor?.let { entry ->
+        EntryActionsDialog(
+            entry = entry,
+            onSave = {
+                actionsFor = null
+                onExport(entry)
+            },
+            onShare = {
+                actionsFor = null
+                onShare(entry)
+            },
+            onRename = {
+                actionsFor = null
+                renameFor = entry
+            },
+            onDismiss = { actionsFor = null },
+        )
+    }
+    renameFor?.let { entry ->
+        RenameDialog(
+            entry = entry,
+            onDismiss = { renameFor = null },
+            onRename = { name ->
+                renameFor = null
+                onRename(entry, name)
+            },
         )
     }
     // A failed re-bundle names the gauge and the channel; a banner would be
@@ -176,7 +211,7 @@ fun LibraryScreen(
                             entry = entry,
                             thumbnailFor = thumbnailFor,
                             onOpen = { onOpen(entry) },
-                            onExport = { onExport(entry) },
+                            onActions = { actionsFor = entry },
                         )
                     }
                 }
@@ -364,6 +399,137 @@ private fun ReimportOption(
     }
 }
 
+/**
+ * The card's actions (issue #57). Export opens this instead of the picker
+ * directly, so share and rename live on the same surface the export does
+ * without adding buttons to every card: on a phone in a car the card is one
+ * row, and the name needs its width more than the actions do.
+ *
+ * Save to file is first because it is the primary path and stays exactly the
+ * flow #56 verified: the system picker names and places the file.
+ */
+@Composable
+private fun EntryActionsDialog(
+    entry: LibraryEntry,
+    onSave: () -> Unit,
+    onShare: () -> Unit,
+    onRename: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(entry.name, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        },
+        text = {
+            Column {
+                EntryAction(
+                    title = "Save to file…",
+                    detail = "Choose where the .gdash goes — Downloads, Drive, anywhere the picker offers.",
+                    onClick = onSave,
+                )
+                EntryAction(
+                    title = "Share…",
+                    detail = "Send the .gdash to another app.",
+                    onClick = onShare,
+                )
+                EntryAction(
+                    title = "Rename…",
+                    detail = "Change the name the library shows and every export carries.",
+                    onClick = onRename,
+                )
+            }
+        },
+        confirmButton = {},
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+        shape = RoundedCornerShape(28.dp),
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        titleContentColor = MaterialTheme.colorScheme.onSurface,
+        textContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+        tonalElevation = 6.dp,
+    )
+}
+
+/** One tappable row in [EntryActionsDialog], in the re-import dialog's shape. */
+@Composable
+private fun EntryAction(title: String, detail: String, onClick: () -> Unit) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(vertical = 10.dp),
+    ) {
+        Text(title, style = MaterialTheme.typography.bodyLarge)
+        Text(
+            detail,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+/**
+ * The rename dialog (issue #57), pre-filled with the name the library shows.
+ * The dash document's name is the source of truth, so this is the name every
+ * export carries; Cancel is harmless and a blank field cannot be confirmed.
+ */
+@Composable
+private fun RenameDialog(
+    entry: LibraryEntry,
+    onDismiss: () -> Unit,
+    onRename: (String) -> Unit,
+) {
+    // Keyed on the entry: a rename of another dashboard never reuses this text.
+    var name by remember(entry.id) { mutableStateOf(entry.name) }
+    // A name the store would refuse cannot be confirmed: blank is a no-op and
+    // the cap is the id cap. An imported name may already exceed it, so the
+    // field can open over the counter and the user shortens it.
+    val cleanName = name.trim()
+    val canRename = cleanName.isNotEmpty() && cleanName.length <= MAX_DASHBOARD_NAME_LENGTH
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Rename dashboard") },
+        text = {
+            Column {
+                OutlinedTextField(
+                    value = name,
+                    // Extra characters are refused, not silently trimmed: the
+                    // cap is the id cap, so it is not a suggestion.
+                    onValueChange = {
+                        if (it.length <= MAX_DASHBOARD_NAME_LENGTH) name = it
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    label = { Text("Name") },
+                    supportingText = {
+                        Text("${name.length} / $MAX_DASHBOARD_NAME_LENGTH")
+                    },
+                )
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "The name travels with the dashboard's exports, and the library " +
+                        "lists dashboards alphabetically.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        },
+        confirmButton = {
+            // A blank dialog is a no-op, never a nameless entry.
+            TextButton(enabled = canRename, onClick = { onRename(cleanName) }) {
+                Text("Rename")
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+        shape = RoundedCornerShape(28.dp),
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        titleContentColor = MaterialTheme.colorScheme.onSurface,
+        textContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+        tonalElevation = 6.dp,
+    )
+}
+
 @Composable
 private fun EmptyState(onImport: () -> Unit) {
     Column(
@@ -395,7 +561,7 @@ private fun EntryCard(
     entry: LibraryEntry,
     thumbnailFor: (String) -> File?,
     onOpen: () -> Unit,
-    onExport: () -> Unit,
+    onActions: () -> Unit,
 ) {
     Card(
         onClick = onOpen,
@@ -432,8 +598,10 @@ private fun EntryCard(
                     SignatureChip(entry.signature, warning = false)
                 }
             }
-            // The entry's documents travel back to LibreTune as a .gdash.
-            TextButton(onClick = onExport) { Text("Export") }
+            // The entry's documents travel back to LibreTune as a .gdash; the
+            // dialog behind this opens with save as the first, primary option
+            // (issue #57).
+            TextButton(onClick = onActions) { Text("Export") }
         }
     }
 }
