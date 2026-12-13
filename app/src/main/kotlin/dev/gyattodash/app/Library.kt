@@ -233,6 +233,12 @@ class LibraryStore(private val root: File) {
         OpenResult.Unreadable(
             "This dashboard could not be read: ${e.message}. Re-import it to repair it.",
         )
+    } catch (e: Exception) {
+        // Reading the files at all can fail (a vanished directory, IO): the
+        // dashboard screen must say so rather than dying in composition.
+        OpenResult.Unreadable(
+            "This dashboard could not be read: ${e.message ?: "the storage could not be read"}.",
+        )
     }
 
     /**
