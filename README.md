@@ -3,8 +3,9 @@
 An Android dashboard viewer for [LibreTune](https://github.com/Scotty-Pierce117/LibreTune) gauge clusters.
 
 You design the dash on the desktop, export it as a `.gdash` bundle, copy it to the
-phone, and the phone renders it live from an ECU connected over USB-OTG serial or a
-Bluetooth SPP adapter.
+phone, and the phone renders it live from an ECU connected over USB-OTG serial (a
+Bluetooth SPP adapter is a stretch goal, not a path we claim yet — see
+[Connect](#connect)).
 
 > **Status:** shipped and growing — the viewer renders, edits and re-exports. The
 > route to the feature-rich, stable era is charted in
@@ -16,7 +17,7 @@ Bluetooth SPP adapter.
 ```
 LibreTune (desktop)  ──export──▶  .gdash bundle  ──import──▶  Gyatt-O-Dash (phone)
                                                                       │
-                                                          USB-OTG / BT SPP
+                                                          USB-OTG serial (115200)
                                                                       ▼
                                                                     ECU
 ```
@@ -31,6 +32,60 @@ LibreTune (desktop)  ──export──▶  .gdash bundle  ──import──▶
   channels no ECU publishes (compass bearing, G-meter) from its own sensors,
   render gauges from those channels, and author — edit, save and re-export
   dashboards.
+
+## Install
+
+The only supported install is the APK attached to a
+[GitHub release](https://github.com/Scotty-Pierce117/Gyatt-O-Dash/releases):
+Android 8.0 (API 26) or newer, "install unknown apps" allowed for whichever app
+opens the file, and the download checked against the `SHA256SUMS.txt` published
+beside it.
+
+> **A release-signed build will not install over a debug-signed one — and crossing
+> from one to the other wipes the library unless you export first.**
+>
+> The two builds carry different signing certificates, and Android refuses to
+> update an app whose signing certificate changed. The only way across is to
+> uninstall, and uninstalling deletes the app's private storage: every imported
+> dashboard, every gauge edit made on the phone, the entire document library.
+>
+> The way out is the app's own headline feature. **Export the dash first** — open
+> it from the library and use the card's *Export* action. The `.gdash` it writes
+> carries every phone-side edit, the way a bundle from LibreTune carries every
+> desktop-side one. Keep that file off the phone, uninstall, install the release
+> APK, then *Import a bundle* and pick the file back up. Everything exported
+> survives; everything that was never exported does not.
+
+## Export from LibreTune
+
+1. Open the project, and the dashboard you want on the phone, in LibreTune.
+2. **File → Export for Gyatt-O-Dash…**. The dialog writes one `.gdash` bundle: the
+   dash, every gauge it references, the gauge artwork, and the manifest that says
+   how to read this ECU's realtime frames.
+3. Copy that file to the phone — USB, a cloud folder, a message to yourself,
+   anything that lands it in the phone's file system.
+4. On the phone, **Import a bundle** in the library takes it from there. Importing
+   a dashboard the library already holds never installs silently: it asks whether
+   to keep the phone's edits and swap only the Baseline, to adopt the new bundle
+   over them, or to keep both as separate entries — both apps are editors, so
+   neither side discards the other's work unasked
+   ([ADR 0004](docs/adr/0004-the-phone-is-a-peer-author.md)).
+
+## Connect
+
+- **USB-OTG serial, the supported path.** A USB-C OTG adapter (or a USB-C to
+  USB-A cable) from the phone to the MS3Pro's USB port, running **115200 baud,
+  8N1**. Open the dashboard and press **Connect** in its top bar; the app opens
+  the first serial port the prober recognises (FTDI, CDC-ACM, CH34x, CP21xx), and
+  Android asks for permission to use the device the first time. Frames whose
+  signature disagrees with the bundle's manifest are reported as *different INI*
+  rather than being decoded anyway.
+- **Known-good hardware — verified 2026-12-13:** MS3Pro (USB) over a USB-C OTG
+  adapter, 115200 8N1, on the reference device
+  ([docs/spec/devices.md](docs/spec/devices.md)).
+- **Bluetooth SPP is a stretch goal.** There is research on
+  `research/android-serial-transports`, but no SPP transport in the app yet, so
+  the BT SPP adapter route is not something we test or claim.
 
 ## Decisions
 
@@ -65,6 +120,55 @@ LibreTune (desktop)  ──export──▶  .gdash bundle  ──import──▶
 
 A JDK 21 on `PATH` (or `JAVA_HOME`) is the only prerequisite; the wrapper fetches
 Gradle itself.
+
+## Signing
+
+Release APKs are signed with a single long-lived key, never with the debug key.
+
+- **The key.** RSA 4096, self-signed, `CN=Gyatt-O-Dash`, 25 years, alias
+  `gyatt-o-dash`. The keystore lives **outside the repository**, at
+  `%USERPROFILE%\.gydash-signing\gyatt-o-dash-release.jks` on the machine that cut
+  it, beside `gyatt-o-dash-release-credentials.txt` (store password, key password,
+  alias). Neither file is ever committed: `.gitignore` refuses `*.jks`,
+  `*.keystore` and `.gydash-signing/` as a backstop, so a keystore dropped into
+  the tree by accident cannot be committed.
+- **Back up that directory.** Losing the keystore means every future update needs
+  a new app identity — Android refuses an install whose certificate changed, so
+  every existing user would have to uninstall, and an uninstall wipes their
+  library (see [Install](#install)). Losing the password file makes the keystore
+  unusable: the key cannot be recovered from it by anyone. Keep it in a password
+  manager and on one offline copy.
+- **CI.** [`.github/workflows/release.yml`](.github/workflows/release.yml) runs on
+  a `v*` tag. The keystore travels as the repository secret `KEYSTORE_BASE64`;
+  the password, alias and key password arrive as `KEYSTORE_PASSWORD`, `KEY_ALIAS`
+  and `KEY_PASSWORD`. The job decodes the keystore into the runner's temp
+  directory, builds `:app:assembleRelease`, verifies the signature with
+  `apksigner`, and publishes `Gyatt-O-Dash-<tag>-release.apk` plus
+  `SHA256SUMS.txt` to the GitHub release with `gh release create`. The only
+  copies of the key are the secrets and the backup above.
+- **Locally**, the same four values are read from the environment; nothing else
+  changes:
+
+  ```bash
+  export GYATT_RELEASE_KEYSTORE="$HOME/.gydash-signing/gyatt-o-dash-release.jks"
+  export GYATT_RELEASE_KEYSTORE_PASSWORD='<store password>'
+  export GYATT_RELEASE_KEY_ALIAS='gyatt-o-dash'
+  export GYATT_RELEASE_KEY_PASSWORD='<key password>'
+  ./gradlew :app:assembleRelease     # app/build/outputs/apk/release/app-release.apk
+  ```
+
+  With any of the four unset, `assembleRelease` still builds — it produces
+  `app-release-unsigned.apk`, which cannot be installed. That is deliberate: a
+  contributor with no keystore can build and test, they just cannot ship. Debug
+  builds are untouched and keep the debug key.
+
+### Cutting a release
+
+Bump `versionCode` and `versionName` in `app/build.gradle.kts`, commit, then push
+a tag named `v<versionName>` (`v0.7.0` for `versionName = "0.7.0"`). The workflow
+warns if the tag and the stamped version disagree, because the APK's About screen
+would otherwise name a version the tag does not. The release notes are the
+commits since the previous tag.
 
 ## Non-goals
 
