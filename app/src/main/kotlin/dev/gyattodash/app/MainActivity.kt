@@ -74,8 +74,11 @@ fun App(
     // resuming: nothing auto-opens, and opening a dash stays one tap.
     var openId by rememberSaveable { mutableStateOf<String?>(null) }
     // Settings is app-scoped, so the library can open the same surface the
-    // dashboard chrome does, with Back returning here.
-    var settingsOpen by remember { mutableStateOf(false) }
+    // dashboard chrome does, with Back returning here. A recreation keeps the
+    // overlay exactly where it was: settings is part of the session, and a
+    // headlight day/night switch used to dump the user back on the library
+    // with the overlay gone.
+    var settingsOpen by rememberSaveable { mutableStateOf(false) }
     val context = LocalContext.current
     // A failed export names the gauge and the channel; it is not a banner.
     var exportError by remember { mutableStateOf<String?>(null) }

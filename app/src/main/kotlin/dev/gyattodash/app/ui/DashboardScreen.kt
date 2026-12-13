@@ -25,6 +25,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -85,29 +86,40 @@ fun DashboardScreen(
     var chromeVisible by remember { mutableStateOf(false) }
     val idleState = remember { MutableStateFlow<LinkState>(LinkState.Idle) }
     var serviceStarted by remember { mutableStateOf(false) }
-    var testSignalOn by remember { mutableStateOf(TEST_SIGNAL_DEFAULT) }
+    // A recreate is not a cold start: the toggle the user flipped comes back.
+    // TEST_SIGNAL_DEFAULT still governs a fresh launch (see TestSignalMode.kt).
+    var testSignalOn by rememberSaveable(entry.id) { mutableStateOf(TEST_SIGNAL_DEFAULT) }
     var surfaceReady by remember { mutableStateOf(false) }
     var sensorHint by remember { mutableStateOf<String?>(null) }
     // The dash document is the edit surface (ADR 0004): `pending` holds the
-    // in-flight drag preview only, and a commit bakes it into dash.json.
+    // in-flight drag preview only, and a commit bakes it into dash.json. A
+    // recreation drops it (the finger is gone) — only commits reach the
+    // document, so what is dropped is a preview, never an edit.
     var pending by remember(entry.id) { mutableStateOf(Overrides.EMPTY) }
     var dashJson by remember(entry.id) { mutableStateOf(store.dashJson(entry.id).orEmpty()) }
-    var editMode by remember { mutableStateOf(false) }
-    var settingsOpen by remember { mutableStateOf(false) }
+    // What the user is inside: edit mode, the selection, the sheets and the
+    // settings overlay. It is one saveable object because a recreation (a
+    // headlight day/night switch, a font-scale change) must bring all of it
+    // back coherently, not flag by flag; see DashboardSession.
+    var session by rememberSaveable(entry.id, stateSaver = DashboardSession.Saver) {
+        mutableStateOf(DashboardSession.EMPTY)
+    }
+    val editMode = session.editMode
+    val settingsOpen = session.settingsOpen
     var currentPage by remember(entry.id) { mutableStateOf(0) }
     var placed by remember { mutableStateOf<List<PlacedInstance>>(emptyList()) }
     var frame by remember { mutableStateOf<LayoutRect?>(null) }
-    var selectedKey by remember { mutableStateOf<String?>(null) }
-    var propertiesOpen by remember { mutableStateOf(false) }
-    var pickerOpen by remember { mutableStateOf(false) }
-    var backgroundOpen by remember { mutableStateOf(false) }
-    var backgroundDraft by remember { mutableStateOf<PageBackgroundDraft?>(null) }
+    // A remap confirmation is a question about one pick in one picker; it is
+    // not plain state, so it is not saved. A recreation drops the question —
+    // the pick that raised it was never applied — and the picker returns.
     var pendingRemap by remember { mutableStateOf<PendingRemap?>(null) }
     var dirty by remember { mutableStateOf(false) }
     var manipulating by remember { mutableStateOf(false) }
     // The in-flight drag rects, pushed to the host through its geometry-only
     // seam. Empty means "the document is the geometry" — a commit re-pushes
-    // the document, and leaving edit mode restores it.
+    // the document, and leaving edit mode restores it. A gesture cannot be
+    // restored (the finger is gone): a recreation keeps the committed
+    // document and drops only this preview.
     var layoutPreview by remember(entry.id) { mutableStateOf("") }
     // The poll target is read by the link loop every cycle, so changing it in
     // settings never tears the connection down.
@@ -116,6 +128,12 @@ fun DashboardScreen(
 
     val dashDoc = remember(dashJson) {
         runCatching { Json.parseToJsonElement(dashJson).jsonObject }.getOrNull()
+    }
+    // The Background sheet's draft is a view of one page's stored background,
+    // not state held beside it: a restored sheet re-reads its page from the
+    // rebuilt document, and an Apply cannot leave a stale draft behind.
+    val backgroundDraft = remember(dashDoc, session.backgroundPageId) {
+        session.backgroundPageId?.let { pageId -> pageBackgroundOf(dashDoc, pageId) }
     }
     val documentOverrides = remember(dashJson) {
         dashDoc?.let { DocumentStore.channelOverridesOf(it) }.orEmpty()
@@ -146,8 +164,15 @@ fun DashboardScreen(
     // same rect back, so both show the same picture.
     val frameAspect = remember(entry.id, entry.orientation) { store.frameAspect(entry) }
 
-    val selected = placed.firstOrNull { it.key == selectedKey }
+    val selected = placed.firstOrNull { it.key == session.selectedKey }
     val selectedGauge = selected?.let { gauges[it.gaugeRef] }
+    // A sheet is open for rendering *and* for Back only once the instance it
+    // describes is on the rebuilt surface: a restored key the host has not
+    // reported yet must not leave Back swallowed behind an invisible sheet.
+    val sheetSelected = selected != null && selectedGauge != null
+    val propertiesOpen = session.propertiesOpen && sheetSelected
+    val pickerOpen = session.pickerOpen && sheetSelected
+    val backgroundOpen = backgroundDraft != null
     val documentInstance = selected?.let { instance ->
         dashDoc?.let { DocumentStore.instanceOf(it, instance.pageId, instance.gaugeRef) }
     }
@@ -169,6 +194,20 @@ fun DashboardScreen(
             "(a device channel). Binding a catalogue channel here changes what it listens for."
     } else {
         null
+    }
+
+    // A restored edit session must be one a tap on Edit could have produced.
+    // The surface re-reads the document on the way back, so if that document
+    // no longer permits editing, say why instead of drawing an overlay over
+    // nothing; a bundle this run cannot read has no edit surface at all.
+    LaunchedEffect(entry.id, bundle, openError) {
+        if (!session.editMode) return@LaunchedEffect
+        val blocker = if (bundle == null) null else store.editBlocker(entry.id)
+        if (bundle == null || blocker != null) {
+            // Settings still draws over the error, so that part survives.
+            session = DashboardSession(settingsOpen = session.settingsOpen)
+            if (blocker != null) error = blocker
+        }
     }
 
     /**
@@ -207,17 +246,18 @@ fun DashboardScreen(
             return
         }
         chromeVisible = false
-        settingsOpen = false
         dirty = false
-        editMode = true
+        // One assignment: entering edit closes chrome, settings and any stale
+        // sheet in the same breath, so there is no frame of mixed state.
+        session = DashboardSession(editMode = true)
     }
 
     fun exitEdit() {
-        editMode = false
-        selectedKey = null
-        propertiesOpen = false
-        pickerOpen = false
-        backgroundOpen = false
+        // Leaving the edit surface closes everything the edit session owned.
+        // Dirty work is not session state: the thumbnail catch-up below still
+        // has to run against the store.
+        session = DashboardSession.EMPTY
+        pendingRemap = null
         if (layoutPreview.isNotEmpty()) {
             // A drag that never committed: the host goes back to the document.
             layoutPreview = ""
@@ -248,9 +288,10 @@ fun DashboardScreen(
         val doc = dashDoc ?: return
         fun show(index: Int) {
             val pageId = pageIdAt(doc, index) ?: pageIdAt(doc, 0) ?: return
-            val draft = pageBackgroundOf(doc, pageId) ?: return
-            backgroundDraft = draft
-            backgroundOpen = true
+            // The draft is derived from the document (see `backgroundDraft`);
+            // the session only records which page the sheet is about.
+            if (pageBackgroundOf(doc, pageId) == null) return
+            session = session.copy(backgroundPageId = pageId)
         }
         val view = webViewRef.value
         if (view == null) {
@@ -467,12 +508,13 @@ fun DashboardScreen(
     // selected, and the edit surface still takes two Backs to get out of.
     val back = dashboardBack(
         editMode = editMode,
-        editSheetOpen = propertiesOpen || pickerOpen || backgroundOpen || pendingRemap != null,
+        editSheetOpen = session.editSheetOpen(sheetSelected, backgroundOpen) ||
+            pendingRemap != null,
         settingsOpen = settingsOpen,
         chromeVisible = chromeVisible,
     )
     BackHandler(enabled = back == DashboardBack.CloseSettings) {
-        settingsOpen = false
+        session = session.copy(settingsOpen = false)
     }
     BackHandler(enabled = back == DashboardBack.LeaveEdit) {
         exitEdit()
@@ -510,7 +552,12 @@ fun DashboardScreen(
                 onInstances = { json ->
                     if (editMode && !manipulating) {
                         placed = parseInstances(json)
-                        if (placed.none { it.key == selectedKey }) selectedKey = null
+                        // A restored selection the rebuilt surface does not
+                        // report is gone: drop it and every sheet that hung
+                        // off it, so Back keeps a route out of edit.
+                        if (placed.none { it.key == session.selectedKey }) {
+                            session = session.copy(selectedKey = null).normalized()
+                        }
                     }
                 },
                 onFrame = { json -> parseFrame(json)?.let { frame = it } },
@@ -520,12 +567,11 @@ fun DashboardScreen(
                 EditOverlay(
                     modifier = Modifier.fillMaxSize(),
                     instances = placed,
-                    selectedKey = selectedKey,
+                    selectedKey = session.selectedKey,
                     frame = frame,
-                    onSelect = { selectedKey = it },
+                    onSelect = { session = session.copy(selectedKey = it).normalized() },
                     onOpenProperties = {
-                        selectedKey = it.key
-                        propertiesOpen = true
+                        session = session.copy(selectedKey = it.key, propertiesOpen = true)
                     },
                     onManipulating = { manipulating = it },
                     onLayout = { instance, rect, commit ->
@@ -554,9 +600,11 @@ fun DashboardScreen(
                         pending = Overrides.EMPTY
                         dashJson = store.dashJson(entry.id).orEmpty()
                         dirty = true
-                        selectedKey = null
-                        propertiesOpen = false
-                        pickerOpen = false
+                        session = session.copy(
+                            selectedKey = null,
+                            propertiesOpen = false,
+                            pickerOpen = false,
+                        ).normalized()
                     },
                 )
             }
@@ -580,7 +628,7 @@ fun DashboardScreen(
                 onScale = { onScale(it) },
                 onToggleTestSignal = { testSignalOn = !testSignalOn },
                 onEdit = { enterEdit() },
-                onSettings = { settingsOpen = true },
+                onSettings = { session = session.copy(settingsOpen = true) },
                 onConnect = {
                     if (supervisor?.isRunning == true) {
                         supervisor.stop()
@@ -640,7 +688,7 @@ fun DashboardScreen(
                 onShareDiagnostics = {
                     shareDiagnostics(context) { error = NO_DIAGNOSTICS_MESSAGE }
                 },
-                onBack = { settingsOpen = false },
+                onBack = { session = session.copy(settingsOpen = false) },
             )
         }
 
@@ -655,83 +703,92 @@ fun DashboardScreen(
             )
         }
 
+        // The sheets are drawn only over an instance the rebuilt surface has
+        // reported — the same gate the derived flags above apply, so Back and
+        // the screen agree about whether a sheet is on screen.
         val sheetInstance = selected
         val sheetGauge = selectedGauge
-        if (propertiesOpen && sheetInstance != null && sheetGauge != null) {
-            InstancePropertiesSheet(
-                gauge = sheetGauge,
-                binding = selectedBinding,
-                preset = selectedPreset,
-                canReset = hasBaseline,
-                onDismiss = { propertiesOpen = false },
-                onPickChannel = { pickerOpen = true },
-                onPreset = { id ->
-                    patch(sheetInstance.pageId, sheetInstance.gaugeRef, persist = true) {
-                        it.copy(motion = MotionOverride(id))
-                    }
-                },
-                onReset = {
-                    // "Reset to Baseline": the Baseline's instance is restored
-                    // into the document, and any pending patch disappears.
-                    store.resetInstance(entry.id, sheetInstance.pageId, sheetInstance.gaugeRef)
-                    pending = pending.without(sheetInstance.pageId, sheetInstance.gaugeRef)
-                    dashJson = store.dashJson(entry.id).orEmpty()
-                    dirty = true
-                    propertiesOpen = false
-                },
-            )
-        }
-
-        if (pickerOpen && sheetInstance != null && sheetGauge != null) {
-            ChannelPicker(
-                gaugeName = sheetGauge.name,
-                channels = catalogue,
-                current = selectedBinding,
-                deviceNote = deviceNote,
-                onDismiss = { pickerOpen = false },
-                onPick = { target ->
-                    if (authoredInCatalogue && !sameUnits(authoredUnits, target.units)) {
-                        pendingRemap = PendingRemap(
-                            target = target,
-                            message = "authored for ${authoredUnits ?: "no units"}, " +
-                                "`${target.name}` is ${target.units ?: "unitless"} — switch anyway?",
-                        )
-                    } else {
+        if (sheetInstance != null && sheetGauge != null) {
+            if (propertiesOpen) {
+                InstancePropertiesSheet(
+                    gauge = sheetGauge,
+                    binding = selectedBinding,
+                    preset = selectedPreset,
+                    canReset = hasBaseline,
+                    onDismiss = { session = session.copy(propertiesOpen = false) },
+                    onPickChannel = { session = session.copy(pickerOpen = true) },
+                    onPreset = { id ->
                         patch(sheetInstance.pageId, sheetInstance.gaugeRef, persist = true) {
-                            it.copy(channel = target.name)
+                            it.copy(motion = MotionOverride(id))
                         }
-                        pickerOpen = false
-                    }
-                },
-            )
-        }
-
-        backgroundDraft?.let { draft ->
-            if (backgroundOpen) {
-                PageBackgroundSheet(
-                    draft = draft,
-                    onDismiss = { backgroundOpen = false },
-                    onApply = { color, image, removeImage ->
-                        // One document write: the page background plus (when an
-                        // image was imported) its dashboard-owned asset.
-                        val imageId = when {
-                            image != null -> image.id
-                            removeImage -> null
-                            else -> draft.imageId
-                        }
-                        store.setPageBackground(
+                    },
+                    onReset = {
+                        // "Reset to Baseline": the Baseline's instance is
+                        // restored into the document, and any pending patch
+                        // disappears.
+                        store.resetInstance(
                             entry.id,
-                            draft.pageId,
-                            color,
-                            imageId,
-                            image?.toJson(),
+                            sheetInstance.pageId,
+                            sheetInstance.gaugeRef,
                         )
+                        pending = pending.without(sheetInstance.pageId, sheetInstance.gaugeRef)
                         dashJson = store.dashJson(entry.id).orEmpty()
                         dirty = true
-                        backgroundOpen = false
+                        session = session.copy(propertiesOpen = false)
                     },
                 )
             }
+
+            if (pickerOpen) {
+                ChannelPicker(
+                    gaugeName = sheetGauge.name,
+                    channels = catalogue,
+                    current = selectedBinding,
+                    deviceNote = deviceNote,
+                    onDismiss = { session = session.copy(pickerOpen = false) },
+                    onPick = { target ->
+                        if (authoredInCatalogue && !sameUnits(authoredUnits, target.units)) {
+                            pendingRemap = PendingRemap(
+                                target = target,
+                                message = "authored for ${authoredUnits ?: "no units"}, " +
+                                    "`${target.name}` is ${target.units ?: "unitless"} — " +
+                                    "switch anyway?",
+                            )
+                        } else {
+                            patch(sheetInstance.pageId, sheetInstance.gaugeRef, persist = true) {
+                                it.copy(channel = target.name)
+                            }
+                            session = session.copy(pickerOpen = false)
+                        }
+                    },
+                )
+            }
+        }
+
+        backgroundDraft?.let { draft ->
+            PageBackgroundSheet(
+                draft = draft,
+                onDismiss = { session = session.copy(backgroundPageId = null) },
+                onApply = { color, image, removeImage ->
+                    // One document write: the page background plus (when an
+                    // image was imported) its dashboard-owned asset.
+                    val imageId = when {
+                        image != null -> image.id
+                        removeImage -> null
+                        else -> draft.imageId
+                    }
+                    store.setPageBackground(
+                        entry.id,
+                        draft.pageId,
+                        color,
+                        imageId,
+                        image?.toJson(),
+                    )
+                    dashJson = store.dashJson(entry.id).orEmpty()
+                    dirty = true
+                    session = session.copy(backgroundPageId = null)
+                },
+            )
         }
 
         pendingRemap?.let { pending ->
@@ -743,7 +800,7 @@ fun DashboardScreen(
                             it.copy(channel = target.name)
                         }
                     }
-                    pickerOpen = false
+                    session = session.copy(pickerOpen = false)
                     pendingRemap = null
                 },
                 onDismiss = { pendingRemap = null },
