@@ -550,6 +550,86 @@ async function verifyDashEdits(bundle) {
   return { gauge: item.gauge_ref, channel: target.name, preset };
 }
 
+// --- the gauge document seam ------------------------------------------------
+
+/**
+ * `setGauges` (issue #60) must reach the objects GaugeHost is built from: the
+ * display range and the units are constructor inputs of the static layer and
+ * the readout, so an edit rebuilds the host — unless the document pushed is the
+ * one already built, which must not.
+ */
+async function verifyGaugeEdits(bundle) {
+  const gaugeById = Object.fromEntries((bundle.gauges ?? []).map((g) => [g.id, g]));
+  let item = null;
+  for (const page of bundle.dash?.pages ?? []) {
+    for (const entry of page.items ?? []) {
+      const gauge = gaugeById[entry.gauge_ref];
+      if (gauge?.data?.range && gauge.renderer) {
+        item = entry;
+        break;
+      }
+    }
+    if (item) break;
+  }
+  if (!item) throw new Error('fixture has no placed gauge with a display range');
+
+  const harness = await loadHost(bundle);
+  const before = harness.hosts.length;
+
+  // A range edit: the same gauge document with a wider scale.
+  const edited = JSON.parse(JSON.stringify(gaugeById[item.gauge_ref]));
+  const authored = edited.data.range;
+  edited.data.range = { min: authored.min - 10, max: authored.max + 10 };
+  const rebuilt = harness.host.setGauges([edited]);
+  if (!rebuilt) throw new Error('a range edit through setGauges reported no rebuild');
+  if (harness.hosts.length <= before) {
+    throw new Error('a gauge range edit did not rebuild the GaugeHost');
+  }
+  const host = hostFor(harness.hosts, item.gauge_ref);
+  if (host.options.gauge?.data?.range?.max !== edited.data.range.max) {
+    throw new Error(
+      `the rebuilt host reads max ${host.options.gauge?.data?.range?.max}, ` +
+        `expected ${edited.data.range.max}`,
+    );
+  }
+
+  // The same document again changes no binding fact: no rebuild.
+  const settled = harness.hosts.length;
+  harness.host.setGauges([edited]);
+  if (harness.hosts.length !== settled) {
+    throw new Error('an unchanged gauge push rebuilt the GaugeHost');
+  }
+
+  // Units are the other half of the same fact.
+  const reunit = JSON.parse(JSON.stringify(edited));
+  reunit.data.units = 'unit-test';
+  harness.host.setGauges(JSON.stringify([reunit]));
+  if (harness.hosts.length <= settled) {
+    throw new Error('a units edit did not rebuild the GaugeHost');
+  }
+  if (hostFor(harness.hosts, item.gauge_ref).options.gauge?.data?.units !== 'unit-test') {
+    throw new Error('the rebuilt host does not carry the edited units');
+  }
+
+  // Unusable input is reported, not thrown; an unknown gauge is not added.
+  const reportsBefore = harness.reports.length;
+  harness.host.setGauges('{ not a list');
+  if (harness.reports.length <= reportsBefore) {
+    throw new Error('an unparsable gauge push was swallowed');
+  }
+  const unknown = JSON.parse(JSON.stringify(edited));
+  unknown.id = 'not-in-this-bundle';
+  const hostsBefore = harness.hosts.length;
+  if (harness.host.setGauges([unknown])) {
+    throw new Error('setGauges added a gauge the bundle does not carry');
+  }
+  if (harness.hosts.length !== hostsBefore) {
+    throw new Error('an unknown gauge rebuilt the GaugeHost');
+  }
+
+  return { gauge: item.gauge_ref, max: edited.data.range.max, units: reunit.data.units };
+}
+
 // --- embedded fonts ---------------------------------------------------------
 
 const FONT_OK = 'Dash Sans';
@@ -1348,6 +1428,7 @@ const testSignal = await verifyTestSignal(bundle);
 const canvas = await verifyCanvas(bundle);
 const background = await verifyBackground(bundle);
 const dashEdits = await verifyDashEdits(bundle);
+const gaugeEdits = await verifyGaugeEdits(bundle);
 const fonts = await verifyFonts(bundle);
 const frameGate = await verifyFrameGate(bundle);
 const modeStability = await verifyModeStability(bundle);
@@ -1366,6 +1447,8 @@ console.log(`    test signal: parked at a cold start; ${testSignal.pair.join(' +
   `${testSignal.lamps} lamp channel(s) switch`);
 console.log(`    dash edits: ${dashEdits.gauge} -> ${dashEdits.channel} / ` +
   `${dashEdits.preset} motion, geometry without a rebuild`);
+console.log(`    gauge documents: ${gaugeEdits.gauge} re-scaled to ${gaugeEdits.max} / ` +
+  `${gaugeEdits.units}, rebuild only on a binding fact`);
 console.log(`    fonts: ${fonts.faces} face(s) decoded before the static paint, ` +
   `${fonts.rejected} rejected and reported`);
 console.log(`    frame gate: ${frameGate.fps} fps skips a 16 ms tick, draws the 34 ms one`);

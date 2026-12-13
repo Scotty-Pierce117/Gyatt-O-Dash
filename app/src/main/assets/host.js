@@ -9,6 +9,9 @@
  *   - a drag preview is geometry only: `GyattHost.setLayouts` repositions the
  *     boxes that are already built, so a touch move never re-sends the document
  *     (and its multi-megabyte background asset),
+ *   - a gauge document the phone edited (its display range or units) arrives
+ *     through `GyattHost.setGauges`, which replaces the bundle's gauge of that
+ *     id by value and rebuilds the host it is drawn by,
  *   - `GyattBridge.report(message)` surfaces anything that went wrong, on screen
  *     as well as in logcat, because a phone in a car has no adb,
  *   - `GyattBridge.loaded(pageCount)` tells Kotlin the surface is live, which is
@@ -662,9 +665,26 @@
    * constructor. The dash's `groups` are part of the same fact — their
    * thresholds, channel and margins never reach a gate that only compared
    * placements.
+   *
+   * A gauge's own display range and units are binding facts too (issue #60):
+   * the static layer is drawn against `data.range` and the readout prints
+   * `data.units`, both read once in the constructor. They live in the gauge
+   * document rather than the dash, so the signature is handed the bundle's
+   * gauges; an instance naming a gauge the bundle does not carry contributes
+   * an empty fact, exactly as it contributes nothing else.
    */
-  function bindingSignature(dash) {
+  function bindingSignature(dash, gauges) {
     var pages = (dash && dash.pages) || [];
+    var byId = {};
+    (gauges || []).forEach(function (gauge) {
+      if (gauge && gauge.id != null) byId[String(gauge.id)] = gauge;
+    });
+    function gaugeFacts(ref) {
+      var gauge = byId[String(ref)];
+      var data = gauge && gauge.data;
+      if (!data) return '';
+      return JSON.stringify([data.range || null, data.units == null ? '' : data.units]);
+    }
     var out = [['groups', dash && dash.groups ? JSON.stringify(dash.groups) : '']];
     pages.forEach(function (page) {
       (page && page.items || []).forEach(function (item) {
@@ -675,6 +695,7 @@
           item.motion_overrides ? JSON.stringify(item.motion_overrides) : '',
           item.state_style ? JSON.stringify(item.state_style) : '',
           typeof item.group === 'string' ? item.group : '',
+          gaugeFacts(item.gauge_ref),
         ]);
       });
     });
@@ -851,7 +872,8 @@
     }
 
     var previous = state.dash;
-    var changedBindings = bindingSignature(previous) !== bindingSignature(value);
+    var changedBindings = bindingSignature(previous, bundleGauges()) !==
+      bindingSignature(value, bundleGauges());
     state.dash = value;
     if (state.bundle) state.bundle.dash = value;
     if (!state.ready) return;
@@ -866,6 +888,64 @@
       return;
     }
     applyLayout();
+  }
+
+  /** The gauges the host is built from, in bundle order. */
+  function bundleGauges() {
+    return (state.bundle && state.bundle.gauges) || [];
+  }
+
+  /**
+   * The gauge documents' seam (issue #60): the phone edited a gauge's display
+   * range or units, which changes what the host is built from but not where
+   * any box goes. `input` is an array of gauge documents (or JSON text); each
+   * replaces the bundle's gauge of the same id, and a changed binding
+   * signature rebuilds — the same rule a channel override takes, because the
+   * range is the scale the static layer was drawn at and the units are
+   * printed on the face.
+   *
+   * Returns whether anything rebuild; the same document again is a no-op, and
+   * unusable input is reported rather than thrown.
+   */
+  function setGauges(input) {
+    var list = input;
+    if (typeof input === 'string') {
+      if (!input.trim()) return false;
+      try {
+        list = JSON.parse(input);
+      } catch (e) {
+        report('error', 'gauges: ' + (e && e.message ? e.message : e));
+        return false;
+      }
+    }
+    if (!Array.isArray(list) || list.length === 0) {
+      report('error', 'gauges: not a list of gauge documents');
+      return false;
+    }
+    if (!state.bundle) return false;
+
+    var byId = {};
+    list.forEach(function (gauge) {
+      if (gauge && gauge.id != null) byId[String(gauge.id)] = gauge;
+    });
+    var previous = bundleGauges();
+    var replaced = 0;
+    var next = previous.map(function (gauge) {
+      var edited = gauge && byId[String(gauge.id)];
+      if (!edited) return gauge;
+      replaced += 1;
+      return edited;
+    });
+    // A gauge this bundle does not carry is not the dashboard's to add: the
+    // document set decided what renders, and the seam only replaces facts.
+    if (replaced === 0) return false;
+
+    var changed = bindingSignature(state.dash, previous) !==
+      bindingSignature(state.dash, next);
+    state.bundle.gauges = next;
+    if (!changed || !state.ready) return changed;
+    buildHosts(state.bundle);
+    return true;
   }
 
   // --- fonts ----------------------------------------------------------------
@@ -1259,6 +1339,12 @@
      * document is pushed on load and on commit, not per drag tick.
      */
     setDash: setDash,
+    /**
+     * The gauge documents' seam: `[gauge, …]` (JSON text or an array), each
+     * replacing the bundle's gauge of the same id. A range or units change
+     * rebuilds the host it is drawn by (issue #60).
+     */
+    setGauges: setGauges,
     /**
      * The drag preview's geometry-only seam: `[{ page_id, gauge_ref, layout }]`
      * (JSON text or an array), or null/empty to restore the document's own
