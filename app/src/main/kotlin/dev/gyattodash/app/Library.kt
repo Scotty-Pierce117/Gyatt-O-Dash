@@ -7,6 +7,7 @@ import dev.gyattodash.decoder.Bundle
 import dev.gyattodash.decoder.BundleException
 import dev.gyattodash.decoder.Bundles
 import dev.gyattodash.decoder.DashboardSummary
+import dev.gyattodash.decoder.DocumentException
 import dev.gyattodash.decoder.DocumentStore
 import dev.gyattodash.decoder.DocumentStore.MigrationReport
 import dev.gyattodash.decoder.writeAtomically
@@ -84,6 +85,20 @@ sealed interface CreateResult {
     data class Ok(val entry: LibraryEntry) : CreateResult
 
     data class Failed(val message: String) : CreateResult
+}
+
+/**
+ * What opening a dashboard produced: the host's bundle, or the reason it
+ * cannot be shown.
+ *
+ * A document that exists but does not parse is never papered over with the
+ * Baseline: that would render an imported design while the library lists the
+ * entry normally, with no message.
+ */
+sealed interface OpenResult {
+    data class Ready(val bundle: Bundle, val bundleJson: String) : OpenResult
+
+    data class Unreadable(val message: String) : OpenResult
 }
 
 /**
@@ -190,10 +205,41 @@ class LibraryStore(private val root: File) {
     }
 
     /** The live bundle: the Baseline's envelope with the current documents. */
-    fun load(entry: LibraryEntry): Bundle? =
-        bundleText(entry.id)?.let { text -> runCatching { Bundle.parse(text) }.getOrNull() }
+    fun load(entry: LibraryEntry): Bundle? = when (val opened = open(entry.id)) {
+        is OpenResult.Ready -> opened.bundle
+        is OpenResult.Unreadable -> null
+    }
 
-    /** What the host is served: the composed bundle, or a skipped legacy file. */
+    /**
+     * Everything opening a dashboard needs. An entry whose documents exist but
+     * cannot be read answers [OpenResult.Unreadable] **with the reason** rather
+     * than falling back to a render that silently lost the user's edits.
+     */
+    fun open(id: String): OpenResult = try {
+        val text = documents.composeBundle(id)
+        if (text == null) {
+            OpenResult.Unreadable(
+                "This dashboard has no documents and no bundle to show. " +
+                    "Re-import it to repair it.",
+            )
+        } else {
+            OpenResult.Ready(Bundle.parse(text), text)
+        }
+    } catch (e: DocumentException) {
+        OpenResult.Unreadable(
+            e.message ?: "This dashboard could not be read. Re-import it to repair it.",
+        )
+    } catch (e: BundleException) {
+        OpenResult.Unreadable(
+            "This dashboard could not be read: ${e.message}. Re-import it to repair it.",
+        )
+    }
+
+    /**
+     * What the host is served: the composed bundle, or a skipped legacy file.
+     *
+     * @throws DocumentException when a document exists and cannot be read.
+     */
     fun bundleText(id: String): String? = documents.composeBundle(id)
 
     fun markOpened(id: String) {

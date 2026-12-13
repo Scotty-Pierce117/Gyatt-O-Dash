@@ -231,10 +231,14 @@ fun App(
             )
         }
     } else {
+        // Opening is a store decision, not a composition one: an unreadable
+        // document comes back with its reason and the screen says so.
+        val opened = remember(open.id) { store.open(open.id) }
         DashboardScreen(
             entry = open,
-            bundle = remember(open.id) { store.load(open) },
-            bundleJson = remember(open.id) { store.bundleText(open.id) },
+            bundle = (opened as? OpenResult.Ready)?.bundle,
+            bundleJson = (opened as? OpenResult.Ready)?.bundleJson,
+            openError = (opened as? OpenResult.Unreadable)?.message,
             store = store,
             settings = settings,
             onSettings = onSettings,

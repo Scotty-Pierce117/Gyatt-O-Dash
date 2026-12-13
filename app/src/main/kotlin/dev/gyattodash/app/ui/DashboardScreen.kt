@@ -70,6 +70,8 @@ fun DashboardScreen(
     entry: LibraryEntry,
     bundle: Bundle?,
     bundleJson: String?,
+    /** Why the entry could not be read; the screen shows it instead of rendering. */
+    openError: String?,
     store: LibraryStore,
     settings: Settings,
     onSettings: (Settings) -> Unit,
@@ -463,9 +465,9 @@ fun DashboardScreen(
     Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
         if (bundleJson == null || bundle == null) {
             Text(
-                "This bundle could not be read.",
+                openError ?: "This bundle could not be read.",
                 color = MaterialTheme.colorScheme.error,
-                modifier = Modifier.align(Alignment.Center),
+                modifier = Modifier.align(Alignment.Center).padding(24.dp),
             )
         } else {
             GaugeSurface(

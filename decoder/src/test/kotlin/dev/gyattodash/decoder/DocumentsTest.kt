@@ -3,6 +3,7 @@ package dev.gyattodash.decoder
 import java.io.File
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
@@ -581,6 +582,82 @@ class DocumentsTest {
         installLegacy(store, "broken", fixtureText(), null)
 
         assertEquals(fixtureText(), store.composeBundle("broken"))
+    }
+
+    @Test
+    fun `a torn dash document refuses instead of rendering the baseline`() {
+        val store = newStore()
+        val fixture = bundle()
+        store.thaw(fixture, fixtureFile().readBytes(), null)
+        // A process death mid-write, without atomic writes: the document is
+        // half of a dash, the Baseline is intact.
+        store.dashFile(fixture.dashboardId).writeText("""{"name":"Half a dash","pages":[""")
+
+        val error = assertFailsWith<DocumentException> { store.composeBundle(fixture.dashboardId) }
+
+        assertTrue(
+            error.message.orEmpty().contains("document could not be read"),
+            error.message.orEmpty(),
+        )
+        // The torn file is the user's data too: it is refused, not replaced.
+        assertTrue(store.dashFile(fixture.dashboardId).readText().contains("Half a dash"))
+    }
+
+    @Test
+    fun `an empty dash document is unreadable, not absent`() {
+        val store = newStore()
+        val fixture = bundle()
+        store.thaw(fixture, fixtureFile().readBytes(), null)
+        store.dashFile(fixture.dashboardId).writeText("")
+
+        assertFailsWith<DocumentException> { store.composeBundle(fixture.dashboardId) }
+    }
+
+    @Test
+    fun `a torn baseline refuses at the store boundary`() {
+        val store = newStore()
+        val fixture = bundle()
+        store.thaw(fixture, fixtureFile().readBytes(), null)
+        store.baselineFile(fixture.dashboardId).writeText("""{"kind":"gdash","format_version":2,"channels":{""")
+
+        val error = assertFailsWith<DocumentException> { store.composeBundle(fixture.dashboardId) }
+
+        assertTrue(
+            error.message.orEmpty().contains("Baseline could not be read"),
+            error.message.orEmpty(),
+        )
+    }
+
+    @Test
+    fun `a torn gauge document refuses instead of quietly dropping the gauge`() {
+        val store = newStore()
+        val fixture = bundle()
+        store.thaw(fixture, fixtureFile().readBytes(), null)
+        store.gaugeFile(fixture.dashboardId, "fixture-tach").writeText("")
+
+        val error = assertFailsWith<DocumentException> { store.composeBundle(fixture.dashboardId) }
+
+        assertTrue(
+            error.message.orEmpty().contains("fixture-tach.json"),
+            error.message.orEmpty(),
+        )
+    }
+
+    @Test
+    fun `a torn gauge document refuses an export by name`() {
+        val store = newStore()
+        val fixture = bundle()
+        store.thaw(fixture, fixtureFile().readBytes(), null)
+        store.gaugeFile(fixture.dashboardId, "fixture-extra").writeText("""{"id":""")
+
+        val error = assertFailsWith<DocumentException> {
+            store.exportText(fixture.dashboardId, "0.0.1")
+        }
+
+        assertTrue(
+            error.message.orEmpty().contains("fixture-extra.json"),
+            error.message.orEmpty(),
+        )
     }
 
     @Test

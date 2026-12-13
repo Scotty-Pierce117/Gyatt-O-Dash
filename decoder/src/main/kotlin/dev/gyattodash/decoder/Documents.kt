@@ -11,6 +11,16 @@ import kotlinx.serialization.json.intOrNull
 import java.io.File
 
 /**
+ * A persisted document exists on disk but cannot be read.
+ *
+ * The store's rule since the review is that absent and unreadable are
+ * different facts: an absent document may fall back to a legacy render, but an
+ * unreadable one must refuse by name rather than quietly serve a copy that no
+ * longer carries the user's edits.
+ */
+class DocumentException(message: String) : Exception(message)
+
+/**
  * The per-entry document store behind ADR 0004 ("the phone is a peer author").
  *
  * An imported bundle is **thawed**: its `dash` object and its `gauges` array
@@ -76,6 +86,20 @@ class DocumentStore(private val root: File) {
         parse(file.readText()) as? JsonObject
     }
 
+    /**
+     * The same documents, but a file that exists and does not parse is a
+     * refusal instead of a silent omission: a torn gauge is the user's data,
+     * not a document to skip.
+     *
+     * @throws DocumentException naming the unreadable file.
+     */
+    fun gaugeDocumentsChecked(id: String): List<JsonObject> = gaugeFiles(id).map { file ->
+        parseObjectOrNull(file.readText()) ?: throw DocumentException(
+            "This dashboard's gauge document \"${file.name}\" could not be read. " +
+                "Re-import it to repair it.",
+        )
+    }
+
     private fun gaugeFiles(id: String): List<File> =
         gaugeDir(id).listFiles { file -> file.isFile && file.name.endsWith(".json") }
             ?.sortedBy { it.name }
@@ -83,6 +107,21 @@ class DocumentStore(private val root: File) {
 
     fun dashDocument(id: String): JsonObject? =
         dashFile(id).takeIf { it.isFile }?.let { parse(it.readText()) as? JsonObject }
+
+    /**
+     * The dash document, distinguishing absent from unreadable: a file that
+     * exists but does not parse throws instead of answering null.
+     *
+     * @throws DocumentException when the file exists and cannot be read.
+     */
+    private fun readDash(id: String): JsonObject? {
+        val file = dashFile(id)
+        if (!file.isFile) return null
+        return parseObjectOrNull(file.readText())
+            ?: throw DocumentException(
+                "This dashboard's document could not be read. Re-import it to repair it.",
+            )
+    }
 
     /** The dash document as the host consumes it: compact JSON text. */
     fun dashJson(id: String): String? = dashDocument(id)?.toString()
@@ -585,25 +624,59 @@ class DocumentStore(private val root: File) {
      * tell the difference except that the values are the phone's.
      *
      * A from-scratch entry has no Baseline; its cloned `channels` block plays
-     * the envelope's part. An entry without documents or without either source
-     * (a bundle the migration had to skip) still renders from its legacy file.
+     * the envelope's part. An entry without documents (a bundle the migration
+     * had to skip) still renders from its legacy file — but only while that
+     * file is one this build can read.
+     *
+     * **Absent and unreadable are different answers.** An absent dash document
+     * is the skipped-migration case and falls back to the legacy render; a
+     * `dash.json` that exists and does not parse refuses by name, because
+     * serving the Baseline would show an imported design while the library
+     * lists the entry normally — "your edits are gone" with no message.
+     *
+     * @throws DocumentException when a document that exists cannot be read.
      */
     fun composeBundle(id: String): String? {
-        val text = baselineFile(id).takeIf { it.isFile }?.readText()
+        val dash = readDash(id)
+        val source = baselineFile(id).takeIf { it.isFile }?.readText()
             ?: legacyBundleFile(id).takeIf { it.isFile }?.readText()
-        val dash = dashDocument(id) ?: return text
-        if (text == null) {
-            return authoredBundle(id, dash, gaugeDocuments(id))?.toString()
+
+        if (dash == null) {
+            if (source == null) return null
+            return validated(source, "This dashboard's saved bundle")
         }
-        val rootObject = parse(text) as? JsonObject ?: return text
-        val gauges = gaugeDocuments(id)
-        return JsonObject(
+        if (source == null) {
+            val authored = authoredBundle(id, dash, gaugeDocumentsChecked(id))?.toString()
+                ?: throw DocumentException(
+                    "This dashboard has no channel contract it can read. " +
+                        "Re-import it to repair it.",
+                )
+            return validated(authored, "This dashboard")
+        }
+        val rootObject = parseObjectOrNull(source)
+            ?: throw DocumentException(
+                "This dashboard's Baseline could not be read. Re-import it to repair it.",
+            )
+        val composed = JsonObject(
             buildMap {
                 putAll(rootObject)
                 put("dash", dash)
-                put("gauges", JsonArray(gauges))
+                put("gauges", JsonArray(gaugeDocumentsChecked(id)))
             },
         ).toString()
+        return validated(composed, "This dashboard")
+    }
+
+    /**
+     * The same text as the reader will see it: the composed bundle must be one
+     * [Bundle.parse] accepts, so a torn Baseline is a named store-boundary
+     * failure rather than a parse surprise in the link loop.
+     */
+    private fun validated(text: String, subject: String): String = try {
+        Bundle.parse(text)
+        text
+    } catch (e: BundleException) {
+        throw DocumentException("$subject could not be read: ${e.message}")
     }
 
     // -- export -----------------------------------------------------------------
@@ -619,14 +692,21 @@ class DocumentStore(private val root: File) {
      * authored dash exports an empty closure — zero gauges reach nothing.
      *
      * @throws ExportException when a gauge binds to a channel neither the
-     *   catalogue nor the device channels supply.
+     *   catalogue nor the device channels supply, or when the entry was never
+     *   thawed into documents.
+     * @throws DocumentException when a document that exists cannot be read.
      */
     fun exportText(id: String, exporterVersion: String): String {
-        val dash = dashDocument(id)
+        val dash = readDash(id)
             ?: throw ExportException(
-                "This dashboard could not be thawed into documents. Re-import it to repair it.",
+                if (dashFile(id).isFile) {
+                    "This dashboard's document could not be read. Re-import it to repair it."
+                } else {
+                    "This dashboard was not migrated to this version's documents. " +
+                        "Re-import it to repair it."
+                },
             )
-        val gauges = gaugeDocuments(id)
+        val gauges = gaugeDocumentsChecked(id)
         val baseline = baselineFile(id).takeIf { it.isFile }?.readText()
             ?: authoredBundle(id, dash, gauges)?.toString()
             ?: throw ExportException(
@@ -783,6 +863,9 @@ class DocumentStore(private val root: File) {
     // -- JSON helpers -----------------------------------------------------------
 
     private fun parse(text: String) = json.parseToJsonElement(text)
+
+    private fun parseObjectOrNull(text: String): JsonObject? =
+        runCatching { parse(text) as? JsonObject }.getOrNull()
 
     private fun dashObjectOf(bundle: Bundle): JsonObject =
         bundle.dashJson?.let { parse(it) as? JsonObject }
