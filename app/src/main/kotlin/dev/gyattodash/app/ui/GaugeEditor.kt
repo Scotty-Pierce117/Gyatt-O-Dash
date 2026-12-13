@@ -60,7 +60,16 @@ internal data class GaugeInfo(
     val channel: String?,
     val units: String?,
     val motionPreset: String?,
-)
+    /** The renderer id; the family decides which editor sections exist. */
+    val rendererId: String? = null,
+) {
+    /**
+     * The readout family (`digital-readout`) is the only family with editable
+     * typography (issue #60, stage 3): every other renderer draws its own text
+     * and never shows the section.
+     */
+    val isReadout: Boolean get() = rendererId == "digital-readout"
+}
 
 private val gaugeJson = Json { ignoreUnknownKeys = true }
 
@@ -75,6 +84,7 @@ internal fun Bundle.gaugeInfo(): Map<String, GaugeInfo> = gaugesJson.mapNotNull 
         channel = data?.string("channel"),
         units = data?.string("units"),
         motionPreset = (root["motion"] as? JsonObject)?.string("preset"),
+        rendererId = (root["renderer"] as? JsonObject)?.string("id"),
     )
 }.associateBy { it.id }
 
@@ -112,14 +122,17 @@ internal val MOTION_PRESETS = listOf(
  * units) and **Motion** (the six presets). Stage 2 adds **Thresholds** (a
  * standalone gauge's four boundaries, zone jitter and fade), **Group** (create
  * around this gauge, join, leave; a member reads the group's thresholds and
- * links to the group's own surface) and the four **state colours**. The
- * readout family's typography is the last stage and stays a placeholder.
+ * links to the group's own surface) and the four **state colours**. Stage 3
+ * adds **Typography** for the readout family only: font family, weight, italic
+ * and tracking, size, alignment, digit count and inline units — the model's own
+ * readout fields, no format change. Other families never show the section.
  *
  * Every write goes through the store's atomic document path: the channel is the
- * instance's `channel_override` in the dash document, the range/units and a
- * standalone gauge's thresholds are the gauge document's facts, and groups,
- * membership and member colours are dash-document facts. All of them are
- * binding facts, so the host rebuilds the gauge they change.
+ * instance's `channel_override` in the dash document, the range/units, a
+ * standalone gauge's thresholds and the readout typography are the gauge
+ * document's facts, and groups, membership and member colours are dash-document
+ * facts. All of them are binding facts, so the host rebuilds the gauge they
+ * change.
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -152,6 +165,7 @@ internal fun GaugeEditorSheet(
     onLeaveGroup: () -> Unit,
     onEditGroup: () -> Unit,
     onStateColour: (token: String, colour: String) -> Unit,
+    onApplyTypography: (GaugeEdits.Typography) -> Unit,
     onReset: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -363,10 +377,20 @@ internal fun GaugeEditorSheet(
                 onStateColour = onStateColour,
             )
 
-            Spacer(Modifier.height(20.dp))
-            HorizontalDivider()
-            Spacer(Modifier.height(16.dp))
-            Placeholder("Typography", "Not editable yet.")
+            // The readout family is the only family whose text the editor can
+            // author: `digital-readout` draws a value from style.readout, while
+            // a dial's labels come from its ticks. Other families never see
+            // this section (issue #60, stage 3).
+            if (gauge.isReadout) {
+                Spacer(Modifier.height(20.dp))
+                HorizontalDivider()
+                Spacer(Modifier.height(16.dp))
+                TypographySection(
+                    facts = facts,
+                    message = message,
+                    onApply = onApplyTypography,
+                )
+            }
 
             Spacer(Modifier.height(20.dp))
             if (canReset) {
@@ -1215,6 +1239,250 @@ private fun stateLabel(token: String): String = when (token) {
     else -> token
 }
 
+// -- typography (the readout family) --------------------------------------------
+
+/**
+ * The readout's typography (issue #60, stage 3): exactly the fields the model
+ * has — `style.readout.font` (family, weight, italic, tracking), `readout.size`,
+ * `readout.align`, `readout.unit_inline`, and `data.digits` (the model keeps
+ * the digit count on the data binding, not on the readout's style).
+ *
+ * Every control is an **override**: a blank text field or the "Default" chip
+ * removes the field, and the family default returns through the cascade. The
+ * readout's other style fields (`tabular`, `plate`, `plate_radius`) are not
+ * part of this section and are left exactly as they were authored.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun TypographySection(
+    facts: GaugeEdits.Facts?,
+    message: String?,
+    onApply: (GaugeEdits.Typography) -> Unit,
+) {
+    Text("Typography", style = MaterialTheme.typography.titleMedium)
+    Spacer(Modifier.height(4.dp))
+    if (facts == null) {
+        Text(
+            "This gauge has no document to hold its typography.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.error,
+        )
+        return
+    }
+    Text(
+        "The readout's own type. Blank a field — or choose Default — to remove " +
+            "the override; the readout family's value comes back through the cascade.",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+
+    val typography = facts.typography
+    var family by remember(facts) { mutableStateOf(typography.family.orEmpty()) }
+    var weight by remember(facts) { mutableStateOf(typography.weight?.toString().orEmpty()) }
+    var italic by remember(facts) { mutableStateOf(typography.italic) }
+    var tracking by remember(facts) { mutableStateOf(numberText(typography.tracking)) }
+    var size by remember(facts) { mutableStateOf(numberText(typography.size)) }
+    var align by remember(facts) { mutableStateOf(typography.align) }
+    var digits by remember(facts) { mutableStateOf(typography.digits?.toString().orEmpty()) }
+    var inlineUnits by remember(facts) { mutableStateOf(typography.unitInline) }
+    var localError by remember(facts) { mutableStateOf<String?>(null) }
+
+    fun apply() {
+        val weightValue = weight.trim().takeIf { it.isNotEmpty() }?.toIntOrNull()
+        if (weight.isNotBlank() && weightValue == null) {
+            localError = "The weight is a whole CSS weight from 100 to 900."
+            return
+        }
+        val trackingValue = tracking.trim().takeIf { it.isNotEmpty() }?.toDoubleOrNull()
+        if (tracking.isNotBlank() && trackingValue == null) {
+            localError = "Tracking must be a number of ems."
+            return
+        }
+        val sizeValue = size.trim().takeIf { it.isNotEmpty() }?.toDoubleOrNull()
+        if (size.isNotBlank() && sizeValue == null) {
+            localError = "The size must be a decimal fraction of the short edge."
+            return
+        }
+        val digitsValue = digits.trim().takeIf { it.isNotEmpty() }?.toIntOrNull()
+        if (digits.isNotBlank() && digitsValue == null) {
+            localError = "Digits must be a whole number from 0 to 6."
+            return
+        }
+        val next = GaugeEdits.Typography(
+            family = family.trim().ifBlank { null },
+            weight = weightValue,
+            italic = italic,
+            tracking = trackingValue,
+            size = sizeValue,
+            align = align,
+            digits = digitsValue,
+            unitInline = inlineUnits,
+        )
+        localError = GaugeEdits.typographyProblem(next)
+        if (localError != null) return
+        onApply(next)
+    }
+
+    Spacer(Modifier.height(8.dp))
+    OutlinedTextField(
+        value = family,
+        onValueChange = {
+            family = it
+            localError = null
+        },
+        modifier = Modifier.fillMaxWidth(),
+        singleLine = true,
+        label = { Text("Font family") },
+        placeholder = { Text("IBM Plex Mono") },
+        supportingText = { Text("A system font, or one embedded in this gauge's assets.") },
+    )
+    Spacer(Modifier.height(8.dp))
+    Row(modifier = Modifier.fillMaxWidth()) {
+        OutlinedTextField(
+            value = weight,
+            onValueChange = {
+                weight = it
+                localError = null
+            },
+            modifier = Modifier.weight(1f),
+            singleLine = true,
+            label = { Text("Weight") },
+            placeholder = { Text("600") },
+            supportingText = { Text("100–900") },
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+        )
+        Spacer(Modifier.width(12.dp))
+        OutlinedTextField(
+            value = size,
+            onValueChange = {
+                size = it
+                localError = null
+            },
+            modifier = Modifier.weight(1f),
+            singleLine = true,
+            label = { Text("Size") },
+            placeholder = { Text("0.42") },
+            supportingText = { Text("Fraction of the short edge") },
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+        )
+    }
+    Spacer(Modifier.height(8.dp))
+    Row(modifier = Modifier.fillMaxWidth()) {
+        OutlinedTextField(
+            value = tracking,
+            onValueChange = {
+                tracking = it
+                localError = null
+            },
+            modifier = Modifier.weight(1f),
+            singleLine = true,
+            label = { Text("Tracking") },
+            placeholder = { Text("0") },
+            supportingText = { Text("Letter spacing, ems") },
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+        )
+        Spacer(Modifier.width(12.dp))
+        OutlinedTextField(
+            value = digits,
+            onValueChange = {
+                digits = it
+                localError = null
+            },
+            modifier = Modifier.weight(1f),
+            singleLine = true,
+            label = { Text("Digits") },
+            placeholder = { Text("1") },
+            supportingText = { Text("0–6 decimals; blank reads as 0") },
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+        )
+    }
+
+    Spacer(Modifier.height(12.dp))
+    TypographyChoice(
+        label = "Italic",
+        options = listOf<Pair<String, Boolean?>>(
+            "Default" to null,
+            "Italic" to true,
+            "Upright" to false,
+        ),
+        selected = italic,
+        onSelect = {
+            italic = it
+            localError = null
+        },
+    )
+    Spacer(Modifier.height(8.dp))
+    TypographyChoice(
+        label = "Alignment",
+        options = listOf<Pair<String, String?>>("Default" to null) +
+            GaugeEdits.ALIGNMENTS.map { value ->
+                value.replaceFirstChar { it.uppercase() } to value as String?
+            },
+        selected = align,
+        onSelect = {
+            align = it
+            localError = null
+        },
+    )
+    Spacer(Modifier.height(8.dp))
+    TypographyChoice(
+        label = "Units",
+        options = listOf<Pair<String, Boolean?>>(
+            "Default" to null,
+            "Inline" to true,
+            "Below" to false,
+        ),
+        selected = inlineUnits,
+        onSelect = {
+            inlineUnits = it
+            localError = null
+        },
+    )
+
+    val shown = localError ?: message
+    shown?.let {
+        Spacer(Modifier.height(4.dp))
+        Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+    }
+    Spacer(Modifier.height(8.dp))
+    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+        Button(onClick = { apply() }) { Text("Apply typography") }
+    }
+}
+
+/**
+ * One tri-state override row: the model's fields are optional booleans and a
+ * three-valued alignment, so "Default" is a real choice that removes the
+ * override, next to the concrete values.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun <T> TypographyChoice(
+    label: String,
+    options: List<Pair<String, T?>>,
+    selected: T?,
+    onSelect: (T?) -> Unit,
+) {
+    Text(
+        label,
+        style = MaterialTheme.typography.labelMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    Spacer(Modifier.height(4.dp))
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        options.forEach { (name, value) ->
+            FilterChip(
+                selected = selected == value,
+                onClick = { onSelect(value) },
+                label = { Text(name) },
+            )
+        }
+    }
+}
+
 @Composable
 private fun ValeRow(label: String, value: String) {
     Row(
@@ -1237,18 +1505,6 @@ private fun jitterText(jitter: Map<String, Double?>): String =
         .mapNotNull { boundary -> jitter[boundary]?.let { "$boundary ${numberText(it)}" } }
         .joinToString(", ")
         .ifBlank { "1% of range" }
-
-/** A section whose controls arrive with a later stage of the editor. */
-@Composable
-private fun Placeholder(title: String, note: String) {
-    Text(title, style = MaterialTheme.typography.titleMedium)
-    Spacer(Modifier.height(4.dp))
-    Text(
-        note,
-        style = MaterialTheme.typography.bodySmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-    )
-}
 
 /** A stored number as the field shows it: 0.0 reads as "0", not "0.0". */
 private fun numberText(value: Double?): String = when {

@@ -2,8 +2,10 @@ package dev.gyattodash.decoder
 
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.intOrNull
 
 /**
  * The gauge editor's document edits (issue #60).
@@ -19,12 +21,50 @@ import kotlinx.serialization.json.doubleOrNull
  * these land beside it, and an export re-bundles them with everything else
  * (ADR 0004 — the documents are what the phone authored).
  *
+ * The readout family's **typography** is the same kind of fact: the font
+ * family/weight/italic/tracking, the size, alignment and inline-units switch
+ * live in the gauge's `style.readout`, and the digit count in its `data`
+ * (the model puts `digits` on the data binding, not on the readout's style —
+ * see below). Nothing here writes a value the model would read differently, and
+ * a cleared field is removed rather than written as an empty one, so the family
+ * default comes back through the cascade.
+ *
  * Every edit is written into the document field the model defines, and a
  * refused edit writes nothing: the rule is the model's own
  * (`dash/v2/validate.rs`), because a dash the phone writes must still be one
  * LibreTune accepts.
  */
 object GaugeEdits {
+
+    /**
+     * The readout family's typography (`style.readout` plus `data.digits`).
+     *
+     * The field names are the model's: `family`, `weight`, `italic`, `tracking`
+     * (FontRef), `size`, `align` and `unit_inline` (ReadoutStyle), and `digits`
+     * — which `ReadoutStyle` does **not** carry: the model keeps the decimal
+     * count on the gauge's `data`. A null field is an override that is absent,
+     * so the cascade's family default applies.
+     *
+     * Not exposed by the editor's stage-3 section, though they sit beside
+     * these: `readout.tabular`, `readout.plate`, `readout.plate_radius`, and the
+     * title block. They are read and written through untouched by every edit
+     * here.
+     */
+    data class Typography(
+        val family: String? = null,
+        val weight: Int? = null,
+        val italic: Boolean? = null,
+        /** Letter spacing in ems. */
+        val tracking: Double? = null,
+        /** Font size as a fraction of the short edge. */
+        val size: Double? = null,
+        /** `left`, `center` or `right`. */
+        val align: String? = null,
+        /** Decimal digits in the value readout, 0..6 (the readout clamps higher). */
+        val digits: Int? = null,
+        /** Units after the value (true) or below it (false). */
+        val unitInline: Boolean? = null,
+    )
 
     /** The facts the editor shows, read out of one gauge document. */
     data class Facts(
@@ -39,6 +79,8 @@ object GaugeEdits {
         val zoneFadeMs: Double? = null,
         /** The gauge's base state palette (`style.palette`), keyed by token. */
         val palette: Map<String, String> = emptyMap(),
+        /** The readout family's typography; empty when the gauge sets none. */
+        val typography: Typography = Typography(),
     ) {
         /** Whether the document carries a usable range to seed the fields from. */
         val hasRange: Boolean get() = min != null && max != null
@@ -53,13 +95,16 @@ object GaugeEdits {
         data class Refused(val message: String) : Outcome
     }
 
-    /** The range, units and threshold facts of one gauge document. */
+    /** The range, units, threshold and typography facts of one gauge document. */
     fun facts(gauge: JsonObject): Facts {
         val data = gauge["data"] as? JsonObject
         val range = data?.get("range") as? JsonObject
         fun number(key: String): Double? = (range?.get(key) as? JsonPrimitive)?.doubleOrNull
         val zone = zoneOf(gauge)
-        val palette = (gauge["style"] as? JsonObject)?.get("palette") as? JsonObject
+        val style = gauge["style"] as? JsonObject
+        val palette = style?.get("palette") as? JsonObject
+        val readout = style?.get("readout") as? JsonObject
+        val font = readout?.get("font") as? JsonObject
         return Facts(
             min = number("min"),
             max = number("max"),
@@ -72,7 +117,102 @@ object GaugeEdits {
                     ?.takeIf { it.isNotBlank() }
                     ?.let { token to it }
             }.toMap(),
+            typography = Typography(
+                family = font?.text("family"),
+                weight = (font?.get("weight") as? JsonPrimitive)?.intOrNull,
+                italic = (font?.get("italic") as? JsonPrimitive)?.booleanOrNull,
+                tracking = (font?.get("tracking") as? JsonPrimitive)?.doubleOrNull,
+                size = (readout?.get("size") as? JsonPrimitive)?.doubleOrNull,
+                align = readout?.text("align"),
+                digits = (data?.get("digits") as? JsonPrimitive)?.intOrNull,
+                unitInline = (readout?.get("unit_inline") as? JsonPrimitive)?.booleanOrNull,
+            ),
         )
+    }
+
+    /**
+     * The gauge document with its readout typography replaced in one edit.
+     *
+     * The style fields land in `style.readout` (`font.family`, `font.weight`,
+     * `font.italic`, `font.tracking`, `size`, `align`, `unit_inline`) and the
+     * digit count in `data.digits`, because that is where the model keeps it.
+     * A null field is **removed**, not written as a default: the cascade then
+     * supplies the family's own value (and an absent `digits` reads as zero).
+     * Fields this section does not own — `tabular`, `plate`, `plate_radius` —
+     * and every other style block are merged through untouched, and empty
+     * shells left by a removal are pruned so the document carries no entry
+     * that overrides nothing.
+     */
+    fun withTypography(gauge: JsonObject, typography: Typography): JsonObject {
+        val style = (gauge["style"] as? JsonObject) ?: JsonObject(emptyMap())
+        val readout = (style["readout"] as? JsonObject) ?: JsonObject(emptyMap())
+        val font = (readout["font"] as? JsonObject) ?: JsonObject(emptyMap())
+        val family = typography.family?.trim()?.takeIf { it.isNotEmpty() }
+
+        var nextFont = font
+        nextFont = field(nextFont, "family", family?.let { JsonPrimitive(it) })
+        nextFont = field(nextFont, "weight", typography.weight?.let { JsonPrimitive(it) })
+        nextFont = field(nextFont, "italic", typography.italic?.let { JsonPrimitive(it) })
+        nextFont = field(nextFont, "tracking", typography.tracking?.let { JsonPrimitive(it) })
+
+        var nextReadout = if (nextFont.isEmpty()) {
+            JsonObject(readout - "font")
+        } else {
+            JsonObject(readout + ("font" to nextFont))
+        }
+        nextReadout = field(nextReadout, "size", typography.size?.let { JsonPrimitive(it) })
+        nextReadout = field(nextReadout, "align", typography.align?.let { JsonPrimitive(it) })
+        nextReadout = field(
+            nextReadout,
+            "unit_inline",
+            typography.unitInline?.let { JsonPrimitive(it) },
+        )
+
+        val nextStyle = if (nextReadout.isEmpty()) {
+            JsonObject(style - "readout")
+        } else {
+            JsonObject(style + ("readout" to nextReadout))
+        }
+        val withStyle = if (nextStyle.isEmpty()) {
+            JsonObject(gauge - "style")
+        } else {
+            JsonObject(gauge + ("style" to nextStyle))
+        }
+        return withData(withStyle) { data ->
+            field(data, "digits", typography.digits?.let { JsonPrimitive(it) })
+        }
+    }
+
+    /** The typography's allowed alignments (the model's `TextAlign`). */
+    val ALIGNMENTS = listOf("left", "center", "right")
+
+    /**
+     * Why [typography] cannot be written, or null when it can.
+     *
+     * The model's shapes bound the fields: a CSS weight is 100..900, a size is
+     * a positive fraction, an alignment is one of three names, and `digits` is
+     * a whole count the readout understands (0..6 — `formatValue` clamps above
+     * that, so a larger number would silently do nothing).
+     */
+    fun typographyProblem(typography: Typography): String? {
+        typography.weight?.let { weight ->
+            if (weight !in 100..900) return "The weight is a CSS weight from 100 to 900."
+        }
+        typography.tracking?.let { tracking ->
+            if (!tracking.isFinite()) return "Tracking must be a finite number of ems."
+        }
+        typography.size?.let { size ->
+            if (!size.isFinite() || size <= 0.0) {
+                return "The size is a fraction of the short edge and must be greater than 0."
+            }
+        }
+        typography.align?.let { align ->
+            if (align !in ALIGNMENTS) return "Alignment must be left, center or right."
+        }
+        typography.digits?.let { digits ->
+            if (digits !in 0..6) return "Digits must be a whole number from 0 to 6."
+        }
+        return null
     }
 
     /**
@@ -192,6 +332,13 @@ object GaugeEdits {
         val data = gauge["data"] as? JsonObject ?: JsonObject(emptyMap())
         return JsonObject(gauge + ("data" to edit(data)))
     }
+
+    /**
+     * [obj] with [key] set to [value], or with the key removed when the value
+     * is null — a cleared field is an absent override, never an empty string.
+     */
+    private fun field(obj: JsonObject, key: String, value: JsonPrimitive?): JsonObject =
+        if (value == null) JsonObject(obj - key) else JsonObject(obj + (key to value))
 
     /** 0.0 prints as "0": the message is read by a person, not a parser. */
     private fun number(value: Double): String = Thresholds.number(value)

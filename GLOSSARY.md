@@ -40,11 +40,11 @@ _Avoid_: widget, element, control
 
 **Gauge editor**:
 The sheet that authors one **instance**'s gauge: its binding (channel, display
-range, units), its motion preset, its thresholds and **group** membership, and
-its state colours; the readout family's typography joins them in the last stage
-of issue #60. Held open by a long press on the **instance**'s body in edit mode;
-a long press on a corner handle still cycles the **aspect mode**, and a tap only
-selects.
+range, units), its motion preset, its thresholds and **group** membership, its
+state colours, and — for the readout family — its typography (font family,
+weight, italic, tracking, size, alignment, digits and inline units). Held open
+by a long press on the **instance**'s body in edit mode; a long press on a corner
+handle still cycles the **aspect mode**, and a tap only selects.
 _Avoid_: properties sheet, attribute sheet, inspector
 
 **Instance**:

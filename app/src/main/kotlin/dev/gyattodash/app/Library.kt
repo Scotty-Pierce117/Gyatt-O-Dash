@@ -453,6 +453,13 @@ class LibraryStore(private val root: File) {
     fun setGaugeUnits(id: String, gaugeId: String, units: String?): GaugeEdits.Outcome =
         documents.setGaugeUnits(id, gaugeId, units)
 
+    /** The readout family's typography, written into the gauge document. */
+    fun setGaugeTypography(
+        id: String,
+        gaugeId: String,
+        typography: GaugeEdits.Typography,
+    ): GaugeEdits.Outcome = documents.setGaugeTypography(id, gaugeId, typography)
+
     /** The gauge's standalone thresholds, zone jitter and fade (issue #60). */
     fun setGaugeThresholds(
         id: String,

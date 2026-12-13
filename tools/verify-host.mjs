@@ -661,6 +661,167 @@ async function verifyGaugeEdits(bundle) {
   return { gauge: item.gauge_ref, max: edited.data.range.max, units: reunit.data.units };
 }
 
+// --- the readout family's typography (issue #60, stage 3) --------------------
+
+const TYPO_GAUGE = 'fixture-trim'; // the fixture's own digital-readout gauge
+const TYPO_STYLE = {
+  font: { family: 'IBM Plex Sans', weight: 700, italic: true, tracking: 0.05 },
+  size: 0.55,
+  align: 'right',
+  unit_inline: true,
+};
+const TYPO_DIGITS = 3;
+
+/**
+ * A canvas that records the text it is asked to draw and the font strings it is
+ * given, so an authored typography can be checked as *painted*, not merely as
+ * stored. Everything else behaves like `makeCanvas`.
+ */
+function makeTextCanvas() {
+  const canvas = { width: 0, height: 0, fonts: [], texts: [] };
+  const ctx = new Proxy(
+    { canvas },
+    {
+      get(target, prop) {
+        if (prop in target) return target[prop];
+        if (prop === 'measureText') return (text) => ({ width: String(text).length * 8 });
+        if (prop === 'createLinearGradient' || prop === 'createRadialGradient') {
+          return () => ({ addColorStop: () => {} });
+        }
+        return (...args) => {
+          if (prop === 'fillText') {
+            canvas.texts.push({ text: String(args[0]), x: args[1], y: args[2] });
+          }
+          return args.length;
+        };
+      },
+      set(target, prop, value) {
+        if (prop === 'font') canvas.fonts.push(String(value));
+        target[prop] = value;
+        return true;
+      },
+    },
+  );
+  canvas.getContext = () => ctx;
+  return canvas;
+}
+
+/**
+ * A typography edit is a binding fact: `style.readout` and `data.digits` are
+ * constructor inputs of the readout, so a gauge-document push that moves them
+ * must rebuild the host (and an unchanged push must not). The rebuilt host is
+ * then drawn for real: the value text carries the authored digit count, inline
+ * units, the size, the alignment and the font.
+ */
+async function verifyTypography() {
+  const pristine = JSON.parse(readFileSync(bundlePath, 'utf8'));
+  const gauge = (pristine.gauges ?? []).find((entry) => entry.id === TYPO_GAUGE);
+  if (!gauge) throw new Error(`fixture has no ${TYPO_GAUGE} to carry typography`);
+  if (gauge.renderer?.id !== 'digital-readout') {
+    throw new Error(`${TYPO_GAUGE} is ${gauge.renderer?.id}, not the digital readout`);
+  }
+  if (!gauge.data?.channel || !gauge.data?.range) {
+    throw new Error(`${TYPO_GAUGE} has no channel/range, so typography could not be visible`);
+  }
+
+  // What the store writes (`GaugeEdits.withTypography`): style.readout merged
+  // into the document, and the digit count in data.
+  const authored = JSON.parse(JSON.stringify(gauge));
+  authored.style = { ...(authored.style ?? {}), readout: TYPO_STYLE };
+  authored.data.digits = TYPO_DIGITS;
+
+  const harness = await loadHost(pristine);
+  const before = harness.hosts.length;
+
+  if (!harness.host.setGauges([authored])) {
+    throw new Error('a typography edit through setGauges reported no rebuild');
+  }
+  if (harness.hosts.length <= before) {
+    throw new Error('a typography edit did not rebuild the GaugeHost');
+  }
+  const options = hostFor(harness.hosts, TYPO_GAUGE).options;
+  if (JSON.stringify(options.gauge?.style?.readout) !== JSON.stringify(TYPO_STYLE)) {
+    throw new Error('the rebuilt host does not carry the authored readout style: ' +
+      JSON.stringify(options.gauge?.style?.readout));
+  }
+  if (options.gauge?.data?.digits !== TYPO_DIGITS) {
+    throw new Error(`the rebuilt host reads digits ${options.gauge?.data?.digits}`);
+  }
+
+  const settled = harness.hosts.length;
+  harness.host.setGauges([authored]);
+  if (harness.hosts.length !== settled) {
+    throw new Error('an unchanged typography push rebuilt the GaugeHost');
+  }
+
+  // Draw the authored readout through the shipped engine, with the options the
+  // host was built from, and read back what reached the canvas.
+  const value = 92.3456;
+  const canvas = makeTextCanvas();
+  const real = new GaugeCore.GaugeHost({
+    canvas,
+    gauge: options.gauge,
+    dashboardDefaults: options.dashboardDefaults,
+    instance: options.instance,
+    groups: options.groups,
+    pageId: options.pageId,
+    valueProvider: () => value,
+    inputValueProvider: () => undefined,
+    channelSource: { getValue: () => value },
+    createSandboxRunner,
+    createStaticCanvas: (w, h) => {
+      const c = makeCanvas();
+      c.width = w;
+      c.height = h;
+      return c;
+    },
+  });
+  real.resize(240, 120, 1);
+  let now = 1000;
+  for (let frame = 0; frame < 120; frame += 1) {
+    now += 16;
+    real.render(now);
+  }
+
+  const readout = real.resolvedStyle?.readout;
+  if (!readout) throw new Error('the readout resolved no style');
+  if (readout.font?.family !== TYPO_STYLE.font.family) {
+    throw new Error(`resolved family is ${readout.font?.family}`);
+  }
+  if (readout.font?.weight !== TYPO_STYLE.font.weight || readout.font?.italic !== true) {
+    throw new Error(`resolved weight/italic is ${readout.font?.weight}/${readout.font?.italic}`);
+  }
+  if (readout.font?.tracking !== TYPO_STYLE.font.tracking) {
+    throw new Error(`resolved tracking is ${readout.font?.tracking}`);
+  }
+  if (readout.size !== TYPO_STYLE.size || readout.align !== TYPO_STYLE.align) {
+    throw new Error(`resolved size/align is ${readout.size}/${readout.align}`);
+  }
+  if (readout.unitInline !== true) throw new Error('resolved unit_inline is not true');
+
+  const expectedText = `${value.toFixed(TYPO_DIGITS)} %`;
+  const drawn = canvas.texts.find((entry) => entry.text === expectedText);
+  if (!drawn) {
+    throw new Error(`the readout did not draw "${expectedText}" (saw ` +
+      `${JSON.stringify(canvas.texts.map((entry) => entry.text))})`);
+  }
+  // Right alignment puts the value at 93 % of the width, not the centre.
+  if (Math.abs(drawn.x - 240 * 0.93) > 0.5) {
+    throw new Error(`the aligned readout drew at x=${drawn.x}, not 240*0.93`);
+  }
+  const sizePx = Math.max(10, TYPO_STYLE.size * Math.min(240, 120));
+  const valueFont = canvas.fonts.find(
+    (font) => font.includes(`italic ${TYPO_STYLE.font.weight} ${sizePx}px`) &&
+      font.includes(`"${TYPO_STYLE.font.family}"`),
+  );
+  if (!valueFont) {
+    throw new Error(`the readout's font string carries neither the authored weight/size ` +
+      `nor the family (saw ${JSON.stringify(canvas.fonts.slice(-4))})`);
+  }
+
+  return { gauge: TYPO_GAUGE, text: expectedText, font: valueFont };
+}
+
 // --- embedded fonts ---------------------------------------------------------
 
 const FONT_OK = 'Dash Sans';
@@ -1626,6 +1787,7 @@ const canvas = await verifyCanvas(bundle);
 const background = await verifyBackground(bundle);
 const dashEdits = await verifyDashEdits(bundle);
 const gaugeEdits = await verifyGaugeEdits(bundle);
+const typography = await verifyTypography();
 const fonts = await verifyFonts(bundle);
 const frameGate = await verifyFrameGate(bundle);
 const modeStability = await verifyModeStability(bundle);
@@ -1647,6 +1809,8 @@ console.log(`    dash edits: ${dashEdits.gauge} -> ${dashEdits.channel} / ` +
   `${dashEdits.preset} motion, geometry without a rebuild`);
 console.log(`    gauge documents: ${gaugeEdits.gauge} re-scaled to ${gaugeEdits.max} / ` +
   `${gaugeEdits.units}, rebuild only on a binding fact`);
+console.log(`    typography: ${typography.gauge} draws "${typography.text}" in ` +
+  `${typography.font}`);
 console.log(`    fonts: ${fonts.faces} face(s) decoded before the static paint, ` +
   `${fonts.rejected} rejected and reported`);
 console.log(`    frame gate: ${frameGate.fps} fps skips a 16 ms tick, draws the 34 ms one`);

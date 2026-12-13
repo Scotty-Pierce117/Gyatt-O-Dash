@@ -696,6 +696,25 @@ class DocumentStore(private val root: File) {
         writeGauge(id, gaugeId) { GaugeEdits.withUnits(it, units) }
 
     /**
+     * The readout family's typography — font family/weight/italic/tracking,
+     * size, alignment, digit count and the inline-units switch — in one atomic
+     * gauge-document write. A cleared field removes its override, so the family
+     * default comes back through the cascade; a refusal writes nothing.
+     *
+     * The gate on *which* gauges show this section is the editor's (`renderer.id
+     * == "digital-readout"`); the store writes only the fields the model defines,
+     * at the paths it defines.
+     */
+    fun setGaugeTypography(
+        id: String,
+        gaugeId: String,
+        typography: GaugeEdits.Typography,
+    ): GaugeEdits.Outcome {
+        GaugeEdits.typographyProblem(typography)?.let { return GaugeEdits.Outcome.Refused(it) }
+        return writeGauge(id, gaugeId) { GaugeEdits.withTypography(it, typography) }
+    }
+
+    /**
      * Reads, edits and writes one gauge document in a single step. A missing
      * or unreadable document is a refusal the editor shows: a gauge edit must
      * never invent the file it was meant to change.

@@ -672,6 +672,13 @@
    * document rather than the dash, so the signature is handed the bundle's
    * gauges; an instance naming a gauge the bundle does not carry contributes
    * an empty fact, exactly as it contributes nothing else.
+   *
+   * The readout family's typography joins them (stage 3): `style.readout` is
+   * the whole text look - font family/weight/italic/tracking, size, alignment
+   * and the inline-units switch - and `data.digits` is the decimal count the
+   * same readout formats with. Both are resolved in the constructor, so a
+   * gauge-document push that moves any of them must rebuild; without them a
+   * typography edit would reach the bundle and never the screen.
    */
   function bindingSignature(dash, gauges) {
     var pages = (dash && dash.pages) || [];
@@ -685,10 +692,13 @@
       if (!data) return '';
       // Everything a host is constructed from on the gauge side: the scale and
       // units (the static layer), the standalone thresholds and their zone
-      // hysteresis/fade (the state layer), and the base state palette the
-      // colour pickers write. A push that moves any of them must rebuild.
+      // hysteresis/fade (the state layer), the base state palette the colour
+      // pickers write, and the readout's typography (style.readout) with the
+      // digit count the readout formats with (data.digits). A push that moves
+      // any of them must rebuild.
       var motion = gauge.motion && gauge.motion.elements && gauge.motion.elements.zone;
       var palette = gauge.style && gauge.style.palette;
+      var readout = gauge.style && gauge.style.readout;
       return JSON.stringify([
         data.range || null,
         data.units == null ? '' : data.units,
@@ -696,6 +706,7 @@
         data.low_warn == null ? null : data.low_warn,
         data.warn == null ? null : data.warn,
         data.crit == null ? null : data.crit,
+        data.digits == null ? null : data.digits,
         motion && motion.jitter != null ? motion.jitter : null,
         motion && motion.fade_ms != null ? motion.fade_ms : null,
         palette ? [
@@ -704,6 +715,7 @@
           palette.low_warn == null ? null : palette.low_warn,
           palette.low_crit == null ? null : palette.low_crit,
         ] : null,
+        readout ? JSON.stringify(readout) : null,
       ]);
     }
     var out = [['groups', dash && dash.groups ? JSON.stringify(dash.groups) : '']];

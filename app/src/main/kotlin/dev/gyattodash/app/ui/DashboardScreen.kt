@@ -987,6 +987,17 @@ fun DashboardScreen(
                                 )
                             }
                         },
+                        onApplyTypography = { typography ->
+                            // The readout's type is a gauge-document fact: one
+                            // atomic write, then the host rebuilds the gauge.
+                            applyGaugeOutcome(
+                                store.setGaugeTypography(
+                                    entry.id,
+                                    sheetGauge.id,
+                                    typography,
+                                ),
+                            )
+                        },
                         onReset = {
                             // The Baseline's instance is restored into the
                             // document. The gauge document's own facts (its range
