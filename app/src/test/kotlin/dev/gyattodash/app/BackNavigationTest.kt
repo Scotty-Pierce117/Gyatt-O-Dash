@@ -124,4 +124,81 @@ class BackNavigationTest {
             }
         }
     }
+
+    @Test
+    fun `a restored edit sheet that is on screen still owns back`() {
+        // The session came back from a save and the rebuilt surface reported
+        // the instance: the sheet is drawn, so Back dismisses it.
+        val session = DashboardSession(
+            editMode = true,
+            selectedKey = "p1::g1",
+            propertiesOpen = true,
+        )
+        assertNull(
+            dashboardBack(
+                editMode = session.editMode,
+                editSheetOpen = session.editSheetOpen(
+                    surfaceHasSelection = true,
+                    backgroundDraft = false,
+                ),
+                settingsOpen = session.settingsOpen,
+                chromeVisible = true,
+            ),
+        )
+    }
+
+    @Test
+    fun `a restored sheet the rebuilt surface has not drawn lets back leave edit`() {
+        // The key came back, but the WebView has not reported the instance yet
+        // — or the document no longer carries it. The sheet is not on screen,
+        // so it must not swallow Back and strand the user in edit.
+        val session = DashboardSession(
+            editMode = true,
+            selectedKey = "p1::gone",
+            propertiesOpen = true,
+            pickerOpen = true,
+        )
+        assertEquals(
+            DashboardBack.LeaveEdit,
+            dashboardBack(
+                editMode = session.editMode,
+                editSheetOpen = session.editSheetOpen(
+                    surfaceHasSelection = false,
+                    backgroundDraft = false,
+                ),
+                settingsOpen = session.settingsOpen,
+                chromeVisible = false,
+            ),
+        )
+    }
+
+    @Test
+    fun `a restored background sheet owns back without a selection`() {
+        val session = DashboardSession(editMode = true, backgroundPageId = "p1")
+        assertNull(
+            dashboardBack(
+                editMode = session.editMode,
+                editSheetOpen = session.editSheetOpen(
+                    surfaceHasSelection = false,
+                    backgroundDraft = true,
+                ),
+                settingsOpen = session.settingsOpen,
+                chromeVisible = false,
+            ),
+        )
+    }
+
+    @Test
+    fun `a restored settings overlay closes before the dashboard`() {
+        val session = DashboardSession(settingsOpen = true)
+        assertEquals(
+            DashboardBack.CloseSettings,
+            dashboardBack(
+                editMode = session.editMode,
+                editSheetOpen = session.editSheetOpen(false, backgroundDraft = false),
+                settingsOpen = session.settingsOpen,
+                chromeVisible = true,
+            ),
+        )
+    }
 }
