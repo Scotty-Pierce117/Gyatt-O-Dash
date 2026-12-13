@@ -143,6 +143,33 @@ function rectOf(node) {
   };
 }
 
+/**
+ * The part of a node's box that survives its ancestors' `overflow: hidden`.
+ * The real browser clips at the page frame; this models the same contract so
+ * an off-frame instance can be checked without a layout engine.
+ */
+function visibleRectOf(node) {
+  let rect = rectOf(node);
+  let ancestor = node.parentElement;
+  while (ancestor) {
+    if (ancestor.style && ancestor.style.overflow === 'hidden') {
+      const clip = rectOf(ancestor);
+      const left = Math.max(rect.left, clip.left);
+      const top = Math.max(rect.top, clip.top);
+      const right = Math.min(rect.left + rect.width, clip.left + clip.width);
+      const bottom = Math.min(rect.top + rect.height, clip.top + clip.height);
+      rect = {
+        left,
+        top,
+        width: Math.max(0, right - left),
+        height: Math.max(0, bottom - top),
+      };
+    }
+    ancestor = ancestor.parentElement;
+  }
+  return rect;
+}
+
 function makeElement() {
   const node = {
     style: {},
@@ -753,6 +780,30 @@ async function verifyCanvas(bundle) {
     }
   }
 
+  // An instance outside 0..1 clips at the frame: its box may extend past the
+  // edge (the layout is the document's), but the page never grows and the
+  // visible part stops at the frame.
+  harness.host.setScale('fit');
+  push(original);
+  const frameBefore = harness.host.frame();
+  push(withLayout(first.gauge_ref, { x: 0.9, y: 0.2, w: 0.4, h: 0.3 }));
+  const frameAfter = harness.host.frame();
+  for (const key of ['x', 'y', 'w', 'h']) {
+    near(frameAfter[key], frameBefore[key], `an off-frame instance resized the page (${key})`);
+  }
+  const box = hostFor(harness.hosts, first.gauge_ref).options.canvas.parentElement;
+  const visible = visibleRectOf(box);
+  const frameRect = {
+    left: frameBefore.x * STAGE_WIDTH,
+    top: frameBefore.y * STAGE_HEIGHT,
+    width: frameBefore.w * STAGE_WIDTH,
+    height: frameBefore.h * STAGE_HEIGHT,
+  };
+  near(visible.left, frameRect.left + 0.9 * frameRect.width, 'clip left edge');
+  near(visible.width, 0.1 * frameRect.width, 'clipped width');
+  near(visible.top, frameRect.top + 0.2 * frameRect.height, 'clip top edge');
+  near(visible.height, 0.3 * frameRect.height, 'clipped height');
+
   return { aspect, frameW, frameH };
 }
 
@@ -827,7 +878,7 @@ console.log(`    engine ${(readFileSync(enginePath).length / 1024).toFixed(0)} K
   `${painterGauges} custom painter(s) ran`);
 console.log(`    canvas: ${canvas.aspect.toFixed(4)} frame, fit ` +
   `${canvas.frameW.toFixed(3)}x${canvas.frameH.toFixed(3)} of the stage, ` +
-  `neighbours independent`);
+  `neighbours independent, off-frame clips`);
 console.log(`    test signal: ${testSignal.pair.join(' + ')} agree, ` +
   `${testSignal.lamps} lamp channel(s) switch`);
 console.log(`    dash edits: ${dashEdits.gauge} -> ${dashEdits.channel} / ` +

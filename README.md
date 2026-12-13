@@ -40,9 +40,12 @@ LibreTune (desktop)  ──export──▶  .gdash bundle  ──import──▶
   from an exported manifest rather than sharing LibreTune's Rust core.
 - [ADR 0003](docs/adr/0003-bundle-is-a-frozen-snapshot.md) — the bundle is a frozen,
   self-contained snapshot; the phone holds no tune.
-- [ADR 0004](docs/adr/0004-the-phone-is-a-peer-author.md) — the phone is a peer
+- [ADR 0004](docs/adr/0004-the-phone-is-a-peer-author.md) - the phone is a peer
   author: imports thaw into documents, the bundle survives as the read-only
   Baseline, and `.gdash` travels in both directions.
+- [ADR 0005](docs/adr/0005-the-page-is-a-fixed-canvas.md) - every page is a
+  fixed normalized frame at the dashboard's design aspect; `fill` stretches it,
+  `fit` letterboxes it, and nothing is laid out from the items.
 - The wire format itself: [docs/spec/bundle-v2.md](docs/spec/bundle-v2.md).
 - Vocabulary: [GLOSSARY.md](GLOSSARY.md).
 

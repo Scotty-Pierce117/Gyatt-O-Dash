@@ -44,6 +44,7 @@
     testSignal: true,         // user toggle; ignored while the link is Live
     scale: 'fill',            // 'fill' stretches the frame, 'fit' letterboxes it
     aspect: DEFAULT_ASPECT,   // the page frame's width / height (ADR 0005)
+    aspectPinned: false,      // Kotlin pushed the entry's decoded frame aspect
     editMode: false,
     frameRate: null,          // null = the display's own rate; otherwise a cap
     lastFrameAt: 0,           // timestamp of the last drawn frame
@@ -433,14 +434,23 @@
 
   // --- layout ---------------------------------------------------------------
 
-  /** The page frame in normalized stage coordinates. */
+  /**
+   * The page's design frame mapped onto the stage.
+   *
+   * `fill` stretches the frame to the whole stage (x and y scale
+   * independently, so the design aspect may distort); `fit` scales it
+   * uniformly to the largest rectangle that fits and centres it, leaving
+   * letterbox bars. Nothing here depends on the items.
+   */
   function pageFrame(stageW, stageH) {
+    var width = stageW > 0 ? stageW : 1;
+    var height = stageH > 0 ? stageH : 1;
     if (state.scale !== 'fit') return { x: 0, y: 0, w: 1, h: 1 };
     var aspect = state.aspect > 0 ? state.aspect : DEFAULT_ASPECT;
-    // The largest aspect-correct rectangle that fits the stage, centred.
+    var stageAspect = width / height;
     // One dimension is always the full stage; the other letterboxes.
-    var w = Math.min(1, (stageH * aspect) / stageW);
-    var h = Math.min(1, stageW / aspect / stageH);
+    var w = stageAspect >= aspect ? aspect / stageAspect : 1;
+    var h = stageAspect >= aspect ? 1 : stageAspect / aspect;
     return { x: (1 - w) / 2, y: (1 - h) / 2, w: w, h: h };
   }
 
@@ -458,6 +468,9 @@
     var frame = pageFrame(stageW, stageH);
 
     state.pages.forEach(function (page) {
+      // The frame is the page: items are placed in it and anything past its
+      // edge clips. It never grows to fit its items.
+      page.wrap.style.overflow = 'hidden';
       page.wrap.style.left = (frame.x * 100) + '%';
       page.wrap.style.top = (frame.y * 100) + '%';
       page.wrap.style.width = (frame.w * 100) + '%';
@@ -473,6 +486,7 @@
     });
 
     resizeAll();
+    publishFrame(frame);
     publishInstances();
   }
 
@@ -578,6 +592,18 @@
     if (!window.GyattBridge || !window.GyattBridge.instances) return;
     try {
       window.GyattBridge.instances(JSON.stringify(currentInstances()));
+    } catch (e) { /* the bridge can go away with the view */ }
+  }
+
+  /**
+   * The frame's on-screen rect, normalized to the stage. The native edit
+   * overlay maps its gestures with this same rect, so a `fit` dash is edited
+   * inside its letterbox exactly as it renders.
+   */
+  function publishFrame(frame) {
+    if (!window.GyattBridge || !window.GyattBridge.frame) return;
+    try {
+      window.GyattBridge.frame(JSON.stringify(frame));
     } catch (e) { /* the bridge can go away with the view */ }
   }
 
@@ -722,7 +748,10 @@
   function buildHosts(bundle) {
     var stage = document.getElementById('stage');
     stage.innerHTML = '';
-    state.aspect = bundleAspect(bundle);
+    // Kotlin pins the entry's decoded aspect (Baseline or cloned manifest,
+    // derived from orientation when absent); this fallback keeps a plain
+    // browser host — the verification harness — working from the bundle.
+    if (!state.aspectPinned) state.aspect = bundleAspect(bundle);
     var previousPage = state.page;
     state.pages = [];
     state.page = 0;
@@ -956,6 +985,30 @@
       if (mode !== 'fill' && mode !== 'fit') return;
       state.scale = mode;
       applyLayout();
+    },
+    /**
+     * The entry's decoded design aspect (`viewport.aspect` from the Baseline or
+     * the cloned manifest, derived from the orientation hint when absent).
+     * Kotlin owns the parse; pushing it keeps the viewer and the edit overlay
+     * on one mapping. It survives a rebuild (`setMode`, a binding change).
+     */
+    setAspect: function (aspect) {
+      if (!finiteNumber(aspect) || aspect <= 0) return false;
+      state.aspect = aspect;
+      state.aspectPinned = true;
+      applyLayout();
+      return true;
+    },
+    /** The current page frame, normalized to the stage; for the edit seam. */
+    frame: function () {
+      var stage = document.getElementById('stage');
+      var frame = pageFrame(
+        stage ? (stage.clientWidth || 1) : 1,
+        stage ? (stage.clientHeight || 1) : 1,
+      );
+      frame.aspect = state.aspect;
+      frame.scale = state.scale;
+      return frame;
     },
     /**
      * A cap on how often the loop draws: `fps` (30..the display's rate), or
