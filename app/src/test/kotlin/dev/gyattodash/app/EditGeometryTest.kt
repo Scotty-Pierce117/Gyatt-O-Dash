@@ -130,4 +130,40 @@ class EditGeometryTest {
             EditGeometry.scaleBy(start, 10.0),
         )
     }
+
+    // -- the fixed page frame (ADR 0005) ----------------------------------------
+
+    @Test
+    fun `fill maps a drag through the whole surface`() {
+        val frame = LayoutRect(0.0, 0.0, 1.0, 1.0)
+
+        assertEquals(0.25, EditGeometry.pageDelta(frame, 100f, 400f, horizontal = true), 1e-9)
+        assertEquals(0.25, EditGeometry.pageDelta(frame, 75f, 300f, horizontal = false), 1e-9)
+    }
+
+    @Test
+    fun `fit maps a drag through the letterboxed frame, not the surface`() {
+        // 80% of the width and 60% of the height: one page unit is 320x180 px.
+        val frame = LayoutRect(0.1, 0.2, 0.8, 0.6)
+
+        assertEquals(0.25, EditGeometry.pageDelta(frame, 80f, 400f, horizontal = true), 1e-9)
+        assertEquals(0.25, EditGeometry.pageDelta(frame, 45f, 300f, horizontal = false), 1e-9)
+        // Above the frame origin is still the frame's scale, not the stage's.
+        assertEquals(0.125, EditGeometry.pageDelta(frame, 40f, 400f, horizontal = true), 1e-9)
+    }
+
+    @Test
+    fun `a degenerate frame cannot produce a delta`() {
+        assertEquals(0.0, EditGeometry.pageDelta(LayoutRect(0.0, 0.0, 0.0, 0.0), 10f, 400f, true), 0.0)
+        assertEquals(0.0, EditGeometry.pageDelta(LayoutRect(0.0, 0.0, 1.0, 1.0), 10f, 0f, true), 0.0)
+    }
+
+    @Test
+    fun `the host's frame rect parses and a useless one is ignored`() {
+        val frame = parseFrame("""{"x":0.05,"y":0.2,"w":0.9,"h":0.6}""")
+
+        assertEquals(LayoutRect(0.05, 0.2, 0.9, 0.6), frame)
+        assertEquals(null, parseFrame("not json"))
+        assertEquals(null, parseFrame("""{"x":0,"y":0,"w":0,"h":1}"""))
+    }
 }

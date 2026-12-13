@@ -94,6 +94,7 @@ fun DashboardScreen(
     var settingsOpen by remember { mutableStateOf(false) }
     var currentPage by remember(entry.id) { mutableStateOf(0) }
     var placed by remember { mutableStateOf<List<PlacedInstance>>(emptyList()) }
+    var frame by remember { mutableStateOf<LayoutRect?>(null) }
     var selectedKey by remember { mutableStateOf<String?>(null) }
     var propertiesOpen by remember { mutableStateOf(false) }
     var pickerOpen by remember { mutableStateOf(false) }
@@ -126,6 +127,10 @@ fun DashboardScreen(
     val hasBaseline = remember(entry.id) { store.hasBaseline(entry.id) }
     // The count is a bundle fact, recorded by the library at import.
     val pageCount = entry.pages
+    // The entry's page-frame aspect (ADR 0005): Baseline/manifest, else the
+    // orientation fallback. The host maps the frame; the edit overlay reads the
+    // same rect back, so both show the same picture.
+    val frameAspect = remember(entry.id, entry.orientation) { store.frameAspect(entry) }
 
     val selected = placed.firstOrNull { it.key == selectedKey }
     val selectedGauge = selected?.let { gauges[it.gaugeRef] }
@@ -419,6 +424,7 @@ fun DashboardScreen(
                 modifier = Modifier.fillMaxSize(),
                 bundleJson = bundleJson,
                 scaleMode = entry.scale,
+                frameAspect = frameAspect,
                 testSignalOn = testSignalOn,
                 onLoaded = {
                     surfaceReady = true
@@ -443,6 +449,7 @@ fun DashboardScreen(
                         if (placed.none { it.key == selectedKey }) selectedKey = null
                     }
                 },
+                onFrame = { json -> parseFrame(json)?.let { frame = it } },
             )
 
             if (editMode) {
@@ -450,6 +457,7 @@ fun DashboardScreen(
                     modifier = Modifier.fillMaxSize(),
                     instances = placed,
                     selectedKey = selectedKey,
+                    frame = frame,
                     onSelect = { selectedKey = it },
                     onOpenProperties = {
                         selectedKey = it.key

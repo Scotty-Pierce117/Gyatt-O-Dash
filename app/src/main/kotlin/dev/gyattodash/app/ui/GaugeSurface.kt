@@ -39,6 +39,8 @@ fun GaugeSurface(
     modifier: Modifier,
     bundleJson: String,
     scaleMode: String,
+    /** The entry's page-frame aspect (ADR 0005); the host lays the page out at it. */
+    frameAspect: Double,
     testSignalOn: Boolean,
     onLoaded: () -> Unit,
     onError: (String) -> Unit,
@@ -47,16 +49,19 @@ fun GaugeSurface(
     dashJson: String = "{}",
     editMode: Boolean = false,
     onInstances: (String) -> Unit = {},
+    onFrame: (String) -> Unit = {},
 ) {
     val latestBundle = rememberUpdatedState(bundleJson)
     val latestLoaded = rememberUpdatedState(onLoaded)
     val latestError = rememberUpdatedState(onError)
     val latestShowChrome = rememberUpdatedState(onShowChrome)
     val latestScale = rememberUpdatedState(scaleMode)
+    val latestAspect = rememberUpdatedState(frameAspect)
     val latestTestSignal = rememberUpdatedState(testSignalOn)
     val latestDash = rememberUpdatedState(dashJson)
     val latestEditMode = rememberUpdatedState(editMode)
     val latestInstances = rememberUpdatedState(onInstances)
+    val latestFrame = rememberUpdatedState(onFrame)
     val webViewRef = remember { mutableStateOf<WebView?>(null) }
 
     // The page owns the geometry, so scale is applied there, on change and again
@@ -64,6 +69,15 @@ fun GaugeSurface(
     LaunchedEffect(scaleMode) {
         webViewRef.value?.evaluateJavascript(
             "window.GyattHost && GyattHost.setScale('$scaleMode')",
+            null,
+        )
+    }
+
+    // The frame aspect is parsed once, in Kotlin, and pushed: the viewer and
+    // the edit overlay then share one mapping (ADR 0005).
+    LaunchedEffect(frameAspect) {
+        webViewRef.value?.evaluateJavascript(
+            "window.GyattHost && GyattHost.setAspect($frameAspect)",
             null,
         )
     }
@@ -123,6 +137,10 @@ fun GaugeSurface(
                                     null,
                                 )
                                 webViewRef.value?.evaluateJavascript(
+                                    "window.GyattHost && GyattHost.setAspect(${latestAspect.value})",
+                                    null,
+                                )
+                                webViewRef.value?.evaluateJavascript(
                                     "window.GyattHost && GyattHost.setTestSignal(${latestTestSignal.value})",
                                     null,
                                 )
@@ -133,6 +151,11 @@ fun GaugeSurface(
                         @JavascriptInterface
                         fun instances(json: String) {
                             this@apply.post { latestInstances.value(json) }
+                        }
+
+                        @JavascriptInterface
+                        fun frame(json: String) {
+                            this@apply.post { latestFrame.value(json) }
                         }
 
                         @JavascriptInterface

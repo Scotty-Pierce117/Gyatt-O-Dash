@@ -172,6 +172,8 @@ internal fun EditOverlay(
     modifier: Modifier,
     instances: List<PlacedInstance>,
     selectedKey: String?,
+    /** The page frame's on-screen rect, as the host mapped it; null before it reports. */
+    frame: LayoutRect? = null,
     onSelect: (String?) -> Unit,
     onOpenProperties: (PlacedInstance) -> Unit,
     onManipulating: (Boolean) -> Unit,
@@ -179,6 +181,7 @@ internal fun EditOverlay(
 ) {
     val latestInstances = rememberUpdatedState(instances)
     val latestSelected = rememberUpdatedState(selectedKey)
+    val latestFrame = rememberUpdatedState(frame)
     val latestSelect = rememberUpdatedState(onSelect)
     val latestOpen = rememberUpdatedState(onOpenProperties)
     val latestManipulating = rememberUpdatedState(onManipulating)
@@ -209,25 +212,32 @@ internal fun EditOverlay(
 
                         val corner = handleAt(down.position, selected, width, height, handleRadiusPx)
                         val hit = instanceAt(down.position, latestInstances.value, width, height)
-                        val wasSelected = hit != null && hit.key == latestSelected.value
+                        // Only the frame is editable: a `fit` dash's letterbox
+                        // is not part of the page, and nothing is placed there.
+                        val inFrame = latestFrame.value?.let {
+                            insideFrame(down.position, it, width, height)
+                        } ?: true
+                        val startCorner = if (inFrame) corner else null
+                        val startHit = if (inFrame) hit else null
+                        val wasSelected = startHit != null && startHit.key == latestSelected.value
 
                         var gesture = EditGesture.None
                         var start: PlacedInstance? = null
                         var current = LayoutRect(0.0, 0.0, 0.0, 0.0)
 
                         when {
-                            corner != null && selected != null -> {
+                            startCorner != null && selected != null -> {
                                 gesture = EditGesture.Resize
                                 start = selected
                                 current = selected.layout
                             }
-                            hit != null -> {
+                            startHit != null -> {
                                 gesture = EditGesture.Move
-                                start = hit
-                                current = hit.layout
-                                if (!wasSelected) latestSelect.value(hit.key)
+                                start = startHit
+                                current = startHit.layout
+                                if (!wasSelected) latestSelect.value(startHit.key)
                             }
-                            else -> latestSelect.value(null)
+                            else -> if (inFrame) latestSelect.value(null)
                         }
 
                         if (start != null) latestManipulating.value(true)
@@ -263,8 +273,9 @@ internal fun EditOverlay(
                                     if (change != null && gesture != EditGesture.Pinch) {
                                         val dx = change.position.x - down.position.x
                                         val dy = change.position.y - down.position.y
-                                        val pageDx = pageDelta(active, dx, width, horizontal = true)
-                                        val pageDy = pageDelta(active, dy, height, horizontal = false)
+                                        val activeFrame = latestFrame.value
+                                        val pageDx = pageDelta(activeFrame, active, dx, width, horizontal = true)
+                                        val pageDy = pageDelta(activeFrame, active, dy, height, horizontal = false)
                                         if ((change.position - down.position).getDistance() > touchSlop) {
                                             moved = true
                                         }
@@ -282,10 +293,10 @@ internal fun EditOverlay(
                                                 )
                                                 current = result.rect
                                                 preview = previewFor(active, current, result.guides)
-                                            } else if (gesture == EditGesture.Resize && corner != null) {
+                                            } else if (gesture == EditGesture.Resize && startCorner != null) {
                                                 current = EditGeometry.resize(
                                                     active.layout,
-                                                    corner,
+                                                    startCorner,
                                                     pageDx,
                                                     pageDy,
                                                 )
@@ -310,6 +321,34 @@ internal fun EditOverlay(
                     }
                 },
         ) {
+            // The frame is the page: outline it when it is letterboxed, so the
+            // editor shows exactly where the dash begins and ends.
+            val visibleFrame = frame
+            if (visibleFrame != null &&
+                (visibleFrame.x > 0.0 || visibleFrame.y > 0.0 ||
+                    visibleFrame.w < 1.0 || visibleFrame.h < 1.0)
+            ) {
+                drawRect(
+                    color = guideColor.copy(alpha = 0.35f),
+                    topLeft = Offset(
+                        visibleFrame.x.toFloat() * size.width,
+                        visibleFrame.y.toFloat() * size.height,
+                    ),
+                    size = Size(
+                        visibleFrame.w.toFloat() * size.width,
+                        visibleFrame.h.toFloat() * size.height,
+                    ),
+                    style = Stroke(width = 1.dp.toPx()),
+                )
+            }
+
+            val frameTop = (visibleFrame?.y ?: 0.0).toFloat() * size.height
+            val frameBottom = ((visibleFrame?.y ?: 0.0) + (visibleFrame?.h ?: 1.0))
+                .toFloat() * size.height
+            val frameLeft = (visibleFrame?.x ?: 0.0).toFloat() * size.width
+            val frameRight = ((visibleFrame?.x ?: 0.0) + (visibleFrame?.w ?: 1.0))
+                .toFloat() * size.width
+
             val selected = instances.firstOrNull { it.key == selectedKey }
             if (selected != null) {
                 val left = selected.screen.x.toFloat() * size.width
@@ -345,8 +384,8 @@ internal fun EditOverlay(
                         ).toFloat() * size.width
                     drawLine(
                         color = guideColor,
-                        start = Offset(x, 0f),
-                        end = Offset(x, size.height),
+                        start = Offset(x, frameTop),
+                        end = Offset(x, frameBottom),
                         strokeWidth = 1.dp.toPx(),
                     )
                 }
@@ -361,8 +400,8 @@ internal fun EditOverlay(
                         ).toFloat() * size.height
                     drawLine(
                         color = guideColor,
-                        start = Offset(0f, y),
-                        end = Offset(size.width, y),
+                        start = Offset(frameLeft, y),
+                        end = Offset(frameRight, y),
                         strokeWidth = 1.dp.toPx(),
                     )
                 }
@@ -394,12 +433,50 @@ private fun previewFor(instance: PlacedInstance, rect: LayoutRect, guides: Guide
     return EditPreview(guides = guides ?: Guides(), readout = text)
 }
 
-/** A pixel displacement as page units, using the instance's own mapping. */
-private fun pageDelta(instance: PlacedInstance, pixels: Float, screen: Float, horizontal: Boolean): Double {
+/**
+ * A pixel displacement as page units, through the frame's screen rect — the
+ * same mapping the host laid the page out with. A host that has not reported
+ * a frame yet (an older surface) falls back to the selected instance's own
+ * screen ratio, which is the same number whenever one was reported.
+ */
+private fun pageDelta(
+    frame: LayoutRect?,
+    instance: PlacedInstance,
+    pixels: Float,
+    screen: Float,
+    horizontal: Boolean,
+): Double {
+    if (frame != null) return EditGeometry.pageDelta(frame, pixels, screen, horizontal)
     val screenFraction = if (horizontal) instance.screen.w else instance.screen.h
     val pageSize = if (horizontal) instance.layout.w else instance.layout.h
     if (screenFraction <= 0.0 || pageSize <= 0.0) return 0.0
     return pixels / (screenFraction * screen) * pageSize
+}
+
+/** Whether a touch is inside the page frame rather than its letterbox. */
+private fun insideFrame(position: Offset, frame: LayoutRect, width: Float, height: Float): Boolean {
+    val fx = position.x / width
+    val fy = position.y / height
+    return fx >= frame.x && fx <= frame.right && fy >= frame.y && fy <= frame.bottom
+}
+
+/** The frame rect the host reports, normalized to the surface. */
+internal fun parseFrame(json: String): LayoutRect? {
+    val root = runCatching { gaugeJson.parseToJsonElement(json).jsonObject }.getOrNull()
+        ?: return null
+    fun number(key: String): Double? =
+        (root[key] as? JsonPrimitive)?.contentOrNull?.toDoubleOrNull()
+    val rect = LayoutRect(
+        x = number("x") ?: return null,
+        y = number("y") ?: return null,
+        w = number("w") ?: return null,
+        h = number("h") ?: return null,
+    )
+    if (!rect.x.isFinite() || !rect.y.isFinite() || !rect.w.isFinite() || !rect.h.isFinite()) {
+        return null
+    }
+    if (rect.w <= 0.0 || rect.h <= 0.0) return null
+    return rect
 }
 
 private fun instanceAt(

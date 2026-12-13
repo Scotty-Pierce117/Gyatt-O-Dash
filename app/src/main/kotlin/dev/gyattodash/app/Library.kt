@@ -136,6 +136,15 @@ class LibraryStore(private val root: File) {
     fun hasBaseline(id: String): Boolean = documents.hasBaseline(id)
 
     /**
+     * The entry's **page-frame aspect** (ADR 0005), queried at load: the
+     * Baseline's `viewport.aspect`, a from-scratch entry's cloned manifest, or
+     * the fallback for the entry's orientation. The phone's orientation setting
+     * is the fallback key, so changing it changes the derived frame.
+     */
+    fun frameAspect(entry: LibraryEntry): Double =
+        documents.frameAspect(entry.id, entry.orientation)
+
+    /**
      * The entries a **new** dashboard can take its decode contract from: those
      * with a Baseline. A from-scratch entry has no Baseline, so it is not
      * offered as a source (ADR 0004: the contract comes from an imported

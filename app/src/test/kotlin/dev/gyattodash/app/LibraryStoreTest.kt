@@ -74,6 +74,15 @@ class LibraryStoreTest {
     }
 
     @Test
+    fun `the entry exposes the bundle's page frame aspect`() {
+        val store = newStore()
+        val entry = (store.importText(fixtureText()) as ImportResult.Ok).entry
+
+        // ADR 0005: the frame is a per-entry fact the app queries at load.
+        assertEquals(2.1667, store.frameAspect(entry), 1e-9)
+    }
+
+    @Test
     fun `a re-import prompts and the default keeps the phone's settings and edits`() {
         val store = newStore()
         val first = store.importText(fixtureText()) as ImportResult.Ok

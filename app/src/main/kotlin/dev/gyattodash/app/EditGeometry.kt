@@ -51,6 +51,24 @@ object EditGeometry {
     /** A neighbour line pulls within 2% of the page. */
     const val SNAP_THRESHOLD = 0.02
 
+    /**
+     * A pixel displacement as page units, through the **page frame's**
+     * on-screen mapping: one page unit is `frame.w` of the surface width (or
+     * `frame.h` of its height). The host maps the fixed frame with exactly
+     * this rect, so a `fit` dashboard drags correctly inside its letterbox.
+     */
+    fun pageDelta(
+        frame: LayoutRect,
+        pixels: Float,
+        surfaceSize: Float,
+        horizontal: Boolean,
+    ): Double {
+        val span = if (horizontal) frame.w else frame.h
+        if (!span.isFinite() || span <= 0.0) return 0.0
+        if (!surfaceSize.isFinite() || surfaceSize <= 0f) return 0.0
+        return pixels / (span * surfaceSize)
+    }
+
     fun snapToGrid(value: Double): Double {
         if (!value.isFinite()) return 0.0
         val snapped = round(value / GRID) * GRID
