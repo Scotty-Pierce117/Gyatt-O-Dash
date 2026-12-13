@@ -34,11 +34,20 @@ The frame is the contract; the items are placed in it.
   moot; per-instance edge anchoring belongs with the stretch/crop modes
   ([#39](https://github.com/Scotty-Pierce117/Gyatt-O-Dash/issues/39)).
 - **Storage is unchanged in this iteration.** The frame is not a new `.gdash`
-  field: `viewport.aspect` is the recorded frame. A per-dashboard override
-  lands with #39; the desktop prep
+  field: `viewport.aspect` is the recorded frame. The desktop prep
   ([LibreTune #68](https://github.com/Scotty-Pierce117/LibreTune/issues/68))
   makes the designer canvas and the export record the same value, with a
   model field when the desktop effort starts.
+- **The phone may override the frame** ([#39](https://github.com/Scotty-Pierce117/Gyatt-O-Dash/issues/39),
+  [#58](https://github.com/Scotty-Pierce117/Gyatt-O-Dash/issues/58)). An entry
+  carries a nullable **frame aspect** beside its orientation and scale:
+  `match` is the derivation above, a number replaces it for this phone. It is
+  entry metadata like the other two — the documents and the Baseline do not
+  know it, resetting to "match Baseline" hands the frame back to the
+  derivation, and it does **not** travel in an export (the Baseline's own
+  `viewport.aspect` still does). One pinned aspect feeds
+  `GyattHost.setAspect`, so the frame, the WYSIWYG edit overlay, the letterbox
+  and page backgrounds re-map together.
 
 ## Considered Options
 
@@ -65,3 +74,8 @@ The frame is the contract; the items are placed in it.
   and the phone-frame overlay becomes that frame; export records the same
   value. Filed as LibreTune #68.
 - **Page background (#41) has a defined area to cover:** the frame, clipped.
+- **The frame aspect is a phone-side setting, not a document field.** An
+  override is lost with the index that stores it (a rebuilt index falls back
+  to the derivation, like the orientation and scale it sits beside), and a
+  desktop re-export of the same dashboard does not carry it. The honest
+  answer is the model field, which arrives with the desktop effort.

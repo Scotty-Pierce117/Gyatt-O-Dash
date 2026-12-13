@@ -21,6 +21,19 @@ an **instance** is placed in the frame, never in a box derived from its
 neighbours.
 _Avoid_: content box, bounding box, viewport
 
+**Frame aspect**:
+The **page frame**'s width/height. A dashboard records it in its bundle; on the
+phone it can be overridden per entry — like **orientation** and **scale**, it
+is entry metadata, and "match Baseline" returns to the recorded value.
+_Avoid_: screen ratio, window shape
+
+**Aspect mode**:
+The rule a resize follows for one interaction: locked (the **instance**'s w/h
+ratio at gesture start), free, width-only or height-only. Every fresh selection
+starts locked, a long press on a corner handle cycles the four, and nothing is
+persisted.
+_Avoid_: lock level, resize constraint
+
 **Gauge**:
 A single instrument bound to one **channel** and drawn by one **renderer**.
 _Avoid_: widget, element, control

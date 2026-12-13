@@ -100,7 +100,8 @@ beside it.
   Baseline, and `.gdash` travels in both directions.
 - [ADR 0005](docs/adr/0005-the-page-is-a-fixed-canvas.md) - every page is a
   fixed normalized frame at the dashboard's design aspect; `fill` stretches it,
-  `fit` letterboxes it, and nothing is laid out from the items.
+  `fit` letterboxes it, nothing is laid out from the items, and the phone may
+  override the frame aspect per dashboard.
 - The wire format itself: [docs/spec/bundle-v2.md](docs/spec/bundle-v2.md).
 - Vocabulary: [GLOSSARY.md](GLOSSARY.md).
 
