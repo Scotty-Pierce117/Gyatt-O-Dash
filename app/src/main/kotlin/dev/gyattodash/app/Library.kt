@@ -16,6 +16,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import java.io.File
+import java.io.IOException
 import java.time.Instant
 
 /** One installed dashboard. Everything the library needs, without rendering. */
@@ -89,9 +90,21 @@ sealed interface CreateResult {
 }
 
 /**
- * An export that landed: the file the share sheet can reach, and the bindings
- * that resolved nowhere. The latter are non-fatal — their gauges travel and
- * render unbound — but they are named so a typo'd channel is discoverable.
+ * A re-bundled export before it has a destination: the bundle text and the
+ * bindings that resolved nowhere. The library's save flow streams the text
+ * straight into the document the user picked (issue #56), so this path needs
+ * no intermediate file.
+ */
+data class ExportText(
+    val text: String,
+    val unresolved: List<Exports.Unresolved>,
+)
+
+/**
+ * An export written into the app's own storage: the file a FileProvider can
+ * reach, and the bindings that resolved nowhere. The latter are non-fatal —
+ * their gauges travel and render unbound — but they are named so a typo'd
+ * channel is discoverable.
  */
 data class ExportOutcome(
     val file: File,
@@ -339,7 +352,7 @@ class LibraryStore(private val root: File) {
 
     /**
      * Re-bundles the entry's live documents against its Baseline (ADR 0004)
-     * and writes the result where the share sheet can reach it.
+     * and returns the text, writing nothing.
      *
      * A binding the Baseline cannot resolve is skipped, not fatal: the export
      * still lands and the gauges travel unbound. What was skipped is logged
@@ -348,10 +361,8 @@ class LibraryStore(private val root: File) {
      * @throws dev.gyattodash.decoder.ExportException when the entry has no
      *   documents, no channel contract, or a document that cannot be read.
      */
-    fun export(id: String): ExportOutcome {
-        val file = exportFile(id)
+    fun exportText(id: String): ExportText {
         val result = documents.exportBundle(id, BuildConfig.VERSION_NAME)
-        writeAtomically(file, result.text)
         if (result.unresolved.isNotEmpty()) {
             Diag.event(
                 "export",
@@ -359,7 +370,36 @@ class LibraryStore(private val root: File) {
                     result.unresolved.joinToString(", ") { "${it.gauge}=${it.channel}" },
             )
         }
-        return ExportOutcome(file, result.unresolved)
+        return ExportText(result.text, result.unresolved)
+    }
+
+    /**
+     * [exportText] written into the app's own storage, where a FileProvider
+     * can reach it. The library's Export action no longer uses this: it calls
+     * [exportText] and streams straight to the document the user picked (issue
+     * #56), so no intermediate copy is written for a save. The pair stays as
+     * the store-level export for anything that wants the copy on disk.
+     */
+    fun export(id: String): ExportOutcome {
+        val exported = exportText(id)
+        val file = exportFile(id)
+        writeAtomically(file, exported.text)
+        return ExportOutcome(file, exported.unresolved)
+    }
+
+    /**
+     * Streams an export into the document the system's create-document picker
+     * returned (issue #56). The picker owns the file name and the destination;
+     * nothing is written before it hands back a Uri, so dismissing it costs
+     * nothing.
+     *
+     * @throws java.io.IOException when the destination cannot be opened or
+     *   written — the surface says so rather than losing the export silently.
+     */
+    fun exportTo(uri: Uri, resolver: ContentResolver, text: String) {
+        val stream = resolver.openOutputStream(uri)
+            ?: throw IOException("The chosen location could not be opened.")
+        stream.use { it.write(text.toByteArray(Charsets.UTF_8)) }
     }
 
     /** Where a rendered first page is cached; existence is not implied. */

@@ -17,6 +17,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import dev.gyattodash.decoder.Exports
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -82,6 +83,10 @@ fun App(
     val context = LocalContext.current
     // A failed export names the gauge and the channel; it is not a banner.
     var exportError by remember { mutableStateOf<String?>(null) }
+    // The export text waits here for the system's create-document picker: the
+    // user names the file and chooses the destination (issue #56). A dismissed
+    // picker drops it and writes nothing.
+    var pendingExport by remember { mutableStateOf<PendingExport?>(null) }
     // A re-import waits here for ADR 0004's decision; until answered, the
     // bundle is not installed and dismissing it installs nothing.
     var pendingImport by remember { mutableStateOf<PendingImport?>(null) }
@@ -109,6 +114,52 @@ fun App(
                     }
                 is ImportResult.Failed -> message = result.message
                 is ImportResult.NeedsDecision -> pendingImport = result.pending
+            }
+        }
+    }
+
+    // Issue #56: the Export action saves through the system's create-document
+    // picker, so the user renames the file and picks somewhere the Files app
+    // can show — Downloads, Drive, anywhere the picker offers. A dismissed
+    // picker writes nothing and says nothing.
+    val exportSaver = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json"),
+    ) { uri ->
+        val pending = pendingExport
+        pendingExport = null
+        if (uri == null) return@rememberLauncherForActivityResult
+        if (pending == null) {
+            // The process was recreated while the picker was open, so the text
+            // is gone: writing now would leave an empty document behind.
+            message = "The export was interrupted before it could be written. " +
+                "Export the dashboard again."
+            return@rememberLauncherForActivityResult
+        }
+        scope.launch {
+            val saved = withContext(Dispatchers.IO) {
+                runCatching { store.exportTo(uri, context.contentResolver, pending.text) }
+            }
+            saved.onSuccess {
+                Diag.event("export", "saved \"${pending.name}\" to $uri")
+                // The unresolved-channel banner is unchanged and lands here, on
+                // the file that actually exists; a cancelled picker never shows
+                // it because no file was written.
+                if (pending.unresolved.isNotEmpty()) {
+                    val names = pending.unresolved
+                        .map { it.channel }
+                        .distinctBy { it.lowercase() }
+                    val shown = if (names.size > 6) {
+                        names.take(6).joinToString(", ") + ", +${names.size - 6} more"
+                    } else {
+                        names.joinToString(", ")
+                    }
+                    message = "Exported \"${pending.name}\". " +
+                        "${names.size} channel(s) not in this Baseline will render " +
+                        "unbound: $shown."
+                }
+            }.onFailure {
+                Diag.event("export", "saving \"${pending.name}\" failed: ${it.message}")
+                exportError = "The export could not be saved: ${it.message}"
             }
         }
     }
@@ -174,42 +225,27 @@ fun App(
             onExport = { entry ->
                 scope.launch {
                     // The re-bundle is the phone's documents against the
-                    // Baseline (ADR 0004); the file is written where the
-                    // FileProvider already exposes it.
+                    // Baseline (ADR 0004). The text is produced first, so a
+                    // failure is reported here rather than after the picker
+                    // has asked where to put a file that cannot exist.
                     val exported = withContext(Dispatchers.IO) {
-                        runCatching { store.export(entry.id) }
+                        runCatching { store.exportText(entry.id) }
                     }
                     exported.onSuccess { outcome ->
-                        val file = outcome.file
-                        if (outcome.unresolved.isNotEmpty()) {
-                            val names = outcome.unresolved
-                                .map { it.channel }
-                                .distinctBy { it.lowercase() }
-                            val shown = if (names.size > 6) {
-                                names.take(6).joinToString(", ") + ", +${names.size - 6} more"
-                            } else {
-                                names.joinToString(", ")
+                        pendingExport = PendingExport(
+                            name = entry.name,
+                            text = outcome.text,
+                            unresolved = outcome.unresolved,
+                        )
+                        // The suggested name is the dashboard id, exactly as
+                        // the app named the intermediate file; the picker's
+                        // field is editable, so this is a default, not a limit.
+                        runCatching { exportSaver.launch("${entry.id}.gdash") }
+                            .onFailure {
+                                pendingExport = null
+                                exportError =
+                                    "There is no file picker to save the export: ${it.message}"
                             }
-                            message = "Exported \"${entry.name}\". " +
-                                "${names.size} channel(s) not in this Baseline will render " +
-                                "unbound: $shown."
-                        }
-                        runCatching {
-                            val uri = FileProvider.getUriForFile(
-                                context,
-                                "${context.packageName}.files",
-                                file,
-                            )
-                            val send = Intent(Intent.ACTION_SEND).apply {
-                                type = "application/json"
-                                putExtra(Intent.EXTRA_STREAM, uri)
-                                putExtra(Intent.EXTRA_SUBJECT, file.name)
-                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                            }
-                            context.startActivity(Intent.createChooser(send, "Export \"${entry.name}\""))
-                        }.onFailure {
-                            exportError = "The export could not be shared: ${it.message}"
-                        }
                     }.onFailure {
                         exportError = it.message ?: "The export failed."
                     }
@@ -293,3 +329,16 @@ fun App(
         }
     }
 }
+
+/**
+ * An export waiting for the create-document picker (issue #56). The text is
+ * produced once Export is tapped and held here while the picker owns the file
+ * name and the destination; the write happens when it returns a Uri. It is
+ * deliberately not saveable: the export text can be hundreds of KB, and a
+ * recreate in the middle of picking writes nothing rather than an empty file.
+ */
+private data class PendingExport(
+    val name: String,
+    val text: String,
+    val unresolved: List<Exports.Unresolved>,
+)

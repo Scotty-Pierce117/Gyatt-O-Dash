@@ -578,6 +578,24 @@ class LibraryStoreTest {
         assertTrue(outcome.file.readText().contains("\"preview\""))
     }
 
+    @Test
+    fun `the save flow takes the export text and writes no intermediate file`() {
+        val store = newStore()
+        val entry = (store.importText(fixtureText()) as ImportResult.Ok).entry
+        store.patchDash(
+            entry.id,
+            """{"pages":{"page-main":{"fixture-tach":{"channel":"preview"}}}}""",
+        )
+
+        // Issue #56: Export streams this text into the document the user picked,
+        // so producing it must not leave a copy under dashboards/exports/.
+        val exported = store.exportText(entry.id)
+
+        assertEquals(entry.id, Bundle.parse(exported.text).dashboardId)
+        assertEquals(listOf("preview"), exported.unresolved.map { it.channel })
+        assertFalse(store.exportFile(entry.id).exists())
+    }
+
     /**
      * A later export of the same dashboard: renamed, so the tests can tell the
      * old documents from the new bundle's. Keeps every field the reader needs.
