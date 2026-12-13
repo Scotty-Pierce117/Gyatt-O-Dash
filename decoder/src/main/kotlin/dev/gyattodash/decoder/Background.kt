@@ -175,16 +175,25 @@ object Backgrounds {
     fun validateSvg(text: String): String? {
         val lower = stripXmlComments(text.lowercase(Locale.ROOT))
 
-        val forbidden = listOf(
-            "<script", "<foreignobject", "<iframe", "<embed", "<object", "<!entity",
-        )
-        for (needle in forbidden) {
-            if (lower.contains(needle)) {
-                return "The SVG contains active content (\"$needle\")."
+        // Element names are compared with their namespace prefix stripped:
+        // `<svg:script>` never contains the substring `<script`, but a parser
+        // reads it as the script element.
+        for (name in svgElementNames(lower)) {
+            if (name.substringAfterLast(':') in FORBIDDEN_ELEMENTS) {
+                return "The SVG contains active content (\"<$name\")."
             }
+        }
+        if (lower.contains("<!entity")) {
+            return "The SVG contains active content (\"<!entity\")."
         }
         if (lower.contains("javascript:")) {
             return "The SVG contains active content (\"javascript:\")."
+        }
+
+        // `@import` loads another stylesheet however it is spelled; the
+        // `url(` check below only sees its first spelling.
+        if (lower.contains("@import")) {
+            return "The SVG references an external stylesheet (\"@import\")."
         }
 
         for (attribute in svgAttributes(lower)) {
@@ -195,20 +204,30 @@ object Backgrounds {
                 return "The SVG declares the event handler attribute \"${attribute.name}\"."
             }
             if (name == "href" || name == "src") {
-                val value = attribute.value
-                if (value != null && isExternalUrl(value)) {
+                val value = attribute.value ?: continue
+                if (hasEncodedCharacters(value)) {
+                    return "The SVG encodes characters in a URL — write the URL literally."
+                }
+                if (isExternalReference(value)) {
                     return "The SVG references an external document — inline every resource."
                 }
             }
         }
 
         for (value in cssUrls(lower)) {
-            if (isExternalUrl(value)) {
+            if (hasEncodedCharacters(value)) {
+                return "The SVG encodes characters in a URL — write the URL literally."
+            }
+            if (isExternalReference(value)) {
                 return "The SVG references an external document — inline every resource."
             }
         }
         return null
     }
+
+    /** Elements that run code or load another document. */
+    private val FORBIDDEN_ELEMENTS =
+        setOf("script", "foreignobject", "iframe", "embed", "object")
 
     private fun stripXmlComments(lower: String): String {
         val out = StringBuilder(lower.length)
@@ -228,9 +247,12 @@ object Backgrounds {
 
     private data class SvgAttribute(val name: String, val value: String?)
 
-    /** Attribute names and values of every element in a lower-cased document. */
-    private fun svgAttributes(lower: String): List<SvgAttribute> {
-        val out = ArrayList<SvgAttribute>()
+    /**
+     * The body of every tag (`<...>`) in a lower-cased document. Quotes are
+     * respected so a `>` inside an attribute value does not end the tag early.
+     */
+    private fun svgTagBodies(lower: String): List<String> {
+        val out = ArrayList<String>()
         var i = 0
         while (i < lower.length) {
             if (lower[i] != '<') {
@@ -251,8 +273,36 @@ object Backgrounds {
                 }
                 j += 1
             }
-            val body = lower.substring(bodyStart, j.coerceAtMost(lower.length))
+            out.add(lower.substring(bodyStart, j.coerceAtMost(lower.length)))
+            i = j + 1
+        }
+        return out
+    }
 
+    /** The element name of every tag, namespace prefix included. */
+    private fun svgElementNames(lower: String): List<String> {
+        val out = ArrayList<String>()
+        for (body in svgTagBodies(lower)) {
+            // Closing tags, declarations (`<!...`) and processing
+            // instructions (`<?...`) name no element.
+            if (body.isEmpty() || body[0] == '/' || body[0] == '!' || body[0] == '?') continue
+            var end = 0
+            while (end < body.length &&
+                !isAsciiSpace(body[end]) &&
+                body[end] != '/' &&
+                body[end] != '>'
+            ) {
+                end += 1
+            }
+            if (end > 0) out.add(body.substring(0, end))
+        }
+        return out
+    }
+
+    /** Attribute names and values of every element in a lower-cased document. */
+    private fun svgAttributes(lower: String): List<SvgAttribute> {
+        val out = ArrayList<SvgAttribute>()
+        for (body in svgTagBodies(lower)) {
             var k = 0
             while (k < body.length && !isAsciiSpace(body[k]) && body[k] != '/' && body[k] != '>') {
                 k += 1
@@ -293,7 +343,6 @@ object Backgrounds {
                 }
                 out.add(SvgAttribute(name, value))
             }
-            i = j + 1
         }
         return out
     }
@@ -309,23 +358,24 @@ object Backgrounds {
 
     /**
      * True when a URL names another document: an absolute URL (`https:`,
-     * `//host`, `file:`) or an executable scheme. Fragments and `data:` URIs
-     * are self-contained and allowed.
+     * `//host`, `file:`), an executable scheme, or a relative path — all of
+     * which make the renderer load something that is not in this file.
+     * Fragments and `data:` URIs are self-contained and allowed.
      */
-    private fun isExternalUrl(raw: String): Boolean {
+    private fun isExternalReference(raw: String): Boolean {
         val value = raw.trim().trim('"', '\'')
-        if (value.startsWith("//")) return true
-        val colon = value.indexOf(':')
-        if (colon <= 0) return false
-        val scheme = value.substring(0, colon)
-        if (!scheme[0].isAsciiLetter()) return false
-        if (!scheme.all { it.isAsciiLetter() || it in '0'..'9' || it == '+' || it == '-' || it == '.' }) {
-            return false
-        }
-        return !scheme.equals("data", ignoreCase = true)
+        if (value.isEmpty()) return false
+        if (value.startsWith("#")) return false
+        if (value.startsWith("data:", ignoreCase = true)) return false
+        return true
     }
 
-    private fun Char.isAsciiLetter(): Boolean = this in 'a'..'z' || this in 'A'..'Z'
+    /**
+     * Any `&#` in a URL is an entity-encoded character once an XML parser has
+     * read it (`javascript&#58;` is `javascript:`), so the literal checks above
+     * never see what the renderer will run.
+     */
+    private fun hasEncodedCharacters(value: String): Boolean = value.contains("&#")
 
     /** Values inside `url(...)` anywhere in the document. */
     private fun cssUrls(lower: String): List<String> {

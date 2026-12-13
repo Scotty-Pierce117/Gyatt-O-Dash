@@ -162,6 +162,75 @@ class BackgroundTest {
     }
 
     @Test
+    fun `a namespace-prefixed element name does not walk past the gate`() {
+        // `<svg:script>` contains no `<script`, but a parser reads it as the
+        // script element.
+        val payloads = listOf(
+            "<svg><svg:script>alert(1)</svg:script></svg>",
+            "<svg><x:foreignObject/></svg>",
+            "<svg><svg:iframe src=\"x\"/></svg>",
+        )
+        for (payload in payloads) {
+            val check = Backgrounds.prepare(svg(payload))
+            assertTrue(check is Backgrounds.Check.Refused, "must refuse: $payload (got $check)")
+        }
+    }
+
+    @Test
+    fun `an external stylesheet import is refused however it is spelled`() {
+        // `url(` catches only one spelling; `@import "https://…"` loads the
+        // same external document.
+        val payloads = listOf(
+            """<svg><style>@import "https://evil/x.css";</style></svg>""",
+            """<svg><style>@import 'https://evil/x.css';</style></svg>""",
+            "<svg><style>@import https://evil/x.css;</style></svg>",
+        )
+        for (payload in payloads) {
+            val check = Backgrounds.prepare(svg(payload))
+            assertTrue(check is Backgrounds.Check.Refused, "must refuse: $payload (got $check)")
+        }
+    }
+
+    @Test
+    fun `an entity-encoded javascript url is refused`() {
+        // The XML parser expands `&#58;` to `:`, so the literal check on the
+        // raw text cannot see the scheme.
+        val payloads = listOf(
+            """<svg><image href="javascript&#58;alert(1)"/></svg>""",
+            """<svg><a xlink:href="javascript&#x3A;alert(1)">x</a></svg>""",
+        )
+        for (payload in payloads) {
+            val check = Backgrounds.prepare(svg(payload))
+            assertTrue(check is Backgrounds.Check.Refused, "must refuse: $payload (got $check)")
+        }
+    }
+
+    @Test
+    fun `a relative reference implies an external load and is refused`() {
+        val payloads = listOf(
+            """<svg><image href="evil.png"/></svg>""",
+            """<svg><use href="../x.svg#a"/></svg>""",
+            """<svg><rect style="fill:url(evil.png#g)"/></svg>""",
+        )
+        for (payload in payloads) {
+            val check = Backgrounds.prepare(svg(payload))
+            assertTrue(check is Backgrounds.Check.Refused, "must refuse: $payload (got $check)")
+        }
+    }
+
+    @Test
+    fun `fragments and inline data stay self-contained`() {
+        val safe = svg(
+            """<svg xmlns="http://www.w3.org/2000/svg">""" +
+                """<defs><linearGradient id="g"/></defs>""" +
+                """<rect fill="url(#g)"/><use href="#g"/>""" +
+                """<image href="data:image/png;base64,AAAA"/></svg>""",
+        )
+        val image = prepared(Backgrounds.prepare(safe))
+        assertEquals("svg", image.kind)
+    }
+
+    @Test
     fun `an svg comment does not turn a reference into a false positive`() {
         val safe = svg("""<svg xmlns="http://www.w3.org/2000/svg"><!-- https://example.com --><rect/></svg>""")
         prepared(Backgrounds.prepare(safe))
