@@ -18,8 +18,8 @@ android {
         applicationId = "dev.gyattodash.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 30
-        versionName = "0.6.1"
+        versionCode = 31
+        versionName = "0.6.2"
     }
 
     buildTypes {
