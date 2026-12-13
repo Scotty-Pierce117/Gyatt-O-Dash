@@ -506,6 +506,51 @@ class DocumentStore(private val root: File) {
         return next.toString()
     }
 
+    // -- page backgrounds (issue #41) -------------------------------------------
+
+    /**
+     * The one write a Background sheet makes: the page's
+     * `background { color, image }` plus, when an image was imported, its
+     * dashboard-owned asset. Both land in the same document write, so the
+     * host sees one consistent push.
+     *
+     * An image the edit replaced is pruned when no other page references it;
+     * an asset still shared with another page stays.
+     *
+     * Returns the new dash JSON, or null when the entry has no dash document.
+     */
+    fun setPageBackground(
+        id: String,
+        pageId: String,
+        color: String?,
+        image: String?,
+        imageAsset: JsonObject? = null,
+    ): String? {
+        val dash = dashDocument(id) ?: return null
+        val previousImage = Backgrounds.imageIdOf(dash, pageId)
+        var next = imageAsset?.let { Backgrounds.withImageAsset(dash, it) } ?: dash
+        next = Backgrounds.withPageBackground(next, pageId, color, image)
+        if (!previousImage.isNullOrBlank() &&
+            previousImage != image &&
+            !Backgrounds.isImageReferenced(next, previousImage)
+        ) {
+            next = Backgrounds.withoutImageAsset(next, previousImage)
+        }
+        dashFile(id).writeText(next.toString())
+        return next.toString()
+    }
+
+    /**
+     * Drops the page's image reference and prunes the asset if no other page
+     * uses it. The colour (if any) stays. Returns the new dash JSON.
+     */
+    fun clearPageBackgroundImage(id: String, pageId: String): String? {
+        val dash = dashDocument(id) ?: return null
+        val next = Backgrounds.withoutPageBackgroundImage(dash, pageId)
+        dashFile(id).writeText(next.toString())
+        return next.toString()
+    }
+
     /** "Reset all": the whole dash document (and its gauges) from the Baseline. */
     fun resetToBaseline(id: String): Boolean {
         val baselineDoc = baselineDocument(id) ?: return false
