@@ -469,12 +469,16 @@ fun DashboardScreen(
         editMode = editMode,
         editSheetOpen = propertiesOpen || pickerOpen || backgroundOpen || pendingRemap != null,
         settingsOpen = settingsOpen,
+        chromeVisible = chromeVisible,
     )
     BackHandler(enabled = back == DashboardBack.CloseSettings) {
         settingsOpen = false
     }
     BackHandler(enabled = back == DashboardBack.LeaveEdit) {
         exitEdit()
+    }
+    BackHandler(enabled = back == DashboardBack.DismissChrome) {
+        chromeVisible = false
     }
     BackHandler(enabled = back == DashboardBack.CloseDashboard) {
         leaveDashboard()
