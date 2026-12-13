@@ -358,6 +358,36 @@ class DocumentsTest {
         assertEquals(preview, store.dashJson(fixture.dashboardId))
     }
 
+    // -- the dashboard's own name (issue #57) -----------------------------------
+
+    @Test
+    fun `rename writes the dash name and leaves the baseline and the rest alone`() {
+        val store = newStore()
+        val fixture = bundle()
+        store.thaw(fixture, fixtureFile().readBytes(), null)
+        val before = store.dashDocument(fixture.dashboardId)!!
+        val baselineBefore = store.baselineFile(fixture.dashboardId).readBytes()
+
+        val stored = store.rename(fixture.dashboardId, "Highway Dash")
+
+        assertEquals("Highway Dash", stored)
+        val after = store.dashDocument(fixture.dashboardId)!!
+        assertEquals("Highway Dash", after["name"]!!.jsonPrimitive.content)
+        // Only the name moved: the pages, items and every other field stand,
+        // and the imported Baseline is untouched.
+        assertEquals(before["pages"], after["pages"])
+        assertEquals(before.keys, after.keys)
+        assertTrue(store.baselineFile(fixture.dashboardId).readBytes().contentEquals(baselineBefore))
+        // The next read (a rebuilt index, the export) sees the new name.
+        assertEquals("Highway Dash", store.summary(fixture.dashboardId)!!.name)
+    }
+
+    @Test
+    fun `rename answers null for an entry with no dash document`() {
+        val store = newStore()
+        assertNull(store.rename("never-installed", "Nope"))
+    }
+
     // -- migration --------------------------------------------------------------
 
     /** A frozen-bundle-era library: the bundle file plus a sidecar. */

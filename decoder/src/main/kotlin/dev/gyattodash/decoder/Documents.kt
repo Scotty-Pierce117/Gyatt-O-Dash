@@ -638,6 +638,26 @@ class DocumentStore(private val root: File) {
         return bake(dash, patches) == dash
     }
 
+    // -- the dashboard's own name (issue #57) -----------------------------------
+
+    /**
+     * Writes [name] into the dash document's `name` field — the name the
+     * library lists and every export carries — and returns it, or null when
+     * the entry has no dash document.
+     *
+     * The document is the source of truth (ADR 0004: LibreTune lifts `dash`
+     * verbatim), so a rename lands here first and the index follows it; the
+     * Baseline is left exactly as it was imported.
+     *
+     * @throws DocumentException when the document exists but cannot be read;
+     *   a rename must not paper over a torn document with a fresh one.
+     */
+    fun rename(id: String, name: String): String? {
+        val dash = readDash(id) ?: return null
+        writeAtomically(dashFile(id), JsonObject(dash + ("name" to JsonPrimitive(name))).toString())
+        return name
+    }
+
     // -- edits (patches baked into the dash document) ---------------------------
 
     /**
