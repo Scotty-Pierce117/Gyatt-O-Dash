@@ -100,11 +100,12 @@ mid-flight, which the runbook forbids.
 ## `dash` and `gauges`
 
 Verbatim v2 `DashFile` and `GaugeFile` documents, exactly as LibreTune stores them, with
-assets embedded (images and subset fonts travel base64 inside each gauge). The phone
+assets embedded (images and subset fonts travel base64; a gauge's assets live in the
+`GaugeFile`, a dashboard's images in `DashFile.assets`). The phone
 does **not** implement the model's strict parser: it reads the fields it knows and
 ignores the rest, so a bundle from a newer desktop still renders.
 
-Two model facts worth stating:
+Three model facts worth stating:
 
 - `LayoutRect` is normalized `0..1` within its page, and `anchor` records how an
   instance reacts to an aspect change. The current readers place instances by
@@ -112,6 +113,11 @@ Two model facts worth stating:
   ([ADR 0005](../adr/0005-the-page-is-a-fixed-canvas.md)).
 - A gauge instance references a gauge by ULID (`gauge_ref`); every reference must
   resolve inside the same bundle. A dangling reference is a **fatal** import error.
+- `Page.background { color?, image? }` paints the page frame, clipped to it:
+  `color` is a CSS colour and `image` is an asset id into
+  `DashFile.assets.images` (`{ id, kind: png | gif | svg, data }`). Gauges paint
+  above it. An unknown asset id draws nothing and warns; the image obeys the same
+  256 KiB warning / 2 MiB refusal budgets and SVG safety rules as gauge art.
 
 ## `channels` — the decode contract
 

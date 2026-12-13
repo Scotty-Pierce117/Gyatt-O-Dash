@@ -522,12 +522,13 @@ private fun handleAt(
     }?.first
 }
 
-/** The edit-mode bar: exit, reset everything, and the changed-gauge hint. */
+/** The edit-mode bar: exit, reset everything, background, and the changed-gauge hint. */
 @Composable
 internal fun EditTopBar(
     gaugeName: String?,
     canReset: Boolean,
     onDone: () -> Unit,
+    onBackground: () -> Unit,
     onResetAll: () -> Unit,
 ) {
     Row(
@@ -543,6 +544,7 @@ internal fun EditTopBar(
             modifier = Modifier.weight(1f),
             style = MaterialTheme.typography.titleSmall,
         )
+        TextButton(onClick = onBackground) { Text("Background") }
         TextButton(enabled = canReset, onClick = onResetAll) { Text("Reset all") }
     }
 }

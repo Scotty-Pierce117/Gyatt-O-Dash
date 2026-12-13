@@ -98,6 +98,8 @@ fun DashboardScreen(
     var selectedKey by remember { mutableStateOf<String?>(null) }
     var propertiesOpen by remember { mutableStateOf(false) }
     var pickerOpen by remember { mutableStateOf(false) }
+    var backgroundOpen by remember { mutableStateOf(false) }
+    var backgroundDraft by remember { mutableStateOf<PageBackgroundDraft?>(null) }
     var pendingRemap by remember { mutableStateOf<PendingRemap?>(null) }
     var dirty by remember { mutableStateOf(false) }
     var manipulating by remember { mutableStateOf(false) }
@@ -203,6 +205,7 @@ fun DashboardScreen(
         selectedKey = null
         propertiesOpen = false
         pickerOpen = false
+        backgroundOpen = false
         if (pending != Overrides.EMPTY) {
             // A gesture that never committed: show the document again.
             pending = Overrides.EMPTY
@@ -213,6 +216,29 @@ fun DashboardScreen(
             store.thumbFile(entry.id).delete()
             captured = false
             dirty = false
+        }
+    }
+
+    /**
+     * Opens the Background sheet for the page the host is showing. The host
+     * owns page state, so the current index is read back with the same DOM
+     * probe the chrome uses; an unreported host falls back to page one.
+     */
+    fun openBackground() {
+        val doc = dashDoc ?: return
+        fun show(index: Int) {
+            val pageId = pageIdAt(doc, index) ?: pageIdAt(doc, 0) ?: return
+            val draft = pageBackgroundOf(doc, pageId) ?: return
+            backgroundDraft = draft
+            backgroundOpen = true
+        }
+        val view = webViewRef.value
+        if (view == null) {
+            show(0)
+            return
+        }
+        view.evaluateJavascript(PAGE_INDEX_PROBE) { raw ->
+            show(raw?.trim('"')?.toIntOrNull() ?: 0)
         }
     }
 
@@ -405,7 +431,7 @@ fun DashboardScreen(
 
     // Back leaves editing, not the dashboard; a car user should never lose the
     // dash to a stray system gesture while a gauge is selected.
-    BackHandler(enabled = editMode && !propertiesOpen && !pickerOpen && pendingRemap == null) {
+    BackHandler(enabled = editMode && !propertiesOpen && !pickerOpen && !backgroundOpen && pendingRemap == null) {
         exitEdit()
     }
     BackHandler(enabled = settingsOpen) {
@@ -478,6 +504,7 @@ fun DashboardScreen(
                     canReset = hasBaseline &&
                         (pending.pages.isNotEmpty() || store.dashDiffers(entry.id)),
                     onDone = { exitEdit() },
+                    onBackground = { openBackground() },
                     onResetAll = {
                         // "Reset all" is now "Reset to Baseline": the whole
                         // dash document (and its gauges) restored from the
@@ -632,6 +659,34 @@ fun DashboardScreen(
                     }
                 },
             )
+        }
+
+        backgroundDraft?.let { draft ->
+            if (backgroundOpen) {
+                PageBackgroundSheet(
+                    draft = draft,
+                    onDismiss = { backgroundOpen = false },
+                    onApply = { color, image, removeImage ->
+                        // One document write: the page background plus (when an
+                        // image was imported) its dashboard-owned asset.
+                        val imageId = when {
+                            image != null -> image.id
+                            removeImage -> null
+                            else -> draft.imageId
+                        }
+                        store.setPageBackground(
+                            entry.id,
+                            draft.pageId,
+                            color,
+                            imageId,
+                            image?.toJson(),
+                        )
+                        dashJson = store.dashJson(entry.id).orEmpty()
+                        dirty = true
+                        backgroundOpen = false
+                    },
+                )
+            }
         }
 
         pendingRemap?.let { pending ->

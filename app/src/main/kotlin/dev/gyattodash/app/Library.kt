@@ -11,6 +11,7 @@ import dev.gyattodash.decoder.DocumentStore
 import dev.gyattodash.decoder.DocumentStore.MigrationReport
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 import java.io.File
 import java.time.Instant
 
@@ -241,6 +242,26 @@ class LibraryStore(private val root: File) {
 
     /** "Reset all": the whole dash document (and its gauges) from the Baseline. */
     fun resetToBaseline(id: String): Boolean = documents.resetToBaseline(id)
+
+    /**
+     * Commits one page background — colour and/or image — into the dash
+     * document, upserting the imported image's asset in the same write.
+     * Returns the new dash text.
+     */
+    fun setPageBackground(
+        id: String,
+        pageId: String,
+        color: String?,
+        image: String?,
+        imageAsset: JsonObject? = null,
+    ): String? = documents.setPageBackground(id, pageId, color, image, imageAsset)
+
+    /**
+     * Removes a page's background image and prunes its asset when no other
+     * page shares it. Returns the new dash text.
+     */
+    fun clearPageBackgroundImage(id: String, pageId: String): String? =
+        documents.clearPageBackgroundImage(id, pageId)
 
     /** Where an exported bundle lands; [export] writes it, existence is not implied. */
     fun exportFile(id: String): File = File(root, "exports/$id.gdash")
