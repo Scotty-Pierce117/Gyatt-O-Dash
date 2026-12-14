@@ -108,6 +108,8 @@ class EditSession internal constructor(
     private var batchBefore: Checkpoint? = null
     private var serial = 0L
     private var note: String? = null
+    /** Cached `dash != baseline`; edits and undo/redo invalidate it. */
+    private var differsFromBaselineCache: Boolean? = null
 
     /** Whether the buffer came back from a scratch draft. */
     val restored: Boolean = draft != null
@@ -166,7 +168,10 @@ class EditSession internal constructor(
     fun dashForEdit(): JsonObject = dash
 
     /** Whether the buffer's dash has moved away from the Baseline (reset target). */
-    fun differsFromBaseline(): Boolean = baselineDash?.let { it != dash } ?: false
+    fun differsFromBaseline(): Boolean = differsFromBaselineCache ?: run {
+        val baseline = baselineDash ?: return false
+        (baseline !== dash && baseline != dash).also { differsFromBaselineCache = it }
+    }
 
     // -- actions ---------------------------------------------------------------
 
@@ -210,6 +215,7 @@ class EditSession internal constructor(
         if (next !== dash) {
             dash = next
             dashText = null
+            differsFromBaselineCache = null
         }
         next
     }
@@ -248,6 +254,7 @@ class EditSession internal constructor(
             val before = gauges.keys.toSet()
             dash = baseDash
             dashText = null
+            differsFromBaselineCache = false
             gauges.clear()
             gauges.putAll(baseGauges)
             gaugeTexts.clear()
@@ -345,6 +352,7 @@ class EditSession internal constructor(
     private fun apply(state: Checkpoint) {
         dash = state.dash
         dashText = null
+        differsFromBaselineCache = null
         gauges.clear()
         gauges.putAll(state.gauges)
         gaugeTexts.clear()
