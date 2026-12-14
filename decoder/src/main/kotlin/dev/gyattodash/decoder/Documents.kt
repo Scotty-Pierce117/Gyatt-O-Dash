@@ -888,6 +888,38 @@ class DocumentStore(private val root: File) {
     }
 
     /**
+     * The label family's authored text and typography (`style.label`) in one
+     * atomic gauge-document write. Blank text is refused (the model's validator
+     * warns on it because imported documents may carry one; the editor does not
+     * author one) and a refusal writes nothing.
+     */
+    fun setGaugeLabelTypography(
+        id: String,
+        gaugeId: String,
+        label: GaugeEdits.LabelTypography,
+    ): GaugeEdits.Outcome {
+        GaugeEdits.labelProblem(label)?.let { return GaugeEdits.Outcome.Refused(it) }
+        return writeGauge(id, gaugeId) { GaugeEdits.withLabelTypography(it, label) }
+    }
+
+    /**
+     * One pictogram state's artwork (`style.pictogram.images.<state>`) in one
+     * atomic gauge-document write. A prepared image is upserted into the gauge's
+     * own `assets.images`; null removes the state's art so the engine fallback
+     * applies. A replaced or removed asset is pruned only if unreferenced.
+     */
+    fun setGaugePictogramImage(
+        id: String,
+        gaugeId: String,
+        state: String,
+        image: Backgrounds.PreparedImage?,
+    ): GaugeEdits.Outcome {
+        GaugeEdits.pictogramImageProblem(state)?.let { return GaugeEdits.Outcome.Refused(it) }
+        val asset = image?.toJson()
+        return writeGauge(id, gaugeId) { GaugeEdits.withPictogramImage(it, state, asset) }
+    }
+
+    /**
      * Reads, edits and writes one gauge document in a single step. A missing
      * or unreadable document is a refusal the editor shows: a gauge edit must
      * never invent the file it was meant to change.

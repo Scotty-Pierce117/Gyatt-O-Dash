@@ -171,7 +171,9 @@ object Exports {
             val id = gauge.string("id") ?: continue
             val label = gauge.string("name")?.takeIf { it.isNotBlank() } ?: id
             val data = gauge["data"] as? JsonObject
-            val own = data?.string("channel")
+            // A label binds nothing: its empty channel is not an unresolved
+            // binding to report.
+            val own = data?.string("channel")?.takeIf { it.isNotBlank() }
             val overridden = overrides[id].orEmpty()
             if (overridden.isNotEmpty()) {
                 includeAll(overridden, label)

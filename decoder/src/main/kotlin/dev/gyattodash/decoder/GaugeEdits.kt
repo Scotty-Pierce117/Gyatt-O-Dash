@@ -1,5 +1,7 @@
 package dev.gyattodash.decoder
 
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
@@ -66,6 +68,31 @@ object GaugeEdits {
         val unitInline: Boolean? = null,
     )
 
+    /**
+     * The `label` renderer's authored text and typography (`style.label`).
+     *
+     * The field names are the model's `StyleLabel` fields: `text` is the
+     * authored caption (distinct from the gauge's name and never in a group),
+     * `font` is the shared `FontRef`, `size` is a fraction of the short edge
+     * and `align` is `left`, `center` or `right`. A null field is an absent
+     * override, so the family default applies.
+     */
+    data class LabelTypography(
+        val text: String = "",
+        val family: String? = null,
+        val weight: Int? = null,
+        val italic: Boolean? = null,
+        /** Letter spacing in ems. */
+        val tracking: Double? = null,
+        /** Font size as a fraction of the component's short edge. */
+        val size: Double? = null,
+        /** `left`, `center` or `right`. */
+        val align: String? = null,
+    )
+
+    /** The five per-state artwork keys of a `pictogram`'s image map. */
+    val PICTOGRAM_STATES = listOf("low_crit", "low_warn", "normal", "warn", "crit")
+
     /** The facts the editor shows, read out of one gauge document. */
     data class Facts(
         val min: Double?,
@@ -81,6 +108,10 @@ object GaugeEdits {
         val palette: Map<String, String> = emptyMap(),
         /** The readout family's typography; empty when the gauge sets none. */
         val typography: Typography = Typography(),
+        /** The `label` renderer's authored text and typography. */
+        val label: LabelTypography = LabelTypography(),
+        /** The `pictogram` renderer's per-state asset ids (`style.pictogram.images`). */
+        val pictogramImages: Map<String, String> = emptyMap(),
     ) {
         /** Whether the document carries a usable range to seed the fields from. */
         val hasRange: Boolean get() = min != null && max != null
@@ -105,6 +136,10 @@ object GaugeEdits {
         val palette = style?.get("palette") as? JsonObject
         val readout = style?.get("readout") as? JsonObject
         val font = readout?.get("font") as? JsonObject
+        val label = style?.get("label") as? JsonObject
+        val labelFont = label?.get("font") as? JsonObject
+        val pictogram = style?.get("pictogram") as? JsonObject
+        val pictogramImages = pictogram?.get("images") as? JsonObject
         return Facts(
             min = number("min"),
             max = number("max"),
@@ -127,6 +162,18 @@ object GaugeEdits {
                 digits = (data?.get("digits") as? JsonPrimitive)?.intOrNull,
                 unitInline = (readout?.get("unit_inline") as? JsonPrimitive)?.booleanOrNull,
             ),
+            label = LabelTypography(
+                text = (label?.get("text") as? JsonPrimitive)?.contentOrNull.orEmpty(),
+                family = labelFont?.text("family"),
+                weight = (labelFont?.get("weight") as? JsonPrimitive)?.intOrNull,
+                italic = (labelFont?.get("italic") as? JsonPrimitive)?.booleanOrNull,
+                tracking = (labelFont?.get("tracking") as? JsonPrimitive)?.doubleOrNull,
+                size = (label?.get("size") as? JsonPrimitive)?.doubleOrNull,
+                align = label?.text("align"),
+            ),
+            pictogramImages = PICTOGRAM_STATES.mapNotNull { state ->
+                pictogramImages?.text(state)?.let { state to it }
+            }.toMap(),
         )
     }
 
@@ -183,8 +230,157 @@ object GaugeEdits {
         }
     }
 
+    /**
+     * The gauge document with its `label` text and typography replaced in one
+     * edit (`style.label`). Every field this section owns lands at the model's
+     * own path: `text`, `font.family`, `font.weight`, `font.italic`,
+     * `font.tracking`, `size`, `align`. A null override is removed, empty
+     * shells are pruned, and every other style block is merged through
+     * untouched. The text itself is preserved as authored; callers refuse a
+     * blank one with [labelProblem] before writing.
+     */
+    fun withLabelTypography(gauge: JsonObject, label: LabelTypography): JsonObject {
+        val style = (gauge["style"] as? JsonObject) ?: JsonObject(emptyMap())
+        val existing = (style["label"] as? JsonObject) ?: JsonObject(emptyMap())
+        val font = (existing["font"] as? JsonObject) ?: JsonObject(emptyMap())
+        val family = label.family?.trim()?.takeIf { it.isNotEmpty() }
+
+        var nextFont = font
+        nextFont = field(nextFont, "family", family?.let { JsonPrimitive(it) })
+        nextFont = field(nextFont, "weight", label.weight?.let { JsonPrimitive(it) })
+        nextFont = field(nextFont, "italic", label.italic?.let { JsonPrimitive(it) })
+        nextFont = field(nextFont, "tracking", label.tracking?.let { JsonPrimitive(it) })
+
+        var nextLabel = if (nextFont.isEmpty()) {
+            JsonObject(existing - "font")
+        } else {
+            JsonObject(existing + ("font" to nextFont))
+        }
+        nextLabel = field(
+            nextLabel,
+            "text",
+            label.text.takeIf { it.isNotEmpty() }?.let { JsonPrimitive(it) },
+        )
+        nextLabel = field(nextLabel, "size", label.size?.let { JsonPrimitive(it) })
+        nextLabel = field(nextLabel, "align", label.align?.let { JsonPrimitive(it) })
+
+        val nextStyle = if (nextLabel.isEmpty()) {
+            JsonObject(style - "label")
+        } else {
+            JsonObject(style + ("label" to nextLabel))
+        }
+        return if (nextStyle.isEmpty()) {
+            JsonObject(gauge - "style")
+        } else {
+            JsonObject(gauge + ("style" to nextStyle))
+        }
+    }
+
+    /**
+     * Why [label] cannot be written, or null when it can.
+     *
+     * The model's validator only *warns* about an empty label text because an
+     * authored document may still be imported; the editor refuses to author
+     * one ("a label draws its authored text, and the text is empty — nothing
+     * is rendered"). The remaining fields are a subset of the readout
+     * typography's rules: weight 100..900, finite tracking, positive size, one
+     * of the three alignments.
+     */
+    fun labelProblem(label: LabelTypography): String? {
+        if (label.text.trim().isEmpty()) {
+            return "A label draws its authored text, and the text is empty — nothing is rendered."
+        }
+        return typographyFieldsProblem(label.weight, label.tracking, label.size, label.align)
+    }
+
+    /** Why [state] is not one of the pictogram's five image keys, or null. */
+    fun pictogramImageProblem(state: String): String? =
+        if (state in PICTOGRAM_STATES) null else "\"$state\" is not a pictogram state."
+
+    /**
+     * The gauge document with one pictogram state's artwork replaced or
+     * removed (`style.pictogram.images.<state>`).
+     *
+     * A non-null [asset] is upserted into the gauge's own `assets.images` by
+     * its id and referenced from the state's slot; null removes the slot. A
+     * replaced or removed asset is pruned only when nothing else in the
+     * document still references it, so two states may share one asset and a
+     * face or lamp image is never dropped. Empty shells are pruned.
+     */
+    fun withPictogramImage(gauge: JsonObject, state: String, asset: JsonObject?): JsonObject {
+        if (state !in PICTOGRAM_STATES) return gauge
+        val assetId = asset?.text("id")
+        if (asset != null && assetId == null) return gauge
+        val style = (gauge["style"] as? JsonObject) ?: JsonObject(emptyMap())
+        val pictogram = (style["pictogram"] as? JsonObject) ?: JsonObject(emptyMap())
+        val images = (pictogram["images"] as? JsonObject) ?: JsonObject(emptyMap())
+        val previousId = images.text(state)
+        val nextImages = if (assetId == null) {
+            JsonObject(images - state)
+        } else {
+            JsonObject(images + (state to JsonPrimitive(assetId)))
+        }
+        val nextPictogram = if (nextImages.isEmpty()) {
+            JsonObject(pictogram - "images")
+        } else {
+            JsonObject(pictogram + ("images" to nextImages))
+        }
+        val nextStyle = if (nextPictogram.isEmpty()) {
+            JsonObject(style - "pictogram")
+        } else {
+            JsonObject(style + ("pictogram" to nextPictogram))
+        }
+        var next = if (nextStyle.isEmpty()) {
+            JsonObject(gauge - "style")
+        } else {
+            JsonObject(gauge + ("style" to nextStyle))
+        }
+        if (asset != null && assetId != null) {
+            next = Backgrounds.withImageAsset(next, asset)
+        }
+        if (previousId != null && previousId != assetId && !referencesAsset(next, previousId)) {
+            next = Backgrounds.withoutImageAsset(next, previousId)
+        }
+        return next
+    }
+
     /** The typography's allowed alignments (the model's `TextAlign`). */
     val ALIGNMENTS = listOf("left", "center", "right")
+
+    private fun typographyFieldsProblem(
+        weight: Int?,
+        tracking: Double?,
+        size: Double?,
+        align: String?,
+    ): String? {
+        weight?.let { value ->
+            if (value !in 100..900) return "The weight is a CSS weight from 100 to 900."
+        }
+        tracking?.let { value ->
+            if (!value.isFinite()) return "Tracking must be a finite number of ems."
+        }
+        size?.let { value ->
+            if (!value.isFinite() || value <= 0.0) {
+                return "The size is a fraction of the short edge and must be greater than 0."
+            }
+        }
+        align?.let { value ->
+            if (value !in ALIGNMENTS) return "Alignment must be left, center or right."
+        }
+        return null
+    }
+
+    /** True when [id] appears as a string anywhere outside the assets block. */
+    private fun referencesAsset(gauge: JsonObject, id: String): Boolean {
+        val outside = JsonObject(gauge - "assets")
+        return containsString(outside, id)
+    }
+
+    private fun containsString(element: JsonElement, id: String): Boolean = when (element) {
+        is JsonPrimitive -> element.isString && element.content == id
+        is JsonArray -> element.any { containsString(it, id) }
+        is JsonObject -> element.values.any { containsString(it, id) }
+    }
 
     /**
      * Why [typography] cannot be written, or null when it can.
@@ -195,20 +391,12 @@ object GaugeEdits {
      * that, so a larger number would silently do nothing).
      */
     fun typographyProblem(typography: Typography): String? {
-        typography.weight?.let { weight ->
-            if (weight !in 100..900) return "The weight is a CSS weight from 100 to 900."
-        }
-        typography.tracking?.let { tracking ->
-            if (!tracking.isFinite()) return "Tracking must be a finite number of ems."
-        }
-        typography.size?.let { size ->
-            if (!size.isFinite() || size <= 0.0) {
-                return "The size is a fraction of the short edge and must be greater than 0."
-            }
-        }
-        typography.align?.let { align ->
-            if (align !in ALIGNMENTS) return "Alignment must be left, center or right."
-        }
+        typographyFieldsProblem(
+            typography.weight,
+            typography.tracking,
+            typography.size,
+            typography.align,
+        )?.let { return it }
         typography.digits?.let { digits ->
             if (digits !in 0..6) return "Digits must be a whole number from 0 to 6."
         }

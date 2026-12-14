@@ -1,0 +1,166 @@
+{
+  "kind": "gdash",
+  "format_version": 2,
+  "min_reader": 2,
+  "dashboard_id": "label-pictogram",
+  "exported_at": "2026-12-14T00:00:00Z",
+  "exporter": {
+    "app": "LibreTune",
+    "version": "label-pictogram-fixture"
+  },
+  "source": {
+    "ini_file": "demo.ini",
+    "ini_signature": "rusEFI 2025062409.2025.06.26.epicECU.2089451084"
+  },
+  "viewport": {
+    "aspect": 2.1667,
+    "safe_insets": {
+      "top": 0,
+      "right": 0,
+      "bottom": 0,
+      "left": 0
+    }
+  },
+  "orientation": "landscape",
+  "dash": {
+    "schema_version": 2,
+    "name": "Label & Pictogram Demo",
+    "pages": [
+      {
+        "id": "main",
+        "name": "Main",
+        "background": {
+          "color": "#0b0e13"
+        },
+        "items": [
+          {
+            "gauge_ref": "01J8DASHPCT100000000000001",
+            "layout": {
+              "x": 0.36,
+              "y": 0.14,
+              "w": 0.28,
+              "h": 0.5
+            }
+          },
+          {
+            "gauge_ref": "01J8DASHCAP100000000000001",
+            "layout": {
+              "x": 0.25,
+              "y": 0.7,
+              "w": 0.5,
+              "h": 0.12
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "gauges": [
+    {
+      "schema_version": 2,
+      "id": "01J8DASHCAP100000000000001",
+      "name": "Coolant Caption",
+      "data": {
+        "channel": "",
+        "range": {
+          "min": 0,
+          "max": 1
+        }
+      },
+      "renderer": {
+        "id": "label"
+      },
+      "style": {
+        "label": {
+          "text": "Coolant °F",
+          "size": 0.55,
+          "align": "center"
+        }
+      }
+    },
+    {
+      "schema_version": 2,
+      "id": "01J8DASHPCT100000000000001",
+      "name": "Coolant",
+      "data": {
+        "channel": "coolant",
+        "fallbacks": [
+          "clt",
+          "CLT"
+        ],
+        "units": "°F",
+        "range": {
+          "min": 0,
+          "max": 280
+        },
+        "low_crit": 32,
+        "low_warn": 150,
+        "warn": 230,
+        "crit": 250
+      },
+      "renderer": {
+        "id": "pictogram"
+      },
+      "style": {
+        "pictogram": {
+          "images": {
+            "low_crit": "pict-low-crit",
+            "low_warn": "pict-low-warn",
+            "normal": "pict-normal",
+            "warn": "pict-warn",
+            "crit": "pict-crit"
+          }
+        }
+      },
+      "assets": {
+        "images": [
+          {
+            "id": "pict-low-crit",
+            "kind": "svg",
+            "data": "PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCI+PHBhdGggZD0iTTI5IDEwaDZ2MjlhMTAgMTAgMCAxIDEtNiAweiIgZmlsbD0iI2E4NTVmNyIvPjwvc3ZnPg=="
+          },
+          {
+            "id": "pict-low-warn",
+            "kind": "svg",
+            "data": "PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCI+PHBhdGggZD0iTTI5IDEwaDZ2MjlhMTAgMTAgMCAxIDEtNiAweiIgZmlsbD0iIzRGQzNGNyIvPjwvc3ZnPg=="
+          },
+          {
+            "id": "pict-normal",
+            "kind": "svg",
+            "data": "PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCI+PHBhdGggZD0iTTI5IDEwaDZ2MjlhMTAgMTAgMCAxIDEtNiAweiIgZmlsbD0iIzIyYzU1ZSIvPjwvc3ZnPg=="
+          },
+          {
+            "id": "pict-warn",
+            "kind": "svg",
+            "data": "PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCI+PHBhdGggZD0iTTI5IDEwaDZ2MjlhMTAgMTAgMCAxIDEtNiAweiIgZmlsbD0iI2VhYjMwOCIvPjwvc3ZnPg=="
+          },
+          {
+            "id": "pict-crit",
+            "kind": "svg",
+            "data": "PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCI+PHBhdGggZD0iTTI5IDEwaDZ2MjlhMTAgMTAgMCAxIDEtNiAweiIgZmlsbD0iI2VmNDQ0NCIvPjwvc3ZnPg=="
+          }
+        ]
+      }
+    }
+  ],
+  "channels": {
+    "envelope": "msEnvelope_1.0",
+    "byte_order": "little",
+    "block_size": 2268,
+    "has_status_byte": true,
+    "crc": "crc32-ieee",
+    "entries": [
+      {
+        "name": "coolant",
+        "source": "raw",
+        "raw": {
+          "offset": 12,
+          "type": "i16"
+        },
+        "scale": 0.01,
+        "translate": 0,
+        "units": "deg C"
+      }
+    ]
+  }
+}

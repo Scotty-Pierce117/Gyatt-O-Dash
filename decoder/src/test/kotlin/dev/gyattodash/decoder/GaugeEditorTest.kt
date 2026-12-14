@@ -14,6 +14,7 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.jupiter.api.io.TempDir
@@ -448,5 +449,289 @@ class GaugeEditorTest {
         assertEquals("left", readout["align"]!!.jsonPrimitive.content)
         assertEquals(false, readout["unit_inline"]!!.jsonPrimitive.booleanOrNull)
         assertEquals(2, gauge["data"]!!.jsonObject["digits"]!!.jsonPrimitive.intOrNull)
+    }
+
+    // -- label + pictogram (issue #64) ------------------------------------------
+
+    private val labelDashboard = "label-pictogram"
+    private val labelId = "01J8DASHCAP100000000000001"
+    private val pictogramId = "01J8DASHPCT100000000000001"
+    private val labelText = "Coolant °F"
+
+    private fun labelStore(): DocumentStore {
+        val store = DocumentStore(tmp.resolve("library-label-pictogram"))
+        val file = File(System.getProperty("gdash.fixtures") ?: "../docs/spec/fixtures")
+            .resolve("label-pictogram.gdash")
+        val bundle = Bundle.parse(file.readText())
+        store.thaw(bundle, file.readBytes(), patchesJson = null)
+        return store
+    }
+
+    private fun svg(text: String): ByteArray = text.toByteArray(Charsets.UTF_8)
+
+    private fun JsonObject.imageIds(): Set<String> =
+        ((this["assets"] as? JsonObject)?.get("images") as? JsonArray)
+            ?.mapNotNull { (it as? JsonObject)?.get("id")?.jsonPrimitive?.contentOrNull }
+            ?.toSet()
+            .orEmpty()
+
+    @Test
+    fun `the label facts read the authored text and typography`() {
+        val store = labelStore()
+        assertEquals(
+            GaugeEdits.LabelTypography(text = labelText, size = 0.55, align = "center"),
+            store.gaugeFacts(labelDashboard, labelId)?.label,
+        )
+    }
+
+    @Test
+    fun `every label typography field round-trips and clears as an override`() {
+        val cases = listOf(
+            Triple(
+                "style.label.font.family",
+                "IBM Plex Sans",
+                GaugeEdits.LabelTypography(text = labelText, family = "IBM Plex Sans"),
+            ),
+            Triple(
+                "style.label.font.weight",
+                "700",
+                GaugeEdits.LabelTypography(text = labelText, weight = 700),
+            ),
+            Triple(
+                "style.label.font.italic",
+                "true",
+                GaugeEdits.LabelTypography(text = labelText, italic = true),
+            ),
+            Triple(
+                "style.label.font.tracking",
+                "0.05",
+                GaugeEdits.LabelTypography(text = labelText, tracking = 0.05),
+            ),
+            Triple(
+                "style.label.size",
+                "0.45",
+                GaugeEdits.LabelTypography(text = labelText, size = 0.45),
+            ),
+            Triple(
+                "style.label.align",
+                "right",
+                GaugeEdits.LabelTypography(text = labelText, align = "right"),
+            ),
+        )
+        for ((path, expected, changed) in cases) {
+            val store = labelStore()
+            written(store.setGaugeLabelTypography(labelDashboard, labelId, changed))
+
+            val gauge = store.gaugeDocument(labelDashboard, labelId)!!
+            assertEquals(expected, at(gauge, path)?.content, "$path did not land in the document")
+            assertEquals(changed, store.gaugeFacts(labelDashboard, labelId)?.label, "$path did not read back")
+            // The authored text is a gauge-document fact; the label still binds nothing.
+            val data = gauge["data"]!!.jsonObject
+            assertEquals("", data["channel"]!!.jsonPrimitive.content)
+            assertEquals(labelText, at(gauge, "style.label.text")?.content)
+
+            // Clearing is override removal; only the required authored text stays.
+            written(
+                store.setGaugeLabelTypography(
+                    labelDashboard,
+                    labelId,
+                    GaugeEdits.LabelTypography(text = labelText),
+                ),
+            )
+            val cleared = store.gaugeDocument(labelDashboard, labelId)!!
+            assertNull(at(cleared, path), "$path stayed as an empty override")
+            assertEquals(labelText, at(cleared, "style.label.text")?.content)
+            assertEquals(
+                GaugeEdits.LabelTypography(text = labelText),
+                store.gaugeFacts(labelDashboard, labelId)?.label,
+            )
+        }
+    }
+
+    @Test
+    fun `a blank label text is refused and nothing is written`() {
+        val store = labelStore()
+        val before = store.gaugeFile(labelDashboard, labelId).readText()
+        val factsBefore = store.gaugeFacts(labelDashboard, labelId)
+
+        for (blank in listOf("", "   ", "\t\n")) {
+            val message = refused(
+                store.setGaugeLabelTypography(
+                    labelDashboard,
+                    labelId,
+                    GaugeEdits.LabelTypography(text = blank, size = 0.4),
+                ),
+            )
+            assertTrue(message.contains("authored text"), "unexpected refusal: $message")
+            assertTrue(message.contains("empty"), "unexpected refusal: $message")
+        }
+        assertEquals(before, store.gaugeFile(labelDashboard, labelId).readText())
+        assertEquals(factsBefore, store.gaugeFacts(labelDashboard, labelId))
+    }
+
+    @Test
+    fun `a label typography the model would not accept is refused and nothing is written`() {
+        val store = labelStore()
+        val before = store.gaugeFile(labelDashboard, labelId).readText()
+        val cases = listOf(
+            GaugeEdits.LabelTypography(text = labelText, weight = 50) to "100 to 900",
+            GaugeEdits.LabelTypography(text = labelText, weight = 1000) to "100 to 900",
+            GaugeEdits.LabelTypography(text = labelText, size = 0.0) to "greater than 0",
+            GaugeEdits.LabelTypography(text = labelText, size = Double.NaN) to "greater than 0",
+            GaugeEdits.LabelTypography(text = labelText, align = "middle") to "left, center or right",
+            GaugeEdits.LabelTypography(text = labelText, tracking = Double.POSITIVE_INFINITY) to "finite",
+        )
+        for ((label, expected) in cases) {
+            assertTrue(
+                refused(store.setGaugeLabelTypography(labelDashboard, labelId, label)).contains(expected),
+                "expected a refusal mentioning \"$expected\" for $label",
+            )
+        }
+        assertEquals(before, store.gaugeFile(labelDashboard, labelId).readText())
+    }
+
+    @Test
+    fun `an export carries the label typography the phone authored`() {
+        val store = labelStore()
+        written(
+            store.setGaugeLabelTypography(
+                labelDashboard,
+                labelId,
+                GaugeEdits.LabelTypography(
+                    text = "Oil Temp °F",
+                    family = "Dash Sans",
+                    weight = 700,
+                    italic = true,
+                    tracking = 0.04,
+                    size = 0.5,
+                    align = "left",
+                ),
+            ),
+        )
+        val exported = Json.parseToJsonElement(store.exportText(labelDashboard, "0.0.1")).jsonObject
+        val gauge = exported["gauges"]!!.jsonArray.map { it.jsonObject }
+            .single { it["id"]!!.jsonPrimitive.content == labelId }
+        val label = gauge["style"]!!.jsonObject["label"]!!.jsonObject
+        val font = label["font"]!!.jsonObject
+        assertEquals("Oil Temp °F", label["text"]!!.jsonPrimitive.content)
+        assertEquals("Dash Sans", font["family"]!!.jsonPrimitive.content)
+        assertEquals(700, font["weight"]!!.jsonPrimitive.intOrNull)
+        assertEquals(true, font["italic"]!!.jsonPrimitive.booleanOrNull)
+        assertEquals(0.04, font["tracking"]!!.jsonPrimitive.doubleOrNull)
+        assertEquals(0.5, label["size"]!!.jsonPrimitive.doubleOrNull)
+        assertEquals("left", label["align"]!!.jsonPrimitive.content)
+    }
+
+    @Test
+    fun `the pictogram facts read all five per-state artwork ids`() {
+        val store = labelStore()
+        assertEquals(
+            mapOf(
+                "low_crit" to "pict-low-crit",
+                "low_warn" to "pict-low-warn",
+                "normal" to "pict-normal",
+                "warn" to "pict-warn",
+                "crit" to "pict-crit",
+            ),
+            store.gaugeFacts(labelDashboard, pictogramId)?.pictogramImages,
+        )
+    }
+
+    @Test
+    fun `a pictogram art pick upserts its asset, prunes a replaced one, and removes back to fallback`() {
+        val store = labelStore()
+        val art = (Backgrounds.prepare(
+            svg("""<svg xmlns="http://www.w3.org/2000/svg"><rect width="8" height="8"/></svg>"""),
+        ) as Backgrounds.Check.Accepted).image
+
+        val writtenText = written(
+            store.setGaugePictogramImage(labelDashboard, pictogramId, "warn", art),
+        )
+        val afterSet = Json.parseToJsonElement(writtenText).jsonObject
+        assertEquals(
+            art.id,
+            at(afterSet, "style.pictogram.images.warn")?.content,
+        )
+        val assets = ((afterSet["assets"] as JsonObject)["images"] as JsonArray)
+            .map { it.jsonObject }
+        assertTrue(assets.any { it["id"]!!.jsonPrimitive.content == art.id && it["kind"]!!.jsonPrimitive.content == "svg" })
+        assertTrue("pict-warn" !in afterSet.imageIds(), "the replaced state's own art should be pruned")
+        assertEquals(5, assets.size)
+        assertEquals(art.id, store.gaugeFacts(labelDashboard, pictogramId)?.pictogramImages?.get("warn"))
+        // The other states and that gauge's own facts stand; the label is untouched.
+        assertEquals("pict-crit", store.gaugeFacts(labelDashboard, pictogramId)?.pictogramImages?.get("crit"))
+        assertEquals(
+            GaugeEdits.LabelTypography(text = labelText, size = 0.55, align = "center"),
+            store.gaugeFacts(labelDashboard, labelId)?.label,
+        )
+
+        // Share the same asset with another state: removing one keeps the asset.
+        written(store.setGaugePictogramImage(labelDashboard, pictogramId, "crit", art))
+        val shared = store.gaugeDocument(labelDashboard, pictogramId)!!
+        assertEquals(art.id, at(shared, "style.pictogram.images.crit")?.content)
+        assertEquals(
+            4,
+            ((shared["assets"] as JsonObject)["images"] as JsonArray).size,
+            "a shared asset is upserted once, and the replaced crit art is pruned",
+        )
+        written(store.setGaugePictogramImage(labelDashboard, pictogramId, "warn", null))
+        val afterRemoveOne = store.gaugeDocument(labelDashboard, pictogramId)!!
+        assertNull(at(afterRemoveOne, "style.pictogram.images.warn"))
+        assertTrue(art.id in afterRemoveOne.imageIds(), "an asset still used by another state stays")
+
+        // Removing the last reference prunes the asset and leaves the fallback unset.
+        written(store.setGaugePictogramImage(labelDashboard, pictogramId, "crit", null))
+        val afterRemoveLast = store.gaugeDocument(labelDashboard, pictogramId)!!
+        assertNull(at(afterRemoveLast, "style.pictogram.images.crit"))
+        assertTrue(art.id !in afterRemoveLast.imageIds(), "the unreferenced asset is pruned")
+        assertEquals("pict-low-crit", store.gaugeFacts(labelDashboard, pictogramId)?.pictogramImages?.get("low_crit"))
+    }
+
+    @Test
+    fun `a pictogram state outside the five is refused and nothing is written`() {
+        val store = labelStore()
+        val before = store.gaugeFile(labelDashboard, pictogramId).readText()
+        val art = (Backgrounds.prepare(svg("<svg xmlns=\"http://www.w3.org/2000/svg\"/>")) as Backgrounds.Check.Accepted).image
+
+        val message = refused(
+            store.setGaugePictogramImage(labelDashboard, pictogramId, "hot", art),
+        )
+        assertTrue(message.contains("not a pictogram state"), message)
+        assertEquals(before, store.gaugeFile(labelDashboard, pictogramId).readText())
+    }
+
+    @Test
+    fun `a pictogram art pick refuses active SVG and writes nothing`() {
+        val store = labelStore()
+        val before = store.gaugeFile(labelDashboard, pictogramId).readText()
+        val check = Backgrounds.prepare(svg("<svg><script>alert(1)</script></svg>"))
+        assertTrue(check is Backgrounds.Check.Refused, "the shared seam must refuse active SVG")
+
+        // The seam's refusal never reaches the store; the document is untouched.
+        assertEquals(before, store.gaugeFile(labelDashboard, pictogramId).readText())
+    }
+
+    @Test
+    fun `an export carries the pictogram artwork the phone authored`() {
+        val store = labelStore()
+        val art = (Backgrounds.prepare(
+            svg("""<svg xmlns="http://www.w3.org/2000/svg"><circle cx="4" cy="4" r="4"/></svg>"""),
+        ) as Backgrounds.Check.Accepted).image
+        written(store.setGaugePictogramImage(labelDashboard, pictogramId, "normal", art))
+
+        val exported = Json.parseToJsonElement(store.exportText(labelDashboard, "0.0.1")).jsonObject
+        val gauge = exported["gauges"]!!.jsonArray.map { it.jsonObject }
+            .single { it["id"]!!.jsonPrimitive.content == pictogramId }
+        assertEquals(
+            art.id,
+            at(gauge, "style.pictogram.images.normal")?.content,
+        )
+        val assets = ((gauge["assets"]!!.jsonObject["images"]) as JsonArray)
+            .map { it.jsonObject }
+        assertTrue(assets.any {
+            it["id"]!!.jsonPrimitive.content == art.id &&
+                it["data"]!!.jsonPrimitive.content == art.data
+        })
+        assertTrue("pict-normal" !in assets.map { it["id"]!!.jsonPrimitive.content })
     }
 }

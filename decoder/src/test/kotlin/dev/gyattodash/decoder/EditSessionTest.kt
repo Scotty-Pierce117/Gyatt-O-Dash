@@ -581,8 +581,8 @@ class EditSessionTest {
     }
 
     /** Walks the session's undo trail without changing it. */
-    private fun undoDepth(store: DocumentStore): Int {
-        val scratch = scratchJson(store)
+    private fun undoDepth(store: DocumentStore, entry: String = id): Int {
+        val scratch = scratchJson(store, entry)
         return scratch["actions"]!!.jsonPrimitive.content.toInt()
     }
 
@@ -713,8 +713,67 @@ class EditSessionTest {
         assertEquals("kN", store.gaugeFacts(id, "fixture-tach")!!.units)
     }
 
+    @Test
+    fun `label and pictogram writes land in the buffered session and Save commits them`() {
+        val entry = "label-pictogram"
+        val labelId = "01J8DASHCAP100000000000001"
+        val pictogramId = "01J8DASHPCT100000000000001"
+        val fixture = File(System.getProperty("gdash.fixtures") ?: "../docs/spec/fixtures")
+            .resolve("label-pictogram.gdash")
+        val store = newStore("label-pictogram-library")
+        val bundle = Bundle.parse(fixture.readText())
+        store.thaw(bundle, fixture.readBytes(), patchesJson = null)
+
+        val beforeLabel = store.gaugeFile(entry, labelId).readText()
+        val beforePictogram = store.gaugeFile(entry, pictogramId).readText()
+        store.openSession(entry)
+
+        writtenOutcome(
+            store.setGaugeLabelTypography(
+                entry,
+                labelId,
+                GaugeEdits.LabelTypography(text = "Oil Temp °F", size = 0.5, align = "left"),
+            ),
+        )
+        val art = (Backgrounds.prepare(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\"><rect width=\"8\" height=\"8\"/></svg>"
+                .toByteArray(Charsets.UTF_8),
+        ) as Backgrounds.Check.Accepted).image
+        writtenOutcome(store.setGaugePictogramImage(entry, pictogramId, "normal", art))
+
+        // The buffer is the source of truth while editing; no document moved.
+        assertEquals("Oil Temp °F", store.gaugeFacts(entry, labelId)?.label?.text)
+        assertEquals(0.5, store.gaugeFacts(entry, labelId)?.label?.size)
+        assertEquals(art.id, store.gaugeFacts(entry, pictogramId)?.pictogramImages?.get("normal"))
+        assertEquals(beforeLabel, store.gaugeFile(entry, labelId).readText())
+        assertEquals(beforePictogram, store.gaugeFile(entry, pictogramId).readText())
+        assertTrue(store.sessionState(entry)!!.dirty)
+        assertEquals(2, undoDepth(store, entry))
+
+        // Undo walks each write as its own action.
+        store.undoSession(entry)
+        assertEquals("pict-normal", store.gaugeFacts(entry, pictogramId)?.pictogramImages?.get("normal"))
+        assertEquals("Oil Temp °F", store.gaugeFacts(entry, labelId)?.label?.text)
+        store.redoSession(entry)
+
+        assertTrue(store.saveSession(entry))
+        assertFalse(store.sessionState(entry)!!.dirty)
+        assertTrue(store.gaugeFile(entry, labelId).readText() != beforeLabel)
+        assertTrue(store.gaugeFile(entry, pictogramId).readText() != beforePictogram)
+        // Committed documents are the buffer's facts.
+        val reopened = DocumentStore(File(tmp, "label-pictogram-reopened"))
+        reopened.thaw(Bundle.parse(store.exportText(entry, "test")), store.exportText(entry, "test").toByteArray(), null)
+        assertEquals("Oil Temp °F", reopened.gaugeFacts(entry, labelId)?.label?.text)
+        assertEquals(art.id, reopened.gaugeFacts(entry, pictogramId)?.pictogramImages?.get("normal"))
+    }
+
+    private fun writtenOutcome(outcome: GaugeEdits.Outcome): GaugeEdits.Outcome.Written {
+        assertTrue(outcome is GaugeEdits.Outcome.Written, "expected a write, got $outcome")
+        return outcome as GaugeEdits.Outcome.Written
+    }
+
     // -- helpers ----------------------------------------------------------------
 
-    private fun scratchJson(store: DocumentStore): JsonObject =
-        Json.parseToJsonElement(store.sessionDraftFile(id).readText()).jsonObject
+    private fun scratchJson(store: DocumentStore, entry: String = id): JsonObject =
+        Json.parseToJsonElement(store.sessionDraftFile(entry).readText()).jsonObject
 }
