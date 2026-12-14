@@ -46,5 +46,38 @@ class GaugeInfoTest {
         )
         assertEquals(null, unknown.rendererId)
         assertFalse(unknown.isReadout)
+        assertFalse(unknown.isLabel)
+        assertFalse(unknown.isPictogram)
+    }
+
+    @Test
+    fun `only a label advertises the label typography section and only a pictogram the art section`() {
+        val text = File(System.getProperty("gdash.fixtures") ?: "../docs/spec/fixtures")
+            .resolve("label-pictogram.gdash")
+            .readText()
+        val gauges = Bundle.parse(text).gaugeInfo()
+
+        val label = gauges.getValue("01J8DASHCAP100000000000001")
+        assertEquals("label", label.rendererId)
+        assertTrue(label.isLabel)
+        assertFalse(label.isReadout)
+        assertFalse(label.isPictogram)
+
+        val pictogram = gauges.getValue("01J8DASHPCT100000000000001")
+        assertEquals("pictogram", pictogram.rendererId)
+        assertTrue(pictogram.isPictogram)
+        assertFalse(pictogram.isReadout)
+        assertFalse(pictogram.isLabel)
+    }
+
+    @Test
+    fun `pictogram fallback hints name the on-art and the dimmed normal fallback`() {
+        assertTrue(pictogramFallbackHint("normal").contains("on-art"))
+        assertTrue(pictogramFallbackHint("normal").contains("off_dim"))
+        for (state in listOf("low_crit", "low_warn", "warn", "crit")) {
+            val hint = pictogramFallbackHint(state)
+            assertTrue("$state hint: $hint", hint.contains("on-art"))
+            assertTrue("$state hint: $hint", hint.contains("warn") && hint.contains("crit"))
+        }
     }
 }

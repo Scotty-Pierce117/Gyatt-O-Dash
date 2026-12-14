@@ -161,21 +161,13 @@ internal fun PageBackgroundSheet(
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
             error = null
-            val read = withContext(Dispatchers.IO) { readBackgroundBytes(context, uri) }
-            val bytes = when (read) {
-                is BackgroundBytes.Refused -> {
-                    error = read.message
-                    return@launch
-                }
-                is BackgroundBytes.Ok -> read.bytes
-            }
-            when (val check = withContext(Dispatchers.Default) { Backgrounds.prepare(bytes) }) {
-                is Backgrounds.Check.Accepted -> {
-                    pending = check.image
+            when (val picked = preparePickedImage(context, uri)) {
+                is PickedImage.Refused -> error = picked.message
+                is PickedImage.Prepared -> {
+                    pending = picked.image
                     removeImage = false
-                    notice = check.image.warning
+                    notice = picked.image.warning
                 }
-                is Backgrounds.Check.Refused -> error = check.message
             }
         }
     }
@@ -380,6 +372,29 @@ private fun colorOf(hex: String): Color = try {
     Color(android.graphics.Color.parseColor(hex))
 } catch (e: Exception) {
     Color.Transparent
+}
+
+/**
+ * The shared image-pick seam (page backgrounds and pictogram artwork): reads
+ * the picked document under the raw cap, transcodes/downscales/auto-orients
+ * photos to PNG, and runs the result through [Backgrounds.prepare] (budgets
+ * and SVG safety). A refusal names the reason for the sheet.
+ */
+internal sealed class PickedImage {
+    data class Prepared(val image: Backgrounds.PreparedImage) : PickedImage()
+    data class Refused(val message: String) : PickedImage()
+}
+
+internal suspend fun preparePickedImage(context: Context, uri: Uri): PickedImage {
+    val read = withContext(Dispatchers.IO) { readBackgroundBytes(context, uri) }
+    val bytes = when (read) {
+        is BackgroundBytes.Refused -> return PickedImage.Refused(read.message)
+        is BackgroundBytes.Ok -> read.bytes
+    }
+    return when (val check = withContext(Dispatchers.Default) { Backgrounds.prepare(bytes) }) {
+        is Backgrounds.Check.Accepted -> PickedImage.Prepared(check.image)
+        is Backgrounds.Check.Refused -> PickedImage.Refused(check.message)
+    }
 }
 
 /**

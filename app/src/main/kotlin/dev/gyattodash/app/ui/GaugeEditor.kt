@@ -1,5 +1,7 @@
 package dev.gyattodash.app
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -35,18 +37,22 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import dev.gyattodash.decoder.Backgrounds
 import dev.gyattodash.decoder.Bundle
 import dev.gyattodash.decoder.ChannelEntry
 import dev.gyattodash.decoder.GaugeEdits
 import dev.gyattodash.decoder.GroupEdits
 import dev.gyattodash.decoder.StateColours
 import dev.gyattodash.decoder.Thresholds
+import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -63,12 +69,14 @@ internal data class GaugeInfo(
     /** The renderer id; the family decides which editor sections exist. */
     val rendererId: String? = null,
 ) {
-    /**
-     * The readout family (`digital-readout`) is the only family with editable
-     * typography (issue #60, stage 3): every other renderer draws its own text
-     * and never shows the section.
-     */
+    /** The readout family (`digital-readout`) has editable typography (issue #60, stage 3). */
     val isReadout: Boolean get() = rendererId == "digital-readout"
+
+    /** A `label` authors its own text + typography and binds nothing (issue #64). */
+    val isLabel: Boolean get() = rendererId == "label"
+
+    /** A `pictogram` is the five-state threshold-art instrument (issue #64). */
+    val isPictogram: Boolean get() = rendererId == "pictogram"
 }
 
 private val gaugeJson = Json { ignoreUnknownKeys = true }
@@ -166,6 +174,9 @@ internal fun GaugeEditorSheet(
     onEditGroup: () -> Unit,
     onStateColour: (token: String, colour: String) -> Unit,
     onApplyTypography: (GaugeEdits.Typography) -> Unit,
+    onApplyLabelTypography: (GaugeEdits.LabelTypography) -> Unit,
+    /** One pictogram state's art; null removes the state's image (fallback). */
+    onSetPictogramImage: (state: String, image: Backgrounds.PreparedImage?) -> Unit,
     onReset: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -208,6 +219,9 @@ internal fun GaugeEditorSheet(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
 
+            // A label binds nothing and never joins a group (issue #44): its
+            // only authored surface is its text and typography.
+            if (!gauge.isLabel) {
             Spacer(Modifier.height(16.dp))
             Text("Binding", style = MaterialTheme.typography.titleMedium)
 
@@ -377,10 +391,20 @@ internal fun GaugeEditorSheet(
                 onStateColour = onStateColour,
             )
 
-            // The readout family is the only family whose text the editor can
-            // author: `digital-readout` draws a value from style.readout, while
-            // a dial's labels come from its ticks. Other families never see
-            // this section (issue #60, stage 3).
+            if (gauge.isPictogram) {
+                Spacer(Modifier.height(20.dp))
+                HorizontalDivider()
+                Spacer(Modifier.height(16.dp))
+                PictogramArtSection(
+                    facts = facts,
+                    message = message,
+                    onSetImage = onSetPictogramImage,
+                )
+            }
+            }
+
+            // The readout family's value typography (issue #60, stage 3) and
+            // the label's authored text + typography (issue #64).
             if (gauge.isReadout) {
                 Spacer(Modifier.height(20.dp))
                 HorizontalDivider()
@@ -389,6 +413,16 @@ internal fun GaugeEditorSheet(
                     facts = facts,
                     message = message,
                     onApply = onApplyTypography,
+                )
+            }
+            if (gauge.isLabel) {
+                Spacer(Modifier.height(20.dp))
+                HorizontalDivider()
+                Spacer(Modifier.height(16.dp))
+                LabelTypographySection(
+                    facts = facts,
+                    message = message,
+                    onApply = onApplyLabelTypography,
                 )
             }
 
@@ -1234,6 +1268,7 @@ private fun parseColour(value: String?): Color? {
 private fun stateLabel(token: String): String = when (token) {
     "low_crit" -> "Low critical"
     "low_warn" -> "Low warning"
+    "normal" -> "Normal"
     "warn" -> "Warning"
     "crit" -> "Critical"
     else -> token
@@ -1447,6 +1482,304 @@ private fun TypographySection(
     Spacer(Modifier.height(8.dp))
     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
         Button(onClick = { apply() }) { Text("Apply typography") }
+    }
+}
+
+// -- label text + typography (issue #64) --------------------------------------
+
+/**
+ * The `label` family's Typography section: the authored text first, then the
+ * same FontRef/size/alignment fields the readout's section uses, all bound to
+ * `style.label`. Blank text is refused on confirm with the model's own warning
+ * wording ("a label draws its authored text, and the text is empty — nothing
+ * is rendered") and nothing is written; every other field is an override that
+ * a blank field or "Default" removes.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun LabelTypographySection(
+    facts: GaugeEdits.Facts?,
+    message: String?,
+    onApply: (GaugeEdits.LabelTypography) -> Unit,
+) {
+    Text("Typography", style = MaterialTheme.typography.titleMedium)
+    Spacer(Modifier.height(4.dp))
+    if (facts == null) {
+        Text(
+            "This gauge has no document to hold its label.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.error,
+        )
+        return
+    }
+    Text(
+        "The label's authored text and type. The text is what the page draws — " +
+            "distinct from the gauge's name — and blanking a type field removes the override.",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+
+    val label = facts.label
+    var text by remember(facts) { mutableStateOf(label.text) }
+    var family by remember(facts) { mutableStateOf(label.family.orEmpty()) }
+    var weight by remember(facts) { mutableStateOf(label.weight?.toString().orEmpty()) }
+    var italic by remember(facts) { mutableStateOf(label.italic) }
+    var tracking by remember(facts) { mutableStateOf(numberText(label.tracking)) }
+    var size by remember(facts) { mutableStateOf(numberText(label.size)) }
+    var align by remember(facts) { mutableStateOf(label.align) }
+    var localError by remember(facts) { mutableStateOf<String?>(null) }
+
+    fun apply() {
+        val weightValue = weight.trim().takeIf { it.isNotEmpty() }?.toIntOrNull()
+        if (weight.isNotBlank() && weightValue == null) {
+            localError = "The weight is a whole CSS weight from 100 to 900."
+            return
+        }
+        val trackingValue = tracking.trim().takeIf { it.isNotEmpty() }?.toDoubleOrNull()
+        if (tracking.isNotBlank() && trackingValue == null) {
+            localError = "Tracking must be a number of ems."
+            return
+        }
+        val sizeValue = size.trim().takeIf { it.isNotEmpty() }?.toDoubleOrNull()
+        if (size.isNotBlank() && sizeValue == null) {
+            localError = "The size must be a decimal fraction of the short edge."
+            return
+        }
+        val next = GaugeEdits.LabelTypography(
+            text = text,
+            family = family.trim().ifBlank { null },
+            weight = weightValue,
+            italic = italic,
+            tracking = trackingValue,
+            size = sizeValue,
+            align = align,
+        )
+        localError = GaugeEdits.labelProblem(next)
+        if (localError != null) return
+        onApply(next)
+    }
+
+    Spacer(Modifier.height(8.dp))
+    OutlinedTextField(
+        value = text,
+        onValueChange = {
+            text = it
+            localError = null
+        },
+        modifier = Modifier.fillMaxWidth(),
+        singleLine = true,
+        label = { Text("Text") },
+        placeholder = { Text("e.g. Coolant °F") },
+        supportingText = { Text("The authored caption the page draws; it cannot be blank.") },
+    )
+    Spacer(Modifier.height(8.dp))
+    OutlinedTextField(
+        value = family,
+        onValueChange = {
+            family = it
+            localError = null
+        },
+        modifier = Modifier.fillMaxWidth(),
+        singleLine = true,
+        label = { Text("Font family") },
+        placeholder = { Text("IBM Plex Sans") },
+        supportingText = { Text("A system font, or one embedded in this gauge's assets.") },
+    )
+    Spacer(Modifier.height(8.dp))
+    Row(modifier = Modifier.fillMaxWidth()) {
+        OutlinedTextField(
+            value = weight,
+            onValueChange = {
+                weight = it
+                localError = null
+            },
+            modifier = Modifier.weight(1f),
+            singleLine = true,
+            label = { Text("Weight") },
+            placeholder = { Text("600") },
+            supportingText = { Text("100–900") },
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+        )
+        Spacer(Modifier.width(12.dp))
+        OutlinedTextField(
+            value = size,
+            onValueChange = {
+                size = it
+                localError = null
+            },
+            modifier = Modifier.weight(1f),
+            singleLine = true,
+            label = { Text("Size") },
+            placeholder = { Text("0.42") },
+            supportingText = { Text("Fraction of the short edge") },
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+        )
+    }
+    Spacer(Modifier.height(8.dp))
+    OutlinedTextField(
+        value = tracking,
+        onValueChange = {
+            tracking = it
+            localError = null
+        },
+        modifier = Modifier.fillMaxWidth(),
+        singleLine = true,
+        label = { Text("Tracking") },
+        placeholder = { Text("0") },
+        supportingText = { Text("Letter spacing, ems") },
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+    )
+    Spacer(Modifier.height(12.dp))
+    TypographyChoice(
+        label = "Italic",
+        options = listOf<Pair<String, Boolean?>>(
+            "Default" to null,
+            "Italic" to true,
+            "Upright" to false,
+        ),
+        selected = italic,
+        onSelect = {
+            italic = it
+            localError = null
+        },
+    )
+    Spacer(Modifier.height(8.dp))
+    TypographyChoice(
+        label = "Alignment",
+        options = listOf<Pair<String, String?>>("Default" to null) +
+            GaugeEdits.ALIGNMENTS.map { value ->
+                value.replaceFirstChar { it.uppercase() } to value as String?
+            },
+        selected = align,
+        onSelect = {
+            align = it
+            localError = null
+        },
+    )
+
+    val shown = localError ?: message
+    shown?.let {
+        Spacer(Modifier.height(4.dp))
+        Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+    }
+    Spacer(Modifier.height(8.dp))
+    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+        Button(onClick = { apply() }) { Text("Apply typography") }
+    }
+}
+
+// -- pictogram art (issue #64) ------------------------------------------------
+
+/** The documented state fallback shown on each pictogram art row. */
+internal fun pictogramFallbackHint(state: String): String = when (state) {
+    "normal" -> "Unset: falls back to the on-art dimmed by style.lamp.off_dim."
+    else -> "Unset: falls back to the on-art (warn → crit → low warn → low crit)."
+}
+
+/**
+ * The `pictogram` family's five per-state artwork rows. Each pick goes through
+ * the shared image seam ([preparePickedImage]) — raw cap, photo downscale/EXIF
+ * to PNG, budgets and SVG safety in `Backgrounds` — and writes that state's
+ * asset id into the gauge document. Removing a row's art restores the engine
+ * fallback shown on the row. Thresholds remain the existing section above,
+ * read-only for a group member as the groups contract requires.
+ */
+@Composable
+private fun PictogramArtSection(
+    facts: GaugeEdits.Facts?,
+    message: String?,
+    onSetImage: (state: String, image: Backgrounds.PreparedImage?) -> Unit,
+) {
+    Text("Pictogram art", style = MaterialTheme.typography.titleMedium)
+    Spacer(Modifier.height(4.dp))
+    if (facts == null) {
+        Text(
+            "This gauge has no document to hold its pictogram artwork.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.error,
+        )
+        return
+    }
+    Text(
+        "One image per threshold state. PNG, JPEG, GIF, HEIC, WEBP or SVG; photos are " +
+            "stored as PNG, downscaled to ~2048 px. Warns above 256 KiB, refused above 2 MiB, " +
+            "and SVG safety rules apply.",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var pendingState by remember { mutableStateOf<String?>(null) }
+    var notice by remember { mutableStateOf<String?>(null) }
+    var error by remember { mutableStateOf<String?>(null) }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        val state = pendingState ?: return@rememberLauncherForActivityResult
+        pendingState = null
+        scope.launch {
+            error = null
+            when (val picked = preparePickedImage(context, uri)) {
+                is PickedImage.Refused -> error = picked.message
+                is PickedImage.Prepared -> {
+                    notice = picked.image.warning
+                    onSetImage(state, picked.image)
+                }
+            }
+        }
+    }
+
+    Spacer(Modifier.height(8.dp))
+    for (state in GaugeEdits.PICTOGRAM_STATES) {
+        val imageId = facts.pictogramImages[state]
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(stateLabel(state), style = MaterialTheme.typography.bodyLarge)
+                Text(
+                    if (imageId != null) "Art set: $imageId" else "No art set",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    pictogramFallbackHint(state),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Column(horizontalAlignment = Alignment.End) {
+                TextButton(onClick = {
+                    error = null
+                    pendingState = state
+                    picker.launch(arrayOf("image/*", "image/svg+xml"))
+                }) {
+                    Text(if (imageId == null) "Choose…" else "Replace…")
+                }
+                if (imageId != null) {
+                    TextButton(onClick = {
+                        error = null
+                        notice = null
+                        onSetImage(state, null)
+                    }) {
+                        Text("Remove")
+                    }
+                }
+            }
+        }
+    }
+
+    notice?.let {
+        Spacer(Modifier.height(4.dp))
+        Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary)
+    }
+    val shown = error ?: message
+    shown?.let {
+        Spacer(Modifier.height(4.dp))
+        Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
     }
 }
 

@@ -3,6 +3,7 @@ package dev.gyattodash.app
 import android.content.ContentResolver
 import android.content.Context
 import android.net.Uri
+import dev.gyattodash.decoder.Backgrounds
 import dev.gyattodash.decoder.Bundle
 import dev.gyattodash.decoder.BundleException
 import dev.gyattodash.decoder.Bundles
@@ -496,6 +497,21 @@ class LibraryStore(private val root: File) {
         gaugeId: String,
         typography: GaugeEdits.Typography,
     ): GaugeEdits.Outcome = documents.setGaugeTypography(id, gaugeId, typography)
+
+    /** The label family's authored text and typography, in the gauge document. */
+    fun setGaugeLabelTypography(
+        id: String,
+        gaugeId: String,
+        label: GaugeEdits.LabelTypography,
+    ): GaugeEdits.Outcome = documents.setGaugeLabelTypography(id, gaugeId, label)
+
+    /** One pictogram state's artwork, in the gauge document. */
+    fun setGaugePictogramImage(
+        id: String,
+        gaugeId: String,
+        state: String,
+        image: Backgrounds.PreparedImage?,
+    ): GaugeEdits.Outcome = documents.setGaugePictogramImage(id, gaugeId, state, image)
 
     /** The gauge's standalone thresholds, zone jitter and fade (issue #60). */
     fun setGaugeThresholds(

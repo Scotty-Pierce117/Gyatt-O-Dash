@@ -1235,6 +1235,29 @@ fun DashboardScreen(
                                 ),
                             )
                         },
+                        onApplyLabelTypography = { label ->
+                            // The label's authored text + type is a gauge-document
+                            // fact (style.label): one atomic write, then rebuild.
+                            applyGaugeOutcome(
+                                store.setGaugeLabelTypography(
+                                    entry.id,
+                                    sheetGauge.id,
+                                    label,
+                                ),
+                            )
+                        },
+                        onSetPictogramImage = { state, image ->
+                            // One state's artwork: upsert/prune the gauge's own
+                            // asset and style.pictogram.images in one atomic write.
+                            applyGaugeOutcome(
+                                store.setGaugePictogramImage(
+                                    entry.id,
+                                    sheetGauge.id,
+                                    state,
+                                    image,
+                                ),
+                            )
+                        },
                         onReset = {
                             // The Baseline's instance is restored into the
                             // buffer. The gauge document's own facts (its range
