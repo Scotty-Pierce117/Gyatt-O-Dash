@@ -88,6 +88,25 @@ data class AspectModeState(
     fun cycle(): AspectModeState = copy(mode = mode.next)
 }
 
+/**
+ * One of the six 9-point placements a selected instance takes inside the page
+ * frame (issues #40, #61): the three horizontal ones place it across the frame,
+ * the three vertical ones down it.
+ */
+enum class AlignCommand(val label: String) {
+    Left("Left"),
+    Center("Center"),
+    Right("Right"),
+    Top("Top"),
+    Middle("Middle"),
+    Bottom("Bottom"),
+    ;
+
+    /** Whether the command places the rect across the frame or down it. */
+    val horizontal: Boolean
+        get() = this == Left || this == Center || this == Right
+}
+
 /** Full-canvas lines shown while a drag is snapped to a neighbour. */
 data class Guides(
     val vertical: Double? = null,
@@ -197,14 +216,53 @@ object EditGeometry {
 
         // A rect wider (or taller) than the page is legitimate (ADR 0005 clips
         // it at the frame), so the lower bound is 0, not a negative value.
-        val clampedX = x.coerceIn(0.0, (1.0 - start.w).coerceAtLeast(0.0))
+        val clampedX = x.coerceIn(0.0, originCap(start.w))
         if (abs(clampedX - x) > EPSILON) vertical = null
-        val clampedY = y.coerceIn(0.0, (1.0 - start.h).coerceAtLeast(0.0))
+        val clampedY = y.coerceIn(0.0, originCap(start.h))
         if (abs(clampedY - y) > EPSILON) horizontal = null
 
         return SnapResult(
             rect = LayoutRect(clean(clampedX), clean(clampedY), start.w, start.h),
             guides = Guides(vertical?.let(::clean), horizontal?.let(::clean)),
+        )
+    }
+
+    /**
+     * One 9-point alignment inside the page frame (issues #40, #61).
+     *
+     * The sides are kept exactly as authored; only the axis the command names
+     * moves. `Left` puts the left edge on the frame's (`x = 0`), `Center`
+     * centres the rect, `Right` puts its right edge on `1.0`, and the vertical
+     * three are the same on `y`. A rect may be wider or taller than the frame —
+     * ADR 0005 clips it — so the offset those compute can be negative;
+     * [originCap] floors the origin at 0 rather than throwing, exactly as
+     * [move] does. The offset lands on the 1% grid; the sides are un-snapped,
+     * because an alignment never resizes a gauge.
+     */
+    fun align(rect: LayoutRect, command: AlignCommand): LayoutRect {
+        val x = if (command.horizontal) {
+            when (command) {
+                AlignCommand.Left -> 0.0
+                AlignCommand.Center -> (1.0 - rect.w) / 2.0
+                else -> 1.0 - rect.w
+            }
+        } else {
+            rect.x
+        }
+        val y = if (command.horizontal) {
+            rect.y
+        } else {
+            when (command) {
+                AlignCommand.Top -> 0.0
+                AlignCommand.Middle -> (1.0 - rect.h) / 2.0
+                else -> 1.0 - rect.h
+            }
+        }
+        return LayoutRect(
+            clean(snapToGrid(x).coerceIn(0.0, originCap(rect.w))),
+            clean(snapToGrid(y).coerceIn(0.0, originCap(rect.h))),
+            clean(rect.w),
+            clean(rect.h),
         )
     }
 
@@ -470,6 +528,16 @@ object EditGeometry {
     }
 
     private const val EPSILON = 1e-9
+
+    /**
+     * The furthest a rect's origin may sit on the page, given one of its sides.
+     *
+     * A rect wider (or taller) than the page is legitimate — ADR 0005 clips it
+     * at the frame — so a negative origin is not: the cap floors at 0, which is
+     * what kept the first drag of such a rect from throwing
+     * (`coerceIn(0.0, negative)` is an exception, not a clamp).
+     */
+    private fun originCap(side: Double): Double = (1.0 - side).coerceAtLeast(0.0)
 
     private fun clean(value: Double): Double {
         if (value == 0.0) return 0.0

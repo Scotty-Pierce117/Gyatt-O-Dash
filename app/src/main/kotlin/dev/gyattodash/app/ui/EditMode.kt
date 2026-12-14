@@ -19,7 +19,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -45,6 +47,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -110,7 +113,8 @@ internal fun parseInstances(json: String): List<PlacedInstance> {
 /** A frame's worth of drag output, rendered only while a gesture is active. */
 private data class EditPreview(
     val guides: Guides = Guides(),
-    val readout: String? = null,
+    /** The rect the finger is making; the readout shows it, not the stored one. */
+    val rect: LayoutRect? = null,
 )
 
 private enum class EditGesture { None, Move, Resize, Pinch }
@@ -136,6 +140,10 @@ private val frameJson = Json { ignoreUnknownKeys = true }
  * #60): it opens the gauge editor. Body and corner are separate hit targets, so
  * a body hold never cycles a resize mode and a corner hold never opens an
  * editor; a tap only ever selects.
+ *
+ * A grid ([grid], issue #61) is drawn over the frame for the eyes only: the
+ * 5% and 10% lines never snap a gesture, and dragging keeps the 1% grid and the
+ * neighbour guides exactly as they were.
  */
 @Composable
 internal fun EditOverlay(
@@ -144,6 +152,8 @@ internal fun EditOverlay(
     selectedKey: String?,
     /** The page frame's on-screen rect, as the host mapped it; null before it reports. */
     frame: LayoutRect? = null,
+    /** The persistent 5%/10% grid over the frame (issue #61). Visual only. */
+    grid: Boolean = false,
     onSelect: (String?) -> Unit,
     onOpenEditor: (PlacedInstance) -> Unit,
     onManipulating: (Boolean) -> Unit,
@@ -190,6 +200,13 @@ internal fun EditOverlay(
     val handleFill = MaterialTheme.colorScheme.surfaceVariant
     val guideColor = MaterialTheme.colorScheme.secondary
     val chipColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.92f)
+    // The grid is a background rule under the selection and its guides, so it
+    // is the quiet end of the M3 line conventions: the app's own divider pair
+    // (outline for the strong rule, outline-variant for the fine one), faded a
+    // little so it reads through a gauge but never competes with it (#40, #61).
+    val gridMajor = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
+    val gridMinor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.75f)
+    val selected = instances.firstOrNull { it.key == selectedKey }
 
     Box(modifier = modifier) {
         Canvas(
@@ -304,7 +321,7 @@ internal fun EditOverlay(
                                             aspect.mode,
                                         )
                                         moved = true
-                                        preview = previewFor(active, current, null, aspect.mode)
+                                        preview = previewFor(current, null)
                                         latestLayout.value(active, current, false, aspect.mode)
                                     }
                                 } else {
@@ -331,7 +348,7 @@ internal fun EditOverlay(
                                                         .map { it.layout },
                                                 )
                                                 current = result.rect
-                                                preview = previewFor(active, current, result.guides, aspect.mode)
+                                                preview = previewFor(current, result.guides)
                                             } else if (gesture == EditGesture.Resize && startCorner != null) {
                                                 current = EditGeometry.resize(
                                                     active.layout,
@@ -340,7 +357,7 @@ internal fun EditOverlay(
                                                     pageDy,
                                                     aspect.mode,
                                                 )
-                                                preview = previewFor(active, current, null, aspect.mode)
+                                                preview = previewFor(current, null)
                                             }
                                             latestLayout.value(active, current, false, aspect.mode)
                                         }
@@ -392,7 +409,36 @@ internal fun EditOverlay(
             val frameRight = ((visibleFrame?.x ?: 0.0) + (visibleFrame?.w ?: 1.0))
                 .toFloat() * size.width
 
-            val selected = instances.firstOrNull { it.key == selectedKey }
+            // The persistent grid (issues #40, #61): 5% minor and 10% major
+            // lines of the page frame, through the same mapping as the
+            // gestures and the guides, so it is only ever inside the frame and
+            // never in the letterbox. It is drawn before the selection, which
+            // stays the loudest thing on screen.
+            if (grid) {
+                val majorWidth = 1.dp.toPx()
+                val minorWidth = 0.75.dp.toPx()
+                for (step in 0..GRID_STEPS) {
+                    val major = step % GRID_MAJOR_EVERY == 0
+                    val color = if (major) gridMajor else gridMinor
+                    val width = if (major) majorWidth else minorWidth
+                    val t = step.toFloat() / GRID_STEPS
+                    val x = frameLeft + (frameRight - frameLeft) * t
+                    drawLine(
+                        color = color,
+                        start = Offset(x, frameTop),
+                        end = Offset(x, frameBottom),
+                        strokeWidth = width,
+                    )
+                    val y = frameTop + (frameBottom - frameTop) * t
+                    drawLine(
+                        color = color,
+                        start = Offset(frameLeft, y),
+                        end = Offset(frameRight, y),
+                        strokeWidth = width,
+                    )
+                }
+            }
+
             if (selected != null) {
                 val left = selected.screen.x.toFloat() * size.width
                 val top = selected.screen.y.toFloat() * size.height
@@ -451,18 +497,25 @@ internal fun EditOverlay(
             }
         }
 
-        // The readout area is where the mode is told to the user (issues #39,
-        // #58): the live drag wins, then a mode that was just cycled to, then
-        // — for as long as a non-default mode is active — the mode itself.
-        val readout = preview.readout
-            ?: announced?.readout
-            ?: aspect.mode.takeIf { it != AspectMode.Locked }?.readout
-        readout?.let { text ->
+        // The readout area is where the rect is told to the user (issues #39,
+        // #58, #61): for as long as a gauge is selected its x/y/w/h stay here
+        // as percentages of the frame — the values the document stores — and a
+        // live drag replaces them with the finger's rect as it moves. The
+        // aspect mode rides beside them while a gesture runs, a cycle is
+        // announced, or a non-default mode is active.
+        val liveRect = preview.rect ?: selected?.layout
+        val mode = when {
+            preview.rect != null -> aspect.mode
+            announced != null -> announced
+            aspect.mode != AspectMode.Locked -> aspect.mode
+            else -> null
+        }
+        liveRect?.let { rect ->
             Text(
-                text,
+                readoutText(rect, mode),
                 modifier = Modifier
                     .align(Alignment.TopCenter)
-                    .padding(top = 52.dp)
+                    .padding(top = READOUT_TOP)
                     .background(chipColor, RoundedCornerShape(8.dp))
                     .padding(horizontal = 10.dp, vertical = 4.dp),
                 style = MaterialTheme.typography.labelMedium,
@@ -472,8 +525,36 @@ internal fun EditOverlay(
     }
 }
 
+/**
+ * The edit readout's line (issues #58, #61): one rect as percentages of the
+ * page frame — the very numbers the document stores — with the aspect mode
+ * named beside them when there is one active.
+ */
+internal fun readoutText(rect: LayoutRect, mode: AspectMode? = null): String {
+    val values = "x %.1f  y %.1f  w %.1f  h %.1f".format(
+        rect.x * 100.0,
+        rect.y * 100.0,
+        rect.w * 100.0,
+        rect.h * 100.0,
+    )
+    return if (mode == null) values else "$values  ·  ${mode.readout}"
+}
+
 /** How long a mode cycle stays announced when the mode is the default again. */
 private const val ANNOUNCE_MS = 2_200L
+
+/**
+ * Where the readout chip sits: clear of [EditTopBar]'s two rows (the hint row
+ * and the chip row), which is what keeps the coordinates readable while the
+ * bar is up.
+ */
+private val READOUT_TOP = 92.dp
+
+/** The grid's finest divisions: 20 steps of 5% across the frame (issue #61). */
+private const val GRID_STEPS = 20
+
+/** Every second step is a major line, so majors land every 10% (issue #61). */
+private const val GRID_MAJOR_EVERY = 2
 
 /**
  * Holds a touch still for the platform's long-press timeout (issue #58).
@@ -505,21 +586,8 @@ private suspend fun AwaitPointerEventScope.holdForLongPress(
     }
 }
 
-private fun previewFor(
-    instance: PlacedInstance,
-    rect: LayoutRect,
-    guides: Guides?,
-    mode: AspectMode,
-): EditPreview {
-    val text = "x %.1f  y %.1f  w %.1f  h %.1f  ·  %s".format(
-        rect.x * 100.0,
-        rect.y * 100.0,
-        rect.w * 100.0,
-        rect.h * 100.0,
-        mode.readout,
-    )
-    return EditPreview(guides = guides ?: Guides(), readout = text)
-}
+private fun previewFor(rect: LayoutRect, guides: Guides?): EditPreview =
+    EditPreview(guides = guides ?: Guides(), rect = rect)
 
 /**
  * A pixel displacement as page units, through the frame's screen rect — the
@@ -610,31 +678,101 @@ private fun handleAt(
     }?.first
 }
 
-/** The edit-mode bar: exit, reset everything, background, and the changed-gauge hint. */
+/**
+ * The edit-mode bar: exit, reset everything, background, the grid and align
+ * chips, and the changed-gauge hint (issues #58, #61).
+ *
+ * The existing row keeps its order — Done, the hint, Background, Reset all —
+ * and the two chips sit on a second row beneath it, so a portrait phone shows
+ * all of them without clipping. The readout sits just below the bar
+ * ([READOUT_TOP], as drawn in [EditOverlay]).
+ */
 @Composable
 internal fun EditTopBar(
     gaugeName: String?,
     canReset: Boolean,
+    /** The persistent grid overlay is on (issue #61); visual only. */
+    gridOn: Boolean,
+    /** A gauge is selected, so there is a rect for the nine commands to place. */
+    canAlign: Boolean,
     onDone: () -> Unit,
+    onToggleGrid: () -> Unit,
+    onAlign: (AlignCommand) -> Unit,
     onBackground: () -> Unit,
     onResetAll: () -> Unit,
 ) {
-    Row(
+    // The 9-point popover is a detail of this bar: it closes on any command,
+    // and a selection that goes away takes it with the commands it offered.
+    var alignOpen by remember { mutableStateOf(false) }
+    LaunchedEffect(canAlign) {
+        if (!canAlign) alignOpen = false
+    }
+    val pick: (AlignCommand) -> Unit = { command ->
+        onAlign(command)
+        alignOpen = false
+    }
+
+    Column(
         modifier = Modifier
             .fillMaxWidth()
             .background(Color(0xCC000000))
             .padding(horizontal = 8.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
     ) {
-        TextButton(onClick = onDone) { Text("Done") }
-        Text(
-            gaugeName?.let { "Editing $it" } ?: "Edit layout",
-            modifier = Modifier.weight(1f),
-            style = MaterialTheme.typography.titleSmall,
-        )
-        TextButton(onClick = onBackground) { Text("Background") }
-        TextButton(enabled = canReset, onClick = onResetAll) { Text("Reset all") }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            TextButton(onClick = onDone) { Text("Done") }
+            Text(
+                gaugeName?.let { "Editing $it" } ?: "Edit layout",
+                modifier = Modifier.weight(1f),
+                style = MaterialTheme.typography.titleSmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            TextButton(onClick = onBackground) { Text("Background") }
+            TextButton(enabled = canReset, onClick = onResetAll) { Text("Reset all") }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            FilterChip(
+                selected = gridOn,
+                onClick = onToggleGrid,
+                label = { Text("Grid") },
+            )
+            Box {
+                FilterChip(
+                    selected = alignOpen,
+                    enabled = canAlign,
+                    onClick = { alignOpen = true },
+                    label = { Text("Align") },
+                )
+                DropdownMenu(
+                    expanded = alignOpen && canAlign,
+                    onDismissRequest = { alignOpen = false },
+                ) {
+                    // Two compact rows: across the frame, then down it.
+                    Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                        AlignCommand.entries.filter { it.horizontal }
+                            .forEach { AlignItem(it, pick) }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                        AlignCommand.entries.filterNot { it.horizontal }
+                            .forEach { AlignItem(it, pick) }
+                    }
+                }
+            }
+        }
     }
+}
+
+/** One of the six labels in the align popover. */
+@Composable
+private fun AlignItem(command: AlignCommand, onClick: (AlignCommand) -> Unit) {
+    TextButton(onClick = { onClick(command) }) { Text(command.label) }
 }
 
 /** A cross-quantity remap is a decision, not something to apply silently. */

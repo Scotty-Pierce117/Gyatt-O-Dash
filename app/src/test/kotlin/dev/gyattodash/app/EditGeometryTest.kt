@@ -6,7 +6,8 @@ import org.junit.Test
 
 /**
  * The edit gestures' decisions: 1% snapping, neighbour alignment with guides,
- * corner scaling, pinch scaling and page clamping — no WebView required.
+ * corner scaling, pinch scaling, page clamping, the readout's frame
+ * percentages and the nine align commands — no WebView required.
  */
 class EditGeometryTest {
 
@@ -322,5 +323,109 @@ class EditGeometryTest {
         assertEquals(LayoutRect(0.05, 0.2, 0.9, 0.6), frame)
         assertEquals(null, parseFrame("not json"))
         assertEquals(null, parseFrame("""{"x":0,"y":0,"w":0,"h":1}"""))
+    }
+
+    // -- 9-point alignment (issues #40, #61) ------------------------------------
+
+    /** The six commands, for the loops below: across the frame, then down it. */
+    private val horizontal = listOf(AlignCommand.Left, AlignCommand.Center, AlignCommand.Right)
+    private val vertical = listOf(AlignCommand.Top, AlignCommand.Middle, AlignCommand.Bottom)
+
+    @Test
+    fun `align places a rect against each frame edge and centre`() {
+        val start = LayoutRect(0.30, 0.20, 0.40, 0.30)
+
+        assertRect(LayoutRect(0.0, 0.20, 0.40, 0.30), EditGeometry.align(start, AlignCommand.Left))
+        assertRect(LayoutRect(0.30, 0.20, 0.40, 0.30), EditGeometry.align(start, AlignCommand.Center))
+        assertRect(LayoutRect(0.60, 0.20, 0.40, 0.30), EditGeometry.align(start, AlignCommand.Right))
+
+        assertRect(LayoutRect(0.30, 0.0, 0.40, 0.30), EditGeometry.align(start, AlignCommand.Top))
+        assertRect(LayoutRect(0.30, 0.35, 0.40, 0.30), EditGeometry.align(start, AlignCommand.Middle))
+        assertRect(LayoutRect(0.30, 0.70, 0.40, 0.30), EditGeometry.align(start, AlignCommand.Bottom))
+    }
+
+    @Test
+    fun `an align never resizes the gauge`() {
+        // The sides of a shaped rect are off the 1% grid on purpose: snapping
+        // them here would be the resize the command must not make.
+        val shaped = LayoutRect(0.10, 0.10, 0.795, 0.418859)
+
+        horizontal.forEach { command ->
+            val aligned = EditGeometry.align(shaped, command)
+            assertEquals(command.label, 0.795, aligned.w, 1e-9)
+            assertEquals(command.label, 0.418859, aligned.h, 1e-9)
+        }
+        vertical.forEach { command ->
+            val aligned = EditGeometry.align(shaped, command)
+            assertEquals(command.label, 0.795, aligned.w, 1e-9)
+            assertEquals(command.label, 0.418859, aligned.h, 1e-9)
+        }
+        // Only the axis the command names moves.
+        assertEquals(0.10, EditGeometry.align(shaped, AlignCommand.Right).y, 1e-9)
+        assertEquals(0.10, EditGeometry.align(shaped, AlignCommand.Bottom).x, 1e-9)
+    }
+
+    @Test
+    fun `align leaves a full-frame rect on the frame`() {
+        val full = LayoutRect(0.0, 0.0, 1.0, 1.0)
+
+        (horizontal + vertical).forEach { command ->
+            val aligned = EditGeometry.align(full, command)
+            assertEquals(command.label, 0.0, aligned.x, 1e-9)
+            assertEquals(command.label, 0.0, aligned.y, 1e-9)
+            assertEquals(command.label, 1.0, aligned.w, 1e-9)
+            assertEquals(command.label, 1.0, aligned.h, 1e-9)
+        }
+    }
+
+    @Test
+    fun `align keeps a rect wider than the frame against its edge without throwing`() {
+        // ADR 0005 lets an instance be larger than the frame: the offsets the
+        // commands compute are negative, and the clamp — not an exception —
+        // is what places it.
+        val wide = LayoutRect(-0.2, 0.1, 1.4, 0.3)
+
+        (horizontal + vertical).forEach { command ->
+            val aligned = EditGeometry.align(wide, command)
+            assertEquals(command.label, 0.0, aligned.x, 1e-9)
+            assertEquals(command.label, 1.4, aligned.w, 1e-9)
+            assertEquals(command.label, 0.3, aligned.h, 1e-9)
+        }
+        assertEquals(0.0, EditGeometry.align(wide, AlignCommand.Top).y, 1e-9)
+        assertEquals(0.35, EditGeometry.align(wide, AlignCommand.Middle).y, 1e-9)
+        assertEquals(0.7, EditGeometry.align(wide, AlignCommand.Bottom).y, 1e-9)
+    }
+
+    @Test
+    fun `an off-grid centre snaps and stays within half a percent`() {
+        // (1 - 0.215) / 2 = 0.3925: the snap moves it 0.0025, not off centre.
+        val aligned = EditGeometry.align(
+            LayoutRect(0.10, 0.10, 0.215, 0.10),
+            AlignCommand.Center,
+        )
+
+        assertEquals(0.39, aligned.x, 1e-9)
+        assertEquals(0.0, aligned.centerX - 0.5, 0.005)
+    }
+
+    // -- the readout (issues #58, #61) -----------------------------------------
+
+    @Test
+    fun `the readout names the stored rect as frame percentages`() {
+        assertEquals(
+            "x 30.0  y 20.0  w 40.0  h 30.0",
+            readoutText(LayoutRect(0.30, 0.20, 0.40, 0.30)),
+        )
+    }
+
+    @Test
+    fun `the readout carries the aspect mode only when one is named`() {
+        val rect = LayoutRect(0.125, 0.005, 0.25, 0.1)
+
+        assertEquals("x 12.5  y 0.5  w 25.0  h 10.0", readoutText(rect))
+        assertEquals(
+            "x 12.5  y 0.5  w 25.0  h 10.0  ·  aspect: free",
+            readoutText(rect, AspectMode.Free),
+        )
     }
 }

@@ -126,6 +126,10 @@ fun DashboardScreen(
     // restored (the finger is gone): a recreation keeps the committed
     // document and drops only this preview.
     var layoutPreview by remember(entry.id) { mutableStateOf("") }
+    // The persistent grid (issues #40, #61) is a display preference, not a
+    // document fact: it survives a recreation and a new entry starts without
+    // it. Nothing in the gesture path reads it — the grid is for the eyes.
+    var gridOn by rememberSaveable(entry.id) { mutableStateOf(false) }
     // The poll target is read by the link loop every cycle, so changing it in
     // settings never tears the connection down.
     val pollRate = remember { PollRate() }
@@ -285,6 +289,37 @@ fun DashboardScreen(
             dashJson = store.dashJson(entry.id).orEmpty()
             dirty = true
         }
+    }
+
+    /**
+     * One 9-point align command on the selection (issues #40, #61).
+     *
+     * The rect is placed by [EditGeometry.align], which snaps the offset to the
+     * 1% grid and clamps it inside the frame exactly as a drag does — a rect
+     * wider than the frame (ADR 0005) included, so no command can throw. The
+     * sides are not re-snapped and no aspect mode is involved: an alignment
+     * never resizes a gauge.
+     *
+     * The write is one atomic document edit carrying exactly that rect, and
+     * the push is geometry only: the preview seam repositions the box the host
+     * has already built (no rebuild — the harness pins "geometry without a
+     * rebuild"), while `dashJson` takes the store's text so the document the
+     * overlay and the next rebuild read is the one that was written.
+     */
+    fun alignSelected(command: AlignCommand) {
+        val instance = selected ?: return
+        val rect = EditGeometry.align(instance.layout, command)
+        if (rect == instance.layout) return
+        val patch = Overrides.EMPTY.with(
+            instance.pageId,
+            instance.gaugeRef,
+            InstanceOverride(layout = rect),
+        )
+        val written = store.patchDash(entry.id, patch.toJson()) ?: return
+        dashJson = written
+        placed = placed.map { if (it.key == instance.key) it.withLayout(rect) else it }
+        layoutPreview = layoutPreviewFor(instance, rect)
+        dirty = true
     }
 
     fun enterEdit() {
@@ -701,6 +736,7 @@ fun DashboardScreen(
                     instances = placed,
                     selectedKey = session.selectedKey,
                     frame = frame,
+                    grid = gridOn,
                     onSelect = { session = session.copy(selectedKey = it).normalized() },
                     onOpenEditor = {
                         // A body hold selects the gauge it opens (issue #60).
@@ -728,7 +764,11 @@ fun DashboardScreen(
                     gaugeName = selectedGauge?.name,
                     canReset = hasBaseline &&
                         (pending.pages.isNotEmpty() || store.dashDiffers(entry.id)),
+                    gridOn = gridOn,
+                    canAlign = selected != null,
                     onDone = { exitEdit() },
+                    onToggleGrid = { gridOn = !gridOn },
+                    onAlign = { alignSelected(it) },
                     onBackground = { openBackground() },
                     onResetAll = {
                         // "Reset all" is now "Reset to Baseline": the whole
