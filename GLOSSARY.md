@@ -34,6 +34,19 @@ starts locked, a long press on a corner handle cycles the four, and nothing is
 persisted.
 _Avoid_: lock level, resize constraint
 
+**Grid overlay**:
+The rule lines the editor draws over the **page frame** — major every 10% of the
+frame, minor every 5% — for the eyes only. Dragging still snaps to the 1% grid
+and to neighbour edges and centres; the layout is the same whether it is on or
+off.
+_Avoid_: snap grid, rulers, crosshair
+
+**Align command**:
+One of six 9-point placements within the **page frame**: left, centre and right
+across it, top, middle and bottom down it. It moves a selected **instance** to
+that edge or centre without resizing it, and the offset lands on the 1% grid.
+_Avoid_: snap-to, anchor, justify
+
 **Gauge**:
 A single instrument bound to one **channel** and drawn by one **renderer**.
 _Avoid_: widget, element, control
