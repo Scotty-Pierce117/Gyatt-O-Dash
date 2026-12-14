@@ -382,6 +382,19 @@ fun DashboardScreen(
             error = blocker
             return
         }
+        // Open the buffer before the overlay is live: no gesture may reach the
+        // document while edit mode thinks a session exists. A torn gauge
+        // refuses the surface by name, exactly as the restore path does.
+        val opened = try {
+            store.openEditSession(entry.id)
+        } catch (e: Exception) {
+            error = e.message ?: "The edit session could not be opened."
+            return
+        }
+        if (opened == null) {
+            error = "This dashboard has no document to edit."
+            return
+        }
         chromeVisible = false
         dirty = false
         canUndo = false
@@ -390,6 +403,7 @@ fun DashboardScreen(
         savedFlash = false
         unsavedWarning = false
         sessionTouched = false
+        applySession(opened, pushGauges = opened.restored)
         // One assignment: entering edit closes chrome, settings and any stale
         // sheet in the same breath, so there is no frame of mixed state.
         session = DashboardSession(editMode = true)
