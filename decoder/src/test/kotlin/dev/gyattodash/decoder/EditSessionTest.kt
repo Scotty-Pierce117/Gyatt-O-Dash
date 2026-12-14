@@ -193,6 +193,22 @@ class EditSessionTest {
     }
 
     @Test
+    fun `saving after an undo writes only what is still changed`() {
+        val store = thawed()
+        val sentinel = 1_000_000_000_000L
+        val tach = store.gaugeFile(id, "fixture-tach")
+        tach.setLastModified(sentinel)
+
+        store.openSession(id)
+        store.setGaugeUnits(id, "fixture-tach", "kN")
+        store.undoSession(id)
+        assertFalse(store.sessionState(id)!!.dirty)
+
+        assertTrue(store.saveSession(id))
+        assertTrue(sentinel == tach.lastModified(), "an undone edit is not written")
+    }
+
+    @Test
     fun `discard drops the buffer and leaves the documents byte-unchanged`() {
         val store = thawed()
         val before = documentBytes(store)
@@ -310,6 +326,7 @@ class EditSessionTest {
 
         assertFalse(state.restored)
         assertFalse(state.dirty)
+        assertTrue(state.note!!.contains("could not be read"), state.note!!)
         assertEquals(Json.parseToJsonElement(committed), Json.parseToJsonElement(store.dashJson(id)!!))
         assertTrue(store.sessionDraftFile(id).isFile, "the unreadable draft is left for inspection")
     }
@@ -397,6 +414,7 @@ class EditSessionTest {
     @Test
     fun `undo covers every action class`() {
         assertUndoable("layout") { store, id -> store.patchDash(id, patch(0.42)) }
+        assertUndoable("rename") { store, id -> store.rename(id, "Highway Dash") }
         assertUndoable("align") { store, id ->
             store.patchDash(
                 id,

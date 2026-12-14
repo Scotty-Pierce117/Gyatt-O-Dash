@@ -45,6 +45,8 @@ import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -679,13 +681,17 @@ private fun handleAt(
 }
 
 /**
- * The edit-mode bar: exit, reset everything, background, the grid and align
- * chips, and the changed-gauge hint (issues #58, #61).
+ * The edit-mode bar: exit, undo/redo/save, reset everything, background, the
+ * grid and align chips, and the changed-gauge hint (issues #58, #61, #62).
  *
- * The existing row keeps its order — Done, the hint, Background, Reset all —
- * and the two chips sit on a second row beneath it, so a portrait phone shows
- * all of them without clipping. The readout sits just below the bar
- * ([READOUT_TOP], as drawn in [EditOverlay]).
+ * The existing row keeps its order — Done, the hint, Undo, Redo, Save — and
+ * Background, Reset all and the two chips sit on a second row beneath it, so a
+ * portrait phone shows all of them without clipping. The readout sits just
+ * below the bar ([READOUT_TOP], as drawn in [EditOverlay]).
+ *
+ * Undo/Redo are glyph buttons with spoken content descriptions (the core icon
+ * set carries neither); Save is enabled only while the buffer is dirty and
+ * shows "Saved" briefly after a successful commit.
  */
 @Composable
 internal fun EditTopBar(
@@ -695,7 +701,20 @@ internal fun EditTopBar(
     gridOn: Boolean,
     /** A gauge is selected, so there is a rect for the nine commands to place. */
     canAlign: Boolean,
+    /** The buffer has a step to walk back. */
+    canUndo: Boolean,
+    /** The buffer has a step to walk forward. */
+    canRedo: Boolean,
+    /** The buffer differs from the committed documents. */
+    dirty: Boolean,
+    /** The brief "Saved" confirmation after a successful Save. */
+    savedFlash: Boolean,
+    /** A restored draft's note, shown under the first row. */
+    note: String?,
     onDone: () -> Unit,
+    onUndo: () -> Unit,
+    onRedo: () -> Unit,
+    onSave: () -> Unit,
     onToggleGrid: () -> Unit,
     onAlign: (AlignCommand) -> Unit,
     onBackground: () -> Unit,
@@ -730,8 +749,29 @@ internal fun EditTopBar(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            TextButton(onClick = onBackground) { Text("Background") }
-            TextButton(enabled = canReset, onClick = onResetAll) { Text("Reset all") }
+            TextButton(
+                enabled = canUndo,
+                onClick = onUndo,
+                modifier = Modifier.semantics { contentDescription = "Undo" },
+            ) { Text("↶", style = MaterialTheme.typography.titleMedium) }
+            TextButton(
+                enabled = canRedo,
+                onClick = onRedo,
+                modifier = Modifier.semantics { contentDescription = "Redo" },
+            ) { Text("↷", style = MaterialTheme.typography.titleMedium) }
+            TextButton(enabled = dirty && !savedFlash, onClick = onSave) {
+                Text(if (savedFlash) "Saved" else "Save")
+            }
+        }
+        note?.let { message ->
+            Text(
+                message,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -765,8 +805,47 @@ internal fun EditTopBar(
                     }
                 }
             }
+            TextButton(onClick = onBackground) { Text("Background") }
+            TextButton(enabled = canReset, onClick = onResetAll) { Text("Reset all") }
         }
     }
+}
+
+/**
+ * The deliberate-exit guard (issue #62): a dirty buffer cannot leave the edit
+ * surface without one of these three answers. Dismissing the dialog — Back or
+ * a tap outside — is Stay, never a silent discard.
+ */
+@Composable
+internal fun UnsavedChangesDialog(
+    onSave: () -> Unit,
+    onDiscard: () -> Unit,
+    onStay: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onStay,
+        title = { Text("Unsaved changes") },
+        text = {
+            Text(
+                "This dashboard has edits that have not been saved. " +
+                    "Save them, discard them, or stay in edit mode?",
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = onSave) { Text("Save") }
+        },
+        dismissButton = {
+            Row {
+                TextButton(onClick = onDiscard) { Text("Discard") }
+                TextButton(onClick = onStay) { Text("Stay") }
+            }
+        },
+        shape = RoundedCornerShape(28.dp),
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        titleContentColor = MaterialTheme.colorScheme.onSurface,
+        textContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+        tonalElevation = 6.dp,
+    )
 }
 
 /** One of the six labels in the align popover. */

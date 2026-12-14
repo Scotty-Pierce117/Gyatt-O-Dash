@@ -21,6 +21,10 @@ import org.junit.jupiter.api.io.TempDir
  * The gauge editor's threshold, group and state-colour writes (issue #60),
  * at the store boundary.
  *
+ * Since issue #62 these run without an edit session, so they pin the commit
+ * primitives Save uses; the buffered surface path (one action, undoable, file
+ * untouched until Save) is pinned in `EditSessionTest`.
+ *
  * The model's ordering rule is pinned first — a refused order writes nothing,
  * because the dash the phone writes must still be one LibreTune opens. The
  * group lifecycle is then exercised as a real thawed entry: create around a

@@ -21,6 +21,11 @@ import org.junit.jupiter.api.io.TempDir
 /**
  * The gauge editor's writes (issue #60), at the store boundary.
  *
+ * Since issue #62 these tests exercise the document-commit primitives directly
+ * (no edit session open) — the same code Save runs. The buffered edit surface
+ * path, where a write lands in the session and only Save touches the file, is
+ * pinned in `EditSessionTest`.
+ *
  * The editor's two document facts — the display range and the units — are
  * round-tripped through a real thawed entry on a real (temporary) filesystem,
  * because that is the contract the sheet relies on: the document is the truth

@@ -8,10 +8,11 @@ import androidx.compose.runtime.saveable.mapSaver
  * what the documents say.
  *
  * A day/night switch from the headlights, and a font-scale change, both
- * recreate the activity. Commits write through to the document, so no edit is
- * ever lost that way — but before this object existed every bit of the session
- * evaporated: edit mode off, selection gone, sheets shut, settings closed.
- * That is exactly the half a recreation has to bring back (ADR 0004).
+ * recreate the activity. Edits now land in the buffered edit session (issue
+ * #62), whose recovery draft survives the recreation — but before this object
+ * existed every bit of the *session* evaporated: edit mode off, selection
+ * gone, sheets shut, settings closed. That is exactly the half a recreation
+ * has to bring back (ADR 0004); the buffer comes back from its scratch draft.
  *
  * The flags live together so [normalized] can reason about them together: a
  * gauge editor whose gauge is gone, a picker over no gauge editor, or
@@ -19,8 +20,9 @@ import androidx.compose.runtime.saveable.mapSaver
  * and a restore must not invent them.
  *
  * Deliberately absent:
- * - an in-flight gesture. The finger is gone and only a commit writes the
- *   document, so the drag's preview is dropped; the saved geometry stands.
+ * - an in-flight gesture. The finger is gone and only a completed action
+ *   reaches the buffer and its draft, so the drag's preview is dropped; the
+ *   buffered geometry stands.
  * - the page the host was showing. The WebView is rebuilt from the document
  *   and opens on page one, so the session follows it rather than disagreeing.
  */

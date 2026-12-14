@@ -426,6 +426,10 @@ class LibraryStore(private val root: File) {
     fun openEditSession(id: String): EditSession.State? =
         documents.openSession(id)
 
+    /** The committed gauge documents' text, for re-rendering after Discard. */
+    fun gaugeJsonTexts(id: String): List<String> =
+        documents.gaugeDocumentsChecked(id).map { it.toString() }
+
     /** The session's state, or null when no session is buffering edits. */
     fun editSessionState(id: String): EditSession.State? =
         documents.sessionState(id)

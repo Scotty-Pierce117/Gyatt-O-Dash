@@ -49,6 +49,12 @@ fun GaugeSurface(
     onShowChrome: () -> Unit = {},
     onViewReady: (WebView) -> Unit = {},
     dashJson: String = "{}",
+    /**
+     * The buffered session's gauge documents (issue #62). Empty means the
+     * bundle's own gauges are the truth; a restore, undo/redo or a reset-all
+     * replaces the whole set so a rebuild starts from the buffer.
+     */
+    gaugesJson: List<String> = emptyList(),
     /** In-flight drag rects for the geometry-only preview seam; "" is idle. */
     layoutPreview: String = "",
     editMode: Boolean = false,
@@ -63,6 +69,7 @@ fun GaugeSurface(
     val latestAspect = rememberUpdatedState(frameAspect)
     val latestTestSignal = rememberUpdatedState(testSignalOn)
     val latestDash = rememberUpdatedState(dashJson)
+    val latestGauges = rememberUpdatedState(gaugesJson)
     val latestEditMode = rememberUpdatedState(editMode)
     val latestInstances = rememberUpdatedState(onInstances)
     val latestFrame = rememberUpdatedState(onFrame)
@@ -94,10 +101,19 @@ fun GaugeSurface(
         )
     }
 
-    // Edits are live: a committed dash document is pushed as the document the
-    // host lays out from — there is no patch layer.
+    // Edits are live: a dash document is pushed as the document the host lays
+    // out from — there is no patch layer. During a buffered edit session the
+    // pushed text is the session's buffer, not `dash.json` (issue #62).
     LaunchedEffect(dashJson) {
         webViewRef.value?.setDash(dashJson)
+    }
+
+    // The rest of the buffer: a restore, undo/redo or reset-all can move every
+    // gauge document at once, and the bundle the page fetched carries only the
+    // committed ones. Pushed after the dash so a rebuild sees both.
+    LaunchedEffect(gaugesJson) {
+        if (gaugesJson.isEmpty()) return@LaunchedEffect
+        webViewRef.value?.setGauges(gaugesJson)
     }
 
     // A drag preview is geometry only. The document — with its background
@@ -143,6 +159,9 @@ fun GaugeSurface(
                         fun loaded(pages: Int) {
                             this@apply.post {
                                 webViewRef.value?.setDash(latestDash.value)
+                                if (latestGauges.value.isNotEmpty()) {
+                                    webViewRef.value?.setGauges(latestGauges.value)
+                                }
                                 webViewRef.value?.evaluateJavascript(
                                     "window.GyattHost && GyattHost.setEditMode(${latestEditMode.value})",
                                     null,
@@ -238,6 +257,20 @@ private fun WebView.setDash(json: String) {
     // GyattHost.setLayouts); a plain literal is still fine at commit rate.
     evaluateJavascript(
         "window.GyattHost && GyattHost.setDash(${JSONObject.quote(json)})",
+        null,
+    )
+}
+
+/**
+ * The session's gauge documents, one `setGauges` push (issue #62). The host
+ * replaces the bundle's gauge of each id and rebuilds only if a binding fact
+ * moved, so a whole-buffer push is safe and cheap when nothing changed.
+ */
+private fun WebView.setGauges(texts: List<String>) {
+    if (texts.isEmpty()) return
+    val array = "[" + texts.joinToString(",") + "]"
+    evaluateJavascript(
+        "window.GyattHost && GyattHost.setGauges(${JSONObject.quote(array)})",
         null,
     )
 }

@@ -23,6 +23,11 @@ import org.junit.jupiter.api.io.TempDir
  * The document store behind ADR 0004: a bundle thaws into a `DashFile`
  * document and its `GaugeFile`s, the imported file stays byte-untouched as
  * the Baseline, and the frozen-bundle era's patches bake into the documents.
+ *
+ * These tests pin the **document-commit primitives** (the paths Save uses and
+ * the library's non-edit writes). Since issue #62 the edit surface no longer
+ * calls them directly: it buffers through [EditSession], and `EditSessionTest`
+ * is the contract for open/edit/save/discard, history and the recovery draft.
  */
 class DocumentsTest {
 

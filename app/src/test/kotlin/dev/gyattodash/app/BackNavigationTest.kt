@@ -112,6 +112,59 @@ class BackNavigationTest {
     }
 
     @Test
+    fun `the unsaved warning owns back above the edit exit`() {
+        // Issue #62: with a dirty buffer, Done or Back raises Save / Discard /
+        // Stay. While the warning is up, Back answers Stay (dismisses the
+        // warning) — it must not leave edit or drop the buffer.
+        assertEquals(
+            DashboardBack.DismissWarning,
+            dashboardBack(
+                editMode = true,
+                editSheetOpen = false,
+                settingsOpen = false,
+                chromeVisible = false,
+                warningOpen = true,
+            ),
+        )
+        assertEquals(
+            "the warning outranks a restored sheet too",
+            DashboardBack.DismissWarning,
+            dashboardBack(
+                editMode = true,
+                editSheetOpen = true,
+                settingsOpen = false,
+                chromeVisible = true,
+                warningOpen = true,
+            ),
+        )
+        // Settings still owns the first Back: it is a whole surface of its own.
+        assertEquals(
+            DashboardBack.CloseSettings,
+            dashboardBack(
+                editMode = true,
+                editSheetOpen = true,
+                settingsOpen = true,
+                chromeVisible = false,
+                warningOpen = true,
+            ),
+        )
+    }
+
+    @Test
+    fun `without a warning a dirty edit surface still leaves edit on back`() {
+        assertEquals(
+            DashboardBack.LeaveEdit,
+            dashboardBack(
+                editMode = true,
+                editSheetOpen = false,
+                settingsOpen = false,
+                chromeVisible = false,
+                warningOpen = false,
+            ),
+        )
+    }
+
+    @Test
     fun `every state without a sheet answers with a route`() {
         for (editMode in listOf(false, true)) {
             for (settingsOpen in listOf(false, true)) {

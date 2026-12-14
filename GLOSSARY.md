@@ -65,6 +65,29 @@ One placement of a **gauge** on a **page**, carrying its own position, size and
 optional style or channel overrides.
 _Avoid_: item, tile, copy
 
+**Edit session**:
+The buffered authoring state opened by Edit: every edit lands in an in-memory
+buffer the host renders, not in the documents. **Save** commits the buffer to
+the documents atomically; **Discard** drops it; leaving with a dirty buffer asks
+Save / Discard / Stay. Undo and redo walk the buffer's **history** (one action
+per step, 100 deep), and "reset" actions are ordinary steps until Save. Nothing
+uncommitted ever overwrites a document.
+_Avoid_: draft mode, patch layer, autosave
+
+**Recovery draft**:
+The atomic scratch file (`session-draft.json`) that mirrors an **edit session**
+after every completed action: the buffer's dash and gauge documents, plus
+removed-gauge tombstones and a serial. It restores a session across a recreate
+or process death, is never a document, and is deleted by Save or Discard.
+_Avoid_: autosave file, temp document, backup
+
+**History**:
+The **edit session**'s undo/redo log: one entry per completed action (a drag
+commit, an Apply, an align, a group lifecycle, a background, a rename, a reset),
+100 entries deep, cleared forward by a new action. It is session-scoped — the
+**recovery draft** restores the buffer, not the undo trail.
+_Avoid_: undo stack, changelog, revision list
+
 **Renderer**:
 The drawing routine a **gauge** names — built in, or authored through the sandbox.
 _Avoid_: painter, skin, widget type

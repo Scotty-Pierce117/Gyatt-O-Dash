@@ -137,6 +137,7 @@ class DocumentStore(private val root: File) {
             ?.toMap()
 
         val draftFile = sessionDraftFile(id)
+        val rawDraft = draftFile.takeIf { it.isFile }
         val draft = EditSession.readScratch(draftFile, id)
             ?.let { restored ->
                 // A draft that outlived a completed Save may still name gauges
@@ -148,6 +149,12 @@ class DocumentStore(private val root: File) {
                     },
                 )
             }
+        val draftProblem = if (rawDraft != null && draft == null) {
+            "The unsaved draft could not be read; it was left on disk and " +
+                "the committed documents were opened."
+        } else {
+            null
+        }
         val session = EditSession(
             entryId = id,
             scratchFile = draftFile,
@@ -156,6 +163,7 @@ class DocumentStore(private val root: File) {
             baselineDash = baselineDash,
             baselineGauges = baselineGauges,
             draft = draft,
+            draftProblem = draftProblem,
         )
         sessions[id] = session
         return session.state()
@@ -370,6 +378,9 @@ class DocumentStore(private val root: File) {
         gaugeDir(bundle.dashboardId).deleteRecursively()
         gaugeDir(bundle.dashboardId).mkdirs()
         writeDocuments(bundle.dashboardId, patched, bundle.gaugesJson.mapNotNull(::gaugeObject))
+        // A thaw replaces the document set; a buffered draft from a dead
+        // session must not later re-apply edits over it.
+        sessionDraftFile(bundle.dashboardId).delete()
         discardLegacy(bundle.dashboardId)
     }
 
@@ -558,6 +569,7 @@ class DocumentStore(private val root: File) {
         writeAtomically(baselineFile(id), bytes)
         discardAuthoredSource(id)
         writeDocuments(id, dashObjectOf(bundle), bundle.gaugesJson.mapNotNull(::gaugeObject))
+        sessionDraftFile(id).delete()
         discardLegacy(id)
         return Bundles.summary(bundle)
     }
@@ -803,6 +815,13 @@ class DocumentStore(private val root: File) {
      *   a rename must not paper over a torn document with a fresh one.
      */
     fun rename(id: String, name: String): String? {
+        // A rename inside a buffered session is an ordinary action too (the
+        // edit bar's undo can walk it back until Save). The library's rename
+        // runs with no session open, so it commits as before.
+        sessions[id]?.let { session ->
+            session.editDash { dash -> JsonObject(dash + ("name" to JsonPrimitive(name))) }
+            return name
+        }
         val dash = readDash(id) ?: return null
         writeAtomically(dashFile(id), JsonObject(dash + ("name" to JsonPrimitive(name))).toString())
         return name
@@ -872,6 +891,9 @@ class DocumentStore(private val root: File) {
      * Reads, edits and writes one gauge document in a single step. A missing
      * or unreadable document is a refusal the editor shows: a gauge edit must
      * never invent the file it was meant to change.
+     *
+     * With a buffered session open the edit lands in the buffer, as one
+     * action; Save writes the file (issue #62).
      */
     private fun writeGauge(
         id: String,
@@ -1028,7 +1050,10 @@ class DocumentStore(private val root: File) {
             is GroupEdits.Outcome.Written -> {
                 val session = sessions[id]
                 if (session != null) {
-                    val buffered = parseObjectOrNull(outcome.text) ?: dash
+                    val buffered = parseObjectOrNull(outcome.text)
+                        ?: return GroupEdits.Outcome.Refused(
+                            "That group edit could not be applied to the session.",
+                        )
                     session.editDash { buffered }
                 } else {
                     writeAtomically(dashFile(id), outcome.text)
@@ -1045,6 +1070,9 @@ class DocumentStore(private val root: File) {
      * Applies a sparse patch map (page id → `gauge_ref` → patch) to the stored
      * dash document, persists the result and returns the new document text.
      * Returns null when the entry has no dash document.
+     *
+     * With a buffered session open the patch lands in the buffer instead: the
+     * commit happens on Save (issue #62).
      */
     fun patchDash(id: String, patchesJson: String): String? {
         val patches = parsePatches(patchesJson) ?: return null
@@ -1156,6 +1184,8 @@ class DocumentStore(private val root: File) {
         gaugeDir(id).deleteRecursively()
         gaugeDir(id).mkdirs()
         writeDocuments(id, dash, gauges)
+        // A stale draft from a dead session must not later undo this reset.
+        sessionDraftFile(id).delete()
         return true
     }
 

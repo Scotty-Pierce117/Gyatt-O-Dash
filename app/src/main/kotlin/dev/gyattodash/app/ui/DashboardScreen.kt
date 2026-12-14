@@ -49,6 +49,7 @@ import dev.gyattodash.app.ui.GaugeSurface
 import dev.gyattodash.app.ui.captureThumbnail
 import dev.gyattodash.decoder.Bundle
 import dev.gyattodash.decoder.DocumentStore
+import dev.gyattodash.decoder.EditSession
 import dev.gyattodash.decoder.GaugeEdits
 import dev.gyattodash.decoder.GroupEdits
 import dev.gyattodash.decoder.Thresholds
@@ -120,6 +121,21 @@ fun DashboardScreen(
     var pendingRemap by remember { mutableStateOf<PendingRemap?>(null) }
     var dirty by remember { mutableStateOf(false) }
     var manipulating by remember { mutableStateOf(false) }
+    // The buffered edit session's bar state (issue #62): Undo/Redo enable from
+    // the buffer's history, Save from its dirty bit, and a restored draft says
+    // so. The warning is transient, like the sheets it stands above.
+    var canUndo by remember(entry.id) { mutableStateOf(false) }
+    var canRedo by remember(entry.id) { mutableStateOf(false) }
+    var sessionNote by remember(entry.id) { mutableStateOf<String?>(null) }
+    // The whole buffer's gauge set, when a restore/undo/redo/reset moved it:
+    // GaugeSurface re-pushes this after load, so a recreated edit session's
+    // gauge facts reach the host even before the first tap (issue #62).
+    var sessionGauges by remember(entry.id) { mutableStateOf<List<String>>(emptyList()) }
+    var savedFlash by remember(entry.id) { mutableStateOf(false) }
+    var unsavedWarning by remember(entry.id) { mutableStateOf(false) }
+    // Whether anything in this edit session reached the host: the cached
+    // library thumbnail is stale even if the edit was undone or discarded.
+    var sessionTouched by remember(entry.id) { mutableStateOf(false) }
     // The in-flight drag rects, pushed to the host through its geometry-only
     // seam. Empty means "the document is the geometry" — a commit re-pushes
     // the document, and leaving edit mode restores it. A gesture cannot be
@@ -251,18 +267,52 @@ fun DashboardScreen(
         null
     }
 
-    // A restored edit session must be one a tap on Edit could have produced.
-    // The surface re-reads the document on the way back, so if that document
-    // no longer permits editing, say why instead of drawing an overlay over
-    // nothing; a bundle this run cannot read has no edit surface at all.
-    LaunchedEffect(entry.id, bundle, openError) {
-        if (!session.editMode) return@LaunchedEffect
-        val blocker = if (bundle == null) null else store.editBlocker(entry.id)
-        if (bundle == null || blocker != null) {
-            // Settings still draws over the error, so that part survives.
-            session = DashboardSession(settingsOpen = session.settingsOpen)
-            if (blocker != null) error = blocker
+    /**
+     * The gauge documents' seam: their facts are binding facts (host.js's
+     * signature), so the static layer is drawn against them and the host
+     * rebuilds. Passed as a quoted JSON array, the way `setDash` carries one.
+     */
+    fun pushGaugeDocuments(texts: List<String>) {
+        if (texts.isEmpty()) return
+        val array = "[" + texts.joinToString(",") + "]"
+        webViewRef.value?.evaluateJavascript(
+            "window.GyattHost && GyattHost.setGauges(${JSONObject.quote(array)})",
+            null,
+        )
+    }
+
+    fun pushGaugeDocument(text: String) = pushGaugeDocuments(listOf(text))
+
+    /**
+     * The session state, applied to the bar and the surface in one place
+     * (issue #62). [pushGauges] is for the paths that can change a gauge
+     * document behind the current push — a restore, undo/redo, a reset-all or
+     * a discard — where the host must rebuild from the whole buffer.
+     */
+    fun applySession(state: EditSession.State?, pushGauges: Boolean = false) {
+        if (state == null) return
+        dirty = state.dirty
+        canUndo = state.canUndo
+        canRedo = state.canRedo
+        sessionNote = state.note
+        // A new edit after a Save ends the "Saved" confirmation immediately.
+        if (state.dirty) savedFlash = false
+        if (state.canUndo || state.canRedo || state.dirty || state.restored) {
+            sessionTouched = true
         }
+        if (state.dashJson != dashJson) dashJson = state.dashJson
+        // Keep the whole-buffer gauge set current even when this action did
+        // not push it: a later undo pushes the set, and it must include a gauge
+        // edit that happened since the set was last refreshed.
+        if (state.gaugesJson != sessionGauges) sessionGauges = state.gaugesJson
+        if (pushGauges) {
+            gaugeVersion += 1
+            pushGaugeDocuments(state.gaugesJson)
+        }
+    }
+
+    fun refreshSession(pushGauges: Boolean = false) {
+        applySession(store.editSessionState(entry.id), pushGauges)
     }
 
     /**
@@ -271,8 +321,8 @@ fun DashboardScreen(
      * While a gesture runs, the pending patch holds the rect in memory and the
      * host repositions its existing boxes from it (`setLayouts`); the document
      * is neither read nor re-serialised per touch move. On commit the patch is
-     * baked into `dash.json` — the document then carries the values directly
-     * and the patch layer has nothing left to hold (ADR 0004).
+     * baked into the **session buffer** (issue #62) — the host renders it, and
+     * only Save writes it to `dash.json` (ADR 0004).
      */
     fun patch(
         pageId: String,
@@ -284,10 +334,10 @@ fun DashboardScreen(
         val existing = pending.patch(pageId, gaugeRef) ?: InstanceOverride()
         pending = pending.with(pageId, gaugeRef, transform(existing))
         if (persist) {
-            store.patchDash(entry.id, pending.normalized(mode).toJson())
+            val written = store.patchDash(entry.id, pending.normalized(mode).toJson())
             pending = Overrides.EMPTY
-            dashJson = store.dashJson(entry.id).orEmpty()
-            dirty = true
+            if (written != null) dashJson = written
+            refreshSession()
         }
     }
 
@@ -300,11 +350,11 @@ fun DashboardScreen(
      * sides are not re-snapped and no aspect mode is involved: an alignment
      * never resizes a gauge.
      *
-     * The write is one atomic document edit carrying exactly that rect, and
-     * the push is geometry only: the preview seam repositions the box the host
-     * has already built (no rebuild — the harness pins "geometry without a
-     * rebuild"), while `dashJson` takes the store's text so the document the
-     * overlay and the next rebuild read is the one that was written.
+     * The write is one session action carrying exactly that rect, and the push
+     * is geometry only: the preview seam repositions the box the host has
+     * already built (no rebuild — the harness pins "geometry without a
+     * rebuild"), while `dashJson` takes the buffer's text so the overlay and
+     * the next rebuild read what the buffer says.
      */
     fun alignSelected(command: AlignCommand) {
         val instance = selected ?: return
@@ -317,9 +367,9 @@ fun DashboardScreen(
         )
         val written = store.patchDash(entry.id, patch.toJson()) ?: return
         dashJson = written
+        refreshSession()
         placed = placed.map { if (it.key == instance.key) it.withLayout(rect) else it }
         layoutPreview = layoutPreviewFor(instance, rect)
-        dirty = true
     }
 
     fun enterEdit() {
@@ -334,15 +384,40 @@ fun DashboardScreen(
         }
         chromeVisible = false
         dirty = false
+        canUndo = false
+        canRedo = false
+        sessionNote = null
+        savedFlash = false
+        unsavedWarning = false
+        sessionTouched = false
         // One assignment: entering edit closes chrome, settings and any stale
         // sheet in the same breath, so there is no frame of mixed state.
         session = DashboardSession(editMode = true)
     }
 
-    fun exitEdit() {
-        // Leaving the edit surface closes everything the edit session owned.
-        // Dirty work is not session state: the thumbnail catch-up below still
-        // has to run against the store.
+    /**
+     * Leaves the edit surface, dropping the buffer. The buffer was either just
+     * saved or deliberately discarded, so no uncommitted edit is lost here.
+     * A Discard re-renders the host from the committed documents.
+     */
+    fun finishExit(discardBuffer: Boolean) {
+        if (discardBuffer) {
+            store.discardEditSession(entry.id)
+            dashJson = store.dashJson(entry.id).orEmpty()
+            // Gauge documents the buffer pushed may differ from the committed
+            // set: put the documents' own values back into the host.
+            runCatching { store.gaugeJsonTexts(entry.id) }.getOrDefault(emptyList())
+                .let { pushGaugeDocuments(it) }
+            gaugeVersion += 1
+        } else {
+            store.discardEditSession(entry.id)
+        }
+        unsavedWarning = false
+        savedFlash = false
+        canUndo = false
+        canRedo = false
+        sessionNote = null
+        sessionGauges = emptyList()
         session = DashboardSession.EMPTY
         pendingRemap = null
         if (layoutPreview.isNotEmpty()) {
@@ -358,12 +433,50 @@ fun DashboardScreen(
             pending = Overrides.EMPTY
             dashJson = store.dashJson(entry.id).orEmpty()
         }
-        if (dirty) {
+        if (sessionTouched) {
             // The library's existing first-load capture regenerates it.
             store.thumbFile(entry.id).delete()
             captured = false
-            dirty = false
         }
+        sessionTouched = false
+        dirty = false
+    }
+
+    /**
+     * Done / Back out of edit mode. A dirty buffer raises the Save / Discard /
+     * Stay warning; a clean one leaves directly, because there is nothing to
+     * lose.
+     */
+    fun requestExitEdit() {
+        if (dirty) unsavedWarning = true else finishExit(discardBuffer = false)
+    }
+
+    /** Save, then either stay in edit or leave it (the warning's Save). */
+    fun saveNow(thenExit: Boolean) {
+        val saved = try {
+            store.saveEditSession(entry.id)
+        } catch (e: Exception) {
+            error = "The edits could not be saved: ${e.message ?: "storage failed"}"
+            false
+        }
+        if (!saved) return
+        store.editSessionState(entry.id)?.let { applySession(it) }
+        dirty = false
+        savedFlash = true
+        sessionTouched = true
+        store.thumbFile(entry.id).delete()
+        captured = false
+        if (thenExit) finishExit(discardBuffer = false)
+    }
+
+    fun undo() {
+        applySession(store.undoEditSession(entry.id), pushGauges = true)
+        editorMessage = null
+    }
+
+    fun redo() {
+        applySession(store.redoEditSession(entry.id), pushGauges = true)
+        editorMessage = null
     }
 
     /**
@@ -391,48 +504,36 @@ fun DashboardScreen(
     }
 
     /**
-     * The gauge document's facts are binding facts (host.js's signature): the
-     * static layer is drawn against them, so the host rebuilds. Passed as a
-     * quoted document, the way `setDash` carries one.
-     */
-    fun pushGaugeDocument(text: String) {
-        webViewRef.value?.evaluateJavascript(
-            "window.GyattHost && GyattHost.setGauges(${JSONObject.quote("[$text]")})",
-            null,
-        )
-    }
-
-    /**
      * One gauge-document write from the editor (issue #60): the display range
-     * and the units, each at most one atomic write, and one push of the
+     * and the units, each written into the session buffer, and one push of the
      * document the host rebuilds from.
      *
-     * A range the store refuses — a reversed pair, say — writes nothing at all:
-     * the units in the same Apply are left alone too, and the sheet says why.
+     * The whole Apply is **one undo step** (issue #62), however many fields it
+     * touches. A range the store refuses — a reversed pair, say — writes
+     * nothing at all: the units in the same Apply are left alone too, and the
+     * sheet says why.
      */
     fun applyGauge(gaugeId: String, min: Double, max: Double, units: String?) {
         var written: String? = null
-        if (editorFacts?.min != min || editorFacts?.max != max) {
-            when (val outcome = store.setGaugeRange(entry.id, gaugeId, min, max)) {
-                is GaugeEdits.Outcome.Refused -> {
-                    editorMessage = outcome.message
-                    return
+        var refused: String? = null
+        store.batchEditSession(entry.id) {
+            if (editorFacts?.min != min || editorFacts?.max != max) {
+                when (val outcome = store.setGaugeRange(entry.id, gaugeId, min, max)) {
+                    is GaugeEdits.Outcome.Refused -> refused = outcome.message
+                    is GaugeEdits.Outcome.Written -> written = outcome.text
                 }
-                is GaugeEdits.Outcome.Written -> written = outcome.text
+            }
+            if (refused == null && units != editorFacts?.units) {
+                when (val outcome = store.setGaugeUnits(entry.id, gaugeId, units)) {
+                    is GaugeEdits.Outcome.Refused -> refused = outcome.message
+                    is GaugeEdits.Outcome.Written -> written = outcome.text
+                }
             }
         }
-        if (units != editorFacts?.units) {
-            when (val outcome = store.setGaugeUnits(entry.id, gaugeId, units)) {
-                is GaugeEdits.Outcome.Refused -> {
-                    editorMessage = outcome.message
-                    return
-                }
-                is GaugeEdits.Outcome.Written -> written = outcome.text
-            }
-        }
-        editorMessage = null
+        editorMessage = refused
+        refreshSession()
+        if (refused != null) return
         val text = written ?: return
-        dirty = true
         gaugeVersion += 1
         pushGaugeDocument(text)
     }
@@ -445,7 +546,7 @@ fun DashboardScreen(
         }
         is GaugeEdits.Outcome.Written -> {
             editorMessage = null
-            dirty = true
+            refreshSession()
             gaugeVersion += 1
             pushGaugeDocument(outcome.text)
             true
@@ -464,19 +565,60 @@ fun DashboardScreen(
         is GroupEdits.Outcome.Written -> {
             editorMessage = null
             dashJson = outcome.text
-            dirty = true
+            refreshSession()
             groupVersion += 1
             true
         }
     }
 
     fun leaveDashboard() {
-        if (dirty) {
+        if (sessionTouched) {
             store.thumbFile(entry.id).delete()
             captured = false
-            dirty = false
+            sessionTouched = false
         }
         onBack()
+    }
+
+    // A restored edit session must be one a tap on Edit could have produced,
+    // and it must re-open the buffered session — restoring the recovery draft
+    // a process death left behind (issue #62). The surface re-reads the
+    // document on the way back, so if that document no longer permits editing,
+    // say why instead of drawing an overlay over nothing; a bundle this run
+    // cannot read has no edit surface at all.
+    LaunchedEffect(entry.id, editMode, bundle, openError) {
+        if (!editMode) return@LaunchedEffect
+        if (bundle == null) {
+            // Settings still draws over the error, so that part survives.
+            session = DashboardSession(settingsOpen = session.settingsOpen)
+            return@LaunchedEffect
+        }
+        val blocker = store.editBlocker(entry.id)
+        if (blocker != null) {
+            session = DashboardSession(settingsOpen = session.settingsOpen)
+            error = blocker
+            return@LaunchedEffect
+        }
+        try {
+            val opened = store.openEditSession(entry.id)
+            if (opened == null) {
+                session = DashboardSession(settingsOpen = session.settingsOpen)
+                error = "This dashboard has no document to edit."
+                return@LaunchedEffect
+            }
+            applySession(opened, pushGauges = opened.restored)
+        } catch (e: Exception) {
+            session = DashboardSession(settingsOpen = session.settingsOpen)
+            error = e.message ?: "The edit session could not be opened."
+        }
+    }
+
+    // The "Saved" confirmation is brief, then Save goes quiet until the next
+    // action dirties the buffer.
+    LaunchedEffect(savedFlash) {
+        if (!savedFlash) return@LaunchedEffect
+        delay(1_200)
+        savedFlash = false
     }
 
     // The supervisor owns the background poll loop and its retries. It is
@@ -668,23 +810,29 @@ fun DashboardScreen(
 
     DashboardWindowEffects()
 
-    // Back's route in one place: a sheet owns Back itself, then settings, then
-    // the edit surface, then the dashboard. Leaving the dashboard lands on the
-    // library (issue #46) — only the library screen finishes the activity. A
-    // car user still cannot lose the dash to a stray gesture while a gauge is
-    // selected, and the edit surface still takes two Backs to get out of.
+    // Back's route in one place: settings, then the unsaved-changes warning,
+    // then an edit sheet, then the edit surface, then the dashboard. Leaving
+    // the dashboard lands on the library (issue #46) — only the library screen
+    // finishes the activity. A car user still cannot lose the dash to a stray
+    // gesture while a gauge is selected, and a dirty buffer never leaves edit
+    // without answering Save / Discard / Stay (issue #62).
     val back = dashboardBack(
         editMode = editMode,
         editSheetOpen = session.editSheetOpen(sheetSelected, backgroundOpen) ||
             pendingRemap != null,
         settingsOpen = settingsOpen,
         chromeVisible = chromeVisible,
+        warningOpen = unsavedWarning,
     )
     BackHandler(enabled = back == DashboardBack.CloseSettings) {
         session = session.copy(settingsOpen = false)
     }
+    BackHandler(enabled = back == DashboardBack.DismissWarning) {
+        // Back answers Stay: the edit surface and its buffer stay exactly here.
+        unsavedWarning = false
+    }
     BackHandler(enabled = back == DashboardBack.LeaveEdit) {
-        exitEdit()
+        requestExitEdit()
     }
     BackHandler(enabled = back == DashboardBack.DismissChrome) {
         chromeVisible = false
@@ -714,6 +862,7 @@ fun DashboardScreen(
                 onShowChrome = { chromeVisible = true },
                 onViewReady = { webViewRef.value = it },
                 dashJson = dashJson,
+                gaugesJson = sessionGauges,
                 layoutPreview = layoutPreview,
                 editMode = editMode,
                 onInstances = { json ->
@@ -762,22 +911,32 @@ fun DashboardScreen(
                 )
                 EditTopBar(
                     gaugeName = selectedGauge?.name,
-                    canReset = hasBaseline &&
-                        (pending.pages.isNotEmpty() || store.dashDiffers(entry.id)),
+                    canReset = hasBaseline && store.dashDiffers(entry.id),
                     gridOn = gridOn,
                     canAlign = selected != null,
-                    onDone = { exitEdit() },
+                    canUndo = canUndo,
+                    canRedo = canRedo,
+                    dirty = dirty,
+                    savedFlash = savedFlash,
+                    note = sessionNote,
+                    onDone = { requestExitEdit() },
+                    onUndo = { undo() },
+                    onRedo = { redo() },
+                    onSave = { saveNow(thenExit = false) },
                     onToggleGrid = { gridOn = !gridOn },
                     onAlign = { alignSelected(it) },
                     onBackground = { openBackground() },
                     onResetAll = {
                         // "Reset all" is now "Reset to Baseline": the whole
-                        // dash document (and its gauges) restored from the
-                        // imported bundle.
-                        store.resetToBaseline(entry.id)
-                        pending = Overrides.EMPTY
-                        dashJson = store.dashJson(entry.id).orEmpty()
-                        dirty = true
+                        // document set restored **in the buffer**, so it is an
+                        // ordinary undoable action until Save (issue #62).
+                        if (store.resetToBaseline(entry.id)) {
+                            pending = Overrides.EMPTY
+                            applySession(
+                                store.editSessionState(entry.id),
+                                pushGauges = true,
+                            )
+                        }
                         session = session.copy(
                             selectedKey = null,
                             editorOpen = false,
@@ -1040,7 +1199,7 @@ fun DashboardScreen(
                         },
                         onReset = {
                             // The Baseline's instance is restored into the
-                            // document. The gauge document's own facts (its range
+                            // buffer. The gauge document's own facts (its range
                             // and units) are not a placement and are left alone —
                             // "Reset all" in the edit bar restores the whole set.
                             store.resetInstance(
@@ -1052,8 +1211,7 @@ fun DashboardScreen(
                                 sheetInstance.pageId,
                                 sheetInstance.gaugeRef,
                             )
-                            dashJson = store.dashJson(entry.id).orEmpty()
-                            dirty = true
+                            refreshSession()
                             editorMessage = null
                             session = session.copy(editorOpen = false, groupEditorOpen = false)
                         },
@@ -1107,7 +1265,7 @@ fun DashboardScreen(
                         image?.toJson(),
                     )
                     dashJson = store.dashJson(entry.id).orEmpty()
-                    dirty = true
+                    refreshSession()
                     session = session.copy(backgroundPageId = null)
                 },
             )
@@ -1126,6 +1284,16 @@ fun DashboardScreen(
                     pendingRemap = null
                 },
                 onDismiss = { pendingRemap = null },
+            )
+        }
+
+        // The never-silently-lose contract's deliberate-exit guard (issue #62):
+        // Done and Back ask before a dirty buffer can be dropped.
+        if (unsavedWarning) {
+            UnsavedChangesDialog(
+                onSave = { saveNow(thenExit = true) },
+                onDiscard = { finishExit(discardBuffer = true) },
+                onStay = { unsavedWarning = false },
             )
         }
     }

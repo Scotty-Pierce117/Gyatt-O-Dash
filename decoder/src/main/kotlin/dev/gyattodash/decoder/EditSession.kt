@@ -52,6 +52,7 @@ class EditSession internal constructor(
     private val baselineDash: JsonObject?,
     private val baselineGauges: Map<String, JsonObject>?,
     draft: Restored?,
+    draftProblem: String? = null,
 ) {
 
     /** What a scratch file carries: the buffer and when it was written. */
@@ -123,6 +124,8 @@ class EditSession internal constructor(
             removed.addAll(draft.removed)
             serial = draft.serial
             note = if (dirty) "Unsaved edits restored." else null
+        } else if (draftProblem != null) {
+            note = draftProblem
         }
     }
 
@@ -137,11 +140,7 @@ class EditSession internal constructor(
     val canUndo: Boolean get() = undoStack.isNotEmpty()
     val canRedo: Boolean get() = redoStack.isNotEmpty()
 
-    val dashObject: JsonObject get() = dash
-
     fun gauge(id: String): JsonObject? = gauges[id]
-
-    fun gaugeObjects(): List<JsonObject> = gauges.values.toList()
 
     /** The dash document as the host consumes it. */
     fun dashJson(): String = dashText ?: dash.toString().also { dashText = it }
@@ -403,9 +402,11 @@ class EditSession internal constructor(
             val root = runCatching { json.parseToJsonElement(text) as? JsonObject }.getOrNull()
                 ?: return null
             if ((root["kind"] as? JsonPrimitive)?.contentOrNull != SCRATCH_KIND) return null
+            if ((root["format_version"] as? JsonPrimitive)?.intOrNull != SCRATCH_VERSION) return null
             if ((root["dashboard_id"] as? JsonPrimitive)?.contentOrNull != entryId) return null
             val dash = root["dash"] as? JsonObject ?: return null
-            val gaugeArray = root["gauges"] as? JsonArray ?: JsonArray(emptyList())
+            if (dash["pages"] !is JsonArray) return null
+            val gaugeArray = root["gauges"] as? JsonArray ?: return null
             val gauges = LinkedHashMap<String, JsonObject>()
             for (element in gaugeArray) {
                 val gauge = element as? JsonObject ?: return null

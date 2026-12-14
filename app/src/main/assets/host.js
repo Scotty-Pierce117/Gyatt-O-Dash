@@ -5,7 +5,9 @@
  *   - the bundle is fetched from `/bundle.gdash` (intercepted on the native side);
  *     its `dash` object is the live document the phone edits (ADR 0004),
  *   - Kotlin pushes the current dash document with `GyattHost.setDash` when the
- *     surface loads and after every committed edit — there is no patch layer,
+ *     surface loads and after every completed edit — there is no patch layer.
+ *     During a buffered edit session (issue #62) the pushed document is the
+ *     session buffer; the host neither knows nor cares where it came from,
  *   - a drag preview is geometry only: `GyattHost.setLayouts` repositions the
  *     boxes that are already built, so a touch move never re-sends the document
  *     (and its multi-megabyte background asset),
