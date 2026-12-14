@@ -681,6 +681,12 @@
    * same readout formats with. Both are resolved in the constructor, so a
    * gauge-document push that moves any of them must rebuild; without them a
    * typography edit would reach the bundle and never the screen.
+   *
+   * The label's authored text + typography (`style.label`) and a pictogram's
+   * per-state artwork map (`style.pictogram.images`), lamp placement
+   * (`style.lamp`) and embedded `assets.images` are constructor inputs too
+   * (issues #64 / #44): the style and artwork resolve once, so editing them
+   * must rebuild the same way.
    */
   function bindingSignature(dash, gauges) {
     var pages = (dash && dash.pages) || [];
@@ -701,6 +707,10 @@
       var motion = gauge.motion && gauge.motion.elements && gauge.motion.elements.zone;
       var palette = gauge.style && gauge.style.palette;
       var readout = gauge.style && gauge.style.readout;
+      var label = gauge.style && gauge.style.label;
+      var pictogram = gauge.style && gauge.style.pictogram;
+      var lamp = gauge.style && gauge.style.lamp;
+      var images = gauge.assets && gauge.assets.images;
       return JSON.stringify([
         data.range || null,
         data.units == null ? '' : data.units,
@@ -718,6 +728,10 @@
           palette.low_crit == null ? null : palette.low_crit,
         ] : null,
         readout ? JSON.stringify(readout) : null,
+        label ? JSON.stringify(label) : null,
+        pictogram ? JSON.stringify(pictogram) : null,
+        lamp ? JSON.stringify(lamp) : null,
+        images ? JSON.stringify(images) : null,
       ]);
     }
     var out = [['groups', dash && dash.groups ? JSON.stringify(dash.groups) : '']];

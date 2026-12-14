@@ -51,6 +51,28 @@ function makeCanvas() {
 
 // --- load the engine exactly as the APK ships it ----------------------------
 
+/**
+ * The engine's AssetCache decodes embedded artwork through `Image`. In the
+ * headless harness an image completes synchronously from its data URL, so a
+ * pictogram's decoded art is present on the frame that first draws it.
+ */
+class HarnessImage {
+  constructor() {
+    this.naturalWidth = 64;
+    this.naturalHeight = 64;
+    this.onload = null;
+    this.onerror = null;
+    this._src = '';
+  }
+  get src() {
+    return this._src;
+  }
+  set src(value) {
+    this._src = String(value);
+    if (typeof this.onload === 'function') this.onload();
+  }
+}
+
 const sandbox = {
   console,
   performance: { now: () => Date.now() },
@@ -58,7 +80,7 @@ const sandbox = {
   clearTimeout: () => {},
   requestAnimationFrame: () => 0,
   devicePixelRatio: 2,
-  Image: class {},
+  Image: HarnessImage,
   document: { createElement: () => makeCanvas() },
 };
 sandbox.globalThis = sandbox;
@@ -1389,6 +1411,354 @@ async function verifyStoreAuthoredGroup() {
   return { member: STORE_MEMBER, states: Object.keys(seen), fadeMs: STORE_FADE };
 }
 
+// --- label & pictogram (issue #64 / #44) ------------------------------------
+
+/** A canvas that records embedded-image draws and the alpha each was drawn at. */
+function makeImageCanvas() {
+  const canvas = { width: 0, height: 0, draws: [] };
+  let alpha = 1;
+  const alphas = [];
+  const ctx = new Proxy(
+    { canvas },
+    {
+      get(target, prop) {
+        if (prop in target) return target[prop];
+        if (prop === 'measureText') return () => ({ width: 8 });
+        if (prop === 'createLinearGradient' || prop === 'createRadialGradient') {
+          return () => ({ addColorStop: () => {} });
+        }
+        if (prop === 'save') return () => { alphas.push(alpha); return 0; };
+        if (prop === 'restore') return () => { if (alphas.length) alpha = alphas.pop(); return 0; };
+        if (prop === 'drawImage') {
+          return (image, dx, dy, dw, dh) => {
+            canvas.draws.push({ image, alpha, dx, dy, dw, dh });
+            return 5;
+          };
+        }
+        return (...args) => args.length;
+      },
+      set(target, prop, value) {
+        if (prop === 'globalAlpha') alpha = Number(value);
+        target[prop] = value;
+        return true;
+      },
+    },
+  );
+  canvas.getContext = () => ctx;
+  return canvas;
+}
+
+/** The asset ids drawn by the last frame, resolved from the decoded data URLs. */
+function drawnAssetIds(canvas, gauge) {
+  const byData = new Map((gauge.assets?.images ?? []).map((asset) => [asset.data, asset.id]));
+  return canvas.draws
+    .filter((draw) => draw.image && typeof draw.image.src === 'string')
+    .map((draw) => {
+      const comma = draw.image.src.indexOf('base64,');
+      const data = comma >= 0 ? draw.image.src.slice(comma + 7) : '';
+      return byData.get(data) ?? data;
+    });
+}
+
+function makeRealHost(gauge, { values = {}, valueProvider, groups, instance, pageId } = {}) {
+  const canvas = makeImageCanvas();
+  const host = new GaugeCore.GaugeHost({
+    canvas,
+    gauge,
+    dashboardDefaults: null,
+    instance: instance ?? null,
+    groups: groups ?? null,
+    pageId: pageId ?? null,
+    valueProvider: valueProvider ?? (() => undefined),
+    inputValueProvider: () => undefined,
+    channelSource: { getValue: (name) => values[String(name)] },
+    createSandboxRunner,
+    createStaticCanvas: (w, h) => {
+      const c = makeCanvas();
+      c.width = w;
+      c.height = h;
+      return c;
+    },
+  });
+  host.resize(160, 160, 1);
+  return { host, canvas };
+}
+
+/** Drives the five threshold states and returns the art drawn for each. */
+function sweepPictogramStates(gauge) {
+  const values = { coolant: 10 };
+  const { host, canvas } = makeRealHost(gauge, { values });
+  const expected = [
+    [10, 'low_crit'],
+    [100, 'low_warn'],
+    [200, 'normal'],
+    [240, 'warn'],
+    [260, 'crit'],
+  ];
+  const seen = {};
+  let now = 1000;
+  for (const [value, state] of expected) {
+    values.coolant = value;
+    now += 16;
+    canvas.draws.length = 0;
+    host.render(now);
+    if (host.zoneLevel !== state) {
+      throw new Error(`pictogram at ${value} reports ${host.zoneLevel}, not ${state}`);
+    }
+    const draws = canvas.draws.filter((draw) => draw.image && typeof draw.image.src === 'string');
+    if (draws.length !== 1) {
+      throw new Error(`pictogram at ${state} drew ${draws.length} artworks, expected 1`);
+    }
+    const ids = drawnAssetIds(canvas, gauge);
+    if (ids.length !== 1) {
+      throw new Error(`pictogram at ${state} drew ${JSON.stringify(ids)}`);
+    }
+    seen[state] = { id: ids[0], alpha: draws[0].alpha };
+  }
+  host.dispose?.();
+  return seen;
+}
+
+/**
+ * Re-vendored engine pin (issue #64): a label draws its authored text with its
+ * resolved typography, and a pictogram swaps per-state art through the five
+ * thresholds, including the documented fallbacks (unset alert states borrow
+ * the on-art in warn -> crit -> low_warn -> low_crit order; unset normal borrows
+ * the on-art dimmed by `style.lamp.off_dim`). The documents come from the
+ * committed LibreTune label-pictogram fixture, and the editor's gauge-document
+ * push path is checked to rebuild the host for both renderers.
+ */
+async function verifyLabelPictogram() {
+  const fixturePath = fileURLToPath(new URL('docs/spec/fixtures/label-pictogram.gdash', root));
+  const fixture = JSON.parse(readFileSync(fixturePath, 'utf8'));
+  const labelGauge = (fixture.gauges ?? []).find((gauge) => gauge.renderer?.id === 'label');
+  const pictogramGauge = (fixture.gauges ?? []).find((gauge) => gauge.renderer?.id === 'pictogram');
+  if (!labelGauge || !pictogramGauge) {
+    throw new Error('label-pictogram.gdash must carry one label and one pictogram gauge');
+  }
+
+  const harness = await loadHost(fixture);
+  const labelOptions = hostFor(harness.hosts, labelGauge.id).options;
+  const pictogramOptions = hostFor(harness.hosts, pictogramGauge.id).options;
+  if (labelOptions.gauge?.style?.label?.text !== 'Coolant °F') {
+    throw new Error('host.js did not pass the label document to GaugeHost');
+  }
+  if (pictogramOptions.gauge?.style?.pictogram?.images?.warn !== 'pict-warn') {
+    throw new Error('host.js did not pass the pictogram document to GaugeHost');
+  }
+
+  // Draw the fixture's label exactly as authored: text (not the gauge name),
+  // size .55 of the short edge and centre alignment. A label is static-only,
+  // so its text is drawn into the offscreen static canvas.
+  const labelStatic = [];
+  const labelHost = new GaugeCore.GaugeHost({
+    canvas: makeTextCanvas(),
+    gauge: labelGauge,
+    dashboardDefaults: null,
+    instance: null,
+    valueProvider: () => undefined,
+    inputValueProvider: () => undefined,
+    channelSource: { getValue: () => undefined },
+    createSandboxRunner,
+    createStaticCanvas: (w, h) => {
+      const c = makeTextCanvas();
+      c.width = w;
+      c.height = h;
+      labelStatic.push(c);
+      return c;
+    },
+  });
+  labelHost.resize(400, 120, 1);
+  labelHost.render(1000);
+  const labelStyle = labelHost.resolvedStyle?.label;
+  if (!labelStyle || labelStyle.text !== 'Coolant °F') {
+    throw new Error(`the label resolved no authored text (${labelStyle?.text})`);
+  }
+  if (labelStyle.size !== 0.55 || labelStyle.align !== 'center') {
+    throw new Error(`the label resolved size/align ${labelStyle.size}/${labelStyle.align}`);
+  }
+  const labelCanvas = labelStatic[0];
+  const drawnLabel = labelCanvas?.texts.find((entry) => entry.text === 'Coolant °F');
+  if (!drawnLabel) {
+    throw new Error(`the label drew ${JSON.stringify((labelCanvas?.texts ?? []).map((entry) => entry.text))}`);
+  }
+  if (Math.abs(drawnLabel.x - 200) > 0.5) {
+    throw new Error(`the centred label drew at x=${drawnLabel.x}, not 200`);
+  }
+  const plainFont = labelCanvas.fonts.find((font) => font.includes(' 66px ') &&
+    font.includes('"IBM Plex Sans"'));
+  if (!plainFont) {
+    throw new Error(`the label drew without its .55 short-edge size (saw ${JSON.stringify(labelCanvas.fonts)})`);
+  }
+  labelHost.dispose?.();
+
+  // A label typography edit through the shipped host rebuilds, draws the
+  // authored type (family/weight/italic/size/alignment), and an unchanged push
+  // does not.
+  const editedLabel = JSON.parse(JSON.stringify(labelGauge));
+  editedLabel.style.label = {
+    text: 'Coolant °F',
+    font: { family: 'Dash Sans', weight: 700, italic: true, tracking: 0.02 },
+    size: 0.4,
+    align: 'right',
+  };
+  const labelBefore = harness.hosts.length;
+  if (!harness.host.setGauges([editedLabel])) {
+    throw new Error('a label typography edit through setGauges reported no rebuild');
+  }
+  if (harness.hosts.length <= labelBefore) {
+    throw new Error('a label typography edit did not rebuild the GaugeHost');
+  }
+  const editedLabelOptions = hostFor(harness.hosts, labelGauge.id).options;
+  const editedStatic = [];
+  const editedHost = new GaugeCore.GaugeHost({
+    canvas: makeTextCanvas(),
+    gauge: editedLabelOptions.gauge,
+    dashboardDefaults: null,
+    instance: null,
+    valueProvider: () => undefined,
+    inputValueProvider: () => undefined,
+    channelSource: { getValue: () => undefined },
+    createSandboxRunner,
+    createStaticCanvas: (w, h) => {
+      const c = makeTextCanvas();
+      c.width = w;
+      c.height = h;
+      editedStatic.push(c);
+      return c;
+    },
+  });
+  editedHost.resize(400, 120, 1);
+  editedHost.render(1000);
+  const editedStyle = editedHost.resolvedStyle?.label;
+  if (editedStyle?.font?.family !== 'Dash Sans' || editedStyle.font.weight !== 700 ||
+      editedStyle.font.italic !== true || editedStyle.font.tracking !== 0.02 ||
+      editedStyle.size !== 0.4 || editedStyle.align !== 'right') {
+    throw new Error(`the edited label resolved ${JSON.stringify(editedStyle)}`);
+  }
+  const editedCanvas = editedStatic[0];
+  const editedText = editedCanvas?.texts.find((entry) => entry.text === 'Coolant °F');
+  if (!editedText) throw new Error('the edited label drew no authored text');
+  if (Math.abs(editedText.x - 400 * 0.97) > 0.5) {
+    throw new Error(`the right-aligned label drew at x=${editedText.x}, not 388`);
+  }
+  const editedFont = editedCanvas.fonts.find((font) =>
+    font.includes('italic 700 48px') && font.includes('"Dash Sans"'));
+  if (!editedFont) {
+    throw new Error(`the edited label drew without its authored type (saw ${JSON.stringify(editedCanvas.fonts)})`);
+  }
+  editedHost.dispose?.();
+  const settledLabel = harness.hosts.length;
+  harness.host.setGauges([editedLabel]);
+  if (harness.hosts.length !== settledLabel) {
+    throw new Error('an unchanged label push rebuilt the GaugeHost');
+  }
+
+  // Five authored art states, selected by the five thresholds.
+  const full = sweepPictogramStates(pictogramGauge);
+  const expectedFull = {
+    low_crit: 'pict-low-crit',
+    low_warn: 'pict-low-warn',
+    normal: 'pict-normal',
+    warn: 'pict-warn',
+    crit: 'pict-crit',
+  };
+  for (const [state, id] of Object.entries(expectedFull)) {
+    if (full[state].id !== id || full[state].alpha !== 1) {
+      throw new Error(`pictogram ${state} drew ${JSON.stringify(full[state])}, expected ${id} at alpha 1`);
+    }
+  }
+
+  // Fallback: unset alert states borrow the on-art (crit here, since warn is
+  // unset), and normal uses its own off-art.
+  const twoArt = JSON.parse(JSON.stringify(pictogramGauge));
+  twoArt.style.pictogram.images = { crit: 'pict-crit', normal: 'pict-normal' };
+  const two = sweepPictogramStates(twoArt);
+  for (const state of ['low_crit', 'low_warn', 'warn', 'crit']) {
+    if (two[state].id !== 'pict-crit' || two[state].alpha !== 1) {
+      throw new Error(`two-art pictogram ${state} drew ${JSON.stringify(two[state])}, expected pict-crit`);
+    }
+  }
+  if (two.normal.id !== 'pict-normal' || two.normal.alpha !== 1) {
+    throw new Error(`two-art normal drew ${JSON.stringify(two.normal)}`);
+  }
+
+  // Fallback: an unset normal borrows the on-art dimmed by style.lamp.off_dim.
+  const oneArt = JSON.parse(JSON.stringify(pictogramGauge));
+  oneArt.style.pictogram.images = { warn: 'pict-warn' };
+  oneArt.style.lamp = { off_dim: 0.2 };
+  const one = sweepPictogramStates(oneArt);
+  if (one.normal.id !== 'pict-warn' || Math.abs(one.normal.alpha - 0.2) > 1e-9) {
+    throw new Error(`one-art normal drew ${JSON.stringify(one.normal)}, expected pict-warn at alpha 0.2`);
+  }
+  for (const state of ['low_crit', 'low_warn', 'warn', 'crit']) {
+    if (one[state].id !== 'pict-warn' || one[state].alpha !== 1) {
+      throw new Error(`one-art ${state} drew ${JSON.stringify(one[state])}`);
+    }
+  }
+
+  // A pictogram art edit through the shipped host rebuilds (style.pictogram —
+  // and its artwork — are constructor inputs).
+  const editedPictogram = JSON.parse(JSON.stringify(pictogramGauge));
+  editedPictogram.style.pictogram.images.warn = 'pict-crit';
+  const pictogramBefore = harness.hosts.length;
+  if (!harness.host.setGauges([editedPictogram])) {
+    throw new Error('a pictogram art edit through setGauges reported no rebuild');
+  }
+  if (harness.hosts.length <= pictogramBefore) {
+    throw new Error('a pictogram art edit did not rebuild the GaugeHost');
+  }
+
+  // Group member: the pictogram's art is its own, while the state comes from
+  // the group's thresholds (the groups machinery already on the vendor path).
+  const memberGauge = JSON.parse(JSON.stringify(pictogramGauge));
+  memberGauge.data.low_crit = 0;
+  memberGauge.data.low_warn = 0;
+  memberGauge.data.warn = 9999;
+  memberGauge.data.crit = 9999;
+  const group = {
+    id: 'pictogram-group',
+    channel: 'coolant',
+    range: { min: 0, max: 280 },
+    low_crit: 32,
+    low_warn: 150,
+    warn: 230,
+    crit: 250,
+    members: [{ page_id: 'main', gauge_ref: memberGauge.id }],
+  };
+  const memberValues = { coolant: 10 };
+  const member = makeRealHost(memberGauge, {
+    values: memberValues,
+    groups: [group],
+    instance: { group: group.id },
+    pageId: 'main',
+  });
+  if (member.host.groupBinding?.id !== group.id) {
+    throw new Error(`the pictogram group member resolved ${member.host.groupBinding?.id}`);
+  }
+  let now = 1000;
+  for (const [value, state, id] of [
+    [10, 'low_crit', 'pict-low-crit'],
+    [200, 'normal', 'pict-normal'],
+    [260, 'crit', 'pict-crit'],
+  ]) {
+    memberValues.coolant = value;
+    now += 16;
+    member.canvas.draws.length = 0;
+    member.host.render(now);
+    if (member.host.zoneLevel !== state) {
+      throw new Error(`the pictogram member at ${value} reports ${member.host.zoneLevel}, not ${state}`);
+    }
+    const ids = drawnAssetIds(member.canvas, memberGauge);
+    if (ids.length !== 1 || ids[0] !== id) {
+      throw new Error(`the pictogram member at ${state} drew ${JSON.stringify(ids)}, expected ${id}`);
+    }
+  }
+  member.host.dispose?.();
+
+  return { label: labelGauge.id, text: 'Coolant °F', font: editedFont, pictogram: pictogramGauge.id };
+}
+
 // --- the live-mode seam ------------------------------------------------------
 
 /**
@@ -1793,6 +2163,7 @@ const frameGate = await verifyFrameGate(bundle);
 const modeStability = await verifyModeStability(bundle);
 const groups = await verifyGroups();
 const authoredGroup = await verifyStoreAuthoredGroup();
+const labelPictogram = await verifyLabelPictogram();
 
 console.log(`ok: ${rendered} gauges rendered from ${bundlePath.split(/[\\/]/).pop()}`);
 console.log(`    engine ${(readFileSync(enginePath).length / 1024).toFixed(0)} KB, ` +
@@ -1819,3 +2190,6 @@ console.log(`    groups: ${groups.member} five states (${groups.states.join('/')
   `${groups.fadeMs} ms fade, ${groups.nonMember} keeps its own thresholds`);
 console.log(`    authored group: ${authoredGroup.member} sweeps ` +
   `${authoredGroup.states.join('/')} with a ${authoredGroup.fadeMs} ms fade`);
+console.log(`    label & pictogram: ${labelPictogram.label} draws "${labelPictogram.text}" in ` +
+  `${labelPictogram.font}; ${labelPictogram.pictogram} picks five state arts ` +
+  `(fallbacks + group member pinned)`);
