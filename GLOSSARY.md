@@ -141,6 +141,10 @@ its **Baseline** when it came from a **bundle** or a cloned **Manifest** when
 it was authored on the phone.
 _Avoid_: dashboard list, collection
 
+**Edit bubble**:
+The floating, draggable handle that carries the edit surface's controls — tap to expand into a compact panel, tap again (or touch a gauge, or Back) to collapse. Released, it glides to the nearest screen edge and remembers where you left it for the session.
+_Avoid_: toolbar, FAB, menu
+
 **Test signal**:
 A synthetic value sweep that drives every **gauge** with no ECU attached.
 _Avoid_: demo mode, preview, simulation
