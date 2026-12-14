@@ -12,9 +12,9 @@ esbuild <gauge-core>/src/index.ts \
 Regenerate with `tools/build-gauge-core.ps1`; verify what shipped with
 `node tools/verify-host.mjs`.
 
-**Vendored at:** LibreTune `c80a594` (dash-level groups, five `low_crit` /
-`low_warn` / `normal` / `warn` / `crit` states, per-state style, zone
-`fade_ms`), 239,043 bytes.
+**Vendored at:** LibreTune `4be21d7` (dash-level groups and the curated `label`
++ `pictogram` renderers: authored text + typography, five-state threshold art
+with documented on-art/off-art fallbacks), 244,303 bytes.
 
 **Licence:** gauge-core is GPL-2.0-only, as is this repository. The engine is
 vendored unchanged — no patches are applied to the bundle, and a phone that needs
