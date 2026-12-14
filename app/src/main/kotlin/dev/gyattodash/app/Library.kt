@@ -10,6 +10,7 @@ import dev.gyattodash.decoder.DashboardSummary
 import dev.gyattodash.decoder.DocumentException
 import dev.gyattodash.decoder.DocumentStore
 import dev.gyattodash.decoder.DocumentStore.MigrationReport
+import dev.gyattodash.decoder.EditSession
 import dev.gyattodash.decoder.Exports
 import dev.gyattodash.decoder.GaugeEdits
 import dev.gyattodash.decoder.GroupEdits
@@ -415,6 +416,38 @@ class LibraryStore(private val root: File) {
 
     /** The live dash document text, or null when the entry has none. */
     fun dashJson(id: String): String? = documents.dashJson(id)
+
+    // -- the buffered edit session (issue #62) ----------------------------------
+
+    /**
+     * Opens the entry's buffered edit session (restoring a recovery draft when
+     * one exists), or null when there is no dash document to edit.
+     */
+    fun openEditSession(id: String): EditSession.State? =
+        documents.openSession(id)
+
+    /** The session's state, or null when no session is buffering edits. */
+    fun editSessionState(id: String): EditSession.State? =
+        documents.sessionState(id)
+
+    /**
+     * Commits the buffer atomically, writes only the documents that changed,
+     * and deletes the recovery draft. Returns false when no session is open.
+     */
+    fun saveEditSession(id: String): Boolean = documents.saveSession(id)
+
+    /** Drops the buffer and its recovery draft; the documents were untouched. */
+    fun discardEditSession(id: String) = documents.discardSession(id)
+
+    fun undoEditSession(id: String): EditSession.State? =
+        documents.undoSession(id)
+
+    fun redoEditSession(id: String): EditSession.State? =
+        documents.redoSession(id)
+
+    /** Runs [block] with every store write inside it counting as one action. */
+    fun <T> batchEditSession(id: String, block: () -> T): T =
+        documents.batchSession(id, block)
 
     /**
      * Why the entry cannot be edited (a skipped migration, a torn document), or

@@ -9,6 +9,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import java.io.File
+import java.io.IOException
 
 /**
  * A persisted document exists on disk but cannot be read.
@@ -73,6 +74,155 @@ class DocumentStore(private val root: File) {
     fun legacyBundleFile(id: String): File = File(root, "$id.gdash")
     fun sidecarFile(id: String): File = File(root, "$id.overrides.json")
 
+    /**
+     * The buffered edit session's recovery draft (issue #62): an atomic mirror
+     * of the uncommitted buffer, never a document. Written after every
+     * completed action, deleted on Save or Discard.
+     */
+    fun sessionDraftFile(id: String): File = File(entryDir(id), "session-draft.json")
+
+    // -- buffered edit sessions (issue #62) -------------------------------------
+
+    /**
+     * The entry's open edit session, if any. One session per entry: the edit
+     * surface is one screen, and a second session would have no honest answer
+     * for whose buffer the host is rendering.
+     */
+    private val sessions = HashMap<String, EditSession>()
+
+    /**
+     * Opens — or re-opens — the buffered edit session for [id], restoring a
+     * recovery draft when one exists.
+     *
+     * The buffer starts as the **committed** dash and gauge documents. When a
+     * `session-draft.json` survives a process death it is restored silently and
+     * the session state carries the note "Unsaved edits restored." — silent
+     * because the draft is the user's own edit and asking again would only
+     * risk discarding it, visible because the data-safety contract must never
+     * look like the documents changed on their own.
+     *
+     * A draft that cannot be read is left on disk (it is still the only copy
+     * of whatever it holds) and the session opens from the documents with a
+     * note naming the problem.
+     *
+     * Returns null when the entry has no dash document to edit. Throws
+     * [DocumentException] when the dash or a gauge document is torn, exactly
+     * as the read paths do — an edit surface over a half-read document is the
+     * silent loss this design exists to prevent.
+     */
+    fun openSession(id: String): EditSession.State? {
+        sessions[id]?.let { return it.state() }
+        val dash = readDash(id) ?: return null
+        val gauges = LinkedHashMap<String, JsonObject>()
+        for (gauge in gaugeDocumentsChecked(id)) {
+            val gaugeId = (gauge["id"] as? JsonPrimitive)?.contentOrNull
+                ?: throw DocumentException(
+                    "A gauge document in this dashboard has no id, so it cannot be edited.",
+                )
+            if (!FILE_ID_PATTERN.matches(gaugeId)) {
+                throw DocumentException(
+                    "Gauge id '$gaugeId' is not a safe document name; re-import the dashboard.",
+                )
+            }
+            gauges[gaugeId] = gauge
+        }
+        val baselineDoc = baselineDocument(id)
+        val baselineDash = baselineDoc?.get("dash") as? JsonObject
+        val baselineGauges = (baselineDoc?.get("gauges") as? JsonArray)
+            ?.mapNotNull { it as? JsonObject }
+            ?.mapNotNull { gauge ->
+                val gaugeId = (gauge["id"] as? JsonPrimitive)?.contentOrNull ?: return@mapNotNull null
+                gaugeId to gauge
+            }
+            ?.toMap()
+
+        val draftFile = sessionDraftFile(id)
+        val draft = EditSession.readScratch(draftFile, id)
+            ?.let { restored ->
+                // A draft that outlived a completed Save may still name gauges
+                // whose files that Save already deleted. They are not pending
+                // deletions any more: the buffer and the documents agree.
+                restored.copy(
+                    removed = restored.removed.filterTo(LinkedHashSet()) { gaugeId ->
+                        gaugeFile(id, gaugeId).isFile
+                    },
+                )
+            }
+        val session = EditSession(
+            entryId = id,
+            scratchFile = draftFile,
+            dash = dash,
+            gauges = gauges,
+            baselineDash = baselineDash,
+            baselineGauges = baselineGauges,
+            draft = draft,
+        )
+        sessions[id] = session
+        return session.state()
+    }
+
+    /** The open session's state, or null when no session is buffering edits. */
+    fun sessionState(id: String): EditSession.State? = sessions[id]?.state()
+
+    fun sessionOpen(id: String): Boolean = sessions.containsKey(id)
+
+    /**
+     * Commits the buffer through the existing atomic write path: the dash and
+     * every gauge document whose text actually changed. Untouched documents are
+     * not rewritten. Only after every write landed is the draft deleted and the
+     * session re-based on what is now on disk; an IO failure leaves the buffer
+     * and its draft intact so nothing is lost and Save can be retried.
+     */
+    fun saveSession(id: String): Boolean {
+        val session = sessions[id] ?: return false
+        session.dashToWrite()?.let { text -> writeAtomically(dashFile(id), text) }
+        for ((gaugeId, text) in session.gaugesToWrite()) {
+            writeAtomically(gaugeFile(id, gaugeId), text)
+        }
+        for (gaugeId in session.gaugesToDelete()) {
+            if (!FILE_ID_PATTERN.matches(gaugeId)) continue
+            val file = gaugeFile(id, gaugeId)
+            if (file.isFile && !file.delete()) {
+                throw IOException("could not remove the gauge document ${file.name}")
+            }
+        }
+        session.markSaved()
+        session.discardScratch()
+        return true
+    }
+
+    /**
+     * Drops the buffer and its draft. The committed documents were never
+     * touched; the host re-renders from them. Safe to call with no session.
+     */
+    fun discardSession(id: String) {
+        sessions.remove(id)?.discardScratch()
+        // A draft can outlive its session only across a process death; a
+        // deliberate Discard (or a clean exit) must remove it either way.
+        sessionDraftFile(id).delete()
+    }
+
+    /** Undo one action in the buffer; returns the session state, or null. */
+    fun undoSession(id: String): EditSession.State? {
+        val session = sessions[id] ?: return null
+        if (!session.undo()) return null
+        return session.state()
+    }
+
+    /** Redo one action in the buffer; returns the session state, or null. */
+    fun redoSession(id: String): EditSession.State? {
+        val session = sessions[id] ?: return null
+        if (!session.redo()) return null
+        return session.state()
+    }
+
+    /** Several store writes as one action (a gauge editor Apply, say). */
+    fun <T> batchSession(id: String, block: () -> T): T {
+        val session = sessions[id] ?: return block()
+        return session.batch(block)
+    }
+
+
     // -- state ------------------------------------------------------------------
 
     /** A thawed entry: a dash document and its gauge documents on disk. */
@@ -124,7 +274,7 @@ class DocumentStore(private val root: File) {
     }
 
     /** The dash document as the host consumes it: compact JSON text. */
-    fun dashJson(id: String): String? = dashDocument(id)?.toString()
+    fun dashJson(id: String): String? = sessions[id]?.dashJson() ?: dashDocument(id)?.toString()
 
     /** The Baseline's `dash` object, exactly as it was imported. */
     fun baselineDash(id: String): JsonObject? = baselineDocument(id)?.let { root ->
@@ -669,6 +819,10 @@ class DocumentStore(private val root: File) {
      *   data gone, not a fresh start.
      */
     fun gaugeDocument(id: String, gaugeId: String): JsonObject? {
+        // While a session is open, the buffer is the document the editor reads:
+        // it carries the uncommitted edit, and a torn committed file could not
+        // have opened a session in the first place.
+        sessions[id]?.let { return it.gauge(gaugeId) }
         val file = gaugeFile(id, gaugeId)
         if (!file.isFile) return null
         return parseObjectOrNull(file.readText()) ?: throw DocumentException(
@@ -741,6 +895,13 @@ class DocumentStore(private val root: File) {
             "This dashboard has no document for that gauge; re-import it to repair it.",
         )
         val next = edit(gauge)
+        val session = sessions[id]
+        if (session != null) {
+            // The buffer is the source of truth while editing: the write lands
+            // in the session (one action) and Save is what reaches the file.
+            val buffered = session.editGauge(gaugeId) { next } ?: gauge
+            return GaugeEdits.Outcome.Written(buffered.toString())
+        }
         writeAtomically(gaugeFile(id, gaugeId), next.toString())
         return GaugeEdits.Outcome.Written(next.toString())
     }
@@ -789,7 +950,8 @@ class DocumentStore(private val root: File) {
      * @throws DocumentException when the dash document exists and cannot be read.
      */
     fun groupSection(id: String, pageId: String, gaugeRef: String): GroupEdits.Section? =
-        readDash(id)?.let { GroupEdits.section(it, pageId, gaugeRef) }
+        (sessions[id]?.dashForEdit() ?: readDash(id))
+            ?.let { GroupEdits.section(it, pageId, gaugeRef) }
 
     /** Creates a group around this placement; one atomic dash write. */
     fun createGroup(
@@ -852,8 +1014,9 @@ class DocumentStore(private val root: File) {
         id: String,
         edit: (JsonObject) -> GroupEdits.Outcome,
     ): GroupEdits.Outcome {
+        val session = sessions[id]
         val dash = try {
-            readDash(id)
+            session?.dashForEdit() ?: readDash(id)
         } catch (e: DocumentException) {
             return GroupEdits.Outcome.Refused(
                 e.message ?: "This dashboard's document could not be read.",
@@ -863,7 +1026,13 @@ class DocumentStore(private val root: File) {
         )
         return when (val outcome = edit(dash)) {
             is GroupEdits.Outcome.Written -> {
-                writeAtomically(dashFile(id), outcome.text)
+                val session = sessions[id]
+                if (session != null) {
+                    val buffered = parseObjectOrNull(outcome.text) ?: dash
+                    session.editDash { buffered }
+                } else {
+                    writeAtomically(dashFile(id), outcome.text)
+                }
                 outcome
             }
             is GroupEdits.Outcome.Refused -> outcome
@@ -879,6 +1048,10 @@ class DocumentStore(private val root: File) {
      */
     fun patchDash(id: String, patchesJson: String): String? {
         val patches = parsePatches(patchesJson) ?: return null
+        sessions[id]?.let { session ->
+            session.editDash { dash -> bake(dash, patches) }
+            return session.dashJson()
+        }
         val dash = dashDocument(id) ?: return null
         val next = bake(dash, patches)
         writeAtomically(dashFile(id), next.toString())
@@ -888,11 +1061,13 @@ class DocumentStore(private val root: File) {
     /** The same bake, in memory only — the live drag preview, never persisted. */
     fun patchedDashJson(id: String, patchesJson: String): String? =
         parsePatches(patchesJson)?.let { patches ->
-            dashDocument(id)?.let { dash -> bake(dash, patches).toString() }
+            (sessions[id]?.dashForEdit() ?: dashDocument(id))
+                ?.let { dash -> bake(dash, patches).toString() }
         }
 
     /** "Reset to Baseline" for one instance: the Baseline's item is restored. */
     fun resetInstance(id: String, pageId: String, gaugeRef: String): String? {
+        sessions[id]?.let { return it.resetInstance(pageId, gaugeRef) }
         val baseline = baselineDash(id) ?: return null
         val item = instanceOf(baseline, pageId, gaugeRef) ?: return dashJson(id)
         val dash = dashDocument(id) ?: return null
@@ -921,7 +1096,23 @@ class DocumentStore(private val root: File) {
         image: String?,
         imageAsset: JsonObject? = null,
     ): String? {
+        sessions[id]?.let { session ->
+            session.editDash { dash -> backgroundEdit(dash, pageId, color, image, imageAsset) }
+            return session.dashJson()
+        }
         val dash = dashDocument(id) ?: return null
+        val next = backgroundEdit(dash, pageId, color, image, imageAsset)
+        writeAtomically(dashFile(id), next.toString())
+        return next.toString()
+    }
+
+    private fun backgroundEdit(
+        dash: JsonObject,
+        pageId: String,
+        color: String?,
+        image: String?,
+        imageAsset: JsonObject?,
+    ): JsonObject {
         val previousImage = Backgrounds.imageIdOf(dash, pageId)
         var next = imageAsset?.let { Backgrounds.withImageAsset(dash, it) } ?: dash
         next = Backgrounds.withPageBackground(next, pageId, color, image)
@@ -931,8 +1122,7 @@ class DocumentStore(private val root: File) {
         ) {
             next = Backgrounds.withoutImageAsset(next, previousImage)
         }
-        writeAtomically(dashFile(id), next.toString())
-        return next.toString()
+        return next
     }
 
     /**
@@ -940,6 +1130,10 @@ class DocumentStore(private val root: File) {
      * uses it. The colour (if any) stays. Returns the new dash JSON.
      */
     fun clearPageBackgroundImage(id: String, pageId: String): String? {
+        sessions[id]?.let { session ->
+            session.editDash { dash -> Backgrounds.withoutPageBackgroundImage(dash, pageId) }
+            return session.dashJson()
+        }
         val dash = dashDocument(id) ?: return null
         val next = Backgrounds.withoutPageBackgroundImage(dash, pageId)
         writeAtomically(dashFile(id), next.toString())
@@ -948,6 +1142,7 @@ class DocumentStore(private val root: File) {
 
     /** "Reset all": the whole dash document (and its gauges) from the Baseline. */
     fun resetToBaseline(id: String): Boolean {
+        sessions[id]?.let { return it.resetAll() }
         val baselineDoc = baselineDocument(id) ?: return false
         val dash = baselineDoc["dash"] as? JsonObject ?: return false
         val gauges = (baselineDoc["gauges"] as? JsonArray)
@@ -994,7 +1189,9 @@ class DocumentStore(private val root: File) {
      * entry with no Baseline (a from-scratch dashboard) has nothing to differ
      * from, so it answers false — there is no reset target to enable.
      */
-    fun dashDiffers(id: String): Boolean {        val dash = dashDocument(id) ?: return false
+    fun dashDiffers(id: String): Boolean {
+        sessions[id]?.let { return it.differsFromBaseline() }
+        val dash = dashDocument(id) ?: return false
         val baseline = baselineDash(id) ?: return false
         return dash != baseline
     }
