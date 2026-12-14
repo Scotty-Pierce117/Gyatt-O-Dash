@@ -17,6 +17,12 @@ internal enum class DashboardBack {
      */
     DismissWarning,
 
+    /**
+     * The expanded Edit bubble owns Back like a sheet (issue #63): Back
+     * collapses the panel and leaves the edit surface exactly where it was.
+     */
+    CollapseBubble,
+
     /** Leave the edit surface; the live dash comes back. */
     LeaveEdit,
 
@@ -39,6 +45,11 @@ internal enum class DashboardBack {
  * The unsaved-changes warning sits **above** the edit-exit step (issue #62):
  * while it is up, Back dismisses the warning (Stay) rather than leaving edit
  * or dropping a dirty buffer.
+ *
+ * The expanded Edit bubble sits **above** the edit-exit step too (issue #63):
+ * a panel on screen takes the first Back as its collapse, the next one leaves
+ * edit. An edit sheet still owns Back itself while it is up, and the bubble
+ * does not exist outside edit mode.
  */
 internal fun dashboardBack(
     editMode: Boolean,
@@ -46,10 +57,12 @@ internal fun dashboardBack(
     settingsOpen: Boolean,
     chromeVisible: Boolean,
     warningOpen: Boolean = false,
+    bubbleExpanded: Boolean = false,
 ): DashboardBack? = when {
     settingsOpen -> DashboardBack.CloseSettings
     warningOpen -> DashboardBack.DismissWarning
     editMode && editSheetOpen -> null
+    editMode && bubbleExpanded -> DashboardBack.CollapseBubble
     editMode -> DashboardBack.LeaveEdit
     chromeVisible -> DashboardBack.DismissChrome
     else -> DashboardBack.CloseDashboard

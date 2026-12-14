@@ -8,7 +8,8 @@ import org.junit.Test
 /**
  * System Back's route on the dashboard surface (issue #46): a plain dashboard
  * closes to the library, a chrome bar a swipe revealed takes the first Back,
- * and the edit and settings routes keep the precedence they already had. The
+ * and the edit and settings routes keep the precedence they already had. An
+ * open Edit bubble takes the first Back as its collapse (issue #63). The
  * `BackHandler`s themselves are Compose wiring that only a device can exercise;
  * this pins the one decision they all consult.
  */
@@ -151,6 +152,79 @@ class BackNavigationTest {
     }
 
     @Test
+    fun `an expanded edit bubble owns back above the edit exit`() {
+        // Issue #63: the bubble is a sheet while its panel is open — Back
+        // closes the panel and leaves the edit surface exactly where it is.
+        assertEquals(
+            DashboardBack.CollapseBubble,
+            dashboardBack(
+                editMode = true,
+                editSheetOpen = false,
+                settingsOpen = false,
+                chromeVisible = false,
+                bubbleExpanded = true,
+            ),
+        )
+        assertEquals(
+            "the next Back leaves edit",
+            DashboardBack.LeaveEdit,
+            dashboardBack(
+                editMode = true,
+                editSheetOpen = false,
+                settingsOpen = false,
+                chromeVisible = false,
+                bubbleExpanded = false,
+            ),
+        )
+        assertEquals(
+            "the bubble does not exist outside edit mode",
+            DashboardBack.CloseDashboard,
+            dashboardBack(
+                editMode = false,
+                editSheetOpen = false,
+                settingsOpen = false,
+                chromeVisible = false,
+                bubbleExpanded = true,
+            ),
+        )
+    }
+
+    @Test
+    fun `a sheet, the warning and settings all outrank an expanded bubble`() {
+        // An edit sheet is a dialog window and dismisses itself.
+        assertNull(
+            dashboardBack(
+                editMode = true,
+                editSheetOpen = true,
+                settingsOpen = false,
+                chromeVisible = false,
+                bubbleExpanded = true,
+            ),
+        )
+        assertEquals(
+            DashboardBack.DismissWarning,
+            dashboardBack(
+                editMode = true,
+                editSheetOpen = false,
+                settingsOpen = false,
+                chromeVisible = false,
+                warningOpen = true,
+                bubbleExpanded = true,
+            ),
+        )
+        assertEquals(
+            DashboardBack.CloseSettings,
+            dashboardBack(
+                editMode = true,
+                editSheetOpen = false,
+                settingsOpen = true,
+                chromeVisible = false,
+                bubbleExpanded = true,
+            ),
+        )
+    }
+
+    @Test
     fun `without a warning a dirty edit surface still leaves edit on back`() {
         assertEquals(
             DashboardBack.LeaveEdit,
@@ -169,10 +243,18 @@ class BackNavigationTest {
         for (editMode in listOf(false, true)) {
             for (settingsOpen in listOf(false, true)) {
                 for (chromeVisible in listOf(false, true)) {
-                    assertNotNull(
-                        "Back must always have somewhere to go",
-                        dashboardBack(editMode, editSheetOpen = false, settingsOpen, chromeVisible),
-                    )
+                    for (bubbleExpanded in listOf(false, true)) {
+                        assertNotNull(
+                            "Back must always have somewhere to go",
+                            dashboardBack(
+                                editMode,
+                                editSheetOpen = false,
+                                settingsOpen,
+                                chromeVisible,
+                                bubbleExpanded = bubbleExpanded,
+                            ),
+                        )
+                    }
                 }
             }
         }

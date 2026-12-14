@@ -146,6 +146,16 @@ fun DashboardScreen(
     // document fact: it survives a recreation and a new entry starts without
     // it. Nothing in the gesture path reads it — the grid is for the eyes.
     var gridOn by rememberSaveable(entry.id) { mutableStateOf(false) }
+    // The Edit bubble (issue #63): where it rests is a session preference, so
+    // it survives a recreation like the grid; whether its panel is open is
+    // transient — leaving edit closes it, and Back collapses it.
+    var bubbleSpot by rememberSaveable(entry.id, stateSaver = BubbleSpot.Saver) {
+        mutableStateOf(BubbleSpot.DEFAULT)
+    }
+    var bubbleExpanded by rememberSaveable(entry.id) { mutableStateOf(false) }
+    LaunchedEffect(editMode) {
+        if (!editMode) bubbleExpanded = false
+    }
     // The poll target is read by the link loop every cycle, so changing it in
     // settings never tears the connection down.
     val pollRate = remember { PollRate() }
@@ -825,11 +835,13 @@ fun DashboardScreen(
     DashboardWindowEffects()
 
     // Back's route in one place: settings, then the unsaved-changes warning,
-    // then an edit sheet, then the edit surface, then the dashboard. Leaving
-    // the dashboard lands on the library (issue #46) — only the library screen
-    // finishes the activity. A car user still cannot lose the dash to a stray
-    // gesture while a gauge is selected, and a dirty buffer never leaves edit
-    // without answering Save / Discard / Stay (issue #62).
+    // then an edit sheet, then an open Edit bubble, then the edit surface,
+    // then the dashboard. Leaving the dashboard lands on the library (issue
+    // #46) — only the library screen finishes the activity. A car user still
+    // cannot lose the dash to a stray gesture while a gauge is selected, a
+    // dirty buffer never leaves edit without answering Save / Discard / Stay
+    // (issue #62), and an open bubble takes the first Back as its collapse
+    // (issue #63).
     val back = dashboardBack(
         editMode = editMode,
         editSheetOpen = session.editSheetOpen(sheetSelected, backgroundOpen) ||
@@ -837,6 +849,7 @@ fun DashboardScreen(
         settingsOpen = settingsOpen,
         chromeVisible = chromeVisible,
         warningOpen = unsavedWarning,
+        bubbleExpanded = bubbleExpanded,
     )
     BackHandler(enabled = back == DashboardBack.CloseSettings) {
         session = session.copy(settingsOpen = false)
@@ -844,6 +857,11 @@ fun DashboardScreen(
     BackHandler(enabled = back == DashboardBack.DismissWarning) {
         // Back answers Stay: the edit surface and its buffer stay exactly here.
         unsavedWarning = false
+    }
+    BackHandler(enabled = back == DashboardBack.CollapseBubble) {
+        // The expanded bubble owns Back like a sheet (issue #63): the first
+        // Back closes the panel, the next leaves edit.
+        bubbleExpanded = false
     }
     BackHandler(enabled = back == DashboardBack.LeaveEdit) {
         requestExitEdit()
@@ -911,6 +929,7 @@ fun DashboardScreen(
                         )
                     },
                     onManipulating = { manipulating = it },
+                    onGaugeInteraction = { bubbleExpanded = false },
                     onLayout = { instance, rect, commit, mode ->
                         patch(instance.pageId, instance.gaugeRef, persist = commit, mode = mode) {
                             it.copy(layout = rect)
@@ -923,7 +942,12 @@ fun DashboardScreen(
                         layoutPreview = if (commit) "" else layoutPreviewFor(instance, rect)
                     },
                 )
-                EditTopBar(
+                EditBubble(
+                    modifier = Modifier.fillMaxSize(),
+                    spot = bubbleSpot,
+                    onSpot = { bubbleSpot = it },
+                    expanded = bubbleExpanded,
+                    onExpandedChange = { bubbleExpanded = it },
                     gaugeName = selectedGauge?.name,
                     canReset = hasBaseline && store.dashDiffers(entry.id),
                     gridOn = gridOn,
@@ -1215,7 +1239,7 @@ fun DashboardScreen(
                             // The Baseline's instance is restored into the
                             // buffer. The gauge document's own facts (its range
                             // and units) are not a placement and are left alone —
-                            // "Reset all" in the edit bar restores the whole set.
+                            // "Reset all" in the edit bubble restores the whole set.
                             store.resetInstance(
                                 entry.id,
                                 sheetInstance.pageId,

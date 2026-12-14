@@ -1,0 +1,586 @@
+package dev.gyattodash.app
+
+import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlin.math.roundToInt
+
+/**
+ * Where the edit bubble rests, as a fraction of the room its centre may use
+ * (issue #63).
+ *
+ * `x = 0` is the left edge and `x = 1` the right one; `y = 0` the top and
+ * `y = 1` the bottom, each measured between the handle's own margins. A
+ * fraction rather than a pixel pair is what lets a recreation — or a rotation
+ * — bring the bubble back to the same place, which is why this is the shape
+ * the session saves.
+ */
+internal data class BubbleSpot(val x: Float, val y: Float) {
+    companion object {
+        /** The right edge, a little below the middle: clear of the readout chip. */
+        val DEFAULT = BubbleSpot(1f, 0.55f)
+
+        /** The session's saved form: two fractions, nothing else. */
+        val Saver = listSaver<BubbleSpot, Float>(
+            save = { listOf(it.x, it.y) },
+            restore = { BubbleSpot(it[0], it[1]) },
+        )
+    }
+}
+
+/**
+ * The rail a bubble centre may travel along one axis: [inset] from each edge,
+ * and the middle when the surface is too small for both margins.
+ */
+private fun rail(size: Float, inset: Float): ClosedFloatingPointRange<Float> {
+    val half = size / 2f
+    val start = inset.coerceIn(0f, half)
+    val end = (size - inset).coerceAtLeast(half)
+    return start..end
+}
+
+/**
+ * The edge magnet's one decision (issue #63): a release anywhere becomes a
+ * resting spot on the nearest screen edge.
+ *
+ * Distance is measured from the handle's centre to each edge, so the answer is
+ * independent of the handle's size; [inset] is how far that centre stays from
+ * the edge it lands on. Ties go left, then right, then top, then bottom, so a
+ * release in the exact middle is deterministic instead of device-dependent.
+ */
+internal fun magnetTarget(centre: Offset, width: Float, height: Float, inset: Float): Offset {
+    val w = width.coerceAtLeast(1f)
+    val h = height.coerceAtLeast(1f)
+    val xRail = rail(w, inset)
+    val yRail = rail(h, inset)
+    val nearest = when {
+        centre.x <= w - centre.x && centre.x <= centre.y && centre.x <= h - centre.y -> Edge.Left
+        w - centre.x <= centre.y && w - centre.x <= h - centre.y -> Edge.Right
+        centre.y <= h - centre.y -> Edge.Top
+        else -> Edge.Bottom
+    }
+    return when (nearest) {
+        Edge.Left -> Offset(xRail.start, centre.y.coerceIn(yRail))
+        Edge.Right -> Offset(xRail.endInclusive, centre.y.coerceIn(yRail))
+        Edge.Top -> Offset(centre.x.coerceIn(xRail), yRail.start)
+        Edge.Bottom -> Offset(centre.x.coerceIn(xRail), yRail.endInclusive)
+    }
+}
+
+private enum class Edge { Left, Right, Top, Bottom }
+
+/**
+ * A bubble centre as the fraction of its rail that [BubbleSpot] stores; the
+ * inverse of [bubbleCentre], so a position survives a recreation unchanged.
+ */
+internal fun spotOf(centre: Offset, width: Float, height: Float, inset: Float): BubbleSpot {
+    val xRail = rail(width.coerceAtLeast(1f), inset)
+    val yRail = rail(height.coerceAtLeast(1f), inset)
+    fun fraction(value: Float, rail: ClosedFloatingPointRange<Float>): Float {
+        val span = rail.endInclusive - rail.start
+        if (span <= 0f) return 0.5f
+        return ((value - rail.start) / span).coerceIn(0f, 1f)
+    }
+    return BubbleSpot(fraction(centre.x, xRail), fraction(centre.y, yRail))
+}
+
+/** The pixel centre a saved [spot] names on a surface of this size. */
+internal fun bubbleCentre(spot: BubbleSpot, width: Float, height: Float, inset: Float): Offset {
+    val xRail = rail(width.coerceAtLeast(1f), inset)
+    val yRail = rail(height.coerceAtLeast(1f), inset)
+    fun on(rail: ClosedFloatingPointRange<Float>, fraction: Float): Float =
+        rail.start + (rail.endInclusive - rail.start) * fraction.coerceIn(0f, 1f)
+    return Offset(on(xRail, spot.x), on(yRail, spot.y))
+}
+
+/** A drag or a magnet target kept on the surface instead of off it. */
+private fun clampCentre(centre: Offset, width: Float, height: Float, inset: Float): Offset =
+    Offset(
+        centre.x.coerceIn(rail(width.coerceAtLeast(1f), inset)),
+        centre.y.coerceIn(rail(height.coerceAtLeast(1f), inset)),
+    )
+
+/** A range's clamped value, tolerant of a panel larger than the screen. */
+private fun clampTo(value: Float, start: Float, end: Float): Float =
+    if (end <= start) start else value.coerceIn(start, end)
+
+/** The handle's diameter; a thumb target, not a toolbar. */
+private val BUBBLE_SIZE = 56.dp
+
+/** The visual gap between the handle at rest and the screen edge. */
+private val BUBBLE_EDGE_MARGIN = 8.dp
+
+/** The air between the handle and the panel it opens. */
+private val BUBBLE_GAP = 10.dp
+
+/** Every panel row is four buttons wide, the whole panel a little wider. */
+private val BUBBLE_PANEL_WIDTH = 280.dp
+
+/** The panel's height before it has ever been measured; used for one hidden frame. */
+private val BUBBLE_PANEL_ESTIMATE = 140.dp
+
+/** How long the release takes to glide to the nearest edge. */
+private const val BUBBLE_GLIDE_MS = 180
+
+/**
+ * The Edit bubble (issue #63): a floating handle that carries every edit
+ * control, and the compact panel a tap opens beside it.
+ *
+ * Collapsed it is one circular button; a drag anywhere on it moves it, and on
+ * release it glides to the nearest screen edge ([magnetTarget]) and reports
+ * where it landed as a [BubbleSpot] the session saves. Expanded it shows the
+ * panel — Done, Save, Undo, Redo, Grid, Align, Background, Reset all — with the
+ * "Editing <name>" hint in its header. The panel is anchored beside the handle,
+ * flipping to whichever side has room.
+ *
+ * The layer is additive: only the handle and the open panel take pointer input,
+ * so a touch anywhere else still reaches the gauges beneath. Collapsing on a
+ * gauge interaction is [DashboardScreen]'s call (it watches the edit surface),
+ * not this layer's, which is what keeps the bubble's own drag from collapsing
+ * it mid-gesture.
+ */
+@Composable
+internal fun EditBubble(
+    modifier: Modifier,
+    spot: BubbleSpot,
+    onSpot: (BubbleSpot) -> Unit,
+    expanded: Boolean,
+    onExpandedChange: (Boolean) -> Unit,
+    gaugeName: String?,
+    /** A restored draft's note, shown under the panel's header. */
+    note: String?,
+    canReset: Boolean,
+    /** The persistent grid overlay is on (issue #61); visual only. */
+    gridOn: Boolean,
+    /** A gauge is selected, so there is a rect for the nine commands to place. */
+    canAlign: Boolean,
+    canUndo: Boolean,
+    canRedo: Boolean,
+    dirty: Boolean,
+    savedFlash: Boolean,
+    onDone: () -> Unit,
+    onUndo: () -> Unit,
+    onRedo: () -> Unit,
+    onSave: () -> Unit,
+    onToggleGrid: () -> Unit,
+    onAlign: (AlignCommand) -> Unit,
+    onBackground: () -> Unit,
+    onResetAll: () -> Unit,
+) {
+    val density = LocalDensity.current
+    val handlePx = with(density) { BUBBLE_SIZE.toPx() }
+    val radiusPx = handlePx / 2f
+    val marginPx = with(density) { BUBBLE_EDGE_MARGIN.toPx() }
+    val insetPx = radiusPx + marginPx
+    val gapPx = with(density) { BUBBLE_GAP.toPx() }
+    val latestSpot = rememberUpdatedState(spot)
+
+    var size by remember { mutableStateOf(IntSize.Zero) }
+    var panelSize by remember { mutableStateOf(IntSize.Zero) }
+    // The live centre in pixels: dragged directly, glided by [magnetTo].
+    var centre by remember { mutableStateOf(Offset.Zero) }
+    var magnetTo by remember { mutableStateOf<Offset?>(null) }
+    // The handle appears with its saved spot, not for the frame before the
+    // surface has measured itself.
+    var placed by remember { mutableStateOf(false) }
+
+    // A recreation, a rotation, or the first layout re-reads the saved spot;
+    // the size is the only thing that changes how a fraction maps to pixels.
+    LaunchedEffect(size) {
+        if (size.width <= 0 || size.height <= 0) return@LaunchedEffect
+        centre = bubbleCentre(
+            latestSpot.value,
+            size.width.toFloat(),
+            size.height.toFloat(),
+            insetPx,
+        )
+        placed = true
+    }
+
+    // The edge magnet on release: one short glide, then the spot is the
+    // session's to remember.
+    LaunchedEffect(magnetTo) {
+        val target = magnetTo ?: return@LaunchedEffect
+        if (size.width <= 0 || size.height <= 0) {
+            magnetTo = null
+            return@LaunchedEffect
+        }
+        val from = centre
+        animate(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = tween(BUBBLE_GLIDE_MS),
+        ) { fraction, _ ->
+            centre = Offset(
+                from.x + (target.x - from.x) * fraction,
+                from.y + (target.y - from.y) * fraction,
+            )
+        }
+        centre = target
+        magnetTo = null
+        onSpot(spotOf(target, size.width.toFloat(), size.height.toFloat(), insetPx))
+    }
+
+    val colour = MaterialTheme.colorScheme
+
+    Box(modifier = modifier.onSizeChanged { size = it }) {
+        if (placed && size.width > 0 && size.height > 0) {
+            val width = size.width.toFloat()
+            val height = size.height.toFloat()
+
+            if (expanded) {
+                val measured = panelSize.width > 0 && panelSize.height > 0
+                val panelWidth = if (measured) {
+                    panelSize.width.toFloat()
+                } else {
+                    with(density) { BUBBLE_PANEL_WIDTH.toPx() }
+                }
+                val panelHeight = if (measured) {
+                    panelSize.height.toFloat()
+                } else {
+                    with(density) { BUBBLE_PANEL_ESTIMATE.toPx() }
+                }
+                // The panel opens toward the middle of the screen: on the
+                // right half it sits to the handle's left, and the other way
+                // round on the left half.
+                val opensLeft = centre.x > width / 2f
+                val rawX = if (opensLeft) {
+                    centre.x - radiusPx - gapPx - panelWidth
+                } else {
+                    centre.x + radiusPx + gapPx
+                }
+                val rawY = centre.y - panelHeight / 2f
+                val panelX = clampTo(rawX, marginPx, width - panelWidth - marginPx)
+                val panelY = clampTo(rawY, marginPx, height - panelHeight - marginPx)
+                EditBubblePanel(
+                    modifier = Modifier
+                        .offset { IntOffset(panelX.roundToInt(), panelY.roundToInt()) }
+                        // The first frame has only an estimate; it stays
+                        // invisible until the panel has measured itself.
+                        .graphicsLayer { alpha = if (measured) 1f else 0f }
+                        .onSizeChanged { panelSize = it },
+                    gaugeName = gaugeName,
+                    note = note,
+                    canReset = canReset,
+                    gridOn = gridOn,
+                    canAlign = canAlign,
+                    canUndo = canUndo,
+                    canRedo = canRedo,
+                    dirty = dirty,
+                    savedFlash = savedFlash,
+                    onDone = onDone,
+                    onUndo = onUndo,
+                    onRedo = onRedo,
+                    onSave = onSave,
+                    onToggleGrid = onToggleGrid,
+                    onAlign = onAlign,
+                    onBackground = onBackground,
+                    onResetAll = onResetAll,
+                )
+            }
+
+            Box(
+                modifier = Modifier
+                    .offset {
+                        IntOffset(
+                            (centre.x - radiusPx).roundToInt(),
+                            (centre.y - radiusPx).roundToInt(),
+                        )
+                    }
+                    .size(BUBBLE_SIZE)
+                    .clip(CircleShape)
+                    // Clickable first: it is the outer detector, so the drag
+                    // inside it consumes a moving finger before clickable can
+                    // read the lift as a tap. A slop-sized wobble is still a
+                    // tap, which is what expands the panel.
+                    .clickable { onExpandedChange(!expanded) }
+                    .pointerInput(insetPx) {
+                        detectDragGestures(
+                            onDragStart = {
+                                // A moving panel would be a second thing under
+                                // the finger; the drag closes it.
+                                magnetTo = null
+                                onExpandedChange(false)
+                            },
+                            onDrag = { change, amount ->
+                                change.consume()
+                                centre = clampCentre(
+                                    centre + amount,
+                                    size.width.toFloat(),
+                                    size.height.toFloat(),
+                                    insetPx,
+                                )
+                            },
+                            onDragEnd = {
+                                magnetTo = magnetTarget(
+                                    centre,
+                                    size.width.toFloat(),
+                                    size.height.toFloat(),
+                                    insetPx,
+                                )
+                            },
+                            onDragCancel = {
+                                magnetTo = magnetTarget(
+                                    centre,
+                                    size.width.toFloat(),
+                                    size.height.toFloat(),
+                                    insetPx,
+                                )
+                            },
+                        )
+                    }
+                    .semantics {
+                        contentDescription = if (expanded) "Collapse edit controls" else "Edit controls"
+                    },
+            ) {
+                Surface(
+                    modifier = Modifier.fillMaxSize(),
+                    shape = CircleShape,
+                    color = if (expanded) colour.secondary else colour.primary,
+                    contentColor = if (expanded) colour.onSecondary else colour.onPrimary,
+                    shadowElevation = 6.dp,
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            if (expanded) Icons.Filled.Close else Icons.Filled.Edit,
+                            contentDescription = null,
+                            modifier = Modifier.size(24.dp),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * The panel the bubble opens (issue #63): the "Editing <name>" header, then the
+ * seven bar commands and Background in two labelled-icon rows. The actions are
+ * the ones the static bar carried — moving their home did not change what they
+ * do, including the unsaved-changes warning behind Done.
+ */
+@Composable
+private fun EditBubblePanel(
+    modifier: Modifier,
+    gaugeName: String?,
+    note: String?,
+    canReset: Boolean,
+    gridOn: Boolean,
+    canAlign: Boolean,
+    canUndo: Boolean,
+    canRedo: Boolean,
+    dirty: Boolean,
+    savedFlash: Boolean,
+    onDone: () -> Unit,
+    onUndo: () -> Unit,
+    onRedo: () -> Unit,
+    onSave: () -> Unit,
+    onToggleGrid: () -> Unit,
+    onAlign: (AlignCommand) -> Unit,
+    onBackground: () -> Unit,
+    onResetAll: () -> Unit,
+) {
+    // The 9-point popover is a detail of the panel: it closes on any command,
+    // and a selection that goes away takes it with the commands it offered.
+    var alignOpen by remember { mutableStateOf(false) }
+    LaunchedEffect(canAlign) {
+        if (!canAlign) alignOpen = false
+    }
+    val pick: (AlignCommand) -> Unit = { command ->
+        onAlign(command)
+        alignOpen = false
+    }
+
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        tonalElevation = 6.dp,
+        shadowElevation = 8.dp,
+    ) {
+        Column(
+            modifier = Modifier.width(BUBBLE_PANEL_WIDTH).padding(8.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp)) {
+                Text(
+                    gaugeName?.let { "Editing $it" } ?: "Edit layout",
+                    style = MaterialTheme.typography.titleSmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                note?.let { message ->
+                    Text(
+                        message,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                BubbleAction("✓", "Done", onClick = onDone, modifier = Modifier.weight(1f))
+                BubbleAction(
+                    "⇩",
+                    if (savedFlash) "Saved" else "Save",
+                    enabled = dirty && !savedFlash,
+                    onClick = onSave,
+                    modifier = Modifier.weight(1f),
+                )
+                BubbleAction("↶", "Undo", enabled = canUndo, onClick = onUndo, modifier = Modifier.weight(1f))
+                BubbleAction("↷", "Redo", enabled = canRedo, onClick = onRedo, modifier = Modifier.weight(1f))
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                BubbleAction(
+                    "▦",
+                    "Grid",
+                    active = gridOn,
+                    onClick = onToggleGrid,
+                    modifier = Modifier.weight(1f),
+                )
+                Box(modifier = Modifier.weight(1f)) {
+                    BubbleAction(
+                        "⊞",
+                        "Align",
+                        enabled = canAlign,
+                        active = alignOpen,
+                        onClick = { alignOpen = true },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    DropdownMenu(
+                        expanded = alignOpen && canAlign,
+                        onDismissRequest = { alignOpen = false },
+                    ) {
+                        // Two compact rows: across the frame, then down it.
+                        Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                            AlignCommand.entries.filter { it.horizontal }
+                                .forEach { AlignItem(it, pick) }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                            AlignCommand.entries.filterNot { it.horizontal }
+                                .forEach { AlignItem(it, pick) }
+                        }
+                    }
+                }
+                BubbleAction(
+                    "◧",
+                    "Background",
+                    onClick = onBackground,
+                    modifier = Modifier.weight(1f),
+                )
+                BubbleAction(
+                    "↺",
+                    "Reset all",
+                    enabled = canReset,
+                    onClick = onResetAll,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+    }
+}
+
+/**
+ * One labelled icon in the panel: a glyph over the word it stands for. The
+ * glyphs are text because the core icon set carries no grid, align, save or
+ * reset; the label is what a screen reader and a glance both read.
+ */
+@Composable
+private fun BubbleAction(
+    glyph: String,
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    active: Boolean = false,
+) {
+    val colours = MaterialTheme.colorScheme
+    Surface(
+        onClick = onClick,
+        modifier = modifier.height(48.dp),
+        enabled = enabled,
+        shape = RoundedCornerShape(10.dp),
+        color = if (active) colours.secondaryContainer else Color.Transparent,
+        contentColor = when {
+            !enabled -> colours.onSurface.copy(alpha = 0.38f)
+            active -> colours.onSecondaryContainer
+            else -> colours.onSurface
+        },
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+        ) {
+            // The glyph is decoration; the label below already names the action.
+            Text(
+                glyph,
+                fontSize = 15.sp,
+                lineHeight = 15.sp,
+                maxLines = 1,
+                modifier = Modifier.clearAndSetSemantics {},
+            )
+            Text(
+                label,
+                style = MaterialTheme.typography.labelSmall,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}

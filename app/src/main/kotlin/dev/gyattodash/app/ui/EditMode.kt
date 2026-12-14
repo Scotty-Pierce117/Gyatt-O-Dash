@@ -6,22 +6,17 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -38,7 +33,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.AwaitPointerEventScope
 import androidx.compose.ui.input.pointer.PointerInputChange
@@ -49,7 +43,6 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -160,6 +153,11 @@ internal fun EditOverlay(
     onOpenEditor: (PlacedInstance) -> Unit,
     onManipulating: (Boolean) -> Unit,
     /**
+     * A press that starts on a gauge or one of its corners. The Edit bubble
+     * collapses on it (issue #63); a press that misses every gauge is not one.
+     */
+    onGaugeInteraction: () -> Unit = {},
+    /**
      * One rect for the host. [mode] is the aspect mode the rect was made
      * under, so a commit can store a locked rect as measured.
      */
@@ -171,6 +169,7 @@ internal fun EditOverlay(
     val latestSelect = rememberUpdatedState(onSelect)
     val latestOpen = rememberUpdatedState(onOpenEditor)
     val latestManipulating = rememberUpdatedState(onManipulating)
+    val latestGaugeTouch = rememberUpdatedState(onGaugeInteraction)
     val latestLayout = rememberUpdatedState(onLayout)
     val density = LocalDensity.current
     // The platform's own long-press feedback is the editor's confirmation
@@ -179,7 +178,7 @@ internal fun EditOverlay(
     val view = LocalView.current
     var preview by remember { mutableStateOf(EditPreview()) }
     // The aspect mode is per interaction (issues #39, #58): it follows the
-    // selection, is never persisted, and the readout below keeps telling the
+    // selection, is never persisted, and the readout chip keeps telling the
     // user which one is active.
     var aspect by remember { mutableStateOf(AspectModeState()) }
     // A cycle is announced even when it lands back on the default, so the
@@ -237,6 +236,10 @@ internal fun EditOverlay(
                         } ?: false
                         val startCorner = if (inFrame) corner else null
                         val startHit = if (inFrame) hit else null
+                        // A press on a gauge or its corner is a gauge
+                        // interaction: the Edit bubble's panel gets out of the
+                        // way (issue #63).
+                        if (startCorner != null || startHit != null) latestGaugeTouch.value()
                         val wasSelected = startHit != null && startHit.key == latestSelected.value
 
                         var gesture = EditGesture.None
@@ -546,11 +549,11 @@ internal fun readoutText(rect: LayoutRect, mode: AspectMode? = null): String {
 private const val ANNOUNCE_MS = 2_200L
 
 /**
- * Where the readout chip sits: clear of [EditTopBar]'s two rows (the hint row
- * and the chip row), which is what keeps the coordinates readable while the
- * bar is up.
+ * Where the readout chip sits: the top of the edit surface, its own
+ * non-draggable chip (issue #63). The bubble may glide past it; the chip never
+ * moves.
  */
-private val READOUT_TOP = 92.dp
+private val READOUT_TOP = 12.dp
 
 /** The grid's finest divisions: 20 steps of 5% across the frame (issue #61). */
 private const val GRID_STEPS = 20
@@ -681,137 +684,6 @@ private fun handleAt(
 }
 
 /**
- * The edit-mode bar: exit, undo/redo/save, reset everything, background, the
- * grid and align chips, and the changed-gauge hint (issues #58, #61, #62).
- *
- * The existing row keeps its order — Done, the hint, Undo, Redo, Save — and
- * Background, Reset all and the two chips sit on a second row beneath it, so a
- * portrait phone shows all of them without clipping. The readout sits just
- * below the bar ([READOUT_TOP], as drawn in [EditOverlay]).
- *
- * Undo/Redo are glyph buttons with spoken content descriptions (the core icon
- * set carries neither); Save is enabled only while the buffer is dirty and
- * shows "Saved" briefly after a successful commit.
- */
-@Composable
-internal fun EditTopBar(
-    gaugeName: String?,
-    canReset: Boolean,
-    /** The persistent grid overlay is on (issue #61); visual only. */
-    gridOn: Boolean,
-    /** A gauge is selected, so there is a rect for the nine commands to place. */
-    canAlign: Boolean,
-    /** The buffer has a step to walk back. */
-    canUndo: Boolean,
-    /** The buffer has a step to walk forward. */
-    canRedo: Boolean,
-    /** The buffer differs from the committed documents. */
-    dirty: Boolean,
-    /** The brief "Saved" confirmation after a successful Save. */
-    savedFlash: Boolean,
-    /** A restored draft's note, shown under the first row. */
-    note: String?,
-    onDone: () -> Unit,
-    onUndo: () -> Unit,
-    onRedo: () -> Unit,
-    onSave: () -> Unit,
-    onToggleGrid: () -> Unit,
-    onAlign: (AlignCommand) -> Unit,
-    onBackground: () -> Unit,
-    onResetAll: () -> Unit,
-) {
-    // The 9-point popover is a detail of this bar: it closes on any command,
-    // and a selection that goes away takes it with the commands it offered.
-    var alignOpen by remember { mutableStateOf(false) }
-    LaunchedEffect(canAlign) {
-        if (!canAlign) alignOpen = false
-    }
-    val pick: (AlignCommand) -> Unit = { command ->
-        onAlign(command)
-        alignOpen = false
-    }
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(Color(0xCC000000))
-            .padding(horizontal = 8.dp, vertical = 6.dp),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            TextButton(onClick = onDone) { Text("Done") }
-            Text(
-                gaugeName?.let { "Editing $it" } ?: "Edit layout",
-                modifier = Modifier.weight(1f),
-                style = MaterialTheme.typography.titleSmall,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            TextButton(
-                enabled = canUndo,
-                onClick = onUndo,
-                modifier = Modifier.semantics { contentDescription = "Undo" },
-            ) { Text("↶", style = MaterialTheme.typography.titleMedium) }
-            TextButton(
-                enabled = canRedo,
-                onClick = onRedo,
-                modifier = Modifier.semantics { contentDescription = "Redo" },
-            ) { Text("↷", style = MaterialTheme.typography.titleMedium) }
-            TextButton(enabled = dirty && !savedFlash, onClick = onSave) {
-                Text(if (savedFlash) "Saved" else "Save")
-            }
-        }
-        note?.let { message ->
-            Text(
-                message,
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            FilterChip(
-                selected = gridOn,
-                onClick = onToggleGrid,
-                label = { Text("Grid") },
-            )
-            Box {
-                FilterChip(
-                    selected = alignOpen,
-                    enabled = canAlign,
-                    onClick = { alignOpen = true },
-                    label = { Text("Align") },
-                )
-                DropdownMenu(
-                    expanded = alignOpen && canAlign,
-                    onDismissRequest = { alignOpen = false },
-                ) {
-                    // Two compact rows: across the frame, then down it.
-                    Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                        AlignCommand.entries.filter { it.horizontal }
-                            .forEach { AlignItem(it, pick) }
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                        AlignCommand.entries.filterNot { it.horizontal }
-                            .forEach { AlignItem(it, pick) }
-                    }
-                }
-            }
-            TextButton(onClick = onBackground) { Text("Background") }
-            TextButton(enabled = canReset, onClick = onResetAll) { Text("Reset all") }
-        }
-    }
-}
-
-/**
  * The deliberate-exit guard (issue #62): a dirty buffer cannot leave the edit
  * surface without one of these three answers. Dismissing the dialog — Back or
  * a tap outside — is Stay, never a silent discard.
@@ -848,9 +720,9 @@ internal fun UnsavedChangesDialog(
     )
 }
 
-/** One of the six labels in the align popover. */
+/** One of the nine labels in the align popover. */
 @Composable
-private fun AlignItem(command: AlignCommand, onClick: (AlignCommand) -> Unit) {
+internal fun AlignItem(command: AlignCommand, onClick: (AlignCommand) -> Unit) {
     TextButton(onClick = { onClick(command) }) { Text(command.label) }
 }
 
