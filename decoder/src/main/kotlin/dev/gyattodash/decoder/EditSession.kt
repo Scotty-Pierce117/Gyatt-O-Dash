@@ -243,6 +243,41 @@ class EditSession internal constructor(
     }
 
     /**
+     * Adds one gauge document and one placement as **one action** (issue #65):
+     * the palette's tap is one undo step, and the dash is never left pointing
+     * at a document the buffer does not carry.
+     *
+     * The document keeps its own id when that id is free in this dashboard;
+     * otherwise a fresh id is minted for the copy (a gauge saved from another
+     * dashboard may legitimately carry an id this dash already uses). The
+     * document's `id` is the file name Save writes, so the rewrite is what
+     * keeps the add from overwriting an existing gauge.
+     *
+     * Returns the id the buffer carries, or null when the page is gone.
+     */
+    fun addGauge(
+        document: JsonObject,
+        pageId: String,
+        layout: JsonObject,
+    ): String? {
+        val wanted = GaugeFiles.id(document) ?: return null
+        val id = if (wanted !in gauges) wanted else GaugeFiles.newId()
+        var added: String? = null
+        action {
+            val placed = DocumentStore.withAddedInstance(dash, pageId, id, layout)
+                ?: return@action
+            gauges[id] = if (id == wanted) document else GaugeFiles.withId(document, id)
+            gaugeTexts.remove(id)
+            removed.remove(id)
+            dash = placed
+            dashText = null
+            differsFromBaselineCache = null
+            added = id
+        }
+        return added
+    }
+
+    /**
      * "Reset all": the Baseline's whole document set replaces the buffer's.
      * Gauges the Baseline does not carry are tombstoned; Save deletes their
      * files. Returns false when the entry has no Baseline to reset to.

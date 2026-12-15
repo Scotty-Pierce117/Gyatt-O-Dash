@@ -230,6 +230,48 @@ class DocumentStore(private val root: File) {
         return session.batch(block)
     }
 
+    // -- adding a gauge (issue #65) ---------------------------------------------
+
+    /** What adding a palette gauge produced: its new id and the buffer, or why not. */
+    sealed interface AddGaugeOutcome {
+        data class Added(val gaugeId: String, val state: EditSession.State) : AddGaugeOutcome
+
+        data class Refused(val message: String) : AddGaugeOutcome
+    }
+
+    /**
+     * Adds one gauge document and one placement **through the buffered session**
+     * (issue #65): the add is one undo step, and Discard leaves the dash
+     * byte-unchanged because no document was written.
+     *
+     * The document is validated by [GaugeFiles] first and the placement by the
+     * same object, so a palette row cannot hand the host a document the format
+     * does not read or a rect off the page. The caller places it; the UI passes
+     * [GaugeFiles.centrePlacement].
+     */
+    fun addGauge(
+        id: String,
+        pageId: String,
+        document: JsonObject,
+        placement: GaugeFiles.Placement,
+    ): AddGaugeOutcome {
+        GaugeFiles.problem(document, "That gauge")?.let {
+            return AddGaugeOutcome.Refused(it)
+        }
+        GaugeFiles.placementProblem(placement)?.let {
+            return AddGaugeOutcome.Refused(it)
+        }
+        val session = sessions[id]
+            ?: return AddGaugeOutcome.Refused(
+                "Open this dashboard's edit surface before adding a gauge.",
+            )
+        val gaugeId = session.addGauge(document, pageId, placement.toJson())
+            ?: return AddGaugeOutcome.Refused(
+                "That page is not in this dashboard's document any more.",
+            )
+        return AddGaugeOutcome.Added(gaugeId, session.state())
+    }
+
 
     // -- state ------------------------------------------------------------------
 
@@ -1587,6 +1629,42 @@ class DocumentStore(private val root: File) {
                 }
             }
             return null
+        }
+
+        /**
+         * The dash document with one instance added to [pageId]'s items, or
+         * null when the page is gone.
+         *
+         * The new item sits above every existing one: `z` is the highest draw
+         * order plus one, so a gauge added to a crowded page is the one the
+         * finger just placed rather than one buried under another.
+         */
+        fun withAddedInstance(
+            dash: JsonObject,
+            pageId: String,
+            gaugeRef: String,
+            layout: JsonObject,
+        ): JsonObject? {
+            val pages = dash["pages"] as? JsonArray ?: return null
+            var found = false
+            val newPages = pages.map { element ->
+                val page = element as? JsonObject ?: return@map element
+                if ((page["id"] as? JsonPrimitive)?.contentOrNull != pageId) return@map element
+                found = true
+                val items = (page["items"] as? JsonArray)?.mapNotNull { it as? JsonObject }
+                    ?: emptyList()
+                val top = items.maxOfOrNull { (it["z"] as? JsonPrimitive)?.intOrNull ?: 0 } ?: 0
+                val item = JsonObject(
+                    linkedMapOf(
+                        "gauge_ref" to JsonPrimitive(gaugeRef),
+                        "layout" to layout,
+                        "z" to JsonPrimitive(top + 1),
+                    ),
+                )
+                JsonObject(page + ("items" to JsonArray(items + item)))
+            }
+            if (!found) return null
+            return JsonObject(dash + ("pages" to JsonArray(newPages)))
         }
 
         /** The dash document with one instance replaced; a missing page is left alone. */
