@@ -145,6 +145,10 @@ _Avoid_: dashboard list, collection
 The floating, draggable handle that carries the edit surface's controls — tap to expand into a compact panel, tap again (or touch a gauge, or Back) to collapse. Released, it glides to the nearest screen edge and remembers where you left it for the session.
 _Avoid_: toolbar, FAB, menu
 
+**Gauge palette**:
+The add-gauge surface: a sheet listing **saved gauges** (the phone's `.ltgauge`-shaped library, one JSON per gauge) and **type starters** (blank gauges from the curated renderers). Tapping an entry places it at the frame's centre, selected; long-press acts on the entry (duplicate, rename, delete).
+_Avoid_: widget drawer, toolbox, gallery
+
 **Test signal**:
 A synthetic value sweep that drives every **gauge** with no ECU attached.
 _Avoid_: demo mode, preview, simulation
