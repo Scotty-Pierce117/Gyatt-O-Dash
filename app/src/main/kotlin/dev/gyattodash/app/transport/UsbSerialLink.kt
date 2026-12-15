@@ -27,8 +27,13 @@ import android.os.Build
  *
  * The permission grant lasts until the device is unplugged â€” Android remembers it
  * per app per device â€” so re-plugging during a drive reconnects without a dialog.
+ *
+ * One [SerialLink] beside [SppSerialLink]; the poll above it cannot tell them
+ * apart.
  */
-class UsbSerialLink(private val context: Context) {
+class UsbSerialLink(private val context: Context) : SerialLink {
+
+    override val label = "USB"
 
     private var port: UsbSerialPort? = null
 
@@ -43,7 +48,7 @@ class UsbSerialLink(private val context: Context) {
      *
      * @return a human description of the device, for the status line.
      */
-    suspend fun open(baud: Int = 115_200): String {
+    override suspend fun open(baud: Int): String {
         val manager = context.getSystemService(Context.USB_SERVICE) as UsbManager
         val drivers = UsbSerialProber.getDefaultProber().findAllDrivers(manager)
         val driver = drivers.firstOrNull()
@@ -105,14 +110,14 @@ class UsbSerialLink(private val context: Context) {
         return "$name @ $baud"
     }
 
-    fun read(buffer: ByteArray, timeoutMs: Int): Int =
+    override fun read(buffer: ByteArray, timeoutMs: Int): Int =
         port?.read(buffer, timeoutMs) ?: 0
 
-    fun write(bytes: ByteArray, timeoutMs: Int = 200) {
+    override fun write(bytes: ByteArray, timeoutMs: Int) {
         port?.write(bytes, timeoutMs)
     }
 
-    fun close() {
+    override fun close() {
         runCatching { port?.close() }
         port = null
     }

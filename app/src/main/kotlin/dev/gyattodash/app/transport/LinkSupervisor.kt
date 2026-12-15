@@ -1,6 +1,5 @@
 package dev.gyattodash.app.transport
 
-import android.content.Context
 import dev.gyattodash.app.Diag
 import dev.gyattodash.decoder.Bundle
 import dev.gyattodash.decoder.ChannelOverride
@@ -47,12 +46,23 @@ fun lossDialogVisible(state: LinkState): Boolean = state is LinkState.Failed
  * attempts and forwards the connection's state.
  *
  * A lost **Live** link is retried with [nextBackoffMs] between attempts. A link
- * that never becomes Live (ignition off, wrong adapter) is left to the
- * connection's own 30-miss diagnosis, which becomes [LinkState.Failed] and stops
- * the supervisor.
+ * that never becomes Live (ignition off, wrong adapter, permission refused) is
+ * left to the connection's own diagnosis, which becomes [LinkState.Failed] and
+ * stops the supervisor.
+ *
+ * Once a link has been Live it has earned patience: a later attempt that cannot
+ * even open (a Bluetooth puck rebooting through a key cycle, or briefly out of
+ * range) is another [LinkState.Reconnecting] step rather than a hard failure.
+ * The banner is the loss surface then; the failure dialog stays reserved for a
+ * link that has never worked, where its diagnosis is the useful thing.
  */
 class LinkSupervisor(
-    private val context: Context,
+    /**
+     * Builds one byte link per attempt. A retry opens a fresh USB port or
+     * Bluetooth socket: after a key cycle the old one is dead, and a socket
+     * cannot be reopened.
+     */
+    private val linkFactory: () -> SerialLink,
     private val bundle: Bundle,
     private val onValues: (Map<String, Double>) -> Unit,
     /** Phone-side channel remaps: what the decoder and the poll must follow. */
@@ -75,19 +85,19 @@ class LinkSupervisor(
 
     val isRunning: Boolean get() = loop?.isActive == true
 
-    /** The USB device is present and the dash is open: start the retry loop. */
+    /** The ECU link is available (a cable is plugged, or an adapter is chosen): start the retry loop. */
     fun onAttached() {
         attached = true
         if (loop?.isActive != true) {
-            Diag.event("link", "usb attached; supervisor starting")
+            Diag.event("link", "transport attached; supervisor starting")
             startLoop(retrying = false)
         }
     }
 
-    /** Cable pulled (or the device gone): stop everything and drop the surfaces. */
+    /** The link was taken away (device detached, adapter switched): stop everything and drop the surfaces. */
     fun onDetached() {
         attached = false
-        Diag.event("link", "usb detached; supervisor idle")
+        Diag.event("link", "transport detached; supervisor idle")
         stopLoop()
         publish(LinkState.Idle)
     }
@@ -95,7 +105,7 @@ class LinkSupervisor(
     /** Retry from the failure dialog or the chrome Connect button. */
     fun retry() {
         if (!attached) {
-            Diag.event("link", "retry ignored: no usb device attached")
+            Diag.event("link", "retry ignored: no transport attached")
             return
         }
         Diag.event("link", "retry requested")
@@ -138,6 +148,7 @@ class LinkSupervisor(
 
     private suspend fun runLoop(retrying: Boolean) {
         var tries = 0
+        var everLive = false
         if (retrying) {
             tries = 1
             publish(LinkState.Reconnecting(tries))
@@ -149,19 +160,29 @@ class LinkSupervisor(
         }
 
         while (attached && currentCoroutineContext().isActive) {
-            when (val outcome = attempt()) {
+            when (val outcome = attempt(onLive = { everLive = true })) {
                 is Outcome.HardFailed -> {
                     // The dash may have closed while the failure came in.
                     currentCoroutineContext().ensureActive()
-                    publish(LinkState.Failed(outcome.message))
-                    Diag.event("link", "supervisor stopped: hard failure")
-                    return
+                    if (!everLive) {
+                        publish(LinkState.Failed(outcome.message))
+                        Diag.event("link", "supervisor stopped: hard failure")
+                        return
+                    }
+                    // This link worked once, so a failure to reopen is a loss:
+                    // the puck is rebooting or out of range. Keep the backoff
+                    // going; Disconnect or leaving the dash still stops it.
+                    tries += 1
+                    Diag.event("link", "reopen failed after live: ${outcome.message}")
+                    publish(LinkState.Reconnecting(tries))
+                    delay(nextBackoffMs(tries - 1))
                 }
                 is Outcome.Lost -> {
                     currentCoroutineContext().ensureActive()
                     // A confirmed-live link starts the backoff over; an attempt
                     // that never got a frame keeps counting.
                     tries = if (outcome.wasLive) 1 else tries + 1
+                    if (outcome.wasLive) everLive = true
                     publish(LinkState.Reconnecting(tries))
                     val backoff = nextBackoffMs(tries - 1)
                     Diag.event("link", "reconnecting try=$tries backoff=${backoff}ms")
@@ -171,18 +192,19 @@ class LinkSupervisor(
         }
     }
 
-    private suspend fun attempt(): Outcome {
+    private suspend fun attempt(onLive: () -> Unit): Outcome {
         val attemptGeneration = nextGeneration()
         val failed = CompletableDeferred<String>()
         val sawLive = AtomicBoolean(false)
 
         val connection = DashboardConnection(
-            context = context,
+            link = linkFactory(),
             bundle = bundle,
             onState = { state ->
                 when (state) {
                     is LinkState.Live -> {
                         if (sawLive.compareAndSet(false, true)) {
+                            onLive()
                             Diag.event("link", "live: ${state.device}")
                         }
                         publishFrom(attemptGeneration, state)

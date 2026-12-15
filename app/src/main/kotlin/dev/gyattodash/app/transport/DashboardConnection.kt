@@ -2,7 +2,6 @@
 
 import dev.gyattodash.app.Diag
 
-import android.content.Context
 import dev.gyattodash.decoder.Bundle
 import dev.gyattodash.decoder.ChannelDecoder
 import dev.gyattodash.decoder.ChannelOverride
@@ -16,6 +15,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import java.io.IOException
 
 sealed interface LinkState {
     data object Idle : LinkState
@@ -55,7 +55,8 @@ sealed interface LinkState {
  *    `A` byte (whole block) if slices get no answer.
  */
 class DashboardConnection(
-    private val context: Context,
+    /** The byte link the poll drives: USB cable or Bluetooth SPP, same frames. */
+    private val link: SerialLink,
     private val bundle: Bundle,
     private val onState: (LinkState) -> Unit,
     private val onValues: (Map<String, Double>) -> Unit,
@@ -63,8 +64,8 @@ class DashboardConnection(
     /** The user's pacing target, re-read each cycle; null is unpaced. */
     private val pollRate: PollRate = PollRate(),
 ) {
-    private val link = UsbSerialLink(context)
     private var bytesRead = 0L
+    private var frames = 0L
     private var job: Job? = null
 
     val isRunning: Boolean get() = job?.isActive == true
@@ -85,7 +86,15 @@ class DashboardConnection(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
-                onState(LinkState.Failed(describe(e)))
+                // Once this link has delivered frames, an I/O failure is a lost
+                // link, not a device that never answered: publish nothing and
+                // let the supervisor retry with its backoff. A Bluetooth socket
+                // dies exactly this way when the puck loses power or range.
+                if (e is IOException && frames > 0) {
+                    Diag.event("link", "lost after $frames frames: ${e.message}")
+                } else {
+                    onState(LinkState.Failed(describe(e)))
+                }
             } finally {
                 link.close()
             }
@@ -102,9 +111,9 @@ class DashboardConnection(
     private fun describe(e: Throwable): String {
         val detail = e.message?.takeIf { it.isNotBlank() } ?: e::class.java.simpleName
         return when (e) {
-            is SecurityException -> "Android refused USB access: $detail"
-            is java.io.IOException -> "The USB link dropped: $detail"
-            is NoClassDefFoundError -> "The USB serial driver is missing from this build: $detail"
+            is SecurityException -> "Android refused ${link.label} access: $detail"
+            is IOException -> "The ${link.label} link dropped: $detail"
+            is NoClassDefFoundError -> "The ${link.label} driver is missing from this build: $detail"
             else -> detail
         }
     }
@@ -130,7 +139,7 @@ class DashboardConnection(
         val readBuffer = ByteArray(8192)
 
         val device = link.open()
-        Diag.event("usb", "opened $device")
+        Diag.event("link", "opened (${link.label}) $device")
 
         // An MS3 expects to be asked who it is before it will stream.
         val signature = handshake(readBuffer)
@@ -152,7 +161,6 @@ class DashboardConnection(
         var modeSince = System.currentTimeMillis()
         var lastFrameAt = modeSince
         var bytes = 0L
-        var frames = 0L
         var decodes = 0L
         var decodeError: String? = null
         var sample: ByteArray = ByteArray(0)
