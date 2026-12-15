@@ -19,7 +19,7 @@ const val CURRENT_READER: Int = 2
  * A v1 bundle has no compatibility path: the identity rename is a clean break
  * (spec: import rule 2). The wording is pinned by `docs/spec/bundle-v2.md`.
  */
-private const val V1_REFUSAL =
+internal const val V1_REFUSAL =
     "This is a v1 `.gydash` bundle. Re-export it from LibreTune as a `.gdash` v2 bundle."
 
 @Serializable

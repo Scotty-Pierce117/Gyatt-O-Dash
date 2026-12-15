@@ -69,6 +69,9 @@ object GaugeExtraction {
     }
 
     private fun score(document: JsonObject): Int {
+        // A whole-dashboard bundle (issue #73) outranks stray prose objects;
+        // in-app authoring recognises it and points at Paste dashboard JSON.
+        if (document["kind"] == JsonPrimitive("gdash") || document["pages"] is JsonArray) return 3
         val schema = (document["schema_version"] as? JsonPrimitive)?.intOrNull
         if (schema == 2) return 2
         if (document["data"] is JsonObject && document["renderer"] is JsonObject) return 1

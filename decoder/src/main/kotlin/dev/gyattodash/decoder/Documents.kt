@@ -10,6 +10,7 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import java.io.File
 import java.io.IOException
+import java.util.UUID
 
 /**
  * A persisted document exists on disk but cannot be read.
@@ -551,6 +552,15 @@ class DocumentStore(private val root: File) {
         )
     }
 
+    /** The donor's decoded channel manifest, for the paste binding check. */
+    fun donorManifest(donorId: String): ChannelManifest =
+        manifestJson.decodeFromString(donorContract(donorId).channels)
+
+    private val manifestJson = Json {
+        ignoreUnknownKeys = true
+        classDiscriminator = "k"
+    }
+
     /** What a from-scratch entry borrows from its donor, and only that. */
     private class DonorContract(
         val channels: String,
@@ -588,6 +598,161 @@ class DocumentStore(private val root: File) {
             put("orientation", JsonPrimitive(orientation))
         }
         return DonorContract(channels, JsonObject(hints), signature, orientation)
+    }
+
+    // -- staged whole-dashboard authoring (issue #73) ---------------------------
+
+    /**
+     * Where a pasted, validated dashboard waits while it is previewed: a
+     * `staging/` directory outside the library's entry namespace (and outside
+     * the index), so staged documents are never listed as entries and a crash
+     * leaves only an orphan the next store init sweeps away.
+     */
+    fun stagingRoot(): File = File(root, STAGING_DIR)
+
+    /** One staged entry's directory under [stagingRoot]. */
+    fun stagedEntryDir(stagedId: String): File = File(stagingRoot(), stagedId)
+
+    /** Whether [id] names a staged (not yet accepted) entry. */
+    fun isStaged(id: String): Boolean =
+        FILE_ID_PATTERN.matches(id) && stagedEntryDir(id).isDirectory
+
+    /** A fresh staged id; internal, never indexed, never exported. */
+    fun newStagedId(): String =
+        STAGED_PREFIX + UUID.randomUUID().toString().replace("-", "").take(24)
+
+    /** Orphan sweep on store init: removes staged directories left by a crash. */
+    fun sweepStaging(): Int {
+        val staging = stagingRoot()
+        val count = staging.listFiles()?.count { it.isDirectory } ?: 0
+        if (staging.exists()) staging.deleteRecursively()
+        return count
+    }
+
+    /** One staged entry's facts, before it is indexed or accepted. */
+    data class StagedEntry(
+        val stagedId: String,
+        val summary: DashboardSummary,
+        val signature: String?,
+        val orientation: String,
+    )
+
+    private fun stagingStore(): DocumentStore = DocumentStore(stagingRoot())
+
+    /**
+     * Writes a structurally valid pasted dashboard into staging, cloning the
+     * donor's `channels` block byte for byte and its source/signature hints,
+     * taking the pasted bundle's `viewport` and `orientation` when it carried
+     * them (falling back to the donor's). Nothing is indexed. A failed write
+     * removes its own staging directory, exactly as [createAuthored] does.
+     */
+    fun stagePasted(
+        stagedId: String,
+        dashboard: PastedDashboard,
+        donorId: String,
+    ): StagedEntry {
+        val donor = donorContract(donorId)
+        val effectiveViewport = dashboard.viewport ?: donor.hints["viewport"]
+        val effectiveOrientation = dashboard.orientation ?: donor.orientation
+        val manifest = JsonObject(
+            buildMap {
+                donor.hints["source"]?.let { put("source", it) }
+                effectiveViewport?.let { put("viewport", it) }
+                put("orientation", JsonPrimitive(effectiveOrientation))
+            },
+        )
+        val staging = stagingStore()
+        staging.entryDir(stagedId).mkdirs()
+        staging.gaugeDir(stagedId).mkdirs()
+        try {
+            writeAtomically(staging.dashFile(stagedId), dashboard.dash.toString())
+            writeAtomically(staging.channelsFile(stagedId), donor.channels)
+            writeAtomically(staging.manifestFile(stagedId), manifest.toString())
+            for (gauge in dashboard.gauges) {
+                val gaugeId = GaugeFiles.id(gauge)
+                    ?: throw DocumentException("A gauge in this dashboard has no id.")
+                writeAtomically(staging.gaugeFile(stagedId, gaugeId), gauge.toString())
+            }
+        } catch (e: Exception) {
+            staging.entryDir(stagedId).deleteRecursively()
+            throw e
+        }
+        val summary = staging.summary(stagedId)
+            ?: error("the staged dashboard documents just written could not be read")
+        return StagedEntry(
+            stagedId = stagedId,
+            summary = summary,
+            signature = donor.signature,
+            orientation = effectiveOrientation,
+        )
+    }
+
+    /**
+     * Promotes a staged entry into a real phone-authored library entry: a
+     * collision-free id from the dashboard's name, the documents and cloned
+     * contract moved into `dashboards/<id>/`, and the staging directory
+     * removed. A failed write removes the half-written entry and leaves the
+     * staged copy so the user can retry or discard.
+     */
+    fun acceptStaged(stagedId: String): AuthoredEntry {
+        if (!FILE_ID_PATTERN.matches(stagedId)) {
+            throw BundleException("That staged dashboard is not valid.")
+        }
+        val staging = stagingStore()
+        val stagedDir = staging.entryDir(stagedId)
+        if (!stagedDir.isDirectory) {
+            throw BundleException("This staged dashboard is no longer available.")
+        }
+        val dash = staging.dashDocument(stagedId)
+            ?: throw BundleException("The staged dashboard's document could not be read.")
+        val gauges = staging.gaugeDocumentsChecked(stagedId)
+        val channelsText = staging.channelsFile(stagedId).takeIf { it.isFile }?.readText()
+            ?: throw BundleException("The staged dashboard has no channels block.")
+        val manifestText = staging.manifestFile(stagedId).takeIf { it.isFile }?.readText()
+            ?: throw BundleException("The staged dashboard has no manifest.")
+        val name = (dash["name"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+            ?: "dashboard"
+        val id = firstFree(Manifests.slug(name))
+        root.mkdirs()
+        entryDir(id).mkdirs()
+        gaugeDir(id).mkdirs()
+        try {
+            writeAtomically(dashFile(id), dash.toString())
+            writeAtomically(channelsFile(id), channelsText)
+            writeAtomically(manifestFile(id), manifestText)
+            for (gauge in gauges) {
+                val gaugeId = GaugeFiles.id(gauge)
+                    ?: throw DocumentException("A gauge in this dashboard has no id.")
+                writeAtomically(gaugeFile(id, gaugeId), gauge.toString())
+            }
+        } catch (e: Exception) {
+            entryDir(id).deleteRecursively()
+            throw e
+        }
+        val summary = summary(id)
+            ?: error("the accepted dashboard documents just written could not be read")
+        val manifest = parseObjectOrNull(manifestText)
+        val orientation = manifest?.string("orientation")
+            ?.takeIf { it in setOf("landscape", "portrait", "sensor") }
+            ?: "sensor"
+        val signature = ((manifest?.get("source") as? JsonObject)?.get("ini_signature")
+            as? JsonPrimitive)?.contentOrNull
+        stagedDir.deleteRecursively()
+        return AuthoredEntry(
+            id = id,
+            summary = summary,
+            signature = signature,
+            orientation = orientation,
+        )
+    }
+
+    /** Discards one staged entry, deleting its files; the library is untouched. */
+    fun discardStaged(stagedId: String): Boolean {
+        if (!FILE_ID_PATTERN.matches(stagedId)) return false
+        val dir = stagedEntryDir(stagedId)
+        val existed = dir.exists()
+        if (existed) dir.deleteRecursively()
+        return existed
     }
 
     /**
@@ -1695,6 +1860,9 @@ class DocumentStore(private val root: File) {
     }
 
     companion object {
+
+        private const val STAGING_DIR = ".staging"
+        private const val STAGED_PREFIX = "staged-"
 
         private fun JsonObject.items(): List<kotlinx.serialization.json.JsonElement> =
             (this["items"] as? JsonArray) ?: emptyList()

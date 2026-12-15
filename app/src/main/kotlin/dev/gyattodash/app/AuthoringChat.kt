@@ -9,6 +9,7 @@ import dev.gyattodash.decoder.LlmMessage
 import dev.gyattodash.decoder.LlmProviderConfig
 import dev.gyattodash.decoder.LlmProviders
 import dev.gyattodash.decoder.LlmRequest
+import dev.gyattodash.decoder.PastedDashboards
 
 /**
  * The pure conversation engine behind **in-app authoring** (issue #69
@@ -41,6 +42,13 @@ class AuthoringChat(
 
         /** The extracted document was refused by the paste reader by name. */
         data class Refused(val reply: String, val message: String) : SendResult
+
+        /**
+         * The model replied with a whole-dashboard `.gdash` bundle instead of
+         * one gauge: in-app authoring is gauge-only (issue #73) and points the
+         * user at the library's Paste dashboard JSON flow.
+         */
+        data class BundleReply(val reply: String, val message: String) : SendResult
 
         /** A validated gauge document ready for the preview window. */
         data class Candidate(
@@ -93,6 +101,9 @@ class AuthoringChat(
 
         val extracted = GaugeExtraction.extract(reply)
             ?: return SendResult.NoJson(reply, GaugeExtraction.NO_JSON_MESSAGE)
+        if (PastedDashboards.isBundle(extracted.document)) {
+            return SendResult.BundleReply(reply, BUNDLE_REPLY_MESSAGE)
+        }
         return when (val checked = GaugeLibrary.validateText(extracted.text)) {
             is GaugeLibrary.TextCheck.Refused ->
                 SendResult.Refused(reply, checked.message)
@@ -116,5 +127,9 @@ class AuthoringChat(
 
         /** The preview window's confirm label for in-app authoring. */
         const val PREVIEW_CONFIRM_LABEL = "Add to library"
+
+        /** The whole-dashboard reply notice (issue #73); in-app authoring stays gauge-only. */
+        const val BUNDLE_REPLY_MESSAGE =
+            "That's a whole dashboard - use Paste dashboard JSON in the library."
     }
 }

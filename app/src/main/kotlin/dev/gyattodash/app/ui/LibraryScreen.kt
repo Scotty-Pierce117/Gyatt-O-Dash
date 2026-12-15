@@ -82,6 +82,7 @@ fun LibraryScreen(
     onSaveAuthoringSkill: () -> Unit,
     onShareAuthoringSkill: () -> Unit,
     onInAppAuthor: () -> Unit,
+    onPasteDashboard: () -> Unit,
 ) {
     var newDashboardOpen by remember { mutableStateOf(false) }
     // The card's action dialog (issue #57): save through the picker (the
@@ -108,6 +109,10 @@ fun LibraryScreen(
             onInAppAuthor = {
                 authorOpen = false
                 onInAppAuthor()
+            },
+            onPasteDashboard = {
+                authorOpen = false
+                onPasteDashboard()
             },
             onDismiss = { authorOpen = false },
         )
@@ -240,8 +245,8 @@ fun LibraryScreen(
                 OutlinedButton(onClick = { authorOpen = true }) { Text("Author") }
                 Spacer(Modifier.width(12.dp))
                 Text(
-                    "Export the authoring skill for a coding agent, or write a gauge " +
-                        "in the app with your own API key.",
+                    "Export the authoring skill (a gauge or a whole dashboard), paste a " +
+                        "dashboard JSON, or write a gauge in the app with your own API key.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -281,18 +286,20 @@ private fun AuthorDialog(
     onSaveSkill: () -> Unit,
     onShareSkill: () -> Unit,
     onInAppAuthor: () -> Unit,
+    onPasteDashboard: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Author a gauge") },
+        title = { Text("Author") },
         text = {
             Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
                 Text(
                     "The authoring skill is one self-contained markdown file for an " +
-                        "external coding agent: schema, style and motion vocabulary, the " +
-                        "ltgauge-draw/1 painter API, and a worked gauge. Bring the agent's " +
-                        "answer back as a .ltgauge file or paste it into the gauge palette.",
+                        "external coding agent, with two tasks: one .ltgauge gauge, or one " +
+                        "complete .gdash dashboard bundle. Bring a gauge back as a .ltgauge " +
+                        "file or paste it into the gauge palette; paste a dashboard bundle " +
+                        "here to validate it, pick a channels source and preview it.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -308,9 +315,15 @@ private fun AuthorDialog(
                     onClick = onShareSkill,
                 )
                 EntryAction(
+                    title = "Paste dashboard JSON…",
+                    detail = "Paste a whole-dashboard .gdash v2 bundle from an LLM, " +
+                        "pick a channels source and preview it read-only before accepting it.",
+                    onClick = onPasteDashboard,
+                )
+                EntryAction(
                     title = "Write with AI in the app…",
-                    detail = "Chat with your own provider key; every gauge is validated and " +
-                        "previewed before it can enter Your gauges.",
+                    detail = "Chat with your own provider key; one gauge at a time, every " +
+                        "gauge validated and previewed before it can enter Your gauges.",
                     onClick = onInAppAuthor,
                 )
             }

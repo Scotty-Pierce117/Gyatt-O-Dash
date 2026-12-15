@@ -17,7 +17,9 @@ import dev.gyattodash.decoder.GaugeEdits
 import dev.gyattodash.decoder.GaugeFiles
 import dev.gyattodash.decoder.GaugeLibrary
 import dev.gyattodash.decoder.GroupEdits
+import dev.gyattodash.decoder.PastedDashboards
 import dev.gyattodash.decoder.Thresholds
+import dev.gyattodash.decoder.UnresolvedBinding
 import dev.gyattodash.decoder.writeAtomically
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -101,6 +103,33 @@ sealed interface CreateResult {
     data class Ok(val entry: LibraryEntry) : CreateResult
 
     data class Failed(val message: String) : CreateResult
+}
+
+/**
+ * One pasted whole-dashboard bundle waiting in staging for Accept or Discard
+ * (issue #73). Nothing is indexed yet: [entry] is the transient [LibraryEntry]
+ * the dashboard screen renders read-only, and [warnings] are the channel
+ * bindings the chosen source's catalogue does not resolve (never a refusal).
+ */
+data class StagedDashboard(
+    val stagedId: String,
+    val entry: LibraryEntry,
+    val donorId: String,
+    val warnings: List<UnresolvedBinding>,
+)
+
+/** Staging a pasted dashboard: the staged preview, or the refusal by name. */
+sealed interface StageResult {
+    data class Ok(val staged: StagedDashboard) : StageResult
+
+    data class Refused(val message: String) : StageResult
+}
+
+/** Accepting a staged dashboard into the library: the new entry, or why not. */
+sealed interface AcceptResult {
+    data class Ok(val entry: LibraryEntry) : AcceptResult
+
+    data class Failed(val message: String) : AcceptResult
 }
 
 /**
@@ -206,6 +235,17 @@ class LibraryStore(
     )
 
     private val documents = DocumentStore(root)
+    private val stagingDocuments = DocumentStore(documents.stagingRoot())
+
+    init {
+        // Issue #73: a crash during a staged preview leaves a directory under
+        // the staging root; a fresh store removes it before anything reads.
+        runCatching { documents.sweepStaging() }
+    }
+
+    /** Staged previews live in their own DocumentStore, invisible to the index. */
+    private fun documentsFor(id: String): DocumentStore =
+        if (documents.isStaged(id)) stagingDocuments else documents
 
     /** The phone's saved gauges: the palette's library half. */
     val gaugePalette = GaugeLibrary(gaugeRoot)
@@ -251,7 +291,8 @@ class LibraryStore(
     fun entry(id: String): LibraryEntry? = readIndex().entries.firstOrNull { it.id == id }
 
     /** Whether the entry has an imported Baseline ("Reset to Baseline" applies). */
-    fun hasBaseline(id: String): Boolean = documents.hasBaseline(id)
+    fun hasBaseline(id: String): Boolean =
+        if (documents.isStaged(id)) false else documents.hasBaseline(id)
 
     /**
      * The entry's **page-frame aspect** (ADR 0005), queried at load: the
@@ -279,7 +320,7 @@ class LibraryStore(
      * value; the override is phone-side only.
      */
     fun baselineAspect(entry: LibraryEntry): Double =
-        documents.frameAspect(entry.id, entry.orientation)
+        documentsFor(entry.id).frameAspect(entry.id, entry.orientation)
 
     /**
      * Sets — or, with `null`, clears — the entry's frame-aspect override. A
@@ -346,6 +387,90 @@ class LibraryStore(
         }
     }
 
+    // -- whole-dashboard authoring (issue #73) ----------------------------------
+
+    /**
+     * Structurally validates [text], checks the donor's Baseline and stages the
+     * pasted documents under the staging root — no index entry yet. The
+     * returned [StagedDashboard] carries the transient [LibraryEntry] for the
+     * read-only preview and the non-blocking binding warnings against the
+     * chosen source's manifest. A refusal names the failing document and
+     * leaves the library and staging untouched.
+     */
+    fun stagePasted(text: String, donorId: String): StageResult {
+        val dashboard = when (val checked = PastedDashboards.validate(text)) {
+            is PastedDashboards.Check.Refused -> return StageResult.Refused(checked.message)
+            is PastedDashboards.Check.Ok -> checked.dashboard
+        }
+        if (!documents.hasBaseline(donorId)) {
+            return StageResult.Refused(PastedDashboards.NO_SOURCE_MESSAGE)
+        }
+        val stagedId = documents.newStagedId()
+        return try {
+            val staged = documents.stagePasted(stagedId, dashboard, donorId)
+            val warnings = PastedDashboards.bindingWarnings(
+                documents.donorManifest(donorId),
+                dashboard,
+            )
+            val entry = LibraryEntry(
+                id = stagedId,
+                name = staged.summary.name,
+                importedAt = Instant.now().toString(),
+                pages = staged.summary.pages,
+                gauges = staged.summary.gauges,
+                instances = staged.summary.instances,
+                orientation = staged.orientation,
+                scale = "fill",
+                signature = staged.signature,
+            )
+            StageResult.Ok(StagedDashboard(stagedId, entry, donorId, warnings))
+        } catch (e: BundleException) {
+            documents.discardStaged(stagedId)
+            StageResult.Refused(e.message ?: "The dashboard could not be staged.")
+        } catch (e: Exception) {
+            documents.discardStaged(stagedId)
+            StageResult.Refused("The dashboard could not be staged: ${e.message}")
+        }
+    }
+
+    /**
+     * Indexes a staged dashboard as a new phone-authored entry: name from
+     * `dash.name`, collision-free id from its slug, orientation/viewport from
+     * the pasted bundle (donor fallback), signature from the donor, scale
+     * `fill`, and no Baseline. The staged files move under the entry's own
+     * directory and staging is cleaned up.
+     */
+    fun acceptStaged(staged: StagedDashboard): AcceptResult = try {
+        val accepted = documents.acceptStaged(staged.stagedId)
+        val entry = LibraryEntry(
+            id = accepted.id,
+            name = accepted.summary.name,
+            importedAt = Instant.now().toString(),
+            pages = accepted.summary.pages,
+            gauges = accepted.summary.gauges,
+            instances = accepted.summary.instances,
+            orientation = accepted.orientation,
+            scale = "fill",
+            signature = accepted.signature,
+        )
+        synchronized(indexLock) {
+            val index = readIndex()
+            writeIndex(index.copy(entries = index.entries + entry))
+        }
+        thumbFile(staged.stagedId).delete()
+        AcceptResult.Ok(entry)
+    } catch (e: BundleException) {
+        AcceptResult.Failed(e.message ?: "The dashboard could not be accepted.")
+    } catch (e: Exception) {
+        AcceptResult.Failed("The dashboard could not be accepted: ${e.message}")
+    }
+
+    /** Deletes a staged dashboard's files; the library is unchanged. */
+    fun discardStaged(staged: StagedDashboard): Boolean {
+        thumbFile(staged.stagedId).delete()
+        return documents.discardStaged(staged.stagedId)
+    }
+
     /** The live bundle: the Baseline's envelope with the current documents. */
     fun load(entry: LibraryEntry): Bundle? = when (val opened = open(entry.id)) {
         is OpenResult.Ready -> opened.bundle
@@ -358,7 +483,7 @@ class LibraryStore(
      * than falling back to a render that silently lost the user's edits.
      */
     fun open(id: String): OpenResult = try {
-        val text = documents.composeBundle(id)
+        val text = documentsFor(id).composeBundle(id)
         if (text == null) {
             OpenResult.Unreadable(
                 "This dashboard has no documents and no bundle to show. " +
@@ -388,7 +513,7 @@ class LibraryStore(
      *
      * @throws DocumentException when a document exists and cannot be read.
      */
-    fun bundleText(id: String): String? = documents.composeBundle(id)
+    fun bundleText(id: String): String? = documentsFor(id).composeBundle(id)
 
     fun markOpened(id: String) {
         synchronized(indexLock) {
@@ -487,7 +612,7 @@ class LibraryStore(
     // -- the dash document, the surface edits live in ---------------------------
 
     /** The live dash document text, or null when the entry has none. */
-    fun dashJson(id: String): String? = documents.dashJson(id)
+    fun dashJson(id: String): String? = documentsFor(id).dashJson(id)
 
     // -- the buffered edit session (issue #62) ----------------------------------
 
@@ -496,11 +621,11 @@ class LibraryStore(
      * one exists), or null when there is no dash document to edit.
      */
     fun openEditSession(id: String): EditSession.State? =
-        documents.openSession(id)
+        if (documents.isStaged(id)) null else documents.openSession(id)
 
     /** The committed gauge documents' text, for re-rendering after Discard. */
     fun gaugeJsonTexts(id: String): List<String> =
-        documents.gaugeDocumentsChecked(id).map { it.toString() }
+        documentsFor(id).gaugeDocumentsChecked(id).map { it.toString() }
 
     /** The session's state, or null when no session is buffering edits. */
     fun editSessionState(id: String): EditSession.State? =
@@ -535,7 +660,12 @@ class LibraryStore(
      * null when its dash document is readable. The edit surface shows this
      * verbatim.
      */
-    fun editBlocker(id: String): String? = documents.editBlocker(id)
+    fun editBlocker(id: String): String? =
+        if (documents.isStaged(id)) {
+            "This pasted dashboard is a read-only preview. Accept or discard it first."
+        } else {
+            documents.editBlocker(id)
+        }
 
     /** Commits a sparse patch map into the dash document; returns the new text. */
     fun patchDash(id: String, patchesJson: String): String? = documents.patchDash(id, patchesJson)
@@ -905,7 +1035,8 @@ class LibraryStore(
     fun thumbFile(id: String): File = File(thumbDir, "$id.png")
 
     /** A rendered thumbnail, if one has been cached (the viewer writes these). */
-    fun thumbnail(id: String): File? = thumbFile(id).takeIf { it.isFile }
+    fun thumbnail(id: String): File? =
+        if (documents.isStaged(id)) null else thumbFile(id).takeIf { it.isFile }
 
     /** Read the document the user picked, then install it. */
     fun import(uri: Uri, resolver: ContentResolver): ImportResult {

@@ -109,6 +109,15 @@ fun App(
     // A re-import waits here for ADR 0004's decision; until answered, the
     // bundle is not installed and dismissing it installs nothing.
     var pendingImport by remember { mutableStateOf<PendingImport?>(null) }
+    // Whole-dashboard authoring (issue #73): the full-screen paste editor, its
+    // kept text/error, and the staged preview waiting for Accept or Discard.
+    var pasteOpen by remember { mutableStateOf(false) }
+    var pasteText by remember { mutableStateOf("") }
+    var pasteError by remember { mutableStateOf<String?>(null) }
+    var pasteBusy by remember { mutableStateOf(false) }
+    var staged by remember { mutableStateOf<StagedDashboard?>(null) }
+    var previewBusy by remember { mutableStateOf(false) }
+    var previewMessage by remember { mutableStateOf<String?>(null) }
     // A crash in the car has no adb: show the previous one until dismissed.
     var message by remember {
         mutableStateOf(
@@ -230,7 +239,108 @@ fun App(
     // One activity, two surfaces: opening and closing a dashboard swaps state
     // instead of stacking destinations, so repeated open/Back cycles cannot
     // leave duplicate libraries behind the user (issue #46).
-    if (open == null) {
+    val activeStaged = staged
+    val acceptStaged: () -> Unit = {
+        val current = activeStaged
+        if (current != null && !previewBusy) {
+            previewBusy = true
+            previewMessage = null
+            scope.launch {
+                val result = withContext(Dispatchers.IO) { store.acceptStaged(current) }
+                previewBusy = false
+                when (result) {
+                    is AcceptResult.Ok -> {
+                        entries = store.entries()
+                        staged = null
+                        previewMessage = null
+                        pasteOpen = false
+                        pasteText = ""
+                        pasteError = null
+                        openId = result.entry.id
+                        scope.launch(Dispatchers.IO) { store.markOpened(result.entry.id) }
+                    }
+                    is AcceptResult.Failed -> previewMessage = result.message
+                }
+            }
+        }
+    }
+    val discardStaged: () -> Unit = {
+        val current = activeStaged
+        if (current != null && !previewBusy) {
+            previewBusy = true
+            scope.launch {
+                withContext(Dispatchers.IO) { store.discardStaged(current) }
+                previewBusy = false
+                staged = null
+                previewMessage = null
+            }
+        }
+    }
+
+    if (activeStaged != null) {
+        // The staged entry opens read-only on the dashboard screen, without an
+        // index row; Accept indexes it and stays on the dashboard, Discard
+        // deletes the staged files and returns to the paste screen.
+        val opened = remember(activeStaged.stagedId) { store.open(activeStaged.stagedId) }
+        DashboardScreen(
+            entry = activeStaged.entry,
+            bundle = (opened as? OpenResult.Ready)?.bundle,
+            bundleJson = (opened as? OpenResult.Ready)?.bundleJson,
+            openError = (opened as? OpenResult.Unreadable)?.message,
+            store = store,
+            settings = settings,
+            onSettings = onSettings,
+            authoringConfig = authoringConfig,
+            onAuthoringConfig = onAuthoringConfig,
+            onBack = discardStaged,
+            onOrientation = {},
+            onScale = {},
+            onAspect = {},
+            preview = StagedPreviewUi(
+                warnings = activeStaged.warnings,
+                busy = previewBusy,
+                message = previewMessage,
+                onAccept = acceptStaged,
+                onDiscard = discardStaged,
+            ),
+        )
+    } else if (pasteOpen) {
+        PasteDashboardScreen(
+            text = pasteText,
+            onTextChange = { pasteText = it },
+            sources = donors,
+            error = pasteError,
+            busy = pasteBusy,
+            onError = { pasteError = it },
+            onStage = { text, donorId ->
+                pasteBusy = true
+                pasteError = null
+                scope.launch {
+                    val result = withContext(Dispatchers.IO) {
+                        store.stagePasted(text, donorId)
+                    }
+                    pasteBusy = false
+                    when (result) {
+                        is StageResult.Ok -> {
+                            previewMessage = null
+                            pasteError = null
+                            staged = result.staged
+                        }
+                        is StageResult.Refused -> pasteError = result.message
+                    }
+                }
+            },
+            onImport = {
+                picker.launch(
+                    arrayOf("application/json", "application/octet-stream", "text/plain", "*/*"),
+                )
+            },
+            onBack = {
+                pasteOpen = false
+                pasteError = null
+            },
+        )
+    } else if (open == null) {
         LibraryScreen(
             entries = entries,
             donors = donors,
@@ -396,6 +506,10 @@ fun App(
                         message = "There is no authoring window to open: ${it.message}"
                     }
             },
+            onPasteDashboard = {
+                pasteOpen = true
+                pasteError = null
+            },
         )
         if (settingsOpen) {
             // The library's Settings entry (issue #46): the same app-scoped
@@ -454,8 +568,9 @@ fun App(
     }
 
     // Orientation is a property of the dashboard being viewed, not of the app.
-    LaunchedEffect(open?.id, open?.orientation) {
-        activity.requestedOrientation = when (open?.orientation) {
+    val shownEntry = activeStaged?.entry ?: open
+    LaunchedEffect(shownEntry?.id, shownEntry?.orientation) {
+        activity.requestedOrientation = when (shownEntry?.orientation) {
             "landscape" -> android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
             "portrait" -> android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
             else -> android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED

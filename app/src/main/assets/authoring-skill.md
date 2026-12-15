@@ -1,21 +1,32 @@
 ---
-name: gyatt-gauge-author
-description: Author one Gyatt-O-Dash .ltgauge gauge document (schema_version 2; ltgauge-draw/1 painter API) from a user's dashboard-instrument request, and reply with only the complete JSON object.
+name: gyatt-author
+description: Author for Gyatt-O-Dash either one .ltgauge gauge document (schema_version 2; ltgauge-draw/1 painter API) or one complete .gdash v2 whole-dashboard bundle (dash + gauges + groups), and reply with only the complete JSON object for the task requested.
 ---
 
-# Gyatt-O-Dash gauge authoring skill
+# Gyatt-O-Dash authoring skill
 
-You are authoring **one gauge** for Gyatt-O-Dash, an Android dashboard viewer
-and editor that renders LibreTune v2 gauge documents. A gauge is a single JSON
-document with the `.ltgauge` extension. This skill is self-contained: it
-carries the document schema, the style and motion vocabulary, the
-`ltgauge-draw/1` painter API reference, and a complete worked example.
+You are authoring for Gyatt-O-Dash, an Android dashboard viewer and editor
+that renders LibreTune v2 gauge and dashboard documents. This one skill has
+**two tasks**; pick the one the user asked for:
+
+- **A gauge request** (an instrument, dial, bar, readout, lamp, label, or
+  pictogram) → author **one `.ltgauge` gauge document** (Task A below).
+- **A dashboard request** (a whole cluster, page, dash or screen layout) →
+  author **one complete `.gdash` v2 bundle** containing the dashboard document,
+  all its gauges, and its groups (Task B below).
+
+A gauge document is a single JSON object; a dashboard bundle is a single JSON
+envelope object. This skill is self-contained: it carries both schemas, the
+style and motion vocabulary, the `ltgauge-draw/1` painter API reference, and a
+complete worked example for each task. For a dashboard bundle the app ignores
+your `channels` block and clones the chosen source's channels block instead.
 
 ## How to work
 
-1. Turn the user's request into exactly one gauge document. Author one gauge
-   at a time; do not produce a dashboard, a `.gdash` bundle, or several gauges
-   in one reply.
+1. Decide the task from the request. If asked for a gauge, author exactly one
+   gauge document; do not produce a dashboard or a `.gdash` bundle. If asked for
+   a dashboard, author one complete `.gdash` v2 bundle; do not produce only a
+   gauge, a bare dash object, or several separate answers.
 2. Choose a curated built-in renderer whenever one fits; ship a custom painter
    only when the request needs drawing the curated renderers cannot express.
 3. Fill the channel binding, display range, units and the five-state
@@ -25,12 +36,14 @@ carries the document schema, the style and motion vocabulary, the
    inventing unknown ones. Unknown fields are ignored on read, but an
    invented required-looking field does nothing.
 5. Validate the document in your head before answering: `schema_version` is
-   `2`, `id` is a fresh 26-character ULID, `name` is non-blank and at most 64
-   characters, `range` is two finite numbers with `min < max`, present
-   thresholds are finite and strictly ascend, and custom painter code respects
-   the `ltgauge-draw/1` sandbox.
-6. Reply with the complete `.ltgauge` JSON object and nothing else — no
+   `2`, every `id` is safe and unique, names are non-blank, ranges are finite
+   with `min < max`, present thresholds are finite and strictly ascend, every
+   `gauge_ref` resolves, and custom painter code respects the
+   `ltgauge-draw/1` sandbox.
+6. Reply with the complete JSON object for the task and nothing else — no
    prose, no markdown fences, no explanation.
+
+## Task A — author one gauge (`.ltgauge`)
 
 ## What to author
 
@@ -462,4 +475,361 @@ When the user asks for a custom painter, define `drawStatic(ctx)` and/or
 only through `ctx.sink` and `ctx.assets`, and keep the same gauge document
 shape around it.
 
-reply with the complete .ltgauge JSON and nothing else.
+## Task B — author one whole dashboard (`.gdash` v2 bundle)
+
+When the user asks for a whole dashboard, author **one complete `.gdash` v2
+bundle** as a single JSON object: the envelope, the dash document, every gauge
+document, and any dash-level groups. Reply with the complete bundle JSON and
+nothing else.
+
+### Dashboard envelope
+
+```text
+{
+  "kind": "gdash",
+  "format_version": 2,
+  "min_reader": 2,
+  "dashboard_id": "<safe slug>",
+  "exported_at": "2026-12-15T00:00:00Z",
+  "exporter": { "app": "LLM authoring", "version": "1" },
+  "viewport": {
+    "aspect": 2.1667,
+    "safe_insets": { "top": 0, "right": 0, "bottom": 0, "left": 0 }
+  },
+  "orientation": "landscape",
+  "dash": DashFile,
+  "gauges": [ GaugeFile, ... ],
+  "channels": {}
+}
+```
+
+- `kind` must be `"gdash"`, `format_version` must be `2`, and `min_reader`
+  must be absent or `<= 2`.
+- `dash` is one `DashFile` object; `gauges` is the array of every `GaugeFile`
+  the dash places. `channels` must be present but is a **placeholder**: the
+  app ignores its contents and clones the channels source the user picks in
+  the app. `{}` is fine.
+- `viewport.aspect` is the page frame's width ÷ height. The default frame is
+  **19.5:9 landscape** (`2.1667`); use `9:19.5` (`0.4615`) with
+  `orientation: "portrait"` for a portrait dash. `orientation` is
+  `"landscape" | "portrait" | "sensor"`.
+- The whole JSON must be a UTF-8 JSON object no larger than 4 MB. Guards:
+  at most **20 pages**, **200 gauges**, and **500 instances** (placements).
+- `dashboard_id` is ignored when the app creates a new entry (the library
+  names it from `dash.name`), but keep it a safe slug.
+
+### DashFile schema
+
+```text
+{
+  "schema_version": 2,
+  "name": "<non-empty dashboard name>",
+  "pages": [
+    {
+      "id": "<page id>",                 // unique, non-empty
+      "name": "<page title>",
+      "background": {                    // optional
+        "color": "#0b0e13",              // CSS colour: #rgb/#rgba/#rrggbb/#rrggbbaa/rgb()/rgba()/transparent
+        "image": "<asset id>"            // asset id into dash.assets.images
+      },
+      "items": [                         // every instance (placement) on the page
+        {
+          "gauge_ref": "<gauge id>",     // must match a gauge id in gauges exactly once
+          "layout": { "x": 0.02, "y": 0.06, "w": 0.3, "h": 0.5 }, // normalized 0..1, finite numbers
+          "z": 1,                        // optional draw order, higher = on top
+          "channel_override": "<name>",  // optional per-instance channel remap
+          "group": "coolant",            // optional hint; must match a group listing this placement
+          "state_style": {               // optional per-state style/motion (usually group members)
+            "low_crit": { "style": { "palette": { "low_crit": "#8b5cf6" } } },
+            "low_warn": { "style": { "palette": { "low_warn": "#38bdf8" } } },
+            "normal": { "style": { "palette": { "needle": "#e2e8f0" } } },
+            "warn": { "style": { "palette": { "warn": "#f59e0b" } } },
+            "crit": { "style": { "palette": { "crit": "#ef4444", "glow": "#ef4444" } } }
+          }
+        }
+      ]
+    }
+  ],
+  "groups": [                            // optional dash-level threshold groups
+    {
+      "id": "coolant",                   // unique, non-empty
+      "channel": "coolant",              // the one channel every member is judged against
+      "fallbacks": ["clt", "CLT"],
+      "range": { "min": 0, "max": 280 }, // optional; used for default jitter
+      "low_crit": 32,
+      "low_warn": 150,
+      "warn": 230,
+      "crit": 250,                       // present thresholds must ascend low_crit < low_warn < warn < crit
+      "jitter": { "low_warn": 2, "warn": 1.5, "crit": 1 }, // optional finite non-negative margins
+      "members": [
+        { "page_id": "main", "gauge_ref": "<gauge id placed on that page>" }
+      ]
+    }
+  ],
+  "assets": {                            // optional dashboard-owned page images
+    "images": [ { "id": "bg-image", "kind": "png|gif|svg", "data": "<base64>" } ]
+  }
+}
+```
+
+Dash facts to respect:
+
+- `schema_version` is `2`; `name` is non-empty; `pages` is non-empty.
+- Page ids are unique; each page is a normalized `0..1` fixed frame. Place
+  instances with finite `x`, `y`, `w`, `h` numbers; keep them inside `0..1`
+  (out-of-frame rects are clipped by the fixed frame and look wrong).
+- Each instance's `gauge_ref` must resolve to exactly one gauge in `gauges`;
+  give every instance its own gauge document (unique gauge id / unique
+  `gauge_ref`) — a dangling or repeated reference is refused.
+- Groups: unique ids, one non-empty `channel`, ascending finite thresholds
+  (creating the five states `low_crit`, `low_warn`, `normal`, `warn`, `crit`),
+  finite non-negative `jitter` margins when present, and every member
+  `{page_id, gauge_ref}` must name a placement that exists on that page. A
+  placement belongs to at most one group; the group's `channel` should also be
+  bound by its member gauges so it is polled. A member's `state_style` may
+  style all five states (`low_crit`, `low_warn`, `normal`, `warn`, `crit`);
+  `motion.elements.zone.fade_ms` on the member's `motion_overrides` sets the
+  cross-fade.
+- Page background `color` is a CSS colour; `image` is an asset id in
+  `dash.assets.images`. Embedded images obey the same budgets as gauge art:
+  base64 in `data`, warn above 256 KiB and refused above 2 MiB, `kind` is
+  `png | gif | svg`; SVG must have no scripts, event handlers,
+  `<foreignObject>`, entities or external references.
+- Assets beyond those budgets are not allowed; prefer no images or small
+  inline SVGs.
+
+### Gauges inside a dashboard
+
+Every entry in `gauges` is a complete `GaugeFile` with the same shape as Task
+A: `schema_version: 2`, safe unique `id`, non-blank `name` (at most 64
+characters), `data` with a primitive `channel` (empty string only for a
+`label`), finite `range { min, max }` with `min < max`, `renderer.id`, optional
+finite ascending thresholds, optional `style`/`motion`, and optional embedded
+`assets` (same image budgets and SVG safety rules). A custom painter carries
+`renderer.api: "ltgauge-draw/1"` and a sandbox-safe `renderer.source` limited
+to 64 KiB. Gauge ids must be unique across the whole set, and every gauge you
+author must be placed at least once (or may be a saved extra; placing every
+gauge is clearer).
+
+### Channels and ids
+
+- Names are matched **case-insensitively** against the channels source the app
+  clones (its `entries` + `catalogue`). The user chooses that source in the
+  app; your bundle's `channels` block is ignored.
+- Bind a common name in `data.channel` and list other plausible ECU names in
+  `data.fallbacks` (for example `coolant` / `clt` / `CLT`, `oilPressure` /
+  `oilPress`, `map` / `MAP` / `boost`, `rpm` / `RPMValue` / `RPM`,
+  `batteryVolt` / `batt`). Group channels follow the same rule (`channel` plus
+  `fallbacks`).
+- An unresolved channel is **allowed**: the app warns about it on the preview
+  screen and renders the gauge unbound rather than refusing the bundle. Device
+  channels (`compassHeading`/`heading`, `gForce`/`accel`/`lateralG`) are always
+  supplied by the phone when a sensor exists.
+- Every gauge `id` must be a safe unique string (`[A-Za-z0-9][A-Za-z0-9._-]`,
+  at most 64 characters; a fresh 26-character ULID over Crockford base32
+  `0-9`, `A-Z` excluding `I`, `L`, `O`, `U` is ideal). Page ids, group ids and
+  gauge ids are unique within their kind. Never reuse a gauge id for two
+  placements.
+
+## Worked example: Whole dashboard
+
+This complete one-page dashboard uses every document kind — a dial, a bar, a
+readout, an indicator lamp, a label, and a custom painter — with one group of
+five states (four ascending thresholds plus `normal`) and a page background
+colour. Its `channels` block is an ignored placeholder. All rects are in the
+normalized page frame and every `gauge_ref` resolves.
+
+```json
+{
+  "kind": "gdash",
+  "format_version": 2,
+  "min_reader": 2,
+  "dashboard_id": "track-dashboard",
+  "exported_at": "2026-12-15T00:00:00Z",
+  "exporter": { "app": "LLM authoring", "version": "1" },
+  "viewport": {
+    "aspect": 2.1667,
+    "safe_insets": { "top": 0, "right": 0, "bottom": 0, "left": 0 }
+  },
+  "orientation": "landscape",
+  "dash": {
+    "schema_version": 2,
+    "name": "Track Dash",
+    "pages": [
+      {
+        "id": "main",
+        "name": "Track",
+        "background": { "color": "#0b0e13" },
+        "items": [
+          {
+            "gauge_ref": "01J8DASHDASH00000000000001",
+            "layout": { "x": 0.02, "y": 0.08, "w": 0.26, "h": 0.5 },
+            "z": 1
+          },
+          {
+            "gauge_ref": "01J8DASHDASH00000000000002",
+            "layout": { "x": 0.54, "y": 0.08, "w": 0.1, "h": 0.5 },
+            "z": 1,
+            "group": "coolant",
+            "state_style": {
+              "low_crit": { "style": { "palette": { "low_crit": "#8b5cf6" } } },
+              "low_warn": { "style": { "palette": { "low_warn": "#38bdf8" } } },
+              "normal": { "style": { "palette": { "needle": "#7dd3fc" } } },
+              "warn": { "style": { "palette": { "warn": "#f59e0b" } } },
+              "crit": { "style": { "palette": { "crit": "#ef4444", "glow": "#ef4444" } } }
+            }
+          },
+          {
+            "gauge_ref": "01J8DASHDASH00000000000003",
+            "layout": { "x": 0.66, "y": 0.08, "w": 0.32, "h": 0.22 },
+            "z": 1
+          },
+          {
+            "gauge_ref": "01J8DASHDASH00000000000004",
+            "layout": { "x": 0.66, "y": 0.34, "w": 0.32, "h": 0.24 },
+            "z": 1
+          },
+          {
+            "gauge_ref": "01J8DASHDASH00000000000005",
+            "layout": { "x": 0.02, "y": 0.66, "w": 0.44, "h": 0.12 },
+            "z": 1
+          },
+          {
+            "gauge_ref": "01J8DASHDASH00000000000006",
+            "layout": { "x": 0.3, "y": 0.08, "w": 0.22, "h": 0.5 },
+            "z": 1
+          }
+        ]
+      }
+    ],
+    "groups": [
+      {
+        "id": "coolant",
+        "channel": "coolant",
+        "fallbacks": ["clt", "CLT"],
+        "range": { "min": 0, "max": 280 },
+        "low_crit": 32,
+        "low_warn": 150,
+        "warn": 230,
+        "crit": 250,
+        "jitter": { "low_warn": 2, "warn": 1.5, "crit": 1 },
+        "members": [
+          { "page_id": "main", "gauge_ref": "01J8DASHDASH00000000000002" }
+        ]
+      }
+    ]
+  },
+  "gauges": [
+    {
+      "schema_version": 2,
+      "id": "01J8DASHDASH00000000000001",
+      "name": "Tachometer",
+      "data": {
+        "channel": "rpm",
+        "fallbacks": ["RPMValue", "RPM"],
+        "units": "rpm",
+        "range": { "min": 0, "max": 8000 },
+        "warn": 6500,
+        "crit": 7200,
+        "digits": 0
+      },
+      "renderer": { "id": "analog-dial" },
+      "motion": { "preset": "racing" }
+    },
+    {
+      "schema_version": 2,
+      "id": "01J8DASHDASH00000000000002",
+      "name": "Coolant",
+      "data": {
+        "channel": "coolant",
+        "fallbacks": ["clt", "CLT"],
+        "units": "°F",
+        "range": { "min": 0, "max": 280 },
+        "digits": 0
+      },
+      "renderer": { "id": "v-bar" },
+      "style": {
+        "palette": {
+          "face": "#10161d",
+          "needle": "#7dd3fc",
+          "value": "#f1f5f9"
+        }
+      },
+      "motion": {
+        "preset": "responsive",
+        "elements": { "zone": { "fade_ms": 320 } }
+      }
+    },
+    {
+      "schema_version": 2,
+      "id": "01J8DASHDASH00000000000003",
+      "name": "Battery",
+      "data": {
+        "channel": "batteryVolt",
+        "fallbacks": ["batt", "VBatt"],
+        "units": "V",
+        "range": { "min": 8, "max": 16 },
+        "low_warn": 12,
+        "crit": 15,
+        "digits": 1
+      },
+      "renderer": { "id": "digital-readout" },
+      "motion": { "preset": "instant" }
+    },
+    {
+      "schema_version": 2,
+      "id": "01J8DASHDASH00000000000004",
+      "name": "OIL PRESSURE LOW",
+      "data": {
+        "channel": "oilPressure",
+        "fallbacks": ["oilPress"],
+        "units": "psi",
+        "range": { "min": 0, "max": 120 },
+        "on_when": { "op": "lt", "value": 20 },
+        "digits": 0
+      },
+      "renderer": { "id": "led" },
+      "style": {
+        "palette": { "crit": "#ef4444", "glow": "#ef4444" },
+        "lamp": { "text_only": true, "label": true, "value": false }
+      }
+    },
+    {
+      "schema_version": 2,
+      "id": "01J8DASHDASH00000000000005",
+      "name": "Track Caption",
+      "data": {
+        "channel": "",
+        "range": { "min": 0, "max": 1 }
+      },
+      "renderer": { "id": "label" },
+      "style": {
+        "label": { "text": "TRACK", "size": 0.55, "align": "left" }
+      }
+    },
+    {
+      "schema_version": 2,
+      "id": "01J8DASHDASH00000000000006",
+      "name": "Boost Bar",
+      "data": {
+        "channel": "map",
+        "fallbacks": ["MAP", "boost"],
+        "units": "kPa",
+        "range": { "min": 0, "max": 250 },
+        "warn": 200,
+        "digits": 0
+      },
+      "renderer": {
+        "id": "boost-painter",
+        "api": "ltgauge-draw/1",
+        "source": "function drawDynamic(ctx) { var s = ctx.sink; var v = ctx.values.bar; s.setFillStyle(ctx.style.palette.needle); s.fillRect(0, 0, ctx.width * v, ctx.height); }"
+      },
+      "style": { "palette": { "needle": "#38bdf8" } },
+      "motion": { "preset": "responsive" }
+    }
+  ],
+  "channels": {}
+}
+```
+
+reply with the complete JSON object for the task — the .ltgauge gauge document or the .gdash dashboard bundle — and nothing else.

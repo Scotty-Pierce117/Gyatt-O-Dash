@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -68,6 +69,7 @@ import dev.gyattodash.decoder.GaugeEdits
 import dev.gyattodash.decoder.GaugeLibrary
 import dev.gyattodash.decoder.GroupEdits
 import dev.gyattodash.decoder.Thresholds
+import dev.gyattodash.decoder.UnresolvedBinding
 import dev.gyattodash.decoder.deviceChannels
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -84,6 +86,20 @@ import org.json.JSONObject
 private const val PAGE_INDEX_PROBE = "(function(){var s=document.getElementById('stage');" +
     "if(!s)return -1;for(var i=0;i<s.children.length;i++){" +
     "if(s.children[i].style.display!=='none')return i;}return -1;})()"
+
+/**
+ * The Accept / Discard overlay for a staged whole-dashboard preview (issue
+ * #73): the dashboard renders read-only in the normal view mode (no chrome, no
+ * edit bubble) with the non-blocking channel-binding warnings and the two
+ * decisions that resolve the staging session.
+ */
+data class StagedPreviewUi(
+    val warnings: List<UnresolvedBinding>,
+    val busy: Boolean = false,
+    val message: String? = null,
+    val onAccept: () -> Unit,
+    val onDiscard: () -> Unit,
+)
 
 @Composable
 fun DashboardScreen(
@@ -102,10 +118,15 @@ fun DashboardScreen(
     onScale: (String) -> Unit,
     /** The entry's frame-aspect override; null is "match Baseline" (issue #58). */
     onAspect: (Double?) -> Unit,
+    /** Non-null while a pasted dashboard is staged for a read-only preview. */
+    preview: StagedPreviewUi? = null,
 ) {
+    val previewMode = preview != null
     var error by remember { mutableStateOf<String?>(null) }
     val webViewRef = remember { mutableStateOf<WebView?>(null) }
-    var captured by remember(entry.id) { mutableStateOf(store.thumbnail(entry.id) != null) }
+    var captured by remember(entry.id) {
+        mutableStateOf(previewMode || store.thumbnail(entry.id) != null)
+    }
     var chromeVisible by remember { mutableStateOf(false) }
     // The top system inset in CSS pixels (issue #67): the region Android owns
     // for its transient bars; a swipe starting there never opens app chrome.
@@ -629,6 +650,7 @@ fun DashboardScreen(
     }
 
     fun enterEdit() {
+        if (previewMode) return
         // A bundle the migration had to skip renders from its legacy file but
         // has no document to write into, and a torn document cannot be edited
         // either: refuse the edit surface loudly, naming the repair, so an
@@ -1003,8 +1025,8 @@ fun DashboardScreen(
     // a composition-scoped wait rather than a `postDelayed` on the view: a Back
     // inside the delay would otherwise draw a WebView the surface has already
     // destroyed (GaugeSurface disposes it on the way out).
-    LaunchedEffect(surfaceReady) {
-        if (!surfaceReady || captured) return@LaunchedEffect
+    LaunchedEffect(surfaceReady, previewMode) {
+        if (previewMode || !surfaceReady || captured) return@LaunchedEffect
         delay(1_500)
         val view = webViewRef.value ?: return@LaunchedEffect
         captured = captureThumbnail(view, store.thumbFile(entry.id))
@@ -1122,35 +1144,41 @@ fun DashboardScreen(
     // dirty buffer never leaves edit without answering Save / Discard / Stay
     // (issue #62), and an open bubble takes the first Back as its collapse
     // (issue #63).
-    val back = dashboardBack(
-        editMode = editMode,
-        editSheetOpen = session.editSheetOpen(sheetSelected, backgroundOpen) ||
-            pendingRemap != null,
-        settingsOpen = settingsOpen,
-        chromeVisible = chromeVisible,
-        warningOpen = unsavedWarning,
-        bubbleExpanded = bubbleExpanded,
-    )
-    BackHandler(enabled = back == DashboardBack.CloseSettings) {
-        session = session.copy(settingsOpen = false)
-    }
-    BackHandler(enabled = back == DashboardBack.DismissWarning) {
-        // Back answers Stay: the edit surface and its buffer stay exactly here.
-        unsavedWarning = false
-    }
-    BackHandler(enabled = back == DashboardBack.CollapseBubble) {
-        // The expanded bubble owns Back like a sheet (issue #63): the first
-        // Back closes the panel, the next leaves edit.
-        bubbleExpanded = false
-    }
-    BackHandler(enabled = back == DashboardBack.LeaveEdit) {
-        requestExitEdit()
-    }
-    BackHandler(enabled = back == DashboardBack.DismissChrome) {
-        chromeVisible = false
-    }
-    BackHandler(enabled = back == DashboardBack.CloseDashboard) {
-        leaveDashboard()
+    if (preview != null) {
+        // A staged preview's Back is Discard: the staged files go and the
+        // screen returns to the paste editor with the pasted text intact.
+        BackHandler(enabled = !preview.busy) { preview.onDiscard() }
+    } else {
+        val back = dashboardBack(
+            editMode = editMode,
+            editSheetOpen = session.editSheetOpen(sheetSelected, backgroundOpen) ||
+                pendingRemap != null,
+            settingsOpen = settingsOpen,
+            chromeVisible = chromeVisible,
+            warningOpen = unsavedWarning,
+            bubbleExpanded = bubbleExpanded,
+        )
+        BackHandler(enabled = back == DashboardBack.CloseSettings) {
+            session = session.copy(settingsOpen = false)
+        }
+        BackHandler(enabled = back == DashboardBack.DismissWarning) {
+            // Back answers Stay: the edit surface and its buffer stay exactly here.
+            unsavedWarning = false
+        }
+        BackHandler(enabled = back == DashboardBack.CollapseBubble) {
+            // The expanded bubble owns Back like a sheet (issue #63): the first
+            // Back closes the panel, the next leaves edit.
+            bubbleExpanded = false
+        }
+        BackHandler(enabled = back == DashboardBack.LeaveEdit) {
+            requestExitEdit()
+        }
+        BackHandler(enabled = back == DashboardBack.DismissChrome) {
+            chromeVisible = false
+        }
+        BackHandler(enabled = back == DashboardBack.CloseDashboard) {
+            leaveDashboard()
+        }
     }
 
     Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
@@ -1171,7 +1199,7 @@ fun DashboardScreen(
                     surfaceReady = true
                 },
                 onError = { error = it },
-                onShowChrome = { chromeVisible = true },
+                onShowChrome = { if (!previewMode) chromeVisible = true },
                 onViewReady = { webViewRef.value = it },
                 dashJson = dashJson,
                 gaugesJson = sessionGauges,
@@ -1268,7 +1296,7 @@ fun DashboardScreen(
             }
         }
 
-        if (chromeVisible && !editMode) {
+        if (chromeVisible && !editMode && preview == null) {
             ChromeBar(
                 modifier = Modifier.align(Alignment.TopCenter),
                 name = entry.name,
@@ -1364,6 +1392,65 @@ fun DashboardScreen(
                     container = MaterialTheme.colorScheme.errorContainer,
                     content = MaterialTheme.colorScheme.onErrorContainer,
                 )
+            }
+        }
+
+        preview?.let { stagedPreview ->
+            androidx.compose.material3.Surface(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .padding(12.dp),
+                shape = androidx.compose.foundation.shape.RoundedCornerShape(18.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.96f),
+                contentColor = MaterialTheme.colorScheme.onSurface,
+                tonalElevation = 4.dp,
+            ) {
+                Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                    Text(
+                        "Preview — not in the library yet",
+                        style = MaterialTheme.typography.titleSmall,
+                    )
+                    val warnings = dev.gyattodash.app.DashboardPasteUi.warningSummary(
+                        stagedPreview.warnings,
+                    )
+                    Text(
+                        warnings ?: "All channel bindings resolve against this source.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (warnings == null) {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        } else {
+                            MaterialTheme.colorScheme.tertiary
+                        },
+                    )
+                    stagedPreview.message?.let { message ->
+                        Text(
+                            message,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                    androidx.compose.foundation.layout.Row(
+                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                        horizontalArrangement = androidx.compose.foundation.layout.Arrangement.End,
+                    ) {
+                        androidx.compose.material3.OutlinedButton(
+                            enabled = !stagedPreview.busy,
+                            onClick = stagedPreview.onDiscard,
+                        ) {
+                            Text("Discard")
+                        }
+                        androidx.compose.foundation.layout.Spacer(
+                            Modifier.width(10.dp),
+                        )
+                        androidx.compose.material3.Button(
+                            enabled = !stagedPreview.busy,
+                            onClick = stagedPreview.onAccept,
+                        ) {
+                            Text("Accept")
+                        }
+                    }
+                }
             }
         }
 

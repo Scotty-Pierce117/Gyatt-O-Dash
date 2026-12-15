@@ -121,7 +121,8 @@ private fun AuthoringScreen(skillPrompt: String, onClose: () -> Unit) {
         mutableStateListOf(
             ChatLine(
                 Speaker.NOTICE,
-                "Describe the gauge you want (one gauge at a time). Every reply is " +
+                "Describe the gauge you want (one gauge at a time; for a whole " +
+                    "dashboard use Paste dashboard JSON in the library). Every reply is " +
                     "validated with the same reader as Paste gauge JSON and previewed " +
                     "on the test signal — nothing is added to Your gauges until you " +
                     "confirm \"${AuthoringChat.PREVIEW_CONFIRM_LABEL}\".",
@@ -197,6 +198,12 @@ private fun AuthoringScreen(skillPrompt: String, onClose: () -> Unit) {
                         "The gauge was refused: ${result.message}\n" +
                             "The conversation is still open — ask the model to fix it and send again.",
                     )
+                }
+                is AuthoringChat.SendResult.BundleReply -> {
+                    if (result.reply.isNotBlank()) {
+                        lines += ChatLine(Speaker.ASSISTANT, result.reply)
+                    }
+                    lines += ChatLine(Speaker.NOTICE, result.message)
                 }
                 is AuthoringChat.SendResult.Candidate -> {
                     if (result.reply.isNotBlank()) {
