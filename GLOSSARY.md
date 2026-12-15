@@ -146,12 +146,12 @@ The floating, draggable handle that carries the edit surface's controls — tap 
 _Avoid_: toolbar, FAB, menu
 
 **Gauge palette**:
-The add-gauge surface: a sheet listing **saved gauges** (the phone's `.ltgauge`-shaped library, one JSON per gauge) and **type starters** (blank gauges from the curated renderers). Tapping an entry places it at the frame's centre, selected; long-press acts on the entry (duplicate, rename, delete).
+The add-gauge surface: a sheet listing **factory gauges** (curated, tuned, read-only; long-press offers Duplicate and Export), **saved gauges** (the phone's `.ltgauge`-shaped library, one JSON per gauge) and **type starters** (blank gauges from the curated renderers). Tapping an entry places it at the frame's centre, selected; long-press acts on a saved entry (duplicate, rename, delete, export).
 _Avoid_: widget drawer, toolbox, gallery
 
 **Factory gauge**:
-A read-only, tuned gauge seeded with the app (the curated set: tach variants, coolant/oil/boost with thresholds pre-set, the label and pictogram types): add it to any dash as-is, or **Duplicate** it into your own library entry to edit. Re-seeding only fills what is missing; it never overwrites your copies.
-_Avoid_: built-in gauge, preset, template
+One of the curated, tuned **gauges** shipped with the app and seeded read-only into the **gauge palette** on first run and on every launch, filling only what is missing. A factory gauge can be placed in a dashboard as-is (its **gauge editor** opens read-only with a note pointing at Duplicate); **Duplicate** forks it into the user's own saved gauge with a fresh identity, fully editable. Re-seeding never overwrites factory files or a user's copy.
+_Avoid_: default gauge, built-in gauge, preset gauge, template
 
 **Authoring pack**:
 The shareable kit that lets an LLM of the user's choice author gauges for this app: the painter API reference, the gauge schema, the style and motion vocabulary, and worked examples — copied out of the app's **Author with AI** action into any chat, with the model's output returning as a `.ltgauge` file or pasted JSON.

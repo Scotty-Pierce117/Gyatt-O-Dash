@@ -1,0 +1,83 @@
+{
+  "schema_version": 2,
+  "id": "01J8DASHFG1Z00000000000000",
+  "name": "Coolant Pictogram",
+  "data": {
+    "channel": "clt",
+    "fallbacks": [
+      "coolant",
+      "CLT",
+      "coolantTemp"
+    ],
+    "units": "°F",
+    "range": {
+      "min": 0,
+      "max": 280
+    },
+    "low_warn": 160,
+    "warn": 225,
+    "crit": 250,
+    "digits": 0
+  },
+  "renderer": {
+    "id": "pictogram"
+  },
+  "style": {
+    "palette": {
+      "face": "#14181f",
+      "face_accent": "#1d232e",
+      "needle": "#e2e8f0",
+      "hub": "#3a4150",
+      "trim": "#94a3b8",
+      "label": "#cbd5e1",
+      "value": "#e2e8f0",
+      "warn": "#eab308",
+      "crit": "#ef4444",
+      "low_warn": "#4fc3f7",
+      "low_crit": "#8b5cf6",
+      "plate": "#0b0e13",
+      "glow": "#ff2d55"
+    },
+    "pictogram": {
+      "images": {
+        "low_crit": "coolant-pict-low_crit",
+        "low_warn": "coolant-pict-low_warn",
+        "normal": "coolant-pict-normal",
+        "warn": "coolant-pict-warn",
+        "crit": "coolant-pict-crit"
+      }
+    }
+  },
+  "motion": {
+    "preset": "instant"
+  },
+  "assets": {
+    "images": [
+      {
+        "id": "coolant-pict-low_crit",
+        "kind": "svg",
+        "data": "PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCI+PHJlY3QgeD0iMjciIHk9IjYiIHdpZHRoPSIxMCIgaGVpZ2h0PSIzNiIgcng9IjUiIGZpbGw9Im5vbmUiIHN0cm9rZT0iIzhiNWNmNiIgc3Ryb2tlLXdpZHRoPSI0Ii8+PHJlY3QgeD0iMjkuNSIgeT0iMjAiIHdpZHRoPSI1IiBoZWlnaHQ9IjI0IiByeD0iMi41IiBmaWxsPSIjOGI1Y2Y2Ii8+PGNpcmNsZSBjeD0iMzIiIGN5PSI0OCIgcj0iMTAiIGZpbGw9IiM4YjVjZjYiLz48cGF0aCBkPSJNNDIgMTZoOE00MiAyNGg2TTQyIDMyaDgiIGZpbGw9Im5vbmUiIHN0cm9rZT0iIzhiNWNmNiIgc3Ryb2tlLXdpZHRoPSIzIiBzdHJva2UtbGluZWNhcD0icm91bmQiLz48L3N2Zz4="
+      },
+      {
+        "id": "coolant-pict-low_warn",
+        "kind": "svg",
+        "data": "PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCI+PHJlY3QgeD0iMjciIHk9IjYiIHdpZHRoPSIxMCIgaGVpZ2h0PSIzNiIgcng9IjUiIGZpbGw9Im5vbmUiIHN0cm9rZT0iIzM4YmRmOCIgc3Ryb2tlLXdpZHRoPSI0Ii8+PHJlY3QgeD0iMjkuNSIgeT0iMjAiIHdpZHRoPSI1IiBoZWlnaHQ9IjI0IiByeD0iMi41IiBmaWxsPSIjMzhiZGY4Ii8+PGNpcmNsZSBjeD0iMzIiIGN5PSI0OCIgcj0iMTAiIGZpbGw9IiMzOGJkZjgiLz48cGF0aCBkPSJNNDIgMTZoOE00MiAyNGg2TTQyIDMyaDgiIGZpbGw9Im5vbmUiIHN0cm9rZT0iIzM4YmRmOCIgc3Ryb2tlLXdpZHRoPSIzIiBzdHJva2UtbGluZWNhcD0icm91bmQiLz48L3N2Zz4="
+      },
+      {
+        "id": "coolant-pict-normal",
+        "kind": "svg",
+        "data": "PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCI+PHJlY3QgeD0iMjciIHk9IjYiIHdpZHRoPSIxMCIgaGVpZ2h0PSIzNiIgcng9IjUiIGZpbGw9Im5vbmUiIHN0cm9rZT0iIzIyYzU1ZSIgc3Ryb2tlLXdpZHRoPSI0Ii8+PHJlY3QgeD0iMjkuNSIgeT0iMjAiIHdpZHRoPSI1IiBoZWlnaHQ9IjI0IiByeD0iMi41IiBmaWxsPSIjMjJjNTVlIi8+PGNpcmNsZSBjeD0iMzIiIGN5PSI0OCIgcj0iMTAiIGZpbGw9IiMyMmM1NWUiLz48cGF0aCBkPSJNNDIgMTZoOE00MiAyNGg2TTQyIDMyaDgiIGZpbGw9Im5vbmUiIHN0cm9rZT0iIzIyYzU1ZSIgc3Ryb2tlLXdpZHRoPSIzIiBzdHJva2UtbGluZWNhcD0icm91bmQiLz48L3N2Zz4="
+      },
+      {
+        "id": "coolant-pict-warn",
+        "kind": "svg",
+        "data": "PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCI+PHJlY3QgeD0iMjciIHk9IjYiIHdpZHRoPSIxMCIgaGVpZ2h0PSIzNiIgcng9IjUiIGZpbGw9Im5vbmUiIHN0cm9rZT0iI2Y1OWUwYiIgc3Ryb2tlLXdpZHRoPSI0Ii8+PHJlY3QgeD0iMjkuNSIgeT0iMjAiIHdpZHRoPSI1IiBoZWlnaHQ9IjI0IiByeD0iMi41IiBmaWxsPSIjZjU5ZTBiIi8+PGNpcmNsZSBjeD0iMzIiIGN5PSI0OCIgcj0iMTAiIGZpbGw9IiNmNTllMGIiLz48cGF0aCBkPSJNNDIgMTZoOE00MiAyNGg2TTQyIDMyaDgiIGZpbGw9Im5vbmUiIHN0cm9rZT0iI2Y1OWUwYiIgc3Ryb2tlLXdpZHRoPSIzIiBzdHJva2UtbGluZWNhcD0icm91bmQiLz48L3N2Zz4="
+      },
+      {
+        "id": "coolant-pict-crit",
+        "kind": "svg",
+        "data": "PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCI+PHJlY3QgeD0iMjciIHk9IjYiIHdpZHRoPSIxMCIgaGVpZ2h0PSIzNiIgcng9IjUiIGZpbGw9Im5vbmUiIHN0cm9rZT0iI2VmNDQ0NCIgc3Ryb2tlLXdpZHRoPSI0Ii8+PHJlY3QgeD0iMjkuNSIgeT0iMjAiIHdpZHRoPSI1IiBoZWlnaHQ9IjI0IiByeD0iMi41IiBmaWxsPSIjZWY0NDQ0Ii8+PGNpcmNsZSBjeD0iMzIiIGN5PSI0OCIgcj0iMTAiIGZpbGw9IiNlZjQ0NDQiLz48cGF0aCBkPSJNNDIgMTZoOE00MiAyNGg2TTQyIDMyaDgiIGZpbGw9Im5vbmUiIHN0cm9rZT0iI2VmNDQ0NCIgc3Ryb2tlLXdpZHRoPSIzIiBzdHJva2UtbGluZWNhcD0icm91bmQiLz48L3N2Zz4="
+      }
+    ]
+  }
+}

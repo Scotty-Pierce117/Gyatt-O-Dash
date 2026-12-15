@@ -1,0 +1,45 @@
+{
+  "schema_version": 2,
+  "id": "01J8DASHFG2100000000000000",
+  "name": "AFR Arc",
+  "data": {
+    "channel": "afr",
+    "fallbacks": [
+      "afr1",
+      "AFR",
+      "AFRValue",
+      "ego1"
+    ],
+    "units": "AFR",
+    "range": {
+      "min": 10,
+      "max": 20
+    },
+    "warn": 15.5,
+    "crit": 17,
+    "digits": 1
+  },
+  "renderer": {
+    "id": "arc-sweep"
+  },
+  "style": {
+    "palette": {
+      "face": "#14181f",
+      "face_accent": "#1d232e",
+      "needle": "#22c55e",
+      "hub": "#334155",
+      "trim": "#94a3b8",
+      "label": "#cbd5e1",
+      "value": "#e2e8f0",
+      "warn": "#f59e0b",
+      "crit": "#ef4444",
+      "low_warn": "#4fc3f7",
+      "low_crit": "#8b5cf6",
+      "plate": "#0b0e13",
+      "glow": "#22c55e"
+    }
+  },
+  "motion": {
+    "preset": "analog"
+  }
+}

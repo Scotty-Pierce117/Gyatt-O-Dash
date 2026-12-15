@@ -1,0 +1,45 @@
+{
+  "schema_version": 2,
+  "id": "01J8DASHFG2700000000000000",
+  "name": "Fuel Level",
+  "data": {
+    "channel": "fuelLevel",
+    "fallbacks": [
+      "fuel",
+      "fuel_level",
+      "tankLevel",
+      "fuelGauge"
+    ],
+    "units": "%",
+    "range": {
+      "min": 0,
+      "max": 100
+    },
+    "low_crit": 8,
+    "low_warn": 15,
+    "digits": 0
+  },
+  "renderer": {
+    "id": "fuel-meter"
+  },
+  "style": {
+    "palette": {
+      "face": "#14181f",
+      "face_accent": "#1d232e",
+      "needle": "#38bdf8",
+      "hub": "#334155",
+      "trim": "#94a3b8",
+      "label": "#cbd5e1",
+      "value": "#e2e8f0",
+      "warn": "#eab308",
+      "crit": "#ef4444",
+      "low_warn": "#f59e0b",
+      "low_crit": "#ef4444",
+      "plate": "#0b0e13",
+      "glow": "#38bdf8"
+    }
+  },
+  "motion": {
+    "preset": "smooth"
+  }
+}

@@ -1,0 +1,54 @@
+{
+  "schema_version": 2,
+  "id": "01J8DASHFG2400000000000000",
+  "name": "Lambda",
+  "data": {
+    "channel": "lambda",
+    "fallbacks": [
+      "lambda1",
+      "LAMBDA",
+      "lambdaVal"
+    ],
+    "units": "λ",
+    "range": {
+      "min": 0.6,
+      "max": 1.4
+    },
+    "warn": 1.1,
+    "crit": 1.2,
+    "digits": 2
+  },
+  "renderer": {
+    "id": "digital-readout"
+  },
+  "style": {
+    "palette": {
+      "face": "#14181f",
+      "face_accent": "#1d232e",
+      "needle": "#4ade80",
+      "hub": "#334155",
+      "trim": "#94a3b8",
+      "label": "#cbd5e1",
+      "value": "#e2e8f0",
+      "warn": "#f59e0b",
+      "crit": "#ef4444",
+      "low_warn": "#4fc3f7",
+      "low_crit": "#8b5cf6",
+      "plate": "#0b0e13",
+      "glow": "#22c55e"
+    },
+    "readout": {
+      "align": "center",
+      "plate": true,
+      "tabular": true,
+      "unit_inline": true,
+      "size": 0.44
+    },
+    "title": {
+      "position": "top"
+    }
+  },
+  "motion": {
+    "preset": "instant"
+  }
+}

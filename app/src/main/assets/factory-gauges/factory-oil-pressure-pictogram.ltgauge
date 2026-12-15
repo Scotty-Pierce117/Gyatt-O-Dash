@@ -1,0 +1,85 @@
+{
+  "schema_version": 2,
+  "id": "01J8DASHFG1300000000000000",
+  "name": "Oil Pressure Pictogram",
+  "data": {
+    "channel": "oilPressure",
+    "fallbacks": [
+      "oilPress",
+      "oilpress",
+      "sensor01",
+      "sensor04"
+    ],
+    "units": "psi",
+    "range": {
+      "min": 0,
+      "max": 120
+    },
+    "low_crit": 10,
+    "low_warn": 20,
+    "warn": 90,
+    "crit": 110,
+    "digits": 0
+  },
+  "renderer": {
+    "id": "pictogram"
+  },
+  "style": {
+    "palette": {
+      "face": "#14181f",
+      "face_accent": "#1d232e",
+      "needle": "#e2e8f0",
+      "hub": "#3a4150",
+      "trim": "#94a3b8",
+      "label": "#cbd5e1",
+      "value": "#e2e8f0",
+      "warn": "#eab308",
+      "crit": "#ef4444",
+      "low_warn": "#4fc3f7",
+      "low_crit": "#8b5cf6",
+      "plate": "#0b0e13",
+      "glow": "#ff2d55"
+    },
+    "pictogram": {
+      "images": {
+        "low_crit": "oil-pict-low_crit",
+        "low_warn": "oil-pict-low_warn",
+        "normal": "oil-pict-normal",
+        "warn": "oil-pict-warn",
+        "crit": "oil-pict-crit"
+      }
+    }
+  },
+  "motion": {
+    "preset": "instant"
+  },
+  "assets": {
+    "images": [
+      {
+        "id": "oil-pict-low_crit",
+        "kind": "svg",
+        "data": "PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCI+PHBhdGggZD0iTTMyIDdjOCAxMiAxNSAyMCAxNSAyOWExNSAxNSAwIDAgMS0zMCAwYzAtOSA3LTE3IDE1LTI5eiIgZmlsbD0iIzhiNWNmNiIvPjxwYXRoIGQ9Ik0yNCAzOGE4IDggMCAwIDAgOCA4IiBmaWxsPSJub25lIiBzdHJva2U9IiNmZmZmZmYiIHN0cm9rZS1vcGFjaXR5PSIwLjQ1IiBzdHJva2Utd2lkdGg9IjMiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIvPjwvc3ZnPg=="
+      },
+      {
+        "id": "oil-pict-low_warn",
+        "kind": "svg",
+        "data": "PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCI+PHBhdGggZD0iTTMyIDdjOCAxMiAxNSAyMCAxNSAyOWExNSAxNSAwIDAgMS0zMCAwYzAtOSA3LTE3IDE1LTI5eiIgZmlsbD0iIzM4YmRmOCIvPjxwYXRoIGQ9Ik0yNCAzOGE4IDggMCAwIDAgOCA4IiBmaWxsPSJub25lIiBzdHJva2U9IiNmZmZmZmYiIHN0cm9rZS1vcGFjaXR5PSIwLjQ1IiBzdHJva2Utd2lkdGg9IjMiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIvPjwvc3ZnPg=="
+      },
+      {
+        "id": "oil-pict-normal",
+        "kind": "svg",
+        "data": "PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCI+PHBhdGggZD0iTTMyIDdjOCAxMiAxNSAyMCAxNSAyOWExNSAxNSAwIDAgMS0zMCAwYzAtOSA3LTE3IDE1LTI5eiIgZmlsbD0iIzIyYzU1ZSIvPjxwYXRoIGQ9Ik0yNCAzOGE4IDggMCAwIDAgOCA4IiBmaWxsPSJub25lIiBzdHJva2U9IiNmZmZmZmYiIHN0cm9rZS1vcGFjaXR5PSIwLjQ1IiBzdHJva2Utd2lkdGg9IjMiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIvPjwvc3ZnPg=="
+      },
+      {
+        "id": "oil-pict-warn",
+        "kind": "svg",
+        "data": "PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCI+PHBhdGggZD0iTTMyIDdjOCAxMiAxNSAyMCAxNSAyOWExNSAxNSAwIDAgMS0zMCAwYzAtOSA3LTE3IDE1LTI5eiIgZmlsbD0iI2Y1OWUwYiIvPjxwYXRoIGQ9Ik0yNCAzOGE4IDggMCAwIDAgOCA4IiBmaWxsPSJub25lIiBzdHJva2U9IiNmZmZmZmYiIHN0cm9rZS1vcGFjaXR5PSIwLjQ1IiBzdHJva2Utd2lkdGg9IjMiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIvPjwvc3ZnPg=="
+      },
+      {
+        "id": "oil-pict-crit",
+        "kind": "svg",
+        "data": "PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCI+PHBhdGggZD0iTTMyIDdjOCAxMiAxNSAyMCAxNSAyOWExNSAxNSAwIDAgMS0zMCAwYzAtOSA3LTE3IDE1LTI5eiIgZmlsbD0iI2VmNDQ0NCIvPjxwYXRoIGQ9Ik0yNCAzOGE4IDggMCAwIDAgOCA4IiBmaWxsPSJub25lIiBzdHJva2U9IiNmZmZmZmYiIHN0cm9rZS1vcGFjaXR5PSIwLjQ1IiBzdHJva2Utd2lkdGg9IjMiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIvPjwvc3ZnPg=="
+      }
+    ]
+  }
+}

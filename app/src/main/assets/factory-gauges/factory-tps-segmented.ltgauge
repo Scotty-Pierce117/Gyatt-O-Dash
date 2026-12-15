@@ -1,0 +1,50 @@
+{
+  "schema_version": 2,
+  "id": "01J8DASHFG2600000000000000",
+  "name": "TPS Segmented",
+  "data": {
+    "channel": "tps",
+    "fallbacks": [
+      "TPS",
+      "throttle",
+      "throttlePosition"
+    ],
+    "units": "%",
+    "range": {
+      "min": 0,
+      "max": 100
+    },
+    "digits": 0
+  },
+  "renderer": {
+    "id": "segmented-bar"
+  },
+  "style": {
+    "palette": {
+      "face": "#14181f",
+      "face_accent": "#1d232e",
+      "needle": "#facc15",
+      "hub": "#334155",
+      "trim": "#94a3b8",
+      "label": "#cbd5e1",
+      "value": "#e2e8f0",
+      "warn": "#eab308",
+      "crit": "#ef4444",
+      "low_warn": "#4fc3f7",
+      "low_crit": "#8b5cf6",
+      "plate": "#0b0e13",
+      "glow": "#eab308"
+    },
+    "ticks": {
+      "major": 20,
+      "minor_per_major": 0,
+      "length": 0.06,
+      "width": 0.02,
+      "placement": "outside",
+      "skip_small": true
+    }
+  },
+  "motion": {
+    "preset": "responsive"
+  }
+}

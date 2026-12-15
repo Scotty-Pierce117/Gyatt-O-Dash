@@ -1,0 +1,47 @@
+{
+  "schema_version": 2,
+  "id": "01J8DASHFG1200000000000000",
+  "name": "Oil Pressure Dial",
+  "data": {
+    "channel": "oilPressure",
+    "fallbacks": [
+      "oilPress",
+      "oilpress",
+      "sensor01",
+      "sensor04"
+    ],
+    "units": "psi",
+    "range": {
+      "min": 0,
+      "max": 120
+    },
+    "low_crit": 10,
+    "low_warn": 20,
+    "warn": 90,
+    "crit": 110,
+    "digits": 0
+  },
+  "renderer": {
+    "id": "analog-dial"
+  },
+  "style": {
+    "palette": {
+      "face": "#14181f",
+      "face_accent": "#1d232e",
+      "needle": "#34d399",
+      "hub": "#334155",
+      "trim": "#94a3b8",
+      "label": "#cbd5e1",
+      "value": "#e2e8f0",
+      "warn": "#f59e0b",
+      "crit": "#ef4444",
+      "low_warn": "#38bdf8",
+      "low_crit": "#8b5cf6",
+      "plate": "#0b0e13",
+      "glow": "#10b981"
+    }
+  },
+  "motion": {
+    "preset": "analog"
+  }
+}

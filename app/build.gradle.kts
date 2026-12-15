@@ -117,6 +117,10 @@ dependencies {
 // The fixtures live in the spec, not in a copy under the app.
 tasks.withType<Test>().configureEach {
     systemProperty("gdash.fixtures", rootProject.file("docs/spec/fixtures").absolutePath)
+    systemProperty(
+        "factory.gauges",
+        rootProject.file("app/src/main/assets/factory-gauges").absolutePath,
+    )
 }
 
 

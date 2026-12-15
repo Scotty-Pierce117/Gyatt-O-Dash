@@ -1,0 +1,47 @@
+{
+  "schema_version": 2,
+  "id": "01J8DASHFG4Z00000000000000",
+  "name": "AFR Label",
+  "data": {
+    "channel": "",
+    "fallbacks": [],
+    "range": {
+      "min": 0,
+      "max": 1
+    }
+  },
+  "renderer": {
+    "id": "label"
+  },
+  "style": {
+    "palette": {
+      "face": "#14181f",
+      "face_accent": "#1d232e",
+      "needle": "#e2e8f0",
+      "hub": "#3a4150",
+      "trim": "#94a3b8",
+      "label": "#22c55e",
+      "value": "#e2e8f0",
+      "warn": "#eab308",
+      "crit": "#ef4444",
+      "low_warn": "#4fc3f7",
+      "low_crit": "#8b5cf6",
+      "plate": "#0b0e13",
+      "glow": "#ff2d55"
+    },
+    "label": {
+      "text": "AFR",
+      "font": {
+        "family": "IBM Plex Sans",
+        "weight": 700,
+        "italic": false,
+        "tracking": 0.08
+      },
+      "size": 0.62,
+      "align": "center"
+    }
+  },
+  "motion": {
+    "preset": "instant"
+  }
+}
