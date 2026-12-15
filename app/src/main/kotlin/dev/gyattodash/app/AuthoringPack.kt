@@ -3,54 +3,30 @@ package dev.gyattodash.app
 import android.content.Context
 
 /**
- * The shipped **authoring pack** (issue #69): the single markdown asset that
- * lets an LLM of the user's choice author gauges for this app.
+ * The shipped **authoring skill** (issue #69 re-scope): a self-contained,
+ * SKILL.md-style markdown document aimed at an external coding agent. It
+ * carries the gauge schema, the style and motion vocabulary, the
+ * `ltgauge-draw/1` painter API reference and one complete worked example.
  *
- * The asset is the one source of truth (also checked in at
- * `docs/authoring-pack.md`): the full document is the "Authoring prompt"
- * piece, and each `## Worked example: <name>` section is a separate copyable
- * piece for the library screen's **Author with AI** chooser. Parsing is pure
- * Kotlin so the pieces are testable without Android.
+ * The asset `authoring-skill.md` is the one source of truth (also checked in
+ * at the repository's docs copy, kept byte-identical by a test). The library's
+ * **Author** action exports this single document through Save-to-Files
+ * (`gyatt-authoring-skill.md`) or the system share sheet; the model's answer
+ * returns as a `.ltgauge` file or through the palette's Paste gauge JSON field.
+ * The same document is the lead/system prompt of **in-app authoring**.
  */
 object AuthoringPack {
 
-    const val ASSET = "authoring-pack.md"
+    const val ASSET = "authoring-skill.md"
 
-    const val PROMPT_TITLE = "Authoring prompt"
+    /** The suggested file name for Save-to-Files export. */
+    const val SUGGESTED_NAME = "gyatt-authoring-skill.md"
 
-    /** One copyable piece: a heading for the chooser and the exact text shared. */
-    data class Piece(val title: String, val text: String)
+    /** The share sheet's subject line. */
+    const val SHARE_SUBJECT = "Gyatt-O-Dash gauge authoring skill"
 
-    /** The pack split into the chooser's pieces: the prompt first, then examples. */
-    data class Contents(val prompt: Piece, val examples: List<Piece>) {
-        val pieces: List<Piece> get() = listOf(prompt) + examples
-    }
-
-    /** Reads and splits the shipped asset; null when the asset is unreadable. */
-    fun read(context: Context): Contents? = runCatching {
-        context.assets.open(ASSET).bufferedReader(Charsets.UTF_8).use { parse(it.readText()) }
+    /** Reads the shipped skill asset; null when it is unreadable. */
+    fun read(context: Context): String? = runCatching {
+        context.assets.open(ASSET).bufferedReader(Charsets.UTF_8).use { it.readText() }
     }.getOrNull()
-
-    /**
-     * Splits [markdown] into the full prompt and each worked-example section.
-     * Examples are delimited by `## Worked example: <name>` headings; the
-     * prompt keeps the complete document verbatim.
-     */
-    fun parse(markdown: String): Contents {
-        val text = markdown.trim()
-        val heading = Regex("(?m)^## Worked example: (.+)$")
-        val matches = heading.findAll(text).toList()
-        val examples = matches.mapIndexed { index, match ->
-            val end = if (index + 1 < matches.size) matches[index + 1].range.first else text.length
-            val title = match.groupValues[1].trim()
-            Piece(
-                title = "Worked example: $title",
-                text = text.substring(match.range.first, end).trim(),
-            )
-        }
-        return Contents(
-            prompt = Piece(PROMPT_TITLE, text),
-            examples = examples,
-        )
-    }
 }

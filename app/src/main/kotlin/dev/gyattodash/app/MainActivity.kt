@@ -162,6 +162,39 @@ fun App(
         }
     }
 
+    // The authoring skill's Save-to-Files text waits here while the system's
+    // create-document picker names and places `gyatt-authoring-skill.md`. A
+    // dismissed picker drops it and writes nothing (the dash export pattern).
+    var pendingSkillText by remember { mutableStateOf<String?>(null) }
+    val skillSaver = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("text/markdown"),
+    ) { uri ->
+        val pending = pendingSkillText
+        pendingSkillText = null
+        if (uri == null) return@rememberLauncherForActivityResult
+        if (pending == null) {
+            message = "The skill export was interrupted before it could be written. " +
+                "Save the authoring skill again."
+            return@rememberLauncherForActivityResult
+        }
+        scope.launch {
+            val saved = withContext(Dispatchers.IO) {
+                runCatching {
+                    val stream = context.contentResolver.openOutputStream(uri)
+                        ?: error("The chosen location could not be opened.")
+                    stream.use { it.write(pending.toByteArray(Charsets.UTF_8)) }
+                }
+            }
+            saved.onSuccess {
+                Diag.event("export", "saved authoring skill to $uri")
+                message = "Saved \"${AuthoringPack.SUGGESTED_NAME}\"."
+            }.onFailure {
+                Diag.event("export", "saving the authoring skill failed: ${it.message}")
+                message = "The authoring skill could not be saved: ${it.message}"
+            }
+        }
+    }
+
     val resolveReimport: (PendingImport, ReimportChoice) -> Unit = { pending, choice ->
         pendingImport = null
         scope.launch {
@@ -318,6 +351,36 @@ fun App(
                 }
             },
             onSettings = { settingsOpen = true },
+            onSaveAuthoringSkill = {
+                val text = AuthoringPack.read(context)
+                if (text == null) {
+                    message = "The authoring skill could not be read."
+                } else {
+                    pendingSkillText = text
+                    runCatching { skillSaver.launch(AuthoringPack.SUGGESTED_NAME) }
+                        .onFailure {
+                            pendingSkillText = null
+                            message = "There is no file picker to save the skill: ${it.message}"
+                        }
+                }
+            },
+            onShareAuthoringSkill = {
+                val text = AuthoringPack.read(context)
+                if (text == null) {
+                    message = "The authoring skill could not be read."
+                } else {
+                    runCatching {
+                        val send = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_SUBJECT, AuthoringPack.SHARE_SUBJECT)
+                            putExtra(Intent.EXTRA_TEXT, text)
+                        }
+                        context.startActivity(Intent.createChooser(send, "Share authoring skill"))
+                    }.onFailure {
+                        message = "Could not open the share sheet: ${it.message}"
+                    }
+                }
+            },
         )
         if (settingsOpen) {
             // The library's Settings entry (issue #46): the same app-scoped

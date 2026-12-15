@@ -1,9 +1,5 @@
 package dev.gyattodash.app
 
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.content.Context
-import android.content.Intent
 import android.graphics.BitmapFactory
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -55,7 +51,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -84,6 +79,8 @@ fun LibraryScreen(
     onRename: (LibraryEntry, String) -> Unit,
     onShareLog: () -> Unit,
     onSettings: () -> Unit,
+    onSaveAuthoringSkill: () -> Unit,
+    onShareAuthoringSkill: () -> Unit,
 ) {
     var newDashboardOpen by remember { mutableStateOf(false) }
     // The card's action dialog (issue #57): save through the picker (the
@@ -91,47 +88,23 @@ fun LibraryScreen(
     // single row.
     var actionsFor by remember { mutableStateOf<LibraryEntry?>(null) }
     var renameFor by remember { mutableStateOf<LibraryEntry?>(null) }
-    // Authoring pack (issue #69): the chooser lists the shipped pack's
-    // copyable pieces; Share opens the system share sheet and Copy puts the
-    // piece on the clipboard.
-    val context = LocalContext.current
+    // The Author action (issue #69 re-scope): export the self-contained
+    // authoring skill to Files or the share sheet for an external coding
+    // agent, or open the in-app authoring conversation. The old prompt-piece
+    // chooser is gone.
     var authorOpen by remember { mutableStateOf(false) }
-    var authorPack by remember { mutableStateOf<AuthoringPack.Contents?>(null) }
-    var authorMessage by remember { mutableStateOf<String?>(null) }
-
-    fun copyPiece(piece: AuthoringPack.Piece) {
-        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-        if (clipboard == null) {
-            authorMessage = "There is no clipboard on this device."
-            return
-        }
-        clipboard.setPrimaryClip(ClipData.newPlainText(piece.title, piece.text))
-        authorMessage = "Copied \"${piece.title}\" to the clipboard."
-    }
-
-    fun sharePiece(piece: AuthoringPack.Piece) {
-        runCatching {
-            val send = Intent(Intent.ACTION_SEND).apply {
-                type = "text/plain"
-                putExtra(Intent.EXTRA_SUBJECT, piece.title)
-                putExtra(Intent.EXTRA_TEXT, piece.text)
-            }
-            context.startActivity(Intent.createChooser(send, "Author with AI"))
-        }.onFailure {
-            authorMessage = "Could not open the share sheet: ${it.message}"
-        }
-    }
 
     if (authorOpen) {
-        AuthorWithAIDialog(
-            pieces = authorPack?.pieces.orEmpty(),
-            message = authorMessage,
-            onCopy = ::copyPiece,
-            onShare = ::sharePiece,
-            onDismiss = {
+        AuthorDialog(
+            onSaveSkill = {
                 authorOpen = false
-                authorMessage = null
+                onSaveAuthoringSkill()
             },
+            onShareSkill = {
+                authorOpen = false
+                onShareAuthoringSkill()
+            },
+            onDismiss = { authorOpen = false },
         )
     }
 
@@ -249,32 +222,21 @@ fun LibraryScreen(
                 }
             }
 
-            // The authoring pack entry point is on the library screen, above
-            // whatever is listed, so it is reachable with an empty library too
-            // (issue #69). One tap opens the chooser; the return path is the
-            // palette's file import or its Paste gauge JSON field.
+            // The Author entry point is on the library screen, above whatever
+            // is listed, so it is reachable with an empty library too (issue
+            // #69 re-scope). It exports the authoring skill for an external
+            // coding agent or opens the in-app authoring conversation.
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                OutlinedButton(
-                    onClick = {
-                        val contents = AuthoringPack.read(context)
-                        authorPack = contents
-                        authorMessage = if (contents == null) {
-                            "The authoring pack could not be read."
-                        } else {
-                            null
-                        }
-                        authorOpen = true
-                    },
-                ) { Text("Author with AI") }
+                OutlinedButton(onClick = { authorOpen = true }) { Text("Author") }
                 Spacer(Modifier.width(12.dp))
                 Text(
-                    "Share the pack with any AI chat, then bring the gauge back " +
-                        "as a .ltgauge file or pasted JSON.",
+                    "Export the authoring skill for a coding agent, then bring the " +
+                        "gauge back as a .ltgauge file or pasted JSON.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -302,76 +264,43 @@ fun LibraryScreen(
 }
 
 /**
- * The **Author with AI** chooser (issue #69): the pack's copyable pieces —
- * the full authoring prompt and each worked example — with Share (the system
- * share sheet, ACTION_SEND text/plain) and Copy (the clipboard). The closing
- * note always says how the model's answer comes back, because the phone side
- * is both a `.ltgauge` file import and the palette's Paste gauge JSON field.
+ * The **Author** dialog (issue #69 re-scope): export the one self-contained
+ * authoring skill to Files (`gyatt-authoring-skill.md` through the system
+ * create-document picker) or the share sheet (`ACTION_SEND` text/plain), or
+ * enter the in-app authoring conversation. The return route for an external
+ * coding agent stays the `.ltgauge` file import or the palette's Paste gauge
+ * JSON field.
  */
 @Composable
-private fun AuthorWithAIDialog(
-    pieces: List<AuthoringPack.Piece>,
-    message: String?,
-    onCopy: (AuthoringPack.Piece) -> Unit,
-    onShare: (AuthoringPack.Piece) -> Unit,
+private fun AuthorDialog(
+    onSaveSkill: () -> Unit,
+    onShareSkill: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Author with AI") },
+        title = { Text("Author a gauge") },
         text = {
             Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
                 Text(
-                    "Share the authoring prompt or a worked example into any AI chat. " +
-                        "Bring the answer back by saving it as a .ltgauge file and importing it, " +
-                        "or by copying its JSON and using Paste gauge JSON in the gauge palette.",
+                    "The authoring skill is one self-contained markdown file for an " +
+                        "external coding agent: schema, style and motion vocabulary, the " +
+                        "ltgauge-draw/1 painter API, and a worked gauge. Bring the agent's " +
+                        "answer back as a .ltgauge file or paste it into the gauge palette.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                if (pieces.isEmpty()) {
-                    Spacer(Modifier.height(12.dp))
-                    Text(
-                        "The authoring pack could not be read.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.error,
-                    )
-                }
-                for (piece in pieces) {
-                    Spacer(Modifier.height(12.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                piece.title,
-                                style = MaterialTheme.typography.bodyLarge,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                if (piece.title == AuthoringPack.PROMPT_TITLE) {
-                                    "The full kit: schema, style and motion vocabulary, " +
-                                        "ltgauge-draw/1 painter API, worked examples."
-                                } else {
-                                    "A complete worked gauge with its JSON."
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        TextButton(onClick = { onCopy(piece) }) { Text("Copy") }
-                        TextButton(onClick = { onShare(piece) }) { Text("Share") }
-                    }
-                }
-                message?.let {
-                    Spacer(Modifier.height(12.dp))
-                    Text(
-                        it,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
+                Spacer(Modifier.height(8.dp))
+                EntryAction(
+                    title = "Save skill to Files…",
+                    detail = "Save gyatt-authoring-skill.md through the system picker.",
+                    onClick = onSaveSkill,
+                )
+                EntryAction(
+                    title = "Share skill…",
+                    detail = "Send the markdown skill to a coding agent or another app.",
+                    onClick = onShareSkill,
+                )
             }
         },
         confirmButton = {

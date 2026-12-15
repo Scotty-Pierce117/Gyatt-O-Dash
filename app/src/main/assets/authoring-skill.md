@@ -1,20 +1,44 @@
-# Gyatt-O-Dash gauge authoring pack
+---
+name: gyatt-gauge-author
+description: Author one Gyatt-O-Dash .ltgauge gauge document (schema_version 2; ltgauge-draw/1 painter API) from a user's dashboard-instrument request, and reply with only the complete JSON object.
+---
 
-You are authoring one **gauge** for Gyatt-O-Dash, an Android dashboard viewer and
-editor that renders LibreTune v2 gauge documents. A gauge is a single JSON
-document with the `.ltgauge` extension. This pack is self-contained: it carries
-the document schema, the style and motion vocabulary, the `ltgauge-draw/1`
-painter API reference, and worked examples.
+# Gyatt-O-Dash gauge authoring skill
+
+You are authoring **one gauge** for Gyatt-O-Dash, an Android dashboard viewer
+and editor that renders LibreTune v2 gauge documents. A gauge is a single JSON
+document with the `.ltgauge` extension. This skill is self-contained: it
+carries the document schema, the style and motion vocabulary, the
+`ltgauge-draw/1` painter API reference, and a complete worked example.
+
+## How to work
+
+1. Turn the user's request into exactly one gauge document. Author one gauge
+   at a time; do not produce a dashboard, a `.gdash` bundle, or several gauges
+   in one reply.
+2. Choose a curated built-in renderer whenever one fits; ship a custom painter
+   only when the request needs drawing the curated renderers cannot express.
+3. Fill the channel binding, display range, units and the five-state
+   thresholds from the physical quantity requested. Bind common ECU channel
+   aliases in `fallbacks`.
+4. Keep every field described below; omit optional fields rather than
+   inventing unknown ones. Unknown fields are ignored on read, but an
+   invented required-looking field does nothing.
+5. Validate the document in your head before answering: `schema_version` is
+   `2`, `id` is a fresh 26-character ULID, `name` is non-blank and at most 64
+   characters, `range` is two finite numbers with `min < max`, present
+   thresholds are finite and strictly ascend, and custom painter code respects
+   the `ltgauge-draw/1` sandbox.
+6. Reply with the complete `.ltgauge` JSON object and nothing else — no
+   prose, no markdown fences, no explanation.
 
 ## What to author
 
 - Author **one gauge**, not a dashboard and not a `.gdash` bundle.
 - Return one complete JSON object (the `.ltgauge` document) with
   `schema_version: 2`.
-- Do not wrap it in an array, a bundle envelope, or extra prose when asked for
-  JSON only.
-- Use only fields described here. Unknown fields are ignored on read, but an
-  invented required-looking field does nothing.
+- Do not wrap it in an array, a bundle envelope, or extra prose.
+- Use only fields described here.
 - Use a fresh unique `id`: a 26-character ULID over Crockford base32
   (`0-9`, `A-Z` excluding `I`, `L`, `O`, `U`), for example
   `01J8DASHGAGE00000000000000`.
@@ -33,6 +57,22 @@ painter API reference, and worked examples.
   "motion": MotionSpec,      // optional; every field optional
   "assets": Assets           // optional; embedded images/fonts
 }
+```
+
+Compact schema:
+
+```text
+{schema_version:2, id, name,
+ data:{channel, fallbacks?, range:{min,max}, units?, inputs?:{<name>:{channel,
+ fallbacks?, range:{min,max}}}, digits?, warn?, crit?, low_warn?, low_crit?,
+ peak_hold?, on_when?:{op, value?, invert?}, enabled_condition?},
+ renderer:{id, source?, api?},
+ style?:{palette, face, bezel, ticks, labels, needle, readout, title, zones,
+         lamp, label, pictogram, dial, effects},
+ motion?:{preset, model, tau_ms, stiffness, damping_ratio, rise_scale,
+         fall_scale, max_slew, deadband, jitter, fade_ms, spike, blink,
+         refresh_hz, elements},
+ assets?:{fonts, images}}
 ```
 
 ### `data` (GaugeData)
@@ -67,19 +107,20 @@ painter API reference, and worked examples.
 
 - Channel names are matched case-insensitively. List the common name in
   `channel` and the other names the ECU definition may publish it under in
-  `fallbacks` (for example `coolant` / `clt` / `CLT`, or `map` / `MAP` / `boost`).
+  `fallbacks` (for example `coolant` / `clt` / `CLT`, or `map` / `MAP` / `boost`,
+  or `batteryVolt` / `batt`).
 - `range` is the display range, not the sensor limits. Threshold values are in
   channel units.
 - The **five threshold states**, lowest to highest, are `low_crit`, `low_warn`,
   `normal`, `warn`, `crit`. The four writable boundaries in `data` are
   `low_crit`, `low_warn`, `warn`, `crit`; `normal` is the band between
   `low_warn` and `warn`. Any threshold may be omitted, but every present value
-  must be finite and the present set must strictly ascend.
+  must be finite (not NaN/Infinity) and the present set must strictly ascend.
 - Named `inputs` are secondary channels a painter reads through
   `ctx.inputs.<name>.{raw,value,range}`. A missing input is `undefined`; a
   painter must hide the element that needs it rather than drawing zero.
-- An unbound primary channel is `undefined`; renderers hide what needs it rather
-  than inventing a value.
+- An unbound primary channel is `undefined`; renderers hide what needs it
+  rather than inventing a value.
 
 ### `renderer` (RendererRef)
 
@@ -100,7 +141,9 @@ For a custom painter:
 ```
 
 `api` is required with `source` and must be exactly `ltgauge-draw/1`; source is
-limited to 64 KiB (UTF-8) and must pass the sandbox gate.
+limited to 64 KiB (UTF-8) and must pass the sandbox gate. The source is a
+classic script (no `import`/`export`) defining one or both of `drawStatic(ctx)`
+and `drawDynamic(ctx)`.
 
 ### Curated built-in renderers
 
@@ -163,6 +206,8 @@ FontRef: { family: string, weight: 100..900, italic: boolean, tracking: ems }
   colour), `warn`, `crit`.
 - Font sizes are fractions of the face radius (or the short edge for bars,
   readouts and labels).
+- Inside a custom painter the resolved palette uses camelCase names
+  (`faceAccent`, `lowWarn`, `lowCrit`); the file format uses snake_case.
 
 ## Motion vocabulary (`motion` — all fields optional)
 
@@ -209,15 +254,19 @@ painter, because then it can never go out.
 
 - `data.on_when` is the rule that lights it, evaluated against the raw channel
   (so motion never delays a warning). `value` is the threshold in channel
-  units; `invert` flips the result. `on_when` is optional only for legacy lamps
-  (lit above the range midpoint) — always set it on a new lamp.
+  units and is required for every op except `truthy`; `invert` flips the result
+  (a switch that reads 1 when healthy). `on_when` is optional only for legacy
+  lamps (lit above the range midpoint) — always set it on a new lamp.
+- `data.fallbacks` names the other channels the same quantity is published
+  under (`coolant` → `clt`, `batteryVolt` → `batt`).
 - `style.lamp { on_image, off_image, fit, glow, off_dim, label, value, text_only }`
   — `on_image` / `off_image` are asset ids in this gauge's `assets.images`; set
   both pairs (a lone image is drawn dimmed by `off_dim`, default 0.35).
   `fit` is `contain` (default) | `cover` | `fill`; `glow` 0..1 draws a halo in
-  `palette.glow`. `label` and `value` both default `true`; `text_only` draws
-  the gauge NAME as the lamp (printed word tell-tales such as `BRAKE`) and
-  ignores artwork.
+  `palette.glow` (a text lamp glows in its label ink, so `palette.glow` does
+  not tint `text_only` lamps). `label` and `value` both default `true`;
+  `text_only` draws the gauge NAME as the lamp (printed word tell-tales such
+  as `BRAKE`, `MAINT REQ'D`) and ignores artwork.
 - `motion.blink { enabled, period_ms, duty, phase_ms }` — full on+off cycle in
   ms (default 500 = 2 Hz), lit fraction 0..1 (default 0.5), phase stagger in
   ms. `enabled` must be `true` or the spec is inert; a lamp blinks only while
@@ -408,69 +457,9 @@ range, all five threshold states, style, and motion.
 }
 ```
 
-## Worked example: Custom boost bar
-
-A complete custom-painter gauge using `ltgauge-draw/1`. It binds the MAP
-channel with fallbacks, uses the same range/threshold rules (`warn: 180`,
-`crit: 220` kPa), and supplies `renderer.source` with the required
-`renderer.api: "ltgauge-draw/1"`.
-
-- `drawStatic(ctx)` paints the face and the empty bar track once; it is cached.
-- `drawDynamic(ctx)` reads the host-smoothed `ctx.values.value`, clamps it to
-  the range, picks the state colour from `ctx.zone` (the five-state result),
-  fills the bar, and draws the name and the live value with `ctx.sink.fillText`.
-- It uses only the allowed drawing sink: no `measureText`, no DOM, no
-  `fetch`, no timers. `palette` uses resolved camelCase names (`lowWarn`,
-  `lowCrit`) inside a painter.
-
-```json
-{
-  "schema_version": 2,
-  "id": "01J8DASHBAR000000000000000",
-  "name": "Boost Bar",
-  "data": {
-    "channel": "map",
-    "fallbacks": [
-      "MAP",
-      "boost",
-      "manifoldPressure",
-      "BOOST"
-    ],
-    "units": "kPa",
-    "range": {
-      "min": 0,
-      "max": 250
-    },
-    "warn": 180,
-    "crit": 220,
-    "digits": 0
-  },
-  "renderer": {
-    "id": "custom-boost-bar",
-    "source": "function drawStatic(ctx) {\n  var s = ctx.sink;\n  var p = (ctx.style && ctx.style.palette) || {};\n  s.setFillStyle(p.face || '#14181f');\n  s.fillRect(0, 0, ctx.width, ctx.height);\n  s.setStrokeStyle(p.trim || '#94a3b8');\n  s.setLineWidth(1);\n  s.setLineDash([4, 3]);\n  s.beginPath();\n  s.moveTo(16, ctx.height * 0.86);\n  s.lineTo(ctx.width - 16, ctx.height * 0.86);\n  s.stroke();\n  s.setLineDash([]);\n}\n\nfunction drawDynamic(ctx) {\n  var s = ctx.sink;\n  var p = (ctx.style && ctx.style.palette) || {};\n  var min = ctx.data.range.min;\n  var max = ctx.data.range.max;\n  var raw = Number(ctx.values && ctx.values.value);\n  var value = Number.isFinite(raw) ? raw : min;\n  var t = max > min ? (value - min) / (max - min) : 0;\n  if (t < 0) t = 0;\n  if (t > 1) t = 1;\n  var zone = ctx.zone;\n  var color = zone === 'crit' ? (p.crit || '#ef4444')\n    : zone === 'warn' ? (p.warn || '#f59e0b')\n    : zone === 'low_warn' ? (p.lowWarn || '#4fc3f7')\n    : zone === 'low_crit' ? (p.lowCrit || '#ef4444')\n    : (p.needle || '#38bdf8');\n  var left = 16;\n  var width = ctx.width - 32;\n  var barTop = ctx.height * 0.52;\n  var height = ctx.height * 0.22;\n  s.setFillStyle(p.plate || '#0b0e13');\n  s.roundRect(left, barTop, width, height, height * 0.4);\n  s.fill();\n  if (t > 0) {\n    s.setFillStyle(color);\n    s.roundRect(left + 3, barTop + 3, Math.max(height - 6, (width - 6) * t), height - 6, (height - 6) * 0.4);\n    s.fill();\n  }\n  s.fillText({\n    text: ctx.name,\n    x: left,\n    y: ctx.height * 0.26,\n    font: '600 ' + Math.round(ctx.height * 0.12) + 'px sans-serif',\n    color: p.label || '#cbd5e1',\n    align: 'left',\n    baseline: 'middle',\n    maxWidth: width,\n    fit: 'shrink'\n  });\n  s.fillText({\n    text: value.toFixed(ctx.data.digits || 0) + (ctx.data.units ? ' ' + ctx.data.units : ''),\n    x: ctx.width - 16,\n    y: ctx.height * 0.26,\n    font: '700 ' + Math.round(ctx.height * 0.16) + 'px monospace',\n    color: color,\n    align: 'right',\n    baseline: 'middle',\n    maxWidth: width,\n    fit: 'shrink'\n  });\n}",
-    "api": "ltgauge-draw/1"
-  },
-  "style": {
-    "palette": {
-      "face": "#14181f",
-      "face_accent": "#1d232e",
-      "needle": "#38bdf8",
-      "hub": "#3a4150",
-      "trim": "#94a3b8",
-      "label": "#cbd5e1",
-      "value": "#e2e8f0",
-      "warn": "#f59e0b",
-      "crit": "#ef4444",
-      "low_warn": "#4fc3f7",
-      "low_crit": "#8b5cf6",
-      "plate": "#0b0e13",
-      "glow": "#38bdf8"
-    }
-  },
-  "motion": {
-    "preset": "responsive"
-  }
-}
-```
+When the user asks for a custom painter, define `drawStatic(ctx)` and/or
+`drawDynamic(ctx)` in `renderer.source` with `"api": "ltgauge-draw/1"`, draw
+only through `ctx.sink` and `ctx.assets`, and keep the same gauge document
+shape around it.
 
 reply with the complete .ltgauge JSON and nothing else.

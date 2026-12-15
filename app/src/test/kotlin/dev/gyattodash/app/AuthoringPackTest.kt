@@ -15,11 +15,11 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
 /**
- * The authoring pack (issue #69): the shipped markdown asset is the one kit
- * (schema, style/motion vocabulary, `ltgauge-draw/1` painter reference and
- * worked single-gauge examples), the docs copy stays identical, and the
- * chooser's pieces split cleanly. Every worked example's JSON is accepted by
- * the phone's own reader and paste path.
+ * The authoring skill (issue #69 re-scope): the shipped markdown asset is one
+ * self-contained SKILL.md-style document (schema, style/motion vocabulary,
+ * `ltgauge-draw/1` painter reference and one worked single-gauge example), the
+ * docs copy stays identical, and the worked example's JSON is accepted by the
+ * phone's own reader and paste path.
  */
 class AuthoringPackTest {
 
@@ -28,38 +28,64 @@ class AuthoringPackTest {
 
     private fun assetText(): String {
         val file = File(
-            System.getProperty("authoring.pack")
-                ?: "src/main/assets/authoring-pack.md",
+            System.getProperty("authoring.skill")
+                ?: "src/main/assets/authoring-skill.md",
         )
-        assertTrue("authoring pack asset missing: $file", file.isFile)
+        assertTrue("authoring skill asset missing: $file", file.isFile)
         return file.readText(Charsets.UTF_8)
     }
 
     private fun docsText(): String {
         val file = File(
-            System.getProperty("authoring.pack.doc")
-                ?: "../docs/authoring-pack.md",
+            System.getProperty("authoring.skill.doc")
+                ?: "../docs/authoring-skill.md",
         )
-        assertTrue("authoring pack doc missing: $file", file.isFile)
+        assertTrue("authoring skill doc missing: $file", file.isFile)
         return file.readText(Charsets.UTF_8)
     }
 
+    private fun workedExampleJson(text: String): String {
+        val start = text.indexOf("## Worked example:")
+        assertTrue("the skill carries a worked example", start >= 0)
+        val fence = Regex("```json\\s*\\n(.*?)\\n```", RegexOption.DOT_MATCHES_ALL)
+        val blocks = fence.findAll(text.substring(start)).map { it.groupValues[1] }.toList()
+        assertEquals("the worked example has one complete JSON block", 1, blocks.size)
+        return blocks.single()
+    }
+
     @Test
-    fun `the pack ships as an app asset and mentions the painter API version`() {
+    fun `the skill ships as an app asset with the complete kit roster`() {
         val text = assetText()
         assertTrue(text.isNotBlank())
-        assertTrue("the pack names the ltgauge-draw/1 API", text.contains("ltgauge-draw/1"))
-        assertTrue(text.contains("\"schema_version\": 2") || text.contains("schema_version"))
+        // SKILL.md-style front matter aimed at an external coding agent.
+        assertTrue("has the skill front matter", text.startsWith("---\n"))
+        assertTrue(text.contains("\nname:"))
+        assertTrue(text.contains("\ndescription:"))
+        // Schema and vocabulary.
+        assertTrue(text.contains("schema_version"))
         assertTrue(text.contains("low_crit") && text.contains("low_warn"))
-        assertTrue(text.contains("analog") && text.contains("racing"))
+        assertTrue(text.contains("analog-dial") && text.contains("racing"))
+        assertTrue(text.contains("ctx.lamp") && text.contains("text_only"))
+        assertTrue(text.contains("ctx.inputs"))
+        assertTrue(text.contains("fallbacks"))
+        // The ltgauge-draw/1 painter API reference.
+        assertTrue("the skill names the ltgauge-draw/1 API", text.contains("ltgauge-draw/1"))
+        assertTrue(text.contains("drawStatic(ctx)") && text.contains("drawDynamic(ctx)"))
+        assertTrue(text.contains("2000 ops") && text.contains("250 ms"))
+        assertTrue(text.contains("measureText"))
+        // Exactly one worked example walking binding, range, thresholds, style.
+        assertEquals(1, Regex("(?m)^## Worked example: ").findAll(text).count())
+        assertTrue(text.contains("Worked example: Oil pressure dial"))
         assertTrue(
-            "the pack ends with the chat reply instruction",
+            "the skill ends with the reply instruction",
             text.trimEnd().endsWith("reply with the complete .ltgauge JSON and nothing else."),
         )
         // Self-contained: no repo-relative references.
         for (leak in listOf("app/src/", "packages/", "crates/", "docs/", "source_code/")) {
-            assertFalse("the pack leaked a repo-relative path: $leak", text.contains(leak))
+            assertFalse("the skill leaked a repo-relative path: $leak", text.contains(leak))
         }
+        assertEquals("gyatt-authoring-skill.md", AuthoringPack.SUGGESTED_NAME)
+        assertEquals("authoring-skill.md", AuthoringPack.ASSET)
     }
 
     @Test
@@ -68,44 +94,18 @@ class AuthoringPackTest {
     }
 
     @Test
-    fun `the chooser lists the authoring prompt and each worked example`() {
-        val contents = AuthoringPack.parse(assetText())
-        assertEquals(AuthoringPack.PROMPT_TITLE, contents.prompt.title)
-        assertEquals(2, contents.examples.size)
-        assertEquals(3, contents.pieces.size)
-        // The full prompt carries the whole kit, examples included.
-        for (example in contents.examples) {
-            assertTrue(example.title, example.title.startsWith("Worked example: "))
-            assertTrue(example.title, contents.prompt.text.contains(example.text))
-            assertTrue(example.title, example.text.contains("\"schema_version\": 2"))
-        }
-        assertTrue(contents.prompt.text.contains("# ltgauge-draw/1"))
-        assertTrue(contents.prompt.text.contains("Worked example: Oil pressure dial"))
-        assertTrue(contents.prompt.text.contains("Worked example: Custom boost bar"))
-    }
-
-    @Test
-    fun `every worked example's JSON is a gauge document the paste path accepts`() {
-        val contents = AuthoringPack.parse(assetText())
+    fun `the worked example's JSON is a gauge document the paste path accepts`() {
+        val text = workedExampleJson(assetText())
+        val document = Json.parseToJsonElement(text).jsonObject
+        assertNull(GaugeFiles.problem(document, "That file"))
         val store = LibraryStore(tmp.newFolder("library"))
-        val fence = Regex("```json\\s*\\n(.*?)\\n```", RegexOption.DOT_MATCHES_ALL)
-        for (example in contents.examples) {
-            val blocks = fence.findAll(example.text).map { it.groupValues[1] }.toList()
-            assertEquals("${example.title} has one complete JSON block", 1, blocks.size)
-            val text = blocks.single()
-            val document = Json.parseToJsonElement(text).jsonObject
-            assertNull(example.title, GaugeFiles.problem(document, example.title))
-            // The pasted gauge round-trips through the store's own paste path.
-            val outcome = store.importPaletteGaugeText(text)
-            assertTrue(
-                "${example.title} was refused: ${(outcome as? GaugeLibrary.Outcome.Refused)?.message}",
-                outcome is GaugeLibrary.Outcome.Ok,
-            )
-            val entry = (outcome as GaugeLibrary.Outcome.Ok).entry
-            assertEquals(document, entry.document)
-        }
-        assertEquals(2, store.paletteEntries().size)
+        val outcome = store.importPaletteGaugeText(text)
+        assertTrue(
+            "the worked example was refused: ${(outcome as? GaugeLibrary.Outcome.Refused)?.message}",
+            outcome is GaugeLibrary.Outcome.Ok,
+        )
+        val entry = (outcome as GaugeLibrary.Outcome.Ok).entry
+        assertEquals(document, entry.document)
         assertNotNull(store.paletteEntries().firstOrNull { it.name == "Oil Pressure Dial" })
-        assertNotNull(store.paletteEntries().firstOrNull { it.name == "Boost Bar" })
     }
 }

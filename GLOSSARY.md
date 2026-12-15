@@ -150,16 +150,20 @@ The add-gauge surface: a sheet listing **factory gauges** (curated, tuned, read-
 _Avoid_: widget drawer, toolbox, gallery
 
 **Preview window**:
-The dedicated Activity that renders one **gauge** on the **test signal**'s sweep before placing it; confirm (Place for the palette) commits the caller's action and Back cancels. Not a dialog over the sheet.
+The dedicated Activity that renders one **gauge** on the **test signal**'s sweep before committing it; confirm (Place for the palette, "Add to library" for **in-app authoring**) commits the caller's action and Back cancels. Not a dialog over the sheet.
 _Avoid_: popup, preview dialog
 
 **Factory gauge**:
 One of the curated, tuned **gauges** shipped with the app and seeded read-only into the **gauge palette** on first run and on every launch, filling only what is missing. A factory gauge opens in the **gauge editor** read-only, but its first edit attempt duplicates it into Your gauges (with a toast) and edits the copy, leaving the factory entry pristine; **Duplicate** on a factory row forks it directly. Re-seeding never overwrites factory files or a user's copy.
 _Avoid_: default gauge, built-in gauge, preset gauge, template
 
-**Authoring pack**:
-The shareable kit that lets an LLM of the user's choice author gauges for this app: the painter API reference, the gauge schema, the style and motion vocabulary, and worked examples — copied out of the app's **Author with AI** action into any chat, with the model's output returning as a `.ltgauge` file or pasted JSON.
-_Avoid_: AI assistant, prompt template, plugin
+**Authoring skill**:
+The self-contained, SKILL.md-style markdown document that lets an external coding agent author one gauge for this app: gauge schema, style and motion vocabulary, the `ltgauge-draw/1` painter API reference, and one worked example. Exported from the library's **Author** action through Save-to-Files (`gyatt-authoring-skill.md`) or the share sheet, with the agent's output returning as a `.ltgauge` file or pasted JSON.
+_Avoid_: authoring pack, prompt chooser, prompt template, plugin
+
+**In-app authoring**:
+The dedicated Authoring Activity conversation entered from the library's **Author** area: it sends the **authoring skill** as the lead prompt to the user's configured provider (BYO API key), keeps multi-turn context, extracts one `.ltgauge` per reply, validates it through the same sandbox-gated reader as **Paste gauge JSON**, opens the **preview window** with confirm label "Add to library", and writes it into Your gauges only on confirm.
+_Avoid_: AI chat popup, assistant sheet, prompt chooser
 
 **Test signal**:
 A synthetic value sweep that drives every **gauge** with no ECU attached.
