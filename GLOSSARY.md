@@ -120,6 +120,37 @@ _Avoid_: original, snapshot, source of truth
 The part of a **bundle** that says how this ECU's frames become **channels**.
 _Avoid_: definition, channel list, INI copy
 
+**Channels source**:
+The imported entry whose **Manifest** and catalogue a phone-authored entry
+clones verbatim (ADR 0004). Only **Baseline**-bearing entries qualify; a
+from-scratch entry has none and is never offered as a source. Chosen when a
+pasted dashboard is validated or a new dashboard is created; the clone is a
+copy in the new entry's own storage, never a pointer, so deleting the source
+cannot break it.
+_Avoid_: donor bundle, channel donor, reference dash
+
+**Dashboard authoring**:
+The whole-dashboard paste flow in the library's **Author** area: **Paste
+dashboard JSON** opens a full-screen editor capped at 4 MB; **Continue** runs
+source-independent structural validation all-or-nothing (the first fault names
+its document); a valid set picks a **Channels source** from the
+**Baseline**-bearing entries (refusing with the ADR 0004 reason and an Import
+action when none exists); unresolved channel bindings are warnings, not
+refusals; the set is staged outside the library index and opened read-only with
+**Accept** / **Discard**; **Accept** indexes a new phone-authored entry (name
+from the dash, collision-free id, cloned manifest, no Baseline) and stays on
+the dashboard, while **Discard** deletes the staged files and returns to the
+paste screen. It never overwrites an existing entry.
+_Avoid_: dashboard import, AI dashboard, paste wizard, draft dashboard
+
+**Staged dashboard**:
+A structurally valid pasted dashboard written under the staging root while it
+is previewed: its dash, gauges, cloned **Manifest** and envelope hints. It is
+not a library entry and never appears in the library list or the **Channels
+source** list; **Accept** promotes it to an entry and **Discard** deletes it,
+and a store init sweeps any staging directory a crash left behind.
+_Avoid_: draft dashboard, temporary entry, pending dashboard
+
 **Device channel**:
 A **channel** the phone supplies itself rather than decoding from the ECU —
 the compass bearing and the lateral G-meter. A **gauge** binds to one by name;
@@ -158,11 +189,11 @@ One of the curated, tuned **gauges** shipped with the app and seeded read-only i
 _Avoid_: default gauge, built-in gauge, preset gauge, template
 
 **Authoring skill**:
-The self-contained, SKILL.md-style markdown document that lets an external coding agent author one gauge for this app: gauge schema, style and motion vocabulary, the `ltgauge-draw/1` painter API reference, and one worked example. Exported from the library's **Author** action through Save-to-Files (`gyatt-authoring-skill.md`) or the share sheet, with the agent's output returning as a `.ltgauge` file or pasted JSON.
+The self-contained, SKILL.md-style markdown document that lets an external coding agent author for this app — **one skill, two tasks**: one gauge (the `.ltgauge` schema, style and motion vocabulary, the `ltgauge-draw/1` painter API reference and a worked gauge) or one whole dashboard (the `.gdash` v2 bundle envelope, dash/groups schema, channel-naming rules, placeholder `channels` block and a worked one-page dashboard using every document kind). Exported from the library's **Author** action through Save-to-Files (`gyatt-authoring-skill.md`) or the share sheet; a gauge answer returns as a `.ltgauge` file or **Paste gauge JSON**, and a dashboard answer returns through **Paste dashboard JSON**.
 _Avoid_: authoring pack, prompt chooser, prompt template, plugin
 
 **In-app authoring**:
-The dedicated Authoring Activity conversation entered from the library's **Author** area: it sends the **authoring skill** as the lead prompt to the user's configured provider (BYO API key), keeps multi-turn context, extracts one `.ltgauge` per reply, validates it through the same sandbox-gated reader as **Paste gauge JSON**, opens the **preview window** with confirm label "Add to library", and writes it into Your gauges only on confirm.
+The dedicated Authoring Activity conversation entered from the library's **Author** area: it sends the **authoring skill** as the lead prompt to the user's configured provider (BYO API key), keeps multi-turn context, extracts one `.ltgauge` per reply, validates it through the same sandbox-gated reader as **Paste gauge JSON**, opens the **preview window** with confirm label "Add to library", and writes it into Your gauges only on confirm. It stays **gauge-only**: a whole-dashboard bundle reply is not handed to the gauge reader — it points the user to **Paste dashboard JSON** in the library instead.
 _Avoid_: AI chat popup, assistant sheet, prompt chooser
 
 **Authoring provider**:
