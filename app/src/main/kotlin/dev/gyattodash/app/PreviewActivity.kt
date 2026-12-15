@@ -161,6 +161,7 @@ private fun PreviewScreen(
 private fun PreviewSurface(gaugeJson: String, modifier: Modifier) {
     val latestGauge = rememberUpdatedState(gaugeJson)
     val webViewRef = remember { mutableStateOf<WebView?>(null) }
+    val loaderRef = remember { mutableStateOf<PreviewPageLoader?>(null) }
 
     AndroidView(
         modifier = modifier,
@@ -205,14 +206,18 @@ private fun PreviewSurface(gaugeJson: String, modifier: Modifier) {
                     }
                 }
 
-                loadUrl("https://appassets.androidplatform.net/assets/preview.html")
+                // Attach + layout gated load, the same rule as the palette
+                // window's pane (PreviewPageLoader, issue #71).
                 webViewRef.value = this
+                loaderRef.value = PreviewPageLoader(this).also { it.start() }
             }
         },
     )
 
     DisposableEffect(Unit) {
         onDispose {
+            loaderRef.value?.dispose()
+            loaderRef.value = null
             webViewRef.value?.let { view ->
                 (view.parent as? ViewGroup)?.removeView(view)
                 view.removeAllViews()

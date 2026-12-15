@@ -427,10 +427,15 @@ async function loadPreview(gauge, options = {}) {
     dispose() {}
   }
 
-  const stage = { clientWidth: 320, clientHeight: 320 };
+  const stage = {
+    clientWidth: options.stageWidth ?? 320,
+    clientHeight: options.stageHeight ?? 320,
+  };
   const errorBox = { style: {}, textContent: '' };
   const canvas = makeCanvas();
-  let frame = null;
+  const windowListeners = new Map();
+  let rafQueue = [];
+  let nextRaf = 1;
   const sandbox = {
     console,
     PreviewBridge: {
@@ -470,10 +475,15 @@ async function loadPreview(gauge, options = {}) {
       return Promise.resolve({ ok: true, json: () => Promise.resolve(gauge) });
     },
     requestAnimationFrame: (fn) => {
-      frame = fn;
-      return 1;
+      const id = nextRaf;
+      nextRaf += 1;
+      rafQueue.push({ id, fn });
+      return id;
     },
-    addEventListener() {},
+    addEventListener: (type, fn) => {
+      if (!windowListeners.has(type)) windowListeners.set(type, []);
+      windowListeners.get(type).push(fn);
+    },
     devicePixelRatio: 2,
   };
   sandbox.window = sandbox;
@@ -486,7 +496,7 @@ async function loadPreview(gauge, options = {}) {
   runInContext(readFileSync(previewPath, 'utf8'), createContext(sandbox), { filename: 'preview.js' });
 
   for (let i = 0; i < 12; i += 1) await tick();
-  if (!frame) throw new Error('preview.js did not start its frame loop');
+  if (rafQueue.length === 0) throw new Error('preview.js did not start its frame loop');
   if (hosts.length !== 1) throw new Error(`preview.js built ${hosts.length} hosts, expected 1`);
 
   return {
@@ -494,9 +504,18 @@ async function loadPreview(gauge, options = {}) {
     events,
     reports,
     canvas,
+    stage,
+    errorBox,
     /** Advance the preview's frame clock to `ms` since the first frame. */
     frameAt(ms) {
-      frame(1000 + ms);
+      const callbacks = rafQueue;
+      rafQueue = [];
+      const now = 1000 + ms;
+      for (const entry of callbacks) entry.fn(now);
+    },
+    /** Dispatch a window event (e.g. 'resize') to preview.js's listeners. */
+    dispatchWindow(type, event = {}) {
+      for (const fn of windowListeners.get(type) ?? []) fn(event);
     },
   };
 }
@@ -531,6 +550,19 @@ async function verifyPreview() {
   const resized = harness.events.find((event) => event.type === 'resize');
   if (!resized || resized.w <= 0 || resized.h <= 0) {
     throw new Error('preview never resized its GaugeHost');
+  }
+
+  // Mount lifecycle is reported through PreviewBridge: mounted, fetch status,
+  // and the measured stage size, so a diagnostics.log can show what happened.
+  const reportHas = (list, needle) => list.some((message) => message.includes(needle));
+  if (!reportHas(harness.reports, 'mounted')) {
+    throw new Error(`preview did not report its mount: ${JSON.stringify(harness.reports)}`);
+  }
+  if (!harness.reports.some((message) => message.includes('gauge fetch') && message.includes('ok'))) {
+    throw new Error(`preview did not report a successful gauge fetch: ${JSON.stringify(harness.reports)}`);
+  }
+  if (!reportHas(harness.reports, `${resized.w}x${resized.h}`)) {
+    throw new Error(`preview did not report its stage size ${resized.w}x${resized.h}`);
   }
 
   const readSweep = (ms) => {
@@ -576,11 +608,74 @@ async function verifyPreview() {
     throw new Error(`preview lamp did not toggle: ${on}/${off}/${onAgain}`);
   }
 
+  // The 0.10.1 phone defect (#71): the WebView can be created mid-layout with
+  // a 0x0 stage. The mount must poll on rAF, resize once when the stage gains a
+  // real size, and stop polling; the window 'resize' listener stays live.
+  const retry = await loadPreview(gauge, { stageWidth: 0, stageHeight: 0 });
+  if (retry.events.some((event) => event.type === 'resize')) {
+    throw new Error('preview resized its GaugeHost while the stage was 0x0');
+  }
+  if (!reportHas(retry.reports, 'mounted') || !reportHas(retry.reports, 'gauge fetch')) {
+    throw new Error(`preview did not report mount/fetch at a 0x0 stage: ${JSON.stringify(retry.reports)}`);
+  }
+  // First poll sees 0x0: still no resize, no false stage report.
+  retry.frameAt(0);
+  if (retry.events.some((event) => event.type === 'resize')) {
+    throw new Error('preview resized on a 0x0 poll');
+  }
+  // Second poll sees the real size: one resize, then the poll stops.
+  retry.stage.clientWidth = 240;
+  retry.stage.clientHeight = 180;
+  retry.frameAt(16);
+  const retryResizes = retry.events.filter((event) => event.type === 'resize');
+  if (retryResizes.length !== 1) {
+    throw new Error(`the size-poll retry resized ${retryResizes.length} times, expected 1`);
+  }
+  if (retryResizes[0].w !== 240 || retryResizes[0].h !== 180 || retryResizes[0].dpr !== 2) {
+    throw new Error(`the size-poll retry resized to ${JSON.stringify(retryResizes[0])}`);
+  }
+  if (!reportHas(retry.reports, '240x180')) {
+    throw new Error(`the size-poll retry did not report its stage 240x180: ${JSON.stringify(retry.reports)}`);
+  }
+  // Later frames with a moved stage must not resize again: polling stopped.
+  retry.stage.clientWidth = 500;
+  retry.stage.clientHeight = 300;
+  retry.frameAt(32);
+  retry.frameAt(48);
+  if (retry.events.filter((event) => event.type === 'resize').length !== 1) {
+    throw new Error('the size poll kept running after its first successful resize');
+  }
+  // The window 'resize' listener is still wired for later orientation changes.
+  retry.dispatchWindow('resize');
+  const afterWindowResize = retry.events.filter((event) => event.type === 'resize');
+  if (afterWindowResize.length !== 2 ||
+      afterWindowResize[1].w !== 500 || afterWindowResize[1].h !== 300) {
+    throw new Error(`the window resize listener did not resize to 500x300: ${JSON.stringify(afterWindowResize)}`);
+  }
+
+  // A stage that never gains a size reports through the bridge and shows the
+  // error overlay naming the measured size, instead of staying silently black.
+  const stalled = await loadPreview(gauge, { stageWidth: 0, stageHeight: 0 });
+  for (const ms of [0, 250, 500, 750, 1000]) stalled.frameAt(ms);
+  const stalledError = stalled.reports.find(
+    (message) => message.startsWith('error:') && message.includes('0x0'),
+  );
+  if (!stalledError) {
+    throw new Error(`a permanently 0x0 stage was never reported: ${JSON.stringify(stalled.reports)}`);
+  }
+  if (stalled.errorBox.style.display !== 'block') {
+    throw new Error('a permanently 0x0 stage did not show the error overlay');
+  }
+  if (!String(stalled.errorBox.textContent).includes('0x0')) {
+    throw new Error(`the error overlay did not state the measured size: ${stalled.errorBox.textContent}`);
+  }
+
   return {
     gauge: gauge.id,
     range: [min, max],
     sweep: [at0, atMid, atEnd],
     lamp: [on, off, onAgain],
+    lifecycle: { mounted: true, resize: [retryResizes[0].w, retryResizes[0].h], stallReported: true },
   };
 }
 
@@ -2600,4 +2695,6 @@ console.log(`    label & pictogram: ${labelPictogram.label} draws "${labelPictog
   `${labelPictogram.font}; ${labelPictogram.pictogram} picks five state arts ` +
   `(fallbacks + group member pinned)`);
 console.log(`    preview: ${preview.gauge} sweeps ${preview.sweep.join(' -> ')} ` +
-  `(range ${preview.range.join('..')}), lamp toggles ${preview.lamp.join(' -> ')}`);
+  `(range ${preview.range.join('..')}), lamp toggles ${preview.lamp.join(' -> ')}; ` +
+  `lifecycle reports mounted/fetch/stage, 0x0 retry resizes ` +
+  `${preview.lifecycle.resize.join('x')} once and stops, stalled stage reported`);

@@ -19,6 +19,7 @@
   var SWEEP_DWELL = 0.12;       // fraction resting at each end
   var MAX_DPR = 2;
   var FONT_TIMEOUT_MS = 3000;
+  var ZERO_STAGE_REPORT_MS = 1000;
 
   var state = {
     gauge: null,
@@ -27,6 +28,10 @@
     clock: 0,
     startedAt: 0,
     ready: false,
+    sized: false,
+    sizeReported: false,
+    stagePollStartedAt: null,
+    zeroStageReported: false,
   };
 
   function report(kind, message) {
@@ -254,13 +259,50 @@
 
   // --- the mount -------------------------------------------------------------
 
-  function resize() {
+  function stageSize() {
     var stage = document.getElementById('gauge');
-    var w = stage ? (stage.clientWidth || 0) : 0;
-    var h = stage ? (stage.clientHeight || 0) : 0;
-    if (state.host && w > 0 && h > 0) {
-      state.host.resize(w, h, Math.min(window.devicePixelRatio || 1, MAX_DPR));
+    return {
+      w: stage ? (stage.clientWidth || 0) : 0,
+      h: stage ? (stage.clientHeight || 0) : 0,
+    };
+  }
+
+  function resize() {
+    var size = stageSize();
+    if (!state.host || size.w <= 0 || size.h <= 0) return false;
+    state.host.resize(size.w, size.h, Math.min(window.devicePixelRatio || 1, MAX_DPR));
+    state.sized = true;
+    if (!state.sizeReported) {
+      state.sizeReported = true;
+      report('info', 'stage ' + size.w + 'x' + size.h);
     }
+    return true;
+  }
+
+  /**
+   * A WebView created mid-layout can report a 0x0 stage at mount and then
+   * never deliver a window 'resize' event once layout settles. Poll the stage
+   * on rAF until it has a real size, resize the host once, and stop polling;
+   * the window 'resize' listener stays for later orientation changes. If the
+   * stage stays empty for a second, say so through the bridge and the error
+   * overlay instead of leaving a silent black pane.
+   */
+  function pollStageSize(now) {
+    if (state.sized) return;
+    if (resize()) return;
+    var timestamp = finiteNumber(now) ? now : 0;
+    if (state.stagePollStartedAt === null) state.stagePollStartedAt = timestamp;
+    var size = stageSize();
+    if (!state.zeroStageReported &&
+        timestamp - state.stagePollStartedAt >= ZERO_STAGE_REPORT_MS) {
+      state.zeroStageReported = true;
+      report(
+        'error',
+        'stage stayed ' + size.w + 'x' + size.h + ' for ' +
+          Math.round(timestamp - state.stagePollStartedAt) + ' ms - nothing can paint',
+      );
+    }
+    window.requestAnimationFrame(pollStageSize);
   }
 
   function frame(now) {
@@ -322,15 +364,21 @@
       },
     });
 
-    resize();
     state.ready = true;
+    if (!resize()) {
+      state.stagePollStartedAt = null;
+      window.requestAnimationFrame(pollStageSize);
+    }
     window.requestAnimationFrame(frame);
   }
 
   function boot() {
+    report('info', 'mounted');
+    report('info', 'gauge fetch: requesting /preview-gauge.ltgauge');
     fetch('/preview-gauge.ltgauge', { cache: 'no-store' })
       .then(function (r) {
         if (!r.ok) throw new Error('gauge fetch failed: HTTP ' + r.status);
+        report('info', 'gauge fetch: ok HTTP ' + r.status);
         return r.json();
       })
       .then(function (gauge) {

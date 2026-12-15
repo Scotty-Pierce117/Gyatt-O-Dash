@@ -825,6 +825,7 @@ internal fun GaugeNameDialog(
 private fun PalettePreviewSurface(gaugeJson: String, modifier: Modifier) {
     val latestGauge = rememberUpdatedState(gaugeJson)
     val webViewRef = remember { mutableStateOf<WebView?>(null) }
+    val loaderRef = remember { mutableStateOf<PreviewPageLoader?>(null) }
     var loadedGauge by remember { mutableStateOf(gaugeJson) }
 
     AndroidView(
@@ -873,22 +874,28 @@ private fun PalettePreviewSurface(gaugeJson: String, modifier: Modifier) {
                     }
                 }
 
-                loadUrl(PREVIEW_URL)
+                // The load is gated on attach + a non-zero measured layout
+                // (PreviewPageLoader): a WebView created on the row tap can be
+                // laid out at 0x0 if loadUrl runs inside this factory (#71).
                 webViewRef.value = this
+                loaderRef.value = PreviewPageLoader(this).also { it.start() }
             }
         },
     )
 
     // A different row tapped while the pane stays open: reload the same mount
-    // so preview.js fetches the newly selected /preview-gauge.ltgauge.
+    // so preview.js fetches the newly selected /preview-gauge.ltgauge. Before
+    // the first load the deferred gate already serves the latest document.
     LaunchedEffect(gaugeJson) {
         if (gaugeJson == loadedGauge) return@LaunchedEffect
         loadedGauge = gaugeJson
-        webViewRef.value?.loadUrl(PREVIEW_URL)
+        loaderRef.value?.reload()
     }
 
     DisposableEffect(Unit) {
         onDispose {
+            loaderRef.value?.dispose()
+            loaderRef.value = null
             webViewRef.value?.let { view ->
                 (view.parent as? ViewGroup)?.removeView(view)
                 view.removeAllViews()
@@ -898,8 +905,6 @@ private fun PalettePreviewSurface(gaugeJson: String, modifier: Modifier) {
         }
     }
 }
-
-private const val PREVIEW_URL = "https://appassets.androidplatform.net/assets/preview.html"
 
 /**
  * A palette gauge waiting for the Save-to-Files picker: the name the row
