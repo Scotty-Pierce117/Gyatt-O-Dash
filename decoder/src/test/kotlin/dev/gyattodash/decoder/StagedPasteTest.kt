@@ -171,6 +171,43 @@ class StagedPasteTest {
     }
 
     @Test
+    fun `the same gauge on two pages stages and accepts as two instances`() {
+        val (store, fixture) = importedStore()
+        val sharedGaugeText = """
+            {
+              "kind":"gdash","format_version":2,"min_reader":2,"dashboard_id":"ignored",
+              "dash":{
+                "schema_version":2,"name":"Shared Gauge Dash",
+                "pages":[
+                  {"id":"main","name":"Main","items":[
+                    {"gauge_ref":"g1","layout":{"x":0.1,"y":0.1,"w":0.4,"h":0.4}}
+                  ]},
+                  {"id":"second","name":"Second","items":[
+                    {"gauge_ref":"g1","layout":{"x":0.1,"y":0.1,"w":0.4,"h":0.4}}
+                  ]}
+                ]
+              },
+              "gauges":[
+                {"schema_version":2,"id":"g1","name":"Oil","data":{"channel":"oilPressure",
+                 "range":{"min":0,"max":120}},"renderer":{"id":"analog-dial"}}
+              ],
+              "channels":{}
+            }
+        """.trimIndent()
+        val stagedId = store.newStagedId()
+        val staged = store.stagePasted(stagedId, parsed(sharedGaugeText), fixture.dashboardId)
+        assertEquals(1, staged.summary.gauges)
+        assertEquals(2, staged.summary.instances)
+        assertEquals(2, staged.summary.pages)
+
+        val accepted = store.acceptStaged(stagedId)
+        assertEquals("shared-gauge-dash", accepted.id)
+        assertEquals(1, accepted.summary.gauges)
+        assertEquals(2, accepted.summary.instances)
+        assertEquals(1, store.gaugeDocuments(accepted.id).size)
+    }
+
+    @Test
     fun `a failed staging write removes its own directory`() {
         val (store, fixture) = importedStore()
         val stagedId = store.newStagedId()

@@ -135,8 +135,10 @@ dashboard JSON** opens a full-screen editor capped at 4 MB; **Continue** runs
 source-independent structural validation all-or-nothing (the first fault names
 its document); a valid set picks a **Channels source** from the
 **Baseline**-bearing entries (refusing with the ADR 0004 reason and an Import
-action when none exists); unresolved channel bindings are warnings, not
-refusals; the set is staged outside the library index and opened read-only with
+action when none exists); unresolved channel bindings (a bind whose primary
+and every fallback are absent from the source's manifest; a bind resolving
+through any name emits no warning) are warnings, not refusals; the set is
+staged outside the library index and opened read-only with
 **Accept** / **Discard**; **Accept** indexes a new phone-authored entry (name
 from the dash, collision-free id, cloned manifest, no Baseline) and stays on
 the dashboard, while **Discard** deletes the staged files and returns to the

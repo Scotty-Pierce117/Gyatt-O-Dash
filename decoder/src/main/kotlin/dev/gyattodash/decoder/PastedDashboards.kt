@@ -180,7 +180,6 @@ object PastedDashboards {
 
         val pageIds = LinkedHashSet<String>()
         val pageRefs = HashMap<String, List<String>>()
-        val instanceRefs = HashSet<String>()
 
         for ((pageIndex, element) in pagesArray.withIndex()) {
             val page = element as? JsonObject
@@ -197,6 +196,10 @@ object PastedDashboards {
                 else -> return Check.Refused("Page \"$pageId\" has an `items` value that is not an array.")
             }
             val refs = ArrayList<String>(items.size)
+            // Instance identity is the (page_id, gauge_ref) pair: the same
+            // gauge document may be placed once on each page, but not twice on
+            // one page (the model's GroupMember rule; libretune/src/dash/v2/model.rs).
+            val pageInstanceRefs = HashSet<String>()
             for ((itemIndex, itemElement) in items.withIndex()) {
                 val item = itemElement as? JsonObject
                     ?: return Check.Refused(
@@ -204,9 +207,10 @@ object PastedDashboards {
                     )
                 val ref = item.string("gauge_ref")?.takeIf { it.isNotBlank() }
                     ?: return Check.Refused("Page \"$pageId\" has an instance with no `gauge_ref`.")
-                if (!instanceRefs.add(ref)) {
+                if (!pageInstanceRefs.add(ref)) {
                     return Check.Refused(
-                        "Instance gauge_ref \"$ref\" is repeated; every instance needs a unique id.",
+                        "Page \"$pageId\" places gauge \"$ref\" twice; a gauge may appear once " +
+                            "per page (it can appear on other pages).",
                     )
                 }
                 if (ref !in gaugeIds) {
@@ -325,10 +329,13 @@ object PastedDashboards {
     }
 
     /**
-     * The non-blocking binding check (#73, decision 7): every channel a gauge
-     * or group asks for — primaries, fallbacks, named inputs and group channels
-     * — that neither `entries` nor `catalogue` publishes is reported by name.
-     * Names resolve case-insensitively, exactly as the decoder resolves them.
+     * The non-blocking binding check (#73, decision 7): each gauge bind
+     * (primary channel plus its fallbacks, or a named input's channel plus its
+     * fallbacks) and each group bind (channel plus its fallbacks) is one bind.
+     * A bind resolves when its primary **or any fallback** is published by
+     * `entries` + `catalogue` (case-insensitive, exactly as the decoder
+     * resolves them); only when the primary and every fallback are absent is
+     * one warning emitted, naming the bind's primary channel.
      */
     fun bindingWarnings(
         manifest: ChannelManifest,
@@ -339,12 +346,18 @@ object PastedDashboards {
         for (entry in manifest.catalogue) known.add(entry.name.lowercase())
 
         val warnings = LinkedHashMap<String, UnresolvedBinding>()
-        fun bind(subject: String, raw: String?) {
-            val channel = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return
-            if (channel.lowercase() in known) return
+        fun fallbackNames(element: JsonElement?): List<String> =
+            (element as? JsonArray)?.mapNotNull { fallback ->
+                (fallback as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+            }.orEmpty()
+
+        fun bind(subject: String, primaryRaw: String?, fallbacks: List<String>) {
+            val primary = primaryRaw?.trim()?.takeIf { it.isNotEmpty() } ?: return
+            val candidates = listOf(primary) + fallbacks
+            if (candidates.any { it.lowercase() in known }) return
             warnings.putIfAbsent(
-                "${subject.lowercase()}\u0000${channel.lowercase()}",
-                UnresolvedBinding(subject, channel),
+                "${subject.lowercase()}\u0000${primary.lowercase()}",
+                UnresolvedBinding(subject, primary),
             )
         }
 
@@ -353,17 +366,15 @@ object PastedDashboards {
                 ?: GaugeFiles.id(gauge)
                 ?: "Gauge ${index + 1}"
             val data = gauge["data"] as? JsonObject ?: continue
-            bind(gaugeName, data.string("channel"))
-            (data["fallbacks"] as? JsonArray)?.forEach { element ->
-                bind(gaugeName, (element as? JsonPrimitive)?.contentOrNull)
-            }
+            bind(gaugeName, data.string("channel"), fallbackNames(data["fallbacks"]))
             (data["inputs"] as? JsonObject)?.forEach { (inputName, inputElement) ->
                 val input = inputElement as? JsonObject ?: return@forEach
                 val subject = "$gaugeName input \"$inputName\""
-                bind(subject, input.string("channel"))
-                (input["fallbacks"] as? JsonArray)?.forEach { element ->
-                    bind(subject, (element as? JsonPrimitive)?.contentOrNull)
-                }
+                bind(
+                    subject,
+                    input.string("channel"),
+                    fallbackNames(input["fallbacks"]),
+                )
             }
         }
 
@@ -371,7 +382,11 @@ object PastedDashboards {
         for (element in groups.orEmpty()) {
             val group = element as? JsonObject ?: continue
             val groupId = group.string("id")?.takeIf { it.isNotBlank() } ?: continue
-            bind("Group \"$groupId\"", group.string("channel"))
+            bind(
+                "Group \"$groupId\"",
+                group.string("channel"),
+                fallbackNames(group["fallbacks"]),
+            )
         }
 
         return warnings.values.toList()

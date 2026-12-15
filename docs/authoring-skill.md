@@ -534,7 +534,7 @@ nothing else.
       },
       "items": [                         // every instance (placement) on the page
         {
-          "gauge_ref": "<gauge id>",     // must match a gauge id in gauges exactly once
+          "gauge_ref": "<gauge id>",     // matches a gauge id in gauges; once per page, reusable on other pages
           "layout": { "x": 0.02, "y": 0.06, "w": 0.3, "h": 0.5 }, // normalized 0..1, finite numbers
           "z": 1,                        // optional draw order, higher = on top
           "channel_override": "<name>",  // optional per-instance channel remap
@@ -578,9 +578,10 @@ Dash facts to respect:
 - Page ids are unique; each page is a normalized `0..1` fixed frame. Place
   instances with finite `x`, `y`, `w`, `h` numbers; keep them inside `0..1`
   (out-of-frame rects are clipped by the fixed frame and look wrong).
-- Each instance's `gauge_ref` must resolve to exactly one gauge in `gauges`;
-  give every instance its own gauge document (unique gauge id / unique
-  `gauge_ref`) — a dangling or repeated reference is refused.
+- Each instance's `gauge_ref` must resolve to a gauge in `gauges`; a dangling
+  reference is refused. An instance is identified by its `(page_id, gauge_ref)`
+  pair: the same gauge document may appear on more than one page, but only once
+  on any single page.
 - Groups: unique ids, one non-empty `channel`, ascending finite thresholds
   (creating the five states `low_crit`, `low_warn`, `normal`, `warn`, `crit`),
   finite non-negative `jitter` margins when present, and every member
@@ -607,9 +608,10 @@ characters), `data` with a primitive `channel` (empty string only for a
 finite ascending thresholds, optional `style`/`motion`, and optional embedded
 `assets` (same image budgets and SVG safety rules). A custom painter carries
 `renderer.api: "ltgauge-draw/1"` and a sandbox-safe `renderer.source` limited
-to 64 KiB. Gauge ids must be unique across the whole set, and every gauge you
-author must be placed at least once (or may be a saved extra; placing every
-gauge is clearer).
+to 64 KiB. Gauge ids must be unique across the whole set; the same gauge can be
+placed on more than one page (once per page), and every gauge you author should
+be placed at least once (or may be a saved extra; placing every gauge is
+clearer).
 
 ### Channels and ids
 
@@ -621,15 +623,20 @@ gauge is clearer).
   `oilPress`, `map` / `MAP` / `boost`, `rpm` / `RPMValue` / `RPM`,
   `batteryVolt` / `batt`). Group channels follow the same rule (`channel` plus
   `fallbacks`).
-- An unresolved channel is **allowed**: the app warns about it on the preview
-  screen and renders the gauge unbound rather than refusing the bundle. Device
-  channels (`compassHeading`/`heading`, `gForce`/`accel`/`lateralG`) are always
-  supplied by the phone when a sensor exists.
+- A bind — a gauge's primary channel plus its `fallbacks`, a named input's
+  channel plus its `fallbacks`, or a group's `channel` plus its `fallbacks` —
+  resolves when its primary **or any fallback** matches `entries` +
+  `catalogue` case-insensitively. Only when the primary and every fallback are
+  absent does the app warn on the preview screen (one warning per unresolved
+  bind, naming its primary channel) and render it unbound rather than refusing
+  the bundle. Device channels (`compassHeading`/`heading`,
+  `gForce`/`accel`/`lateralG`) are always supplied by the phone when a sensor
+  exists.
 - Every gauge `id` must be a safe unique string (`[A-Za-z0-9][A-Za-z0-9._-]`,
   at most 64 characters; a fresh 26-character ULID over Crockford base32
   `0-9`, `A-Z` excluding `I`, `L`, `O`, `U` is ideal). Page ids, group ids and
-  gauge ids are unique within their kind. Never reuse a gauge id for two
-  placements.
+  gauge ids are unique within their kind. A gauge may appear on several pages
+  but at most once per page (the `(page_id, gauge_ref)` pair is the instance).
 
 ## Worked example: Whole dashboard
 

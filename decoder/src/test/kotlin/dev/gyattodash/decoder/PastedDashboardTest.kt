@@ -360,7 +360,45 @@ class PastedDashboardTest {
         val duplicateInstances = listOf(page("main", listOf(item("g1"), item("g1"))))
         val duplicateMessage = refusal(bundle(dash = dash(pages = duplicateInstances)))
         assertTrue(duplicateMessage.contains("g1"), duplicateMessage)
-        assertTrue(duplicateMessage.contains("unique"), duplicateMessage)
+        assertTrue(duplicateMessage.contains("places gauge \"g1\" twice"), duplicateMessage)
+        assertTrue(duplicateMessage.contains("once per page"), duplicateMessage)
+    }
+
+    @Test
+    fun `the same gauge may be placed on different pages as separate instances`() {
+        val pages = listOf(
+            page("main", listOf(item("g1"))),
+            page("second", listOf(item("g1"))),
+        )
+        val dashboard = validated(bundle(dash = dash(pages = pages)))
+        val instances = (dashboard.dash["pages"] as JsonArray).sumOf { element ->
+            (element.jsonObject["items"] as JsonArray).size
+        }
+        assertEquals(2, instances)
+        // One gauge document serves both placements; the pair is the instance.
+        assertEquals(1, dashboard.gauges.size)
+        // A group member names the page as well as the gauge_ref.
+        val group = JsonObject(
+            linkedMapOf(
+                "id" to JsonPrimitive("shared"),
+                "channel" to JsonPrimitive("oilPressure"),
+                "members" to JsonArray(
+                    listOf(
+                        JsonObject(
+                            mapOf(
+                                "page_id" to JsonPrimitive("second"),
+                                "gauge_ref" to JsonPrimitive("g1"),
+                            ),
+                        ),
+                    ),
+                ),
+            ),
+        )
+        validated(
+            bundle(
+                dash = JsonObject(dash(pages = pages) + ("groups" to JsonArray(listOf(group)))),
+            ),
+        )
     }
 
     @Test
@@ -519,92 +557,141 @@ class PastedDashboardTest {
     // -- binding warnings -------------------------------------------------------
 
     @Test
-    fun `unresolved gauge and group bindings are warnings, case-insensitive`() {
-        val gaugeWithInputs = gauge("g1", "Oil pressure", channel = "oilPressure").let { g ->
-            val data = g["data"] as JsonObject
-            val nextData = JsonObject(
-                data + mapOf(
-                    "fallbacks" to JsonArray(
-                        listOf(
-                            JsonPrimitive("oilPress"),
-                            JsonPrimitive("OilSensorMissing"),
-                        ),
-                    ),
-                    "inputs" to JsonObject(
-                        mapOf(
-                            "fuel" to JsonObject(
-                                mapOf(
-                                    "channel" to JsonPrimitive("fuelLevelMissing"),
-                                    "fallbacks" to JsonArray(listOf(JsonPrimitive("map"))),
-                                    "range" to JsonObject(
-                                        mapOf(
-                                            "min" to JsonPrimitive(0),
-                                            "max" to JsonPrimitive(100),
-                                        ),
-                                    ),
-                                ),
-                            ),
-                        ),
-                    ),
+    fun `a bind resolves through any fallback and unresolved binds warn once by primary`() {
+        fun gaugeWithData(
+            id: String,
+            name: String,
+            channel: String,
+            fallbacks: List<String> = emptyList(),
+            inputs: Map<String, Pair<String, List<String>>> = emptyMap(),
+        ): JsonObject {
+            val data = linkedMapOf<String, JsonElement>(
+                "channel" to JsonPrimitive(channel),
+                "range" to JsonObject(
+                    mapOf("min" to JsonPrimitive(0), "max" to JsonPrimitive(100)),
                 ),
             )
-            JsonObject(g + ("data" to nextData))
-        }
-        val coolant = gauge("g2", "Coolant", channel = "coolant")
-        val group = JsonObject(
-            linkedMapOf(
-                "id" to JsonPrimitive("coolant-group"),
-                "channel" to JsonPrimitive("RPMValue"),
-                "members" to JsonArray(
-                    listOf(
-                        JsonObject(
-                            mapOf(
-                                "page_id" to JsonPrimitive("main"),
-                                "gauge_ref" to JsonPrimitive("g1"),
+            if (fallbacks.isNotEmpty()) {
+                data["fallbacks"] = JsonArray(fallbacks.map(::JsonPrimitive))
+            }
+            if (inputs.isNotEmpty()) {
+                data["inputs"] = JsonObject(
+                    inputs.mapValues { (_, spec) ->
+                        val input = linkedMapOf<String, JsonElement>(
+                            "channel" to JsonPrimitive(spec.first),
+                            "range" to JsonObject(
+                                mapOf("min" to JsonPrimitive(0), "max" to JsonPrimitive(100)),
                             ),
-                        ),
-                    ),
+                        )
+                        if (spec.second.isNotEmpty()) {
+                            input["fallbacks"] = JsonArray(spec.second.map(::JsonPrimitive))
+                        }
+                        JsonObject(input)
+                    },
+                )
+            }
+            return JsonObject(
+                linkedMapOf(
+                    "schema_version" to JsonPrimitive(2),
+                    "id" to JsonPrimitive(id),
+                    "name" to JsonPrimitive(name),
+                    "data" to JsonObject(data),
+                    "renderer" to JsonObject(mapOf("id" to JsonPrimitive("analog-dial"))),
+                ),
+            )
+        }
+
+        val gauges = listOf(
+            // Primary missing, fallback resolves case-insensitively -> no warning.
+            gaugeWithData(
+                "g1",
+                "Resolved by fallback",
+                "missingPrimary",
+                fallbacks = listOf("OilFallback"),
+            ),
+            // Primary resolves, fallback missing -> no warning.
+            gaugeWithData(
+                "g2",
+                "Primary resolves",
+                "coolant",
+                fallbacks = listOf("missingFallback"),
+            ),
+            // Primary and every fallback absent -> exactly one warning by primary.
+            gaugeWithData(
+                "g3",
+                "Unresolved bind",
+                "oilPrimaryMissing",
+                fallbacks = listOf("oilFallbackMissing", "otherMissing"),
+            ),
+            // Inputs: one resolved through fallback, one unresolved.
+            gaugeWithData(
+                "g4",
+                "With Inputs",
+                "map",
+                inputs = mapOf(
+                    "fuel" to ("inputPrimaryMissing" to listOf("InputFallback")),
+                    "air" to ("airPrimaryMissing" to listOf("airFallbackMissing")),
                 ),
             ),
         )
-        val dashWithGroup = JsonObject(dash() + ("groups" to JsonArray(listOf(group))))
-        val dashboard = validated(
-            bundle(
-                dash = dashWithGroup,
-                gauges = listOf(gaugeWithInputs, coolant),
+        val groups = listOf(
+            // Group primary missing, fallback resolves -> no warning.
+            JsonObject(
+                linkedMapOf(
+                    "id" to JsonPrimitive("resolved-group"),
+                    "channel" to JsonPrimitive("groupPrimaryMissing"),
+                    "fallbacks" to JsonArray(listOf(JsonPrimitive("GroupFallback"))),
+                ),
+            ),
+            // Group primary and all fallbacks absent -> one warning by primary.
+            JsonObject(
+                linkedMapOf(
+                    "id" to JsonPrimitive("broken-group"),
+                    "channel" to JsonPrimitive("groupMissingPrimary"),
+                    "fallbacks" to JsonArray(listOf(JsonPrimitive("groupMissingFallback"))),
+                ),
             ),
         )
+        val mainItems = gauges.map { item(GaugeFiles.id(it)!!) }
+        val dashWithGroup = JsonObject(
+            dash(pages = listOf(page("main", mainItems))) +
+                ("groups" to JsonArray(groups)),
+        )
+        val dashboard = validated(bundle(dash = dashWithGroup, gauges = gauges))
         val manifest = ChannelManifest(
             blockSize = 512,
             entries = listOf(
                 ChannelEntry("OilPressure", EntrySource.raw, RawSpec(0, "u16")),
+                ChannelEntry("Coolant", EntrySource.raw, RawSpec(2, "u16")),
             ),
             catalogue = listOf(
-                ChannelEntry("oilPressure", EntrySource.raw, RawSpec(0, "u16")),
-                ChannelEntry("oilPress", EntrySource.raw, RawSpec(0, "u16")),
-                ChannelEntry("Coolant", EntrySource.raw, RawSpec(2, "u16")),
-                ChannelEntry("map", EntrySource.raw, RawSpec(4, "u16")),
+                ChannelEntry("oilfallback", EntrySource.raw, RawSpec(0, "u16")),
+                ChannelEntry("inputFALLBACK", EntrySource.raw, RawSpec(4, "u16")),
+                ChannelEntry("GROUPFALLBACK", EntrySource.raw, RawSpec(6, "u16")),
+                ChannelEntry("map", EntrySource.raw, RawSpec(8, "u16")),
             ),
         )
+
         val warnings = PastedDashboards.bindingWarnings(manifest, dashboard)
-        val channels = warnings.map { it.channel }
-        assertTrue("OilSensorMissing" in channels, warnings.toString())
-        assertTrue("fuelLevelMissing" in channels, warnings.toString())
-        assertTrue("RPMValue" in channels, warnings.toString())
-        // Resolved case-insensitively from entries/catalogue and inputs fallbacks.
-        assertTrue("oilPressure" !in channels, warnings.toString())
-        assertTrue("oilPress" !in channels, warnings.toString())
-        assertTrue("coolant" !in channels, warnings.toString())
-        assertTrue("map" !in channels, warnings.toString())
-        // The unresolved bind names the gauge/input/group it came from.
         assertEquals(
-            "Oil pressure input \"fuel\"",
-            warnings.first { it.channel == "fuelLevelMissing" }.subject,
+            listOf("oilPrimaryMissing", "airPrimaryMissing", "groupMissingPrimary"),
+            warnings.map { it.channel },
         )
         assertEquals(
-            "Group \"coolant-group\"",
-            warnings.first { it.channel == "RPMValue" }.subject,
+            listOf(
+                "Unresolved bind",
+                "With Inputs input \"air\"",
+                "Group \"broken-group\"",
+            ),
+            warnings.map { it.subject },
         )
+        // Resolved-through-fallback names never appear as warnings, even when
+        // another fallback on the same bind is absent.
+        val names = warnings.map { it.channel }.toSet()
+        assertTrue("missingPrimary" !in names)
+        assertTrue("missingFallback" !in names)
+        assertTrue("inputPrimaryMissing" !in names)
+        assertTrue("groupPrimaryMissing" !in names)
     }
 
     @Test

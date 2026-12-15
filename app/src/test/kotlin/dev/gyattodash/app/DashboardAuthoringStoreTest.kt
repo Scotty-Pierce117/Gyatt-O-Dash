@@ -2,6 +2,7 @@ package dev.gyattodash.app
 
 import dev.gyattodash.decoder.Bundle
 import dev.gyattodash.decoder.PastedDashboards
+import dev.gyattodash.decoder.UnresolvedBinding
 import java.io.File
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -112,8 +113,9 @@ class DashboardAuthoringStoreTest {
         assertEquals(1.5, store.baselineAspect(staged.entry), 1e-9)
         assertEquals("portrait", staged.entry.orientation)
 
-        // Binding warnings: the missing fallback is named, the clone resolves.
-        assertEquals(listOf("missingFallback"), staged.warnings.map { it.channel })
+        // Binding warnings are per bind: the primary resolves, so the missing
+        // fallback is not a false warning.
+        assertTrue("unexpected warnings: ${staged.warnings}", staged.warnings.isEmpty())
 
         val accepted = store.acceptStaged(staged)
         assertTrue("expected accepted, got $accepted", accepted is AcceptResult.Ok)
@@ -149,6 +151,35 @@ class DashboardAuthoringStoreTest {
         )
         assertEquals(1, exported.gaugesJson.size)
         assertEquals("g1", root(exported.gaugesJson.single()).string("id"))
+    }
+
+    @Test
+    fun `a bind resolved through its fallback does not warn while a fully unresolved bind warns once by primary`() {
+        val store = newStore()
+        val donor = importedDonor(store)
+
+        // Primary missing, fallback resolves (coolant is in the donor catalogue).
+        val resolved = store.stagePasted(
+            pastedBundle(gaugeChannel = "missingPrimary", fallback = "coolant"),
+            donor.id,
+        )
+        assertTrue("expected staged, got $resolved", resolved is StageResult.Ok)
+        val resolvedStaged = (resolved as StageResult.Ok).staged
+        assertTrue(
+            "resolved-through-fallback must not warn: ${resolvedStaged.warnings}",
+            resolvedStaged.warnings.isEmpty(),
+        )
+
+        // Primary and fallback both absent -> one warning naming the primary.
+        val unresolved = store.stagePasted(
+            pastedBundle(gaugeChannel = "missingPrimary", fallback = "alsoMissing"),
+            donor.id,
+        )
+        val unresolvedStaged = (unresolved as StageResult.Ok).staged
+        assertEquals(
+            listOf(UnresolvedBinding("Coolant", "missingPrimary")),
+            unresolvedStaged.warnings,
+        )
     }
 
     @Test
