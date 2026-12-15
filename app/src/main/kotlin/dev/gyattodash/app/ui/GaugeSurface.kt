@@ -158,10 +158,14 @@ fun GaugeSurface(
                         @JavascriptInterface
                         fun loaded(pages: Int) {
                             this@apply.post {
-                                webViewRef.value?.setDash(latestDash.value)
+                                // The gauge documents first: a restored buffer or
+                                // a fresh add can name a gauge the fetched bundle
+                                // does not carry yet, and its instance must find
+                                // it when the dash is laid out (issue #65).
                                 if (latestGauges.value.isNotEmpty()) {
                                     webViewRef.value?.setGauges(latestGauges.value)
                                 }
+                                webViewRef.value?.setDash(latestDash.value)
                                 webViewRef.value?.evaluateJavascript(
                                     "window.GyattHost && GyattHost.setEditMode(${latestEditMode.value})",
                                     null,
@@ -263,8 +267,9 @@ private fun WebView.setDash(json: String) {
 
 /**
  * The session's gauge documents, one `setGauges` push (issue #62). The host
- * replaces the bundle's gauge of each id and rebuilds only if a binding fact
- * moved, so a whole-buffer push is safe and cheap when nothing changed.
+ * replaces the bundle's gauge of each id and appends a new one (issue #65),
+ * then rebuilds only if a binding fact moved, so a whole-buffer push is safe
+ * and cheap when nothing changed.
  */
 private fun WebView.setGauges(texts: List<String>) {
     if (texts.isEmpty()) return

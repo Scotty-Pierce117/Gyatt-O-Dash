@@ -1,0 +1,325 @@
+package dev.gyattodash.app
+
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import dev.gyattodash.decoder.GaugeFiles
+import dev.gyattodash.decoder.GaugeLibrary
+import kotlinx.serialization.json.JsonObject
+
+/**
+ * The **Add-gauge palette** (issue #65): the Edit bubble's "Add gauge" opens
+ * this sheet, which lists the phone's saved gauges and one blank starter per
+ * curated renderer. Tapping a row adds it at the frame's centre, selected.
+ *
+ * - **Your gauges** loads [entries] newest first; long-press opens the row
+ *   actions (duplicate, rename, delete, export), and the trailing Export is
+ *   the same action without the press.
+ * - **Start from type** has no actions: a starter is disposable, so renaming or
+ *   deleting one would describe nothing.
+ * - **Import** reads a `.ltgauge` through the system picker; the store refuses
+ *   a dashboard or any other JSON by name.
+ *
+ * Nothing here writes: every callback is the store's decision, and the sheet
+ * closes only after [onAdd] has succeeded. This split is what lets the palette
+ * be exercised off-device through [LibraryStore].
+ */
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
+@Composable
+internal fun GaugePaletteSheet(
+    entries: List<GaugeLibrary.Entry>,
+    /** The curated renderer ids with their labels, in engine order. */
+    starters: List<Pair<String, String>>,
+    /** An import or action result, in the store's words. */
+    message: String?,
+    /** Whether [message] is a refusal (shown as an error) or a confirmation. */
+    messageIsError: Boolean,
+    onDismiss: () -> Unit,
+    onImport: () -> Unit,
+    /** A saved gauge's document, to add to the dash being edited. */
+    onAdd: (JsonObject) -> Unit,
+    /** A curated renderer id: the caller mints the blank document on the tap. */
+    onAddStarter: (String) -> Unit,
+    onDuplicate: (String) -> Unit,
+    onRename: (String, String) -> Unit,
+    onDelete: (String) -> Unit,
+    onExport: (GaugeLibrary.Entry) -> Unit,
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var actionsFor by remember { mutableStateOf<GaugeLibrary.Entry?>(null) }
+    var renameFor by remember { mutableStateOf<GaugeLibrary.Entry?>(null) }
+    var deleteFor by remember { mutableStateOf<GaugeLibrary.Entry?>(null) }
+
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 28.dp),
+        ) {
+            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Add gauge", style = MaterialTheme.typography.headlineSmall)
+                    Text(
+                        "One tap places it at the frame's centre; drag it where you want it.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                TextButton(onClick = onImport) { Text("Import .ltgauge") }
+            }
+            message?.let {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    it,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (messageIsError) {
+                        MaterialTheme.colorScheme.error
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                )
+            }
+
+            Spacer(Modifier.height(16.dp))
+            HorizontalDivider()
+            Spacer(Modifier.height(16.dp))
+            Text("Your gauges", style = MaterialTheme.typography.titleMedium)
+            if (entries.isEmpty()) {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "No saved gauges yet. Tune one and use Save to palette in its editor, " +
+                        "or start from a type below.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            for (entry in entries) {
+                PaletteRow(
+                    title = entry.name,
+                    detail = entry.rendererId ?: "gauge",
+                    onClick = { onAdd(entry.document) },
+                    onLongClick = { actionsFor = entry },
+                    trailing = {
+                        TextButton(onClick = { onExport(entry) }) { Text("Export") }
+                    },
+                )
+            }
+
+            Spacer(Modifier.height(20.dp))
+            HorizontalDivider()
+            Spacer(Modifier.height(16.dp))
+            Text("Start from type", style = MaterialTheme.typography.titleMedium)
+            Text(
+                "A blank gauge from the curated renderers, with its family defaults.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            for ((renderer, label) in starters) {
+                PaletteRow(
+                    title = label,
+                    detail = renderer,
+                    onClick = { onAddStarter(renderer) },
+                )
+            }
+        }
+    }
+
+    // -- row actions ------------------------------------------------------------
+
+    actionsFor?.let { entry ->
+        AlertDialog(
+            onDismissRequest = { actionsFor = null },
+            title = { Text(entry.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            text = {
+                Column {
+                    PaletteAction("Export .ltgauge") {
+                        actionsFor = null
+                        onExport(entry)
+                    }
+                    PaletteAction("Duplicate") {
+                        actionsFor = null
+                        onDuplicate(entry.id)
+                    }
+                    PaletteAction("Rename") {
+                        actionsFor = null
+                        renameFor = entry
+                    }
+                    PaletteAction("Delete") {
+                        actionsFor = null
+                        deleteFor = entry
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { actionsFor = null }) { Text("Close") }
+            },
+        )
+    }
+
+    renameFor?.let { entry ->
+        GaugeNameDialog(
+            title = "Rename gauge",
+            confirmLabel = "Rename",
+            current = entry.name,
+            onDismiss = { renameFor = null },
+            onConfirm = { name ->
+                renameFor = null
+                onRename(entry.id, name)
+            },
+        )
+    }
+
+    deleteFor?.let { entry ->
+        AlertDialog(
+            onDismissRequest = { deleteFor = null },
+            title = { Text("Delete \"${entry.name}\"?") },
+            text = {
+                Text(
+                    "It leaves the palette. Gauges already placed in a dashboard keep " +
+                        "their own documents.",
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        deleteFor = null
+                        onDelete(entry.id)
+                    },
+                ) { Text("Delete") }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteFor = null }) { Text("Cancel") }
+            },
+        )
+    }
+}
+
+/** One tappable palette row; a saved gauge adds a long-press and a trailing action. */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun PaletteRow(
+    title: String,
+    detail: String,
+    onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null,
+    trailing: (@Composable () -> Unit)? = null,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
+            .padding(vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(
+                detail,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        trailing?.invoke()
+    }
+}
+
+/** One action in the long-press chooser: a full-width text button, not a menu. */
+@Composable
+private fun PaletteAction(label: String, onClick: () -> Unit) {
+    TextButton(
+        onClick = onClick,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Text(label, modifier = Modifier.fillMaxWidth())
+    }
+}
+
+/**
+ * The rename/save-as dialog (the library's pattern): blank is refused and the
+ * cap is the 64-character id cap, so a name can never be one an export could
+ * not carry. Shared by the palette's rename and the editor's Save to palette.
+ */
+@Composable
+internal fun GaugeNameDialog(
+    title: String,
+    confirmLabel: String,
+    current: String,
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit,
+) {
+    var text by remember { mutableStateOf(current) }
+    var error by remember { mutableStateOf<String?>(null) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            Column {
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = {
+                        text = it
+                        error = null
+                    },
+                    singleLine = true,
+                    label = { Text("Name") },
+                    supportingText = {
+                        Text("Up to ${GaugeFiles.MAX_NAME_LENGTH} characters.")
+                    },
+                )
+                error?.let {
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        it,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    val clean = text.trim()
+                    when {
+                        clean.isEmpty() -> error = "Give the gauge a name."
+                        clean.length > GaugeFiles.MAX_NAME_LENGTH ->
+                            error = "Names are limited to ${GaugeFiles.MAX_NAME_LENGTH} characters."
+                        else -> onConfirm(clean)
+                    }
+                },
+            ) { Text(confirmLabel) }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        },
+    )
+}

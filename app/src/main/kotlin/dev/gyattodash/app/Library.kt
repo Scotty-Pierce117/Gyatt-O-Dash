@@ -14,6 +14,8 @@ import dev.gyattodash.decoder.DocumentStore.MigrationReport
 import dev.gyattodash.decoder.EditSession
 import dev.gyattodash.decoder.Exports
 import dev.gyattodash.decoder.GaugeEdits
+import dev.gyattodash.decoder.GaugeFiles
+import dev.gyattodash.decoder.GaugeLibrary
 import dev.gyattodash.decoder.GroupEdits
 import dev.gyattodash.decoder.Thresholds
 import dev.gyattodash.decoder.writeAtomically
@@ -172,11 +174,26 @@ sealed interface OpenResult {
  * Takes a directory rather than a `Context` so the rules below are testable on
  * the JVM; [LibraryStore] is the Android-facing wrapper.
  */
-class LibraryStore(private val root: File) {
+class LibraryStore(
+    private val root: File,
+    /**
+     * The app-level gauge palette (issue #65), beside the dashboards root: one
+     * `.ltgauge`-shaped JSON per saved gauge. A second root rather than a
+     * subdirectory of [root] so a dashboard export/scan never mistakes the
+     * palette for an entry.
+     */
+    private val gaugeRoot: File = File(root.absoluteFile.parentFile ?: root, "gauges"),
+) {
 
-    constructor(context: Context) : this(File(context.filesDir, "dashboards"))
+    constructor(context: Context) : this(
+        File(context.filesDir, "dashboards"),
+        File(context.filesDir, "gauges"),
+    )
 
     private val documents = DocumentStore(root)
+
+    /** The phone's saved gauges: the palette's library half. */
+    val gaugePalette = GaugeLibrary(gaugeRoot)
 
     private val indexFile = File(root, "index.json")
     private val thumbDir = File(root, "thumbs")
@@ -187,6 +204,9 @@ class LibraryStore(private val root: File) {
 
     /** Real bundles are hundreds of KB; this is a text file, not a blob store. */
     private val maxBundleBytes = 16L * 1024 * 1024
+
+    /** A `.ltgauge` is a gauge document: a few KB, and artwork at most. */
+    private val maxGaugeBytes = 4L * 1024 * 1024
 
     /**
      * The one-time ADR 0004 upgrade: every frozen `<id>.gdash` +
@@ -576,6 +596,78 @@ class LibraryStore(private val root: File) {
     ): GroupEdits.Outcome =
         documents.setMemberStateColour(id, pageId, gaugeRef, state, colour)
 
+    // -- the gauge palette (issue #65) ------------------------------------------
+
+    /**
+     * The gauge document as the editor sees it (the buffer when a session is
+     * open, the committed file otherwise), for Save to palette.
+     */
+    fun gaugeDocument(id: String, gaugeId: String): JsonObject? =
+        documents.gaugeDocument(id, gaugeId)
+
+    /** Every saved gauge, newest first. */
+    fun paletteEntries(): List<GaugeLibrary.Entry> = gaugePalette.entries()
+
+    /** The one palette entry a gauge document came from, when exactly one does. */
+    fun paletteOriginFor(gaugeId: String): GaugeLibrary.Entry? =
+        gaugePalette.entryForGauge(gaugeId)
+
+    /**
+     * Saves a tuned gauge document into the palette (issue #65). [overwrite] is
+     * the entry id the editor offered to replace; null saves a new entry named
+     * [name]. The document's id and tuned fields travel verbatim.
+     */
+    fun saveGaugeToPalette(
+        document: JsonObject,
+        name: String,
+        overwrite: String? = null,
+    ): GaugeLibrary.Outcome = gaugePalette.save(document, name, overwrite)
+
+    fun duplicatePaletteGauge(id: String): GaugeLibrary.Outcome = gaugePalette.duplicate(id)
+
+    fun renamePaletteGauge(id: String, name: String): GaugeLibrary.Outcome =
+        gaugePalette.rename(id, name)
+
+    fun deletePaletteGauge(id: String): Boolean = gaugePalette.delete(id)
+
+    /** The `.ltgauge` text of one palette entry, or null when it is gone. */
+    fun paletteExportText(id: String): String? = gaugePalette.exportText(id)
+
+    /** Reads the `.ltgauge` the user picked into the palette. */
+    fun importPaletteGauge(uri: Uri, resolver: ContentResolver): GaugeLibrary.Outcome {
+        val bytes = readBytes(uri, resolver, maxGaugeBytes)
+            ?: return GaugeLibrary.Outcome.Refused("The file could not be opened.")
+        if (bytes.size > maxGaugeBytes) {
+            return GaugeLibrary.Outcome.Refused(
+                "That file is larger than 4 MB — not a gauge document (.ltgauge).",
+            )
+        }
+        return gaugePalette.importText(bytes.decodeToString())
+    }
+
+    /** The part worth testing: text in, imported or refused by name. */
+    fun importPaletteGaugeText(text: String): GaugeLibrary.Outcome =
+        gaugePalette.importText(text)
+
+    /**
+     * Adds one gauge document and one placement through the buffered edit
+     * session: the palette's tap is one undo step and Discard leaves the dash
+     * byte-unchanged.
+     */
+    fun addGaugeToSession(
+        id: String,
+        pageId: String,
+        document: JsonObject,
+        placement: GaugeFiles.Placement = GaugeFiles.centrePlacement(),
+    ): DocumentStore.AddGaugeOutcome = documents.addGauge(id, pageId, document, placement)
+
+    /** The type starters: one blank gauge document per curated renderer. */
+    fun starter(renderer: String): JsonObject? = GaugeFiles.starter(renderer)
+
+    /** The curated renderer ids and their human labels, in engine order. */
+    fun starterRenderers(): List<Pair<String, String>> =
+        GaugeFiles.STARTER_RENDERERS.map { it to GaugeFiles.starterLabel(it) }
+
 
     /**
      * Commits one page background — colour and/or image — into the dash
@@ -661,16 +753,8 @@ class LibraryStore(private val root: File) {
     /** Read the document the user picked, then install it. */
     fun import(uri: Uri, resolver: ContentResolver): ImportResult {
         val bytes = try {
-            resolver.openInputStream(uri)?.use { stream ->
-                val buffer = ByteArray(maxBundleBytes.toInt() + 1)
-                var read = 0
-                while (read < buffer.size) {
-                    val n = stream.read(buffer, read, buffer.size - read)
-                    if (n < 0) break
-                    read += n
-                }
-                buffer.copyOf(read)
-            } ?: return ImportResult.Failed("The file could not be opened.")
+            readBytes(uri, resolver, maxBundleBytes)
+                ?: return ImportResult.Failed("The file could not be opened.")
         } catch (e: Exception) {
             return ImportResult.Failed("The file could not be read: ${e.message}")
         }
@@ -679,6 +763,22 @@ class LibraryStore(private val root: File) {
         }
         return importBytes(bytes)
     }
+
+    /**
+     * The bytes of a picked document, read up to [limit] + 1 so an oversized
+     * file is detectable. A wiped picker result (null stream) also reads null.
+     */
+    private fun readBytes(uri: Uri, resolver: ContentResolver, limit: Long): ByteArray? =
+        resolver.openInputStream(uri)?.use { stream ->
+            val buffer = ByteArray(limit.toInt() + 1)
+            var read = 0
+            while (read < buffer.size) {
+                val n = stream.read(buffer, read, buffer.size - read)
+                if (n < 0) break
+                read += n
+            }
+            buffer.copyOf(read)
+        }
 
     /** The part worth testing: text in, installed or refused. */
     fun importText(text: String): ImportResult = importBytes(text.toByteArray(Charsets.UTF_8))

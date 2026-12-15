@@ -49,6 +49,8 @@ import dev.gyattodash.decoder.Backgrounds
 import dev.gyattodash.decoder.Bundle
 import dev.gyattodash.decoder.ChannelEntry
 import dev.gyattodash.decoder.GaugeEdits
+import dev.gyattodash.decoder.GaugeFiles
+import dev.gyattodash.decoder.GaugeLibrary
 import dev.gyattodash.decoder.GroupEdits
 import dev.gyattodash.decoder.StateColours
 import dev.gyattodash.decoder.Thresholds
@@ -81,7 +83,14 @@ internal data class GaugeInfo(
 
 private val gaugeJson = Json { ignoreUnknownKeys = true }
 
-internal fun Bundle.gaugeInfo(): Map<String, GaugeInfo> = gaugesJson.mapNotNull { text ->
+internal fun Bundle.gaugeInfo(): Map<String, GaugeInfo> = gaugesJson.gaugeInfo()
+
+/**
+ * The gauge documents' authored facts, keyed by id. Callers hand the session's
+ * whole buffer as well as the bundle's committed documents (issue #65): the
+ * bundle cannot know a gauge the buffer just added, and the editor must.
+ */
+internal fun List<String>.gaugeInfo(): Map<String, GaugeInfo> = mapNotNull { text ->
     val root = runCatching { gaugeJson.parseToJsonElement(text).jsonObject }.getOrNull()
         ?: return@mapNotNull null
     val id = root.string("id") ?: return@mapNotNull null
@@ -155,8 +164,10 @@ internal fun GaugeEditorSheet(
     channels: List<ChannelEntry>,
     /** False on a from-scratch dashboard: it has no Baseline to reset to. */
     canReset: Boolean,
-    /** A refused write, in the store's words. */
+    /** A refused gauge edit, in the store's words. */
     message: String?,
+    /** Save to palette's own result, shown beside its button. */
+    paletteMessage: String?,
     onDismiss: () -> Unit,
     onPickChannel: () -> Unit,
     onPreset: (String) -> Unit,
@@ -177,6 +188,10 @@ internal fun GaugeEditorSheet(
     onApplyLabelTypography: (GaugeEdits.LabelTypography) -> Unit,
     /** One pictogram state's art; null removes the state's image (fallback). */
     onSetPictogramImage: (state: String, image: Backgrounds.PreparedImage?) -> Unit,
+    /** The single palette entry this gauge document came from, when one does. */
+    paletteOrigin: GaugeLibrary.Entry?,
+    /** Saves the tuned document: [overwrite] is the entry id or null for new. */
+    onSaveToPalette: (name: String, overwrite: String?) -> Unit,
     onReset: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -187,6 +202,10 @@ internal fun GaugeEditorSheet(
     var maxText by remember(facts) { mutableStateOf(numberText(facts?.max)) }
     var unitsText by remember(facts) { mutableStateOf(facts?.units.orEmpty()) }
     var localError by remember(facts) { mutableStateOf<String?>(null) }
+    // Save to palette: choose overwrite-or-new when the gauge came from an
+    // entry (issue #65); otherwise the name dialog is the whole flow.
+    var paletteChoice by remember { mutableStateOf(false) }
+    var paletteNameOpen by remember { mutableStateOf(false) }
 
     fun apply() {
         val min = minText.trim().toDoubleOrNull()
@@ -427,10 +446,81 @@ internal fun GaugeEditorSheet(
             }
 
             Spacer(Modifier.height(20.dp))
+            HorizontalDivider()
+            Spacer(Modifier.height(16.dp))
+            Text("Palette", style = MaterialTheme.typography.titleMedium)
+            Text(
+                "Save this gauge — thresholds, art, typography and colours — to your " +
+                    "library, ready to add to any dashboard.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(8.dp))
+            Button(
+                onClick = {
+                    if (paletteOrigin != null) paletteChoice = true else paletteNameOpen = true
+                },
+            ) { Text("Save to palette") }
+            paletteMessage?.let {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    it,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+
+            Spacer(Modifier.height(20.dp))
             if (canReset) {
                 TextButton(onClick = onReset) { Text("Reset this placement to the Baseline") }
             }
         }
+    }
+
+    // Save to palette: a gauge saved from a library entry offers its entry or
+    // a new one; every other gauge goes straight to the name dialog.
+    if (paletteChoice) {
+        val origin = paletteOrigin
+        AlertDialog(
+            onDismissRequest = { paletteChoice = false },
+            title = { Text("Save to palette") },
+            text = {
+                Text(
+                    "This gauge came from the palette entry \"${origin?.name.orEmpty()}\". " +
+                        "Replace that saved gauge, or save this tuning as a new entry?",
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        paletteChoice = false
+                        onSaveToPalette(origin?.name.orEmpty(), origin?.id)
+                    },
+                ) { Text("Replace") }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        paletteChoice = false
+                        paletteNameOpen = true
+                    },
+                ) { Text("Save as new") }
+            },
+        )
+    }
+    if (paletteNameOpen) {
+        GaugeNameDialog(
+            title = "Save to palette",
+            confirmLabel = "Save",
+            current = paletteOrigin?.name ?: gauge.name,
+            onDismiss = {
+                paletteNameOpen = false
+            },
+            onConfirm = { name ->
+                paletteNameOpen = false
+                onSaveToPalette(name, null)
+            },
+        )
     }
 }
 
