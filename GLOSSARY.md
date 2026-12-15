@@ -149,6 +149,14 @@ _Avoid_: toolbar, FAB, menu
 The add-gauge surface: a sheet listing **saved gauges** (the phone's `.ltgauge`-shaped library, one JSON per gauge) and **type starters** (blank gauges from the curated renderers). Tapping an entry places it at the frame's centre, selected; long-press acts on the entry (duplicate, rename, delete).
 _Avoid_: widget drawer, toolbox, gallery
 
+**Factory gauge**:
+A read-only, tuned gauge seeded with the app (the curated set: tach variants, coolant/oil/boost with thresholds pre-set, the label and pictogram types): add it to any dash as-is, or **Duplicate** it into your own library entry to edit. Re-seeding only fills what is missing; it never overwrites your copies.
+_Avoid_: built-in gauge, preset, template
+
+**Authoring pack**:
+The shareable kit that lets an LLM of the user's choice author gauges for this app: the painter API reference, the gauge schema, the style and motion vocabulary, and worked examples — copied out of the app's **Author with AI** action into any chat, with the model's output returning as a `.ltgauge` file or pasted JSON.
+_Avoid_: AI assistant, prompt template, plugin
+
 **Test signal**:
 A synthetic value sweep that drives every **gauge** with no ECU attached.
 _Avoid_: demo mode, preview, simulation
