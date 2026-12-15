@@ -1,15 +1,20 @@
 package dev.gyattodash.app
 
+import android.Manifest
 import android.app.Activity
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.hardware.usb.UsbManager
+import android.os.Build
 import android.view.WindowManager
 import android.webkit.WebView
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -39,12 +44,17 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import dev.gyattodash.app.sensors.DeviceSensors
+import dev.gyattodash.app.transport.BondedDevice
 import dev.gyattodash.app.transport.LinkState
 import dev.gyattodash.app.transport.LinkSupervisor
 import dev.gyattodash.app.transport.PollRate
+import dev.gyattodash.app.transport.SppSerialLink
 import dev.gyattodash.app.transport.UsbSerialLink
+import dev.gyattodash.app.transport.bluetoothPermissionSatisfied
+import dev.gyattodash.app.transport.isBluetoothAddress
 import dev.gyattodash.app.transport.lossBannerVisible
 import dev.gyattodash.app.transport.lossDialogVisible
+import dev.gyattodash.app.transport.normaliseBluetoothAddress
 import dev.gyattodash.app.ui.GaugeSurface
 import dev.gyattodash.app.ui.captureThumbnail
 import dev.gyattodash.decoder.Bundle
@@ -160,6 +170,66 @@ fun DashboardScreen(
     // settings never tears the connection down.
     val pollRate = remember { PollRate() }
     val context = LocalContext.current
+
+    // The Bluetooth link (issue #14). The saved adapter address IS the
+    // transport choice: null means the USB cable, non-null opens an SPP
+    // socket. The runtime permission is never assumed — it is asked for, with
+    // a rationale, the first time a Bluetooth connection is wanted.
+    val btAddress = settings.bluetoothAddress?.takeIf { isBluetoothAddress(it) }
+    val btName = settings.bluetoothName?.trim()?.takeIf { it.isNotBlank() }
+    val btPermissionHeld = bluetoothPermissionSatisfied(Build.VERSION.SDK_INT) { permission ->
+        ContextCompat.checkSelfPermission(context, permission) ==
+            PackageManager.PERMISSION_GRANTED
+    }
+    var btPickerOpen by remember { mutableStateOf(false) }
+    var btRationaleOpen by remember { mutableStateOf(false) }
+    var btWarningFor by remember { mutableStateOf<BondedDevice?>(null) }
+    var btDevices by remember { mutableStateOf<List<BondedDevice>>(emptyList()) }
+
+    fun listBondedDevices(): List<BondedDevice> =
+        runCatching { SppSerialLink.bondedDevices(context) }.getOrDefault(emptyList())
+
+    fun openBluetoothPicker() {
+        btDevices = listBondedDevices()
+        btPickerOpen = true
+    }
+
+    fun useCable() {
+        btPickerOpen = false
+        btWarningFor = null
+        error = null
+        onSettings(settings.copy(bluetoothAddress = null, bluetoothName = null))
+    }
+
+    fun connectBluetooth(device: BondedDevice) {
+        val address = normaliseBluetoothAddress(device.address) ?: return
+        btPickerOpen = false
+        btWarningFor = null
+        error = null
+        onSettings(
+            settings.copy(
+                bluetoothAddress = address,
+                bluetoothName = device.name.trim().ifBlank { null },
+                // The slower-than-cable warning is once per adapter, not once
+                // per tap; pairing a different puck warns again.
+                bluetoothWarned = (settings.bluetoothWarned + address).distinct(),
+            ),
+        )
+    }
+
+    /** Granted opens the picker; refused says why and leaves the link alone. */
+    val btPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        btRationaleOpen = false
+        if (!granted) {
+            error = "Bluetooth access was refused — allow Nearby devices, then tap " +
+                "Bluetooth again."
+        } else if (btAddress == null) {
+            openBluetoothPicker()
+        }
+        // With a saved adapter the grant is enough: the link effect attaches it.
+    }
 
     val dashDoc = remember(dashJson) {
         runCatching { Json.parseToJsonElement(dashJson).jsonObject }.getOrNull()
@@ -646,12 +716,17 @@ fun DashboardScreen(
     }
 
     // The supervisor owns the background poll loop and its retries. It is
-    // rebuilt only if the dashboard or its remaps change, and it reads the
-    // WebView through a ref so a callback never holds a stale view.
-    val supervisor = remember(entry.id, bundle, channelOverrides) {
+    // rebuilt if the dashboard, its remaps or the chosen transport change, and
+    // it reads the WebView through a ref so a callback never holds a stale
+    // view. A retry builds a fresh link: a dead USB port or Bluetooth socket
+    // cannot be reopened.
+    val supervisor = remember(entry.id, bundle, channelOverrides, btAddress, btName) {
         bundle?.let { loaded ->
             LinkSupervisor(
-                context = context,
+                linkFactory = {
+                    btAddress?.let { SppSerialLink(context, it, btName) }
+                        ?: UsbSerialLink(context)
+                },
                 bundle = loaded,
                 overrides = channelOverrides,
                 pollRate = pollRate,
@@ -785,20 +860,27 @@ fun DashboardScreen(
         onPauseOrDispose { sensors?.stop() }
     }
 
-    // In the car the cable is already in when the dash opens: connect without a
-    // tap. Android only asks for USB permission once per device until it is
-    // unplugged, so this is a dialog on the first plug after a reconnect.
-    LaunchedEffect(supervisor) {
-        if (supervisor == null) return@LaunchedEffect
-        val attached = runCatching { UsbSerialLink(context).attached() }.getOrDefault(emptyList())
-        if (attached.isNotEmpty()) {
-            supervisor.onAttached()
+    // In the car the link is already there when the dash opens: connect without
+    // a tap. USB attaches as it always has (Android only asks for USB
+    // permission once per device until it is unplugged); a saved SPP adapter is
+    // opened only when Android's Nearby devices permission is held, and
+    // otherwise the rationale asks for it instead of assuming it.
+    LaunchedEffect(supervisor, btAddress, btPermissionHeld) {
+        val current = supervisor ?: return@LaunchedEffect
+        if (btAddress != null) {
+            if (btPermissionHeld) current.onAttached() else btRationaleOpen = true
+        } else {
+            val attached = runCatching { UsbSerialLink(context).attached() }.getOrDefault(emptyList())
+            if (attached.isNotEmpty()) {
+                current.onAttached()
+            }
         }
     }
 
     // Plugging the cable in while the dash is open connects; pulling it stops.
-    DisposableEffect(supervisor, context) {
-        if (supervisor == null) {
+    // In Bluetooth mode the cable's broadcasts are not the link's business.
+    DisposableEffect(supervisor, context, btAddress) {
+        if (supervisor == null || btAddress != null) {
             onDispose { }
         } else {
             val receiver = object : BroadcastReceiver() {
@@ -998,6 +1080,7 @@ fun DashboardScreen(
                 expectedSignature = bundle?.iniSignature,
                 supervisorReady = supervisor != null,
                 running = supervisor?.isRunning == true,
+                bluetoothName = btName,
                 pageCount = pageCount,
                 currentPage = currentPage,
                 onBack = { leaveDashboard() },
@@ -1010,9 +1093,21 @@ fun DashboardScreen(
                 onConnect = {
                     if (supervisor?.isRunning == true) {
                         supervisor.stop()
+                    } else if (btAddress != null && !btPermissionHeld) {
+                        btRationaleOpen = true
                     } else {
                         error = null
                         supervisor?.retry()
+                    }
+                },
+                onBluetooth = {
+                    if (btAddress != null) {
+                        // On SPP the button is the way back to the cable.
+                        useCable()
+                    } else if (btPermissionHeld) {
+                        openBluetoothPicker()
+                    } else {
+                        btRationaleOpen = true
                     }
                 },
                 onPage = { index ->
@@ -1083,6 +1178,49 @@ fun DashboardScreen(
                     shareDiagnostics(context) { error = NO_DIAGNOSTICS_MESSAGE }
                 },
                 onBack = { session = session.copy(settingsOpen = false) },
+            )
+        }
+
+        if (btRationaleOpen) {
+            BluetoothRationaleDialog(
+                onContinue = {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        btPermissionLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT)
+                    } else {
+                        btRationaleOpen = false
+                        openBluetoothPicker()
+                    }
+                },
+                onDismiss = { btRationaleOpen = false },
+            )
+        }
+
+        if (btPickerOpen) {
+            BluetoothPickerDialog(
+                devices = btDevices,
+                currentAddress = btAddress,
+                onRefresh = { btDevices = listBondedDevices() },
+                onPick = { device ->
+                    val address = normaliseBluetoothAddress(device.address)
+                    if (address != null && address in settings.bluetoothWarned) {
+                        connectBluetooth(device)
+                    } else {
+                        // The ticket's warning, before the first connect to this
+                        // adapter: slower reads, and why that is still usable.
+                        btPickerOpen = false
+                        btWarningFor = device
+                    }
+                },
+                onUseUsb = { useCable() },
+                onDismiss = { btPickerOpen = false },
+            )
+        }
+
+        btWarningFor?.let { device ->
+            BluetoothSlowerWarningDialog(
+                device = device,
+                onConnect = { connectBluetooth(device) },
+                onDismiss = { btWarningFor = null },
             )
         }
 

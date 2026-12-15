@@ -59,6 +59,8 @@ internal fun ChromeBar(
     expectedSignature: String?,
     supervisorReady: Boolean,
     running: Boolean,
+    /** The chosen SPP adapter's name; null means the USB cable. */
+    bluetoothName: String?,
     pageCount: Int,
     currentPage: Int,
     onBack: () -> Unit,
@@ -69,6 +71,8 @@ internal fun ChromeBar(
     onEdit: () -> Unit,
     onSettings: () -> Unit,
     onConnect: () -> Unit,
+    /** Opens the bonded-adapter picker, or returns to the cable when on SPP. */
+    onBluetooth: () -> Unit,
     onPage: (Int) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -91,6 +95,12 @@ internal fun ChromeBar(
                 )
                 TextButton(enabled = supervisorReady, onClick = onConnect) {
                     Text(if (running) "Disconnect" else "Connect")
+                }
+                // The Bluetooth entry sits beside Connect, where the cable's
+                // affordance lives: it picks a bonded SPP adapter, and once one
+                // is chosen it becomes the way back to the cable.
+                TextButton(enabled = supervisorReady, onClick = onBluetooth) {
+                    Text(if (bluetoothName == null) "Bluetooth" else "USB cable")
                 }
             }
 

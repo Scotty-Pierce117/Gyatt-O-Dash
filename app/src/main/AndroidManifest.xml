@@ -5,6 +5,25 @@
         android:name="android.hardware.usb.host"
         android:required="true" />
 
+    <!--
+        Bluetooth Classic SPP (issue #14). The app opens an RFCOMM socket to an
+        adapter the user has already bonded in Android's own Bluetooth settings,
+        so it never pairs, scans or changes the adapter: BLUETOOTH_SCAN is
+        deliberately absent, and so are the fine-location permissions that scan
+        would drag in. Before Android 12 the install-time BLUETOOTH permission is
+        what opening the socket needs; from 12 it is the BLUETOOTH_CONNECT
+        runtime permission, requested at connect time.
+    -->
+    <uses-permission
+        android:name="android.permission.BLUETOOTH"
+        android:maxSdkVersion="30" />
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+
+    <!-- The dash still installs and runs over USB on a phone without Bluetooth. -->
+    <uses-feature
+        android:name="android.hardware.bluetooth"
+        android:required="false" />
+
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
 

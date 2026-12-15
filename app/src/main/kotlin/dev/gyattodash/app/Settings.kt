@@ -25,6 +25,18 @@ data class Settings(
      * scheme is the fallback (and the only scheme before Android 12).
      */
     val dynamicColor: Boolean = true,
+    /**
+     * The Bluetooth SPP adapter to open, by the system's own address; `null`
+     * means the USB-OTG cable, which auto-connects as it always has.
+     */
+    val bluetoothAddress: String? = null,
+    /** The adapter's name when it was picked, for the chrome's return-to-USB label. */
+    val bluetoothName: String? = null,
+    /**
+     * Adapter addresses whose slower-than-a-cable warning the user has seen.
+     * Once per adapter, not once per session: pairing a different puck warns again.
+     */
+    val bluetoothWarned: List<String> = emptyList(),
 )
 
 /**
