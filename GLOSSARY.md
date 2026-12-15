@@ -145,16 +145,16 @@ _Avoid_: dashboard list, collection
 The floating, draggable handle that carries the edit surface's controls — tap to expand into a compact panel, tap again (or touch a gauge, or Back) to collapse. Released, it glides to the nearest screen edge and remembers where you left it for the session.
 _Avoid_: toolbar, FAB, menu
 
-**Gauge palette**:
-The add-gauge surface: a sheet listing **factory gauges** (curated, tuned, read-only, grouped by renderer family; long-press offers Duplicate and Export), **saved gauges** (the phone's `.ltgauge`-shaped library, one JSON per gauge) and **type starters** (blank gauges from the curated renderers). Tapping an entry opens the **preview window**; Place commits the add at the frame's centre, selected, and Back cancels. Long-press acts on a saved entry (duplicate, rename, delete, export).
-_Avoid_: widget drawer, toolbox, gallery
+**Palette window**:
+The add-gauge surface: a dedicated Activity, not a sheet. A landscape split — the gauge catalogue on the left (**factory gauges** in their seven renderer-family sections, **saved gauges**, and **type starters**), a live preview pane on the right rendering the selected gauge on the **test signal**'s sweep, Place under it. All sections start collapsed and remember their expansion per session. Tapping a row previews in the pane; **Place** lands the gauge (frame centre, grid-snapped, selected, one undo step, toast) and the window stays open for the next add; Back is the only exit. Long-press acts on a saved entry (duplicate, rename, delete, export); Import and **Paste gauge JSON** live here too.
+_Avoid_: widget drawer, toolbox, gallery, palette sheet, add-gauge dialog
 
 **Preview window**:
-The dedicated Activity that renders one **gauge** on the **test signal**'s sweep before committing it; confirm (Place for the palette, "Add to library" for **in-app authoring**) commits the caller's action and Back cancels. Not a dialog over the sheet.
+The dedicated Activity that renders one **gauge** on the **test signal**'s sweep before committing it — the accept step for **in-app authoring**, whose confirm is labelled "Add to library"; Back cancels. Not a dialog. The **palette window** has its own embedded preview pane; this Activity is the list-less preview.
 _Avoid_: popup, preview dialog
 
 **Factory gauge**:
-One of the curated, tuned **gauges** shipped with the app and seeded read-only into the **gauge palette** on first run and on every launch, filling only what is missing. A factory gauge opens in the **gauge editor** read-only, but its first edit attempt duplicates it into Your gauges (with a toast) and edits the copy, leaving the factory entry pristine; **Duplicate** on a factory row forks it directly. Re-seeding never overwrites factory files or a user's copy.
+One of the curated, tuned **gauges** shipped with the app and seeded read-only into the **palette window** on first run and on every launch, filling only what is missing. A factory gauge opens in the **gauge editor** read-only, but its first edit attempt duplicates it into Your gauges (with a toast) and edits the copy, leaving the factory entry pristine; **Duplicate** on a factory row forks it directly. Re-seeding never overwrites factory files or a user's copy.
 _Avoid_: default gauge, built-in gauge, preset gauge, template
 
 **Authoring skill**:
