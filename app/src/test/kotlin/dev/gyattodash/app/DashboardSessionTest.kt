@@ -131,26 +131,6 @@ class DashboardSessionTest {
     }
 
     @Test
-    fun `the palette needs no selection and owns Back while it is open`() {
-        // Add gauge is how a from-scratch dash gets its first gauge, so the
-        // palette is a sheet over edit with no selection behind it (issue #65).
-        val restored = DashboardSession(editMode = true, paletteOpen = true).normalized()
-        assertEquals(DashboardSession(editMode = true, paletteOpen = true), restored)
-        assertEquals(
-            "the palette is a sheet Back must let dismiss",
-            true,
-            restored.editSheetOpen(surfaceHasSelection = false, backgroundDraft = false),
-        )
-        // It lives inside edit: leaving edit drops it with no leftover route.
-        assertEquals(
-            DashboardSession(),
-            DashboardSession(editMode = false, paletteOpen = true).normalized(),
-        )
-        val saved = with(DashboardSession.Saver) { with(bundle) { save(restored) } }
-        assertEquals(restored, DashboardSession.Saver.restore(saved!!))
-    }
-
-    @Test
     fun `a saved session round-trips through the saver`() {
         val live = DashboardSession(
             editMode = true,

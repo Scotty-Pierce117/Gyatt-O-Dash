@@ -78,6 +78,17 @@
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|uiMode"
             android:theme="@style/Theme.GyattODash" />
 
+        <!-- The palette window (issue #71, ADR 0006): the add-gauge interface
+             as a dedicated Activity, landscape split with its own preview
+             pane; Back is the only exit. -->
+        <activity
+            android:name=".PaletteWindowActivity"
+            android:exported="false"
+            android:screenOrientation="sensorLandscape"
+            android:windowSoftInputMode="adjustResize"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|uiMode"
+            android:theme="@style/Theme.GyattODash" />
+
         <!-- In-app authoring (issue #69 re-scope): its own Activity/window,
              entered from the library's Author area. -->
         <activity

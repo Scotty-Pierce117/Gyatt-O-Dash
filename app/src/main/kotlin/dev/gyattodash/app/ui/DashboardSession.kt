@@ -38,8 +38,6 @@ internal data class DashboardSession(
     val pickerOpen: Boolean = false,
     /** The page whose Background sheet is open; the sheet re-reads its draft. */
     val backgroundPageId: String? = null,
-    /** The Add-gauge palette sheet is up (issue #65). */
-    val paletteOpen: Boolean = false,
     /** The app-scoped settings surface, opened from the chrome bar. */
     val settingsOpen: Boolean = false,
 ) {
@@ -67,9 +65,6 @@ internal data class DashboardSession(
             groupEditorOpen = selection != null && editorOpen && groupEditorOpen,
             pickerOpen = picker,
             backgroundPageId = backgroundPageId?.takeIf { it.isNotBlank() },
-            // The palette is a sheet over edit and needs no selection: it is
-            // how a from-scratch dash gets its first gauge (issue #65).
-            paletteOpen = paletteOpen,
             settingsOpen = false,
         )
     }
@@ -83,7 +78,6 @@ internal data class DashboardSession(
         KEY_GROUP_EDITOR to groupEditorOpen,
         KEY_PICKER to pickerOpen,
         KEY_BACKGROUND to (backgroundPageId ?: ""),
-        KEY_PALETTE to paletteOpen,
         KEY_SETTINGS to settingsOpen,
     )
 
@@ -92,10 +86,11 @@ internal data class DashboardSession(
      * Back's precedence must ask. A restored selection is only real once the
      * rebuilt surface reports the instance (`surfaceHasSelection`); the
      * Background sheet needs no selection, only a page the document still has
-     * (`backgroundDraft`), and the Add-gauge palette needs none at all.
+     * (`backgroundDraft`). The palette window is its own Activity (issue #71),
+     * so it is not part of this session's Back route.
      */
     fun editSheetOpen(surfaceHasSelection: Boolean, backgroundDraft: Boolean): Boolean =
-        paletteOpen || backgroundDraft || (surfaceHasSelection && (editorOpen || pickerOpen))
+        backgroundDraft || (surfaceHasSelection && (editorOpen || pickerOpen))
 
     companion object {
         /** Nothing open: the state a dashboard starts in. */
@@ -114,7 +109,6 @@ internal data class DashboardSession(
             groupEditorOpen = saved[KEY_GROUP_EDITOR] as? Boolean ?: false,
             pickerOpen = saved[KEY_PICKER] as? Boolean ?: false,
             backgroundPageId = saved[KEY_BACKGROUND] as? String,
-            paletteOpen = saved[KEY_PALETTE] as? Boolean ?: false,
             settingsOpen = saved[KEY_SETTINGS] as? Boolean ?: false,
         ).normalized()
 
@@ -130,7 +124,6 @@ internal data class DashboardSession(
         private const val KEY_GROUP_EDITOR = "groupEditorOpen"
         private const val KEY_PICKER = "pickerOpen"
         private const val KEY_BACKGROUND = "backgroundPageId"
-        private const val KEY_PALETTE = "paletteOpen"
         private const val KEY_SETTINGS = "settingsOpen"
     }
 }

@@ -1,0 +1,51 @@
+package dev.gyattodash.app
+
+import android.content.Context
+import android.content.Intent
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import dev.gyattodash.decoder.PaletteExpansion
+
+/**
+ * The **palette window** (issue #71, ADR 0006): the add-gauge interface as a
+ * dedicated Activity, not a sheet over the edit overlay. Its landscape split
+ * carries the catalogue on the left (~40%) and the live preview pane with
+ * Place on the right (~60%). Back is the only exit: no top-bar chrome and no
+ * Done button.
+ *
+ * The window's own preview pane reuses the same `preview.html` / `preview.js`
+ * mount as [PreviewActivity], which remains untouched as the in-app
+ * authoring accept step. Placement goes through [PalettePlacement] to the
+ * dashboard's existing add-through-session path, and the window stays open
+ * with its expansion state intact for the next add.
+ */
+class PaletteWindowActivity : ComponentActivity() {
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val store = LibraryStore(applicationContext)
+        setContent {
+            GyattTheme(dynamicColor = false) {
+                PaletteWindowScreen(
+                    store = store,
+                    expansion = PaletteWindowSession.expansion,
+                )
+            }
+        }
+    }
+
+    companion object {
+        fun intent(context: Context): Intent = Intent(context, PaletteWindowActivity::class.java)
+    }
+}
+
+/**
+ * The palette window's process-lifetime expansion memory: memory only, never
+ * written to disk, so closing and reopening the window during the app session
+ * remembers which sections were open, while a fresh app start returns every
+ * section to collapsed (issue #71).
+ */
+internal object PaletteWindowSession {
+    val expansion = PaletteExpansion()
+}
