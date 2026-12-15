@@ -397,6 +397,193 @@ async function loadHost(bundle, options = {}) {
   };
 }
 
+// --- the preview window's single-gauge mount (issue #68 re-scope) -----------
+
+/**
+ * Loads `app/src/main/assets/preview.js` against the vendored engine contract
+ * with one gauge document served from `/preview-gauge.ltgauge`, the way
+ * PreviewActivity serves it. Returns the recording GaugeHost options and a
+ * frame driver, plus any bridge reports.
+ */
+async function loadPreview(gauge, options = {}) {
+  const hosts = [];
+  const events = [];
+  const reports = [];
+  const rejectFamilies = new Set(options.rejectFontFamilies ?? []);
+
+  class RecordingHost {
+    constructor(options) {
+      this.options = options;
+      this.gauge = options.gauge;
+      hosts.push(this);
+      events.push({ type: 'host', id: this.gauge?.id });
+    }
+    resize(w, h, dpr) {
+      events.push({ type: 'resize', id: this.gauge?.id, w, h, dpr });
+    }
+    render(ms) {
+      events.push({ type: 'render', id: this.gauge?.id, ms });
+    }
+    dispose() {}
+  }
+
+  const stage = { clientWidth: 320, clientHeight: 320 };
+  const errorBox = { style: {}, textContent: '' };
+  const canvas = makeCanvas();
+  let frame = null;
+  const sandbox = {
+    console,
+    PreviewBridge: {
+      report(message) {
+        reports.push(message);
+      },
+    },
+    document: {
+      readyState: 'complete',
+      createElement: () => makeCanvas(),
+      getElementById: (id) => {
+        if (id === 'gauge') return stage;
+        if (id === 'gauge-canvas') return canvas;
+        if (id === 'error') return errorBox;
+        return null;
+      },
+      addEventListener() {},
+      fonts: {
+        add() {},
+      },
+    },
+    setTimeout: (fn) => { fn(); return 0; },
+    clearTimeout: () => {},
+    GaugeCore: {
+      GaugeHost: RecordingHost,
+      validatePainterSource: () => ({ ok: true, diagnostics: [] }),
+      RecordingSink: class {
+        getOps() {
+          return [];
+        }
+      },
+    },
+    fetch: (url) => {
+      if (!String(url).includes('preview-gauge.ltgauge')) {
+        return Promise.reject(new Error(`unexpected preview fetch: ${url}`));
+      }
+      return Promise.resolve({ ok: true, json: () => Promise.resolve(gauge) });
+    },
+    requestAnimationFrame: (fn) => {
+      frame = fn;
+      return 1;
+    },
+    addEventListener() {},
+    devicePixelRatio: 2,
+  };
+  sandbox.window = sandbox;
+  sandbox.globalThis = sandbox;
+
+  // FontFace creates a rejection path in preview.js only when the gauge embeds fonts.
+  if (options.FontFace) sandbox.FontFace = options.FontFace;
+
+  const previewPath = fileURLToPath(new URL('app/src/main/assets/preview.js', root));
+  runInContext(readFileSync(previewPath, 'utf8'), createContext(sandbox), { filename: 'preview.js' });
+
+  for (let i = 0; i < 12; i += 1) await tick();
+  if (!frame) throw new Error('preview.js did not start its frame loop');
+  if (hosts.length !== 1) throw new Error(`preview.js built ${hosts.length} hosts, expected 1`);
+
+  return {
+    host: hosts[0],
+    events,
+    reports,
+    canvas,
+    /** Advance the preview's frame clock to `ms` since the first frame. */
+    frameAt(ms) {
+      frame(1000 + ms);
+    },
+  };
+}
+
+/**
+ * Pins the preview mount against the shipped engine API: one gauge document
+ * is fetched and mounted once, resized, and its provider sweeps the gauge's
+ * range min -> max -> min over the 8 s cycle (a lamp toggles instead).
+ */
+async function verifyPreview() {
+  const fixture = JSON.parse(readFileSync(bundlePath, 'utf8'));
+  const sweepGauge = (fixture.gauges ?? []).find(
+    (gauge) =>
+      gauge.renderer?.id !== 'led' &&
+      gauge.data?.channel &&
+      typeof gauge.data?.range?.min === 'number' &&
+      typeof gauge.data?.range?.max === 'number' &&
+      gauge.data.range.max > gauge.data.range.min,
+  );
+  if (!sweepGauge) throw new Error('fixture has no gauge with a sweepable channel/range');
+  const gauge = JSON.parse(JSON.stringify(sweepGauge));
+
+  const harness = await loadPreview(gauge);
+  const options = harness.host.options;
+  if (options.gauge?.id !== gauge.id) throw new Error('preview mounted the wrong gauge');
+  if (typeof options.valueProvider !== 'function') {
+    throw new Error('preview gauge has no synthetic value provider');
+  }
+  if (!options.createStaticCanvas || !options.createSandboxRunner) {
+    throw new Error('preview did not pass the engine canvas/runner hooks');
+  }
+  const resized = harness.events.find((event) => event.type === 'resize');
+  if (!resized || resized.w <= 0 || resized.h <= 0) {
+    throw new Error('preview never resized its GaugeHost');
+  }
+
+  const readSweep = (ms) => {
+    harness.frameAt(ms);
+    return options.valueProvider();
+  };
+  const min = gauge.data.range.min;
+  const max = gauge.data.range.max;
+  const at0 = readSweep(0);
+  const atMid = readSweep(4000);
+  const atEnd = readSweep(8000);
+  const close = (a, b) => Math.abs(a - b) < 1e-6;
+  if (!close(at0, min) || !close(atMid, max) || !close(atEnd, min)) {
+    throw new Error(
+      `preview sweep was ${at0}/${atMid}/${atEnd}, expected ${min}/${max}/${min}`,
+    );
+  }
+  if (harness.events.filter((event) => event.type === 'render').length < 3) {
+    throw new Error('preview frame loop did not render the gauge');
+  }
+
+  // An LED lamp toggles its on_when rule so both lamp states are previewable.
+  const lamp = {
+    schema_version: 2,
+    id: 'preview-lamp',
+    name: 'Preview Lamp',
+    data: {
+      channel: 'rpm',
+      range: { min: 0, max: 8000 },
+      on_when: { op: 'gte', value: 6500 },
+    },
+    renderer: { id: 'led' },
+  };
+  const lampHarness = await loadPreview(lamp);
+  const lampRead = (ms) => {
+    lampHarness.frameAt(ms);
+    return lampHarness.host.options.valueProvider();
+  };
+  const on = lampRead(0);
+  const off = lampRead(1800);
+  const onAgain = lampRead(3600);
+  if (on === off || onAgain !== on) {
+    throw new Error(`preview lamp did not toggle: ${on}/${off}/${onAgain}`);
+  }
+
+  return {
+    gauge: gauge.id,
+    range: [min, max],
+    sweep: [at0, atMid, atEnd],
+    lamp: [on, off, onAgain],
+  };
+}
+
 function hostFor(hosts, gaugeId) {
   const matches = hosts.filter((host) => host.gauge?.id === gaugeId);
   if (matches.length === 0) throw new Error(`no host built for gauge ${gaugeId}`);
@@ -2378,6 +2565,7 @@ const gestureZones = await verifyGestureZones(bundle);
 const groups = await verifyGroups();
 const authoredGroup = await verifyStoreAuthoredGroup();
 const labelPictogram = await verifyLabelPictogram();
+const preview = await verifyPreview();
 
 console.log(`ok: ${rendered} gauges rendered from ${bundlePath.split(/[\\/]/).pop()}`);
 console.log(`    engine ${(readFileSync(enginePath).length / 1024).toFixed(0)} KB, ` +
@@ -2411,3 +2599,5 @@ console.log(`    authored group: ${authoredGroup.member} sweeps ` +
 console.log(`    label & pictogram: ${labelPictogram.label} draws "${labelPictogram.text}" in ` +
   `${labelPictogram.font}; ${labelPictogram.pictogram} picks five state arts ` +
   `(fallbacks + group member pinned)`);
+console.log(`    preview: ${preview.gauge} sweeps ${preview.sweep.join(' -> ')} ` +
+  `(range ${preview.range.join('..')}), lamp toggles ${preview.lamp.join(' -> ')}`);

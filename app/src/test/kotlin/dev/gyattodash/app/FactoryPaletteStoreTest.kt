@@ -3,6 +3,7 @@ package dev.gyattodash.app
 import dev.gyattodash.decoder.Backgrounds
 import dev.gyattodash.decoder.DocumentStore
 import dev.gyattodash.decoder.GaugeEdits
+import dev.gyattodash.decoder.GaugeFamilies
 import dev.gyattodash.decoder.GaugeFiles
 import dev.gyattodash.decoder.GaugeLibrary
 import dev.gyattodash.decoder.Thresholds
@@ -347,6 +348,134 @@ class FactoryPaletteStoreTest {
         // The factory entry still stands, read-only.
         assertTrue(store.isFactoryGauge(GaugeFiles.id(factory.document)!!))
         assertEquals("Coolant", store.gaugePalette.entry(factory.id)!!.name)
+    }
+
+    @Test
+    fun `the shipped factory set groups into the seven renderer families in curated order`() {
+        val (store, _) = seededStore()
+        val entries = store.factoryPaletteEntries()
+        val sections = GaugeFamilies.sections(entries)
+
+        // All 40 assets appear exactly once across the family sections.
+        assertEquals(entries.size, sections.sumOf { it.entries.size })
+        assertEquals(entries.map { it.id }.toSet(), sections.flatMap { it.entries }.map { it.id }.toSet())
+        // Section order is the curated family declaration order; every family has a gauge.
+        assertEquals(GaugeFamilies.SECTION_ORDER, sections.map { it.family })
+        // Every row sits in the family of its own renderer id, alphabetically by name.
+        for (section in sections) {
+            for (entry in section.entries) {
+                assertEquals(
+                    "${entry.name} (${entry.rendererId})",
+                    section.family,
+                    GaugeFamilies.familyOfRenderer(entry.rendererId),
+                )
+            }
+            val names = section.entries.map { it.name.lowercase() }
+            assertEquals("rows in ${section.family.id} are alphabetical", names.sorted(), names)
+        }
+        // The shipped roster covers all fourteen renderers.
+        assertEquals(
+            GaugeFiles.STARTER_RENDERERS.toSet(),
+            sections.flatMap { it.entries }.mapNotNull { it.rendererId }.toSet(),
+        )
+        // The worked-example coolant instruments sit under Bars / Circular dials / Readouts / Pictograms.
+        val familyOf = sections.flatMap { s -> s.entries.map { it.name to s.family } }.toMap()
+        assertEquals(dev.gyattodash.decoder.GaugeFamily.Bars, familyOf["Coolant"])
+        assertEquals(dev.gyattodash.decoder.GaugeFamily.Circular, familyOf["Coolant Dial"])
+        assertEquals(dev.gyattodash.decoder.GaugeFamily.Readout, familyOf["Coolant Digital"])
+        assertEquals(dev.gyattodash.decoder.GaugeFamily.Pictogram, familyOf["Coolant Pictogram"])
+    }
+
+    @Test
+    fun `first edit forks a factory placement into Your gauges and switches the session to the copy`() {
+        val (store, root) = seededStore()
+        val entry = store.entries().single()
+        val coolant = store.factoryPaletteEntries().first { it.name == "Coolant" }
+        val factoryFile = File(root.parentFile, "gauges/factory/${coolant.id}.json")
+        val factoryBytes = factoryFile.readBytes()
+        assertNotNull(store.openEditSession(entry.id))
+        val added = store.addGaugeToSession(entry.id, "page-main", coolant.document)
+            as DocumentStore.AddGaugeOutcome.Added
+        assertEquals(GaugeFiles.id(coolant.document), added.gaugeId)
+        val oldDoc = store.gaugeDocument(entry.id, added.gaugeId)!!
+        // Put the factory placement in a group so the fork's membership rewrite is checked.
+        assertTrue(
+            store.createGroup(
+                entry.id,
+                "page-main",
+                added.gaugeId,
+                "Coolant alarm",
+                "clt",
+                Thresholds.Values(lowWarn = 160.0, warn = 225.0, crit = 250.0),
+                emptyMap(),
+                null,
+            ) is dev.gyattodash.decoder.GroupEdits.Outcome.Written,
+        )
+
+        val fork = store.forkFactoryGauge(entry.id, added.gaugeId)
+        assertTrue("fork: $fork", fork is FactoryForkOutcome.Forked)
+        fork as FactoryForkOutcome.Forked
+
+        // The copy is a fresh editable user entry in Your gauges.
+        assertFalse(fork.entry.readOnly)
+        assertEquals("Coolant copy", fork.entry.name)
+        assertFalse(store.isFactoryGauge(fork.gaugeId))
+        assertEquals(fork.gaugeId, GaugeFiles.id(fork.entry.document))
+        assertTrue(store.isFactoryGauge(added.gaugeId))
+        assertTrue(store.paletteEntries().any { it.id == fork.entry.id && !it.readOnly })
+        // The placement and its group membership now point at the copy.
+        assertNull(store.gaugeDocument(entry.id, added.gaugeId))
+        val placed = store.gaugeDocument(entry.id, fork.gaugeId)!!
+        assertEquals(fork.gaugeId, GaugeFiles.id(placed))
+        assertEquals(oldDoc["data"], placed["data"])
+        val state = fork.state
+        assertTrue(state.dashJson.contains(fork.gaugeId))
+        assertTrue(!state.dashJson.contains("\"${added.gaugeId}\""))
+        assertEquals(
+            "coolant-alarm",
+            store.groupSection(entry.id, "page-main", fork.gaugeId)?.group?.id,
+        )
+        // The fork is editable through the ordinary gauge-edit path.
+        val written = store.setGaugeRange(entry.id, fork.gaugeId, 0.0, 300.0)
+        assertTrue("edit after fork: $written", written is GaugeEdits.Outcome.Written)
+
+        // Factory file and palette entry are pristine; re-seed changes nothing.
+        assertTrue(factoryFile.readBytes().contentEquals(factoryBytes))
+        assertTrue(store.isFactoryGauge(GaugeFiles.id(coolant.document)!!))
+        val report = store.seedFactoryGauges(factorySources())
+        assertTrue(report.added.isEmpty())
+        assertTrue(report.refused.isEmpty())
+        assertTrue(factoryFile.readBytes().contentEquals(factoryBytes))
+    }
+
+    @Test
+    fun `a second factory placement re-minted under the prefix forks to the same factory source`() {
+        val (store, _) = seededStore()
+        val entry = store.entries().single()
+        val coolant = store.factoryPaletteEntries().first { it.name == "Coolant" }
+        assertNotNull(store.openEditSession(entry.id))
+        val first = store.addGaugeToSession(entry.id, "page-main", coolant.document)
+            as DocumentStore.AddGaugeOutcome.Added
+        val second = store.addGaugeToSession(entry.id, "page-main", coolant.document)
+            as DocumentStore.AddGaugeOutcome.Added
+        assertTrue(first.gaugeId != second.gaugeId)
+        assertTrue(store.isFactoryGauge(second.gaugeId))
+
+        val fork = store.forkFactoryGauge(entry.id, second.gaugeId)
+        assertTrue("fork: $fork", fork is FactoryForkOutcome.Forked)
+        fork as FactoryForkOutcome.Forked
+        assertEquals("Coolant copy", fork.entry.name)
+        assertFalse(store.isFactoryGauge(fork.gaugeId))
+        // The first factory placement is untouched by the second's fork.
+        assertTrue(store.isFactoryGauge(first.gaugeId))
+        assertNotNull(store.gaugeDocument(entry.id, first.gaugeId))
+        // Both placements still carry their own distinct document.
+        assertEquals(GaugeFiles.id(fork.entry.document), fork.gaugeId)
+        assertNull(store.gaugeDocument(entry.id, second.gaugeId))
+        // The fork's first edit lands on the copy, not on the factory placement.
+        assertTrue(
+            store.setGaugeUnits(entry.id, fork.gaugeId, "K") is GaugeEdits.Outcome.Written,
+        )
     }
 
     @Test

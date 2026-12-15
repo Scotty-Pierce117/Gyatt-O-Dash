@@ -68,6 +68,14 @@
             </intent-filter>
         </activity>
 
+        <!-- The palette's preview-before-place window (issue #68 re-scope):
+             its own Activity/window, never a dialog over the sheet. -->
+        <activity
+            android:name=".PreviewActivity"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|uiMode"
+            android:theme="@style/Theme.GyattODash" />
+
         <service
             android:name=".LinkService"
             android:foregroundServiceType="connectedDevice" />

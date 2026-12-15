@@ -137,6 +137,20 @@ class GaugeLibrary(private val root: File) {
             .firstOrNull { GaugeFiles.id(it.document) == gaugeId }
 
     /**
+     * The factory palette entry a placed gauge's first edit (issue #68
+     * re-scope) should duplicate through [duplicate], or null when the gauge
+     * is not one of the factory set. Also resolves a re-minted second
+     * placement — its document carries the reserved factory prefix but no
+     * factory file carries its id — by matching the placed document's content.
+     */
+    fun factoryEntryToFork(gaugeId: String, placedDocument: JsonObject? = null): Entry? =
+        FactoryFork.sourceFor(
+            gaugeId = gaugeId,
+            placedDocument = placedDocument,
+            factoryEntries = factoryFiles().mapNotNull { file -> read(file, readOnly = true) },
+        )
+
+    /**
      * Whether [gaugeId] names a factory gauge document — either a seeded
      * document id, or a placement re-minted under the factory prefix when the
      * same factory gauge is placed twice in one dash. A user fork gets a fresh

@@ -277,6 +277,59 @@ class DocumentStore(private val root: File) {
         return AddGaugeOutcome.Added(gaugeId, session.state())
     }
 
+    // -- replacing a gauge (issue #68 re-scope, fork on first edit) -------------
+
+    /** What replacing one gauge document produced: its new id and the buffer, or why not. */
+    sealed interface ReplaceGaugeOutcome {
+        data class Replaced(
+            val gaugeId: String,
+            val state: EditSession.State,
+        ) : ReplaceGaugeOutcome
+
+        data class Refused(val message: String) : ReplaceGaugeOutcome
+    }
+
+    /**
+     * Replaces a placed gauge document with another document carrying a fresh
+     * id in one buffered action (issue #68 re-scope): every placement and
+     * group membership naming [oldGaugeId] is re-pointed to the new document's
+     * id and the old document is tombstoned. The factory fork uses this to
+     * switch a placement from the factory document to the user's copy.
+     */
+    fun replaceGauge(
+        id: String,
+        oldGaugeId: String,
+        document: JsonObject,
+    ): ReplaceGaugeOutcome {
+        GaugeFiles.problem(document, "That gauge")?.let {
+            return ReplaceGaugeOutcome.Refused(it)
+        }
+        val newId = GaugeFiles.id(document)
+            ?: return ReplaceGaugeOutcome.Refused("That gauge document has no id.")
+        if (!FILE_ID_PATTERN.matches(newId)) {
+            return ReplaceGaugeOutcome.Refused(
+                "That gauge's id is not a safe document name; re-import the dashboard to repair it.",
+            )
+        }
+        val session = sessions[id]
+            ?: return ReplaceGaugeOutcome.Refused(
+                "Open this dashboard's edit surface before editing a gauge.",
+            )
+        if (session.gauge(oldGaugeId) == null) {
+            return ReplaceGaugeOutcome.Refused(
+                "This dashboard has no document for that gauge; re-import it to repair it.",
+            )
+        }
+        if (newId == oldGaugeId || session.gauge(newId) != null) {
+            return ReplaceGaugeOutcome.Refused(
+                "That gauge id is already used in this dashboard.",
+            )
+        }
+        val replaced = session.replaceGauge(oldGaugeId, document)
+            ?: return ReplaceGaugeOutcome.Refused("That gauge could not be replaced.")
+        return ReplaceGaugeOutcome.Replaced(replaced, session.state())
+    }
+
 
     // -- state ------------------------------------------------------------------
 
@@ -1648,6 +1701,52 @@ class DocumentStore(private val root: File) {
 
         private fun JsonObject.string(key: String): String? =
             (this[key] as? JsonPrimitive)?.contentOrNull
+
+        /**
+         * The dash document with every placement and group membership that
+         * names [oldRef] re-pointed at [newRef] (issue #68 re-scope: a factory
+         * placement switched to the user's fork keeps its layout, overrides
+         * and group membership). Every other field is carried through as-is.
+         */
+        fun withGaugeRef(dash: JsonObject, oldRef: String, newRef: String): JsonObject {
+            if (oldRef == newRef) return dash
+            var next = dash
+            val pages = dash["pages"] as? JsonArray
+            if (pages != null) {
+                val nextPages = pages.map { element ->
+                    val page = element as? JsonObject ?: return@map element
+                    val items = page["items"] as? JsonArray ?: return@map page
+                    val nextItems = items.map { itemElement ->
+                        val item = itemElement as? JsonObject ?: return@map itemElement
+                        if (item.string("gauge_ref") == oldRef) {
+                            JsonObject(item + ("gauge_ref" to JsonPrimitive(newRef)))
+                        } else {
+                            item
+                        }
+                    }
+                    JsonObject(page + ("items" to JsonArray(nextItems)))
+                }
+                next = JsonObject(next + ("pages" to JsonArray(nextPages)))
+            }
+            val groups = next["groups"] as? JsonArray
+            if (groups != null) {
+                val nextGroups = groups.map { groupElement ->
+                    val group = groupElement as? JsonObject ?: return@map groupElement
+                    val members = group["members"] as? JsonArray ?: return@map group
+                    val nextMembers = members.map { memberElement ->
+                        val member = memberElement as? JsonObject ?: return@map memberElement
+                        if (member.string("gauge_ref") == oldRef) {
+                            JsonObject(member + ("gauge_ref" to JsonPrimitive(newRef)))
+                        } else {
+                            member
+                        }
+                    }
+                    JsonObject(group + ("members" to JsonArray(nextMembers)))
+                }
+                next = JsonObject(next + ("groups" to JsonArray(nextGroups)))
+            }
+            return next
+        }
 
         /** One instance of a dash document, found by page id and gauge ref. */
         fun instanceOf(dash: JsonObject, pageId: String, gaugeRef: String): JsonObject? {
