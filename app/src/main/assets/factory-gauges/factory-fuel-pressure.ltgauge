@@ -8,6 +8,7 @@
       "fuelPress",
       "fuel_pressure",
       "fuelPress1",
+      "fuel_press1_psi",
       "sensor03"
     ],
     "units": "psi",
@@ -35,13 +36,18 @@
       "value": "#e2e8f0",
       "warn": "#f59e0b",
       "crit": "#ef4444",
-      "low_warn": "#38bdf8",
+      "low_warn": "#4fc3f7",
       "low_crit": "#8b5cf6",
       "plate": "#0b0e13",
       "glow": "#f43f5e"
     }
   },
   "motion": {
-    "preset": "analog"
+    "preset": "analog",
+    "elements": {
+      "zone": {
+        "jitter": 1
+      }
+    }
   }
 }

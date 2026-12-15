@@ -3,11 +3,12 @@
   "id": "01J8DASHFG1200000000000000",
   "name": "Oil Pressure Dial",
   "data": {
-    "channel": "oilPressure",
+    "channel": "sensor01",
     "fallbacks": [
+      "oilPressure",
       "oilPress",
       "oilpress",
-      "sensor01",
+      "oil_pressure",
       "sensor04"
     ],
     "units": "psi",
@@ -35,13 +36,18 @@
       "value": "#e2e8f0",
       "warn": "#f59e0b",
       "crit": "#ef4444",
-      "low_warn": "#38bdf8",
+      "low_warn": "#4fc3f7",
       "low_crit": "#8b5cf6",
       "plate": "#0b0e13",
       "glow": "#10b981"
     }
   },
   "motion": {
-    "preset": "analog"
+    "preset": "analog",
+    "elements": {
+      "zone": {
+        "jitter": 1
+      }
+    }
   }
 }

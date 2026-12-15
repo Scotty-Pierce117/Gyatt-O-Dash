@@ -49,7 +49,12 @@
     }
   },
   "motion": {
-    "preset": "instant"
+    "preset": "instant",
+    "elements": {
+      "zone": {
+        "jitter": 2
+      }
+    }
   },
   "assets": {
     "images": [
@@ -61,7 +66,7 @@
       {
         "id": "coolant-pict-low_warn",
         "kind": "svg",
-        "data": "PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCI+PHJlY3QgeD0iMjciIHk9IjYiIHdpZHRoPSIxMCIgaGVpZ2h0PSIzNiIgcng9IjUiIGZpbGw9Im5vbmUiIHN0cm9rZT0iIzM4YmRmOCIgc3Ryb2tlLXdpZHRoPSI0Ii8+PHJlY3QgeD0iMjkuNSIgeT0iMjAiIHdpZHRoPSI1IiBoZWlnaHQ9IjI0IiByeD0iMi41IiBmaWxsPSIjMzhiZGY4Ii8+PGNpcmNsZSBjeD0iMzIiIGN5PSI0OCIgcj0iMTAiIGZpbGw9IiMzOGJkZjgiLz48cGF0aCBkPSJNNDIgMTZoOE00MiAyNGg2TTQyIDMyaDgiIGZpbGw9Im5vbmUiIHN0cm9rZT0iIzM4YmRmOCIgc3Ryb2tlLXdpZHRoPSIzIiBzdHJva2UtbGluZWNhcD0icm91bmQiLz48L3N2Zz4="
+        "data": "PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCI+PHJlY3QgeD0iMjciIHk9IjYiIHdpZHRoPSIxMCIgaGVpZ2h0PSIzNiIgcng9IjUiIGZpbGw9Im5vbmUiIHN0cm9rZT0iIzRmYzNmNyIgc3Ryb2tlLXdpZHRoPSI0Ii8+PHJlY3QgeD0iMjkuNSIgeT0iMjAiIHdpZHRoPSI1IiBoZWlnaHQ9IjI0IiByeD0iMi41IiBmaWxsPSIjNGZjM2Y3Ii8+PGNpcmNsZSBjeD0iMzIiIGN5PSI0OCIgcj0iMTAiIGZpbGw9IiM0ZmMzZjciLz48cGF0aCBkPSJNNDIgMTZoOE00MiAyNGg2TTQyIDMyaDgiIGZpbGw9Im5vbmUiIHN0cm9rZT0iIzRmYzNmNyIgc3Ryb2tlLXdpZHRoPSIzIiBzdHJva2UtbGluZWNhcD0icm91bmQiLz48L3N2Zz4="
       },
       {
         "id": "coolant-pict-normal",
@@ -71,7 +76,7 @@
       {
         "id": "coolant-pict-warn",
         "kind": "svg",
-        "data": "PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCI+PHJlY3QgeD0iMjciIHk9IjYiIHdpZHRoPSIxMCIgaGVpZ2h0PSIzNiIgcng9IjUiIGZpbGw9Im5vbmUiIHN0cm9rZT0iI2Y1OWUwYiIgc3Ryb2tlLXdpZHRoPSI0Ii8+PHJlY3QgeD0iMjkuNSIgeT0iMjAiIHdpZHRoPSI1IiBoZWlnaHQ9IjI0IiByeD0iMi41IiBmaWxsPSIjZjU5ZTBiIi8+PGNpcmNsZSBjeD0iMzIiIGN5PSI0OCIgcj0iMTAiIGZpbGw9IiNmNTllMGIiLz48cGF0aCBkPSJNNDIgMTZoOE00MiAyNGg2TTQyIDMyaDgiIGZpbGw9Im5vbmUiIHN0cm9rZT0iI2Y1OWUwYiIgc3Ryb2tlLXdpZHRoPSIzIiBzdHJva2UtbGluZWNhcD0icm91bmQiLz48L3N2Zz4="
+        "data": "PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCI+PHJlY3QgeD0iMjciIHk9IjYiIHdpZHRoPSIxMCIgaGVpZ2h0PSIzNiIgcng9IjUiIGZpbGw9Im5vbmUiIHN0cm9rZT0iI2VhYjMwOCIgc3Ryb2tlLXdpZHRoPSI0Ii8+PHJlY3QgeD0iMjkuNSIgeT0iMjAiIHdpZHRoPSI1IiBoZWlnaHQ9IjI0IiByeD0iMi41IiBmaWxsPSIjZWFiMzA4Ii8+PGNpcmNsZSBjeD0iMzIiIGN5PSI0OCIgcj0iMTAiIGZpbGw9IiNlYWIzMDgiLz48cGF0aCBkPSJNNDIgMTZoOE00MiAyNGg2TTQyIDMyaDgiIGZpbGw9Im5vbmUiIHN0cm9rZT0iI2VhYjMwOCIgc3Ryb2tlLXdpZHRoPSIzIiBzdHJva2UtbGluZWNhcD0icm91bmQiLz48L3N2Zz4="
       },
       {
         "id": "coolant-pict-crit",

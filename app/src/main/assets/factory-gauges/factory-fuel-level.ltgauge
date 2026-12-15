@@ -40,6 +40,11 @@
     }
   },
   "motion": {
-    "preset": "smooth"
+    "preset": "smooth",
+    "elements": {
+      "zone": {
+        "jitter": 1
+      }
+    }
   }
 }
