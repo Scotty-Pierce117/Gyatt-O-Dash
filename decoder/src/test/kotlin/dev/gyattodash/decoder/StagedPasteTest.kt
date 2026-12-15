@@ -1,0 +1,193 @@
+package dev.gyattodash.decoder
+
+import java.io.File
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertTrue
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+
+/**
+ * The staging lifecycle for whole-dashboard authoring (issue #73) at the file
+ * seam: staging writes the pasted documents and clones the donor's channels
+ * verbatim, accept promotes them under a collision-free slug, discard deletes
+ * them, and the orphan sweep clears a crashed preview.
+ */
+class StagedPasteTest {
+
+    @org.junit.jupiter.api.io.TempDir
+    lateinit var tmp: File
+
+    private fun fixtureFile(): File =
+        File(System.getProperty("gdash.fixtures") ?: "../docs/spec/fixtures")
+            .resolve("format-fixture.gdash")
+
+    private fun fixtureText(): String = fixtureFile().readText()
+
+    private fun root(text: String): JsonObject = Json.parseToJsonElement(text).jsonObject
+
+    private fun importedStore(): Pair<DocumentStore, Bundle> {
+        val store = DocumentStore(tmp.resolve("library"))
+        val fixture = Bundle.parse(fixtureText())
+        store.thaw(fixture, fixtureFile().readBytes(), patchesJson = null)
+        return store to fixture
+    }
+
+    private fun pastedBundle(orientation: String? = "portrait", viewportAspect: Double? = 1.5): String {
+        val viewport = viewportAspect?.let {
+            ""","viewport":{"aspect":$it,"safe_insets":{"top":0,"right":0,"bottom":0,"left":0}}"""
+        } ?: ""
+        val orientationField = orientation?.let { ""","orientation":"$it"""" } ?: ""
+        return """
+            {
+              "kind":"gdash","format_version":2,"min_reader":2,"dashboard_id":"ignored",
+              "dash":{
+                "schema_version":2,"name":"Pasted Cruiser",
+                "pages":[{"id":"main","name":"Main","items":[
+                  {"gauge_ref":"g1","layout":{"x":0.1,"y":0.1,"w":0.4,"h":0.4}}
+                ]}]
+              },
+              "gauges":[
+                {"schema_version":2,"id":"g1","name":"Oil","data":{"channel":"oilPressure",
+                 "range":{"min":0,"max":120}},"renderer":{"id":"analog-dial"}}
+              ],
+              "channels":{}
+              $orientationField
+              $viewport
+            }
+        """.trimIndent()
+    }
+
+    private fun parsed(text: String = pastedBundle()): PastedDashboard {
+        val check = PastedDashboards.validate(text)
+        assertTrue(check is PastedDashboards.Check.Ok, "expected valid, got $check")
+        return (check as PastedDashboards.Check.Ok).dashboard
+    }
+
+    private fun JsonObject.string(key: String): String? =
+        (this[key] as? JsonPrimitive)?.contentOrNull
+
+    @Test
+    fun `staging writes pasted documents and clones the donor channels and hints`() {
+        val (store, fixture) = importedStore()
+        val stagedId = store.newStagedId()
+        val staged = store.stagePasted(stagedId, parsed(), fixture.dashboardId)
+
+        assertEquals(stagedId, staged.stagedId)
+        assertEquals("Pasted Cruiser", staged.summary.name)
+        assertEquals(1, staged.summary.pages)
+        assertEquals(1, staged.summary.gauges)
+        assertEquals(1, staged.summary.instances)
+        assertEquals(fixture.iniSignature, staged.signature)
+        // The pasted bundle's own orientation/viewport win over the donor's.
+        assertEquals("portrait", staged.orientation)
+
+        val stagedDir = store.stagedEntryDir(stagedId)
+        assertTrue(File(stagedDir, "dash.json").isFile)
+        assertTrue(File(stagedDir, "channels.json").isFile)
+        assertTrue(File(stagedDir, "manifest.json").isFile)
+        assertEquals(1, File(stagedDir, "gauges").listFiles()!!.size)
+        assertTrue(File(stagedDir, "gauges/g1.json").isFile)
+
+        // The channels block is the donor's raw slice, byte for byte.
+        val clone = File(stagedDir, "channels.json").readText()
+        assertTrue(fixtureText().contains(clone))
+        val manifest = root(File(stagedDir, "manifest.json").readText())
+        assertEquals(1.5, manifest["viewport"]!!.jsonObject["aspect"]!!.jsonPrimitive.content.toDouble())
+        assertEquals("portrait", manifest.string("orientation"))
+        assertEquals(root(fixtureText())["source"], manifest["source"])
+        assertTrue(store.isStaged(stagedId))
+    }
+
+    @Test
+    fun `staging falls back to the donor orientation and viewport when absent`() {
+        val (store, fixture) = importedStore()
+        val stagedId = store.newStagedId()
+        val staged = store.stagePasted(
+            stagedId,
+            parsed(pastedBundle(orientation = null, viewportAspect = null)),
+            fixture.dashboardId,
+        )
+        assertEquals("landscape", staged.orientation)
+        val manifest = root(File(store.stagedEntryDir(stagedId), "manifest.json").readText())
+        assertEquals(
+            2.1667,
+            manifest["viewport"]!!.jsonObject["aspect"]!!.jsonPrimitive.content.toDouble(),
+            1e-9,
+        )
+        assertEquals("landscape", manifest.string("orientation"))
+    }
+
+    @Test
+    fun `accept promotes the staged set under a slug and removes staging`() {
+        val (store, fixture) = importedStore()
+        val stagedId = store.newStagedId()
+        store.stagePasted(stagedId, parsed(), fixture.dashboardId)
+
+        val accepted = store.acceptStaged(stagedId)
+        assertEquals("pasted-cruiser", accepted.id)
+        assertEquals("Pasted Cruiser", accepted.summary.name)
+        assertEquals("portrait", accepted.orientation)
+        assertEquals(fixture.iniSignature, accepted.signature)
+        assertFalse(store.isStaged(stagedId))
+        assertFalse(store.stagedEntryDir(stagedId).exists())
+        assertTrue(store.hasDocuments(accepted.id))
+        assertTrue(store.channelsFile(accepted.id).isFile)
+        assertTrue(store.manifestFile(accepted.id).isFile)
+        assertFalse(store.hasBaseline(accepted.id))
+        assertEquals(1, store.gaugeDocuments(accepted.id).size)
+        assertEquals("Pasted Cruiser", store.summary(accepted.id)!!.name)
+
+        // A second accept collides on the slug and suffixes -2.
+        val second = store.newStagedId()
+        store.stagePasted(second, parsed(), fixture.dashboardId)
+        assertEquals("pasted-cruiser-2", store.acceptStaged(second).id)
+    }
+
+    @Test
+    fun `discard deletes the staged files and sweep clears orphans`() {
+        val (store, fixture) = importedStore()
+        val stagedId = store.newStagedId()
+        store.stagePasted(stagedId, parsed(), fixture.dashboardId)
+        assertTrue(store.isStaged(stagedId))
+
+        assertTrue(store.discardStaged(stagedId))
+        assertFalse(store.stagedEntryDir(stagedId).exists())
+        assertFalse(store.isStaged(stagedId))
+
+        val orphan = store.newStagedId()
+        store.stagePasted(orphan, parsed(), fixture.dashboardId)
+        assertEquals(1, store.sweepStaging())
+        assertFalse(store.stagedEntryDir(orphan).exists())
+        assertFalse(store.isStaged(orphan))
+    }
+
+    @Test
+    fun `a failed staging write removes its own directory`() {
+        val (store, fixture) = importedStore()
+        val stagedId = store.newStagedId()
+        val brokenDash = root(pastedBundle()).let { root ->
+            // Valid to construct, but the gauge has no id so staging fails mid-write.
+            val badGauge = JsonObject(mapOf("schema_version" to JsonPrimitive(2)))
+            PastedDashboard(
+                dash = root["dash"]!!.jsonObject,
+                gauges = listOf(badGauge),
+                viewport = null,
+                orientation = null,
+                name = "Broken",
+            )
+        }
+        assertFailsWith<Exception> {
+            store.stagePasted(stagedId, brokenDash, fixture.dashboardId)
+        }
+        assertFalse(store.stagedEntryDir(stagedId).exists())
+    }
+}

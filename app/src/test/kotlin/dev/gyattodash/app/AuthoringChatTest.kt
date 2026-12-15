@@ -210,6 +210,44 @@ class AuthoringChatTest {
     }
 
     @Test
+    fun `a whole-dashboard reply points to Paste dashboard JSON instead of the gauge refusal`() {
+        val bundle = """
+            {
+              "kind": "gdash",
+              "format_version": 2,
+              "min_reader": 2,
+              "dash": {"schema_version": 2, "name": "Dash", "pages": []},
+              "gauges": [],
+              "channels": {}
+            }
+        """.trimIndent()
+        val pagesOnly = """{"pages":[{"id":"main","name":"Main","items":[]}]}"""
+        val replies = ArrayDeque(
+            listOf(
+                "```json\n$bundle\n```",
+                "```json\n$pagesOnly\n```",
+            ),
+        )
+        val transport = FakeTransport { chatReply(replies.removeFirst()) }
+        val chat = AuthoringChat(configuredStore(), skill, transport)
+
+        val first = expect(chat.send("Make a whole dashboard"), AuthoringChat.SendResult.BundleReply::class.java)
+        assertEquals(
+            "That's a whole dashboard - use Paste dashboard JSON in the library.",
+            first.message,
+        )
+        assertEquals("That's a whole dashboard - use Paste dashboard JSON in the library.", AuthoringChat.BUNDLE_REPLY_MESSAGE)
+        // The conversation stays open for another turn (gauge or repair).
+        val second = expect(chat.send("What about one gauge?"), AuthoringChat.SendResult.BundleReply::class.java)
+        assertEquals(
+            "That's a whole dashboard - use Paste dashboard JSON in the library.",
+            second.message,
+        )
+        val body = Json.parseToJsonElement(transport.requests[1].body).jsonObject
+        assertEquals(4, body["messages"]!!.jsonArray.size)
+    }
+
+    @Test
     fun `a provider failure surfaces the named error and does not poison the history`() {
         var fail = true
         val transport = FakeTransport {
