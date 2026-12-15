@@ -25,16 +25,20 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -50,9 +54,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.webkit.WebViewAssetLoader
 import dev.gyattodash.decoder.ChannelEntry
@@ -69,6 +77,31 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayInputStream
+
+/**
+ * The catalogue column's **+** popup options (issue #72): the two ways a gauge
+ * enters the palette besides picking an existing entry. [label] is both what
+ * the menu row shows and what the phone-check looks for.
+ */
+internal enum class PaletteAddOption(val label: String) {
+    /** The document-picker `.ltgauge` import flow. */
+    ImportLtgauge("Import .ltgauge"),
+
+    /** The existing paste-JSON dialog flow. */
+    PasteJson("Paste gauge JSON"),
+}
+
+/** The popup's one routing decision; pure so its option routing is testable. */
+internal fun routePaletteAddOption(
+    option: PaletteAddOption,
+    importFile: () -> Unit,
+    pasteJson: () -> Unit,
+) {
+    when (option) {
+        PaletteAddOption.ImportLtgauge -> importFile()
+        PaletteAddOption.PasteJson -> pasteJson()
+    }
+}
 
 /**
  * The palette window's content (issue #71, ADR 0006): a landscape split with
@@ -89,9 +122,10 @@ import java.io.ByteArrayInputStream
  *   selected, host pushed). A toast confirms the placement and the window
  *   stays open with its expansion state intact. Back is the only exit: no
  *   top-bar chrome and no Done button.
- * - Long-press row actions (duplicate, rename, delete, export), Import and
- *   Paste gauge JSON live here, with the same behaviour they had in the old
- *   sheet.
+ * - Long-press row actions (duplicate, rename, delete, export) live here with
+ *   the same behaviour they had in the old sheet. Import and Paste gauge JSON
+ *   sit behind a compact **+** at the top of the catalogue column (issue #72),
+ *   keeping the list itself for gauges.
  */
 @Composable
 internal fun PaletteWindowScreen(
@@ -115,6 +149,7 @@ internal fun PaletteWindowScreen(
     var renameFor by remember { mutableStateOf<GaugeLibrary.Entry?>(null) }
     var deleteFor by remember { mutableStateOf<GaugeLibrary.Entry?>(null) }
     var pasteOpen by remember { mutableStateOf(false) }
+    var addOpen by remember { mutableStateOf(false) }
     var placing by remember { mutableStateOf(false) }
     var pendingExport by remember { mutableStateOf<PaletteExport?>(null) }
     // The pre-place editor's transient draft (issue #72): edits land here only,
@@ -292,34 +327,82 @@ internal fun PaletteWindowScreen(
                 .fillMaxHeight()
                 .padding(start = 12.dp, top = 8.dp, bottom = 8.dp, end = 8.dp),
         ) {
-            Text(
-                "Add gauge",
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
-            Text(
-                "Tap a gauge to preview it on the test signal, then Place adds it at " +
-                    "the frame's centre.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.Top,
             ) {
-                TextButton(
-                    onClick = {
-                        importer.launch(
-                            arrayOf(
-                                "application/json",
-                                "application/octet-stream",
-                                "text/plain",
-                                "*/*",
-                            ),
-                        )
-                    },
-                ) { Text("Import .ltgauge") }
-                TextButton(onClick = { pasteOpen = true }) { Text("Paste gauge JSON") }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        "Add gauge",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                        "Tap a gauge to preview it on the test signal, then Place adds it at " +
+                            "the frame's centre.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                // The catalogue's compact + (issue #72): Import and Paste live
+                // in a small anchored popup instead of eating the list's space.
+                Box {
+                    val addColours = MaterialTheme.colorScheme
+                    Surface(
+                        onClick = { addOpen = true },
+                        modifier = Modifier
+                            .size(40.dp)
+                            .semantics { contentDescription = "Import or paste a gauge" },
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (addOpen) {
+                            addColours.secondaryContainer
+                        } else {
+                            Color.Transparent
+                        },
+                        contentColor = if (addOpen) {
+                            addColours.onSecondaryContainer
+                        } else {
+                            addColours.onSurface
+                        },
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Text(
+                                "+",
+                                fontSize = 22.sp,
+                                lineHeight = 22.sp,
+                                maxLines = 1,
+                                modifier = Modifier.clearAndSetSemantics {},
+                            )
+                        }
+                    }
+                    DropdownMenu(
+                        expanded = addOpen,
+                        onDismissRequest = { addOpen = false },
+                    ) {
+                        PaletteAddOption.entries.forEach { option ->
+                            DropdownMenuItem(
+                                text = { Text(option.label) },
+                                onClick = {
+                                    addOpen = false
+                                    routePaletteAddOption(
+                                        option,
+                                        importFile = {
+                                            importer.launch(
+                                                arrayOf(
+                                                    "application/json",
+                                                    "application/octet-stream",
+                                                    "text/plain",
+                                                    "*/*",
+                                                ),
+                                            )
+                                        },
+                                        pasteJson = { pasteOpen = true },
+                                    )
+                                },
+                            )
+                        }
+                    }
+                }
             }
             message?.let {
                 Text(
