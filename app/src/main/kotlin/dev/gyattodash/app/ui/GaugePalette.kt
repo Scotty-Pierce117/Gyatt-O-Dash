@@ -29,6 +29,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.gyattodash.decoder.GaugeFamilies
 import dev.gyattodash.decoder.GaugeFiles
 import dev.gyattodash.decoder.GaugeLibrary
 import kotlinx.serialization.json.JsonObject
@@ -39,9 +40,10 @@ import kotlinx.serialization.json.JsonObject
  * curated renderer. Tapping a row adds it at the frame's centre, selected.
  *
  * - **Factory gauges** (issue #68) lists the seeded, read-only set above the
- *   user's own gauges. Long-press offers Duplicate (the fork into a fully
- *   editable user entry) and Export, never Rename or Delete; the store refuses
- *   those writes as well.
+ *   user's own gauges, grouped into renderer-family sections (curated family
+ *   order; alphabetical by name inside a family — issue #68 re-scope).
+ *   Long-press offers Duplicate (the fork into a fully editable user entry)
+ *   and Export, never Rename or Delete; the store refuses those writes as well.
  * - **Your gauges** loads the user's entries newest first; long-press opens the
  *   row actions (duplicate, rename, delete, export), and the trailing Export is
  *   the same action without the press.
@@ -133,17 +135,26 @@ internal fun GaugePaletteSheet(
                 Spacer(Modifier.height(16.dp))
                 Text("Factory gauges", style = MaterialTheme.typography.titleMedium)
                 Text(
-                    "Tuned and ready to use. Read-only — long-press to Duplicate and make your own.",
+                    "Tuned and ready to use, grouped by family. Your first edit saves a " +
+                        "copy to Your gauges; long-press to Duplicate or Export.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                for (entry in factoryEntries) {
-                    PaletteRow(
-                        title = entry.name,
-                        detail = "Factory · ${entry.rendererId ?: "gauge"}",
-                        onClick = { onAdd(entry.document) },
-                        onLongClick = { actionsFor = entry },
+                for (section in GaugeFamilies.sections(factoryEntries)) {
+                    Spacer(Modifier.height(12.dp))
+                    Text(
+                        "${section.family.label} · ${section.entries.size}",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.primary,
                     )
+                    for (entry in section.entries) {
+                        PaletteRow(
+                            title = entry.name,
+                            detail = "Factory · ${entry.rendererId ?: "gauge"}",
+                            onClick = { onAdd(entry.document) },
+                            onLongClick = { actionsFor = entry },
+                        )
+                    }
                 }
                 Spacer(Modifier.height(20.dp))
                 HorizontalDivider()

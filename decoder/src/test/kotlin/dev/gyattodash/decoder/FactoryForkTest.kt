@@ -16,6 +16,11 @@ import kotlinx.serialization.json.JsonObject
  */
 class FactoryForkTest {
 
+    @org.junit.jupiter.api.AfterEach
+    fun drainScratchWrites() {
+        EditSession.awaitScratchIdle()
+    }
+
     @org.junit.jupiter.api.io.TempDir
     lateinit var tmp: File
 

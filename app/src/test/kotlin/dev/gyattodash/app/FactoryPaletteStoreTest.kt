@@ -3,6 +3,7 @@ package dev.gyattodash.app
 import dev.gyattodash.decoder.Backgrounds
 import dev.gyattodash.decoder.DocumentStore
 import dev.gyattodash.decoder.GaugeEdits
+import dev.gyattodash.decoder.GaugeFamilies
 import dev.gyattodash.decoder.GaugeFiles
 import dev.gyattodash.decoder.GaugeLibrary
 import dev.gyattodash.decoder.Thresholds
@@ -347,6 +348,42 @@ class FactoryPaletteStoreTest {
         // The factory entry still stands, read-only.
         assertTrue(store.isFactoryGauge(GaugeFiles.id(factory.document)!!))
         assertEquals("Coolant", store.gaugePalette.entry(factory.id)!!.name)
+    }
+
+    @Test
+    fun `the shipped factory set groups into the seven renderer families in curated order`() {
+        val (store, _) = seededStore()
+        val entries = store.factoryPaletteEntries()
+        val sections = GaugeFamilies.sections(entries)
+
+        // All 40 assets appear exactly once across the family sections.
+        assertEquals(entries.size, sections.sumOf { it.entries.size })
+        assertEquals(entries.map { it.id }.toSet(), sections.flatMap { it.entries }.map { it.id }.toSet())
+        // Section order is the curated family declaration order; every family has a gauge.
+        assertEquals(GaugeFamilies.SECTION_ORDER, sections.map { it.family })
+        // Every row sits in the family of its own renderer id, alphabetically by name.
+        for (section in sections) {
+            for (entry in section.entries) {
+                assertEquals(
+                    "${entry.name} (${entry.rendererId})",
+                    section.family,
+                    GaugeFamilies.familyOfRenderer(entry.rendererId),
+                )
+            }
+            val names = section.entries.map { it.name.lowercase() }
+            assertEquals("rows in ${section.family.id} are alphabetical", names.sorted(), names)
+        }
+        // The shipped roster covers all fourteen renderers.
+        assertEquals(
+            GaugeFiles.STARTER_RENDERERS.toSet(),
+            sections.flatMap { it.entries }.mapNotNull { it.rendererId }.toSet(),
+        )
+        // The worked-example coolant instruments sit under Bars / Circular dials / Readouts / Pictograms.
+        val familyOf = sections.flatMap { s -> s.entries.map { it.name to s.family } }.toMap()
+        assertEquals(dev.gyattodash.decoder.GaugeFamily.Bars, familyOf["Coolant"])
+        assertEquals(dev.gyattodash.decoder.GaugeFamily.Circular, familyOf["Coolant Dial"])
+        assertEquals(dev.gyattodash.decoder.GaugeFamily.Readout, familyOf["Coolant Digital"])
+        assertEquals(dev.gyattodash.decoder.GaugeFamily.Pictogram, familyOf["Coolant Pictogram"])
     }
 
     @Test
