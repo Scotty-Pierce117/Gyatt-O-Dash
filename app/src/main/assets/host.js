@@ -13,7 +13,10 @@
  *     (and its multi-megabyte background asset),
  *   - a gauge document the phone edited (its display range or units) arrives
  *     through `GyattHost.setGauges`, which replaces the bundle's gauge of that
- *     id by value and rebuilds the host it is drawn by,
+ *     id by value and rebuilds the host it is drawn by; a gauge document the
+ *     bundle does not carry yet (the palette added one, issue #65) is appended
+ *     to the bundle, and the instance that names it arrives with the next
+ *     `setDash`,
  *   - `GyattBridge.report(message)` surfaces anything that went wrong, on screen
  *     as well as in logcat, because a phone in a car has no adb,
  *   - `GyattBridge.loaded(pageCount)` tells Kotlin the surface is live, which is
@@ -672,8 +675,9 @@
    * the static layer is drawn against `data.range` and the readout prints
    * `data.units`, both read once in the constructor. They live in the gauge
    * document rather than the dash, so the signature is handed the bundle's
-   * gauges; an instance naming a gauge the bundle does not carry contributes
-   * an empty fact, exactly as it contributes nothing else.
+   * gauges; an instance naming a gauge the bundle does not carry answers
+   * `'absent'`, a different fact from any document — and the difference is
+   * what rebuilds when a new gauge's document arrives (issue #65).
    *
    * The readout family's typography joins them (stage 3): `style.readout` is
    * the whole text look - font family/weight/italic/tracking, size, alignment
@@ -696,8 +700,13 @@
     });
     function gaugeFacts(ref) {
       var gauge = byId[String(ref)];
-      var data = gauge && gauge.data;
-      if (!data) return '';
+      // Membership itself is a fact: a gauge document the bundle does not
+      // carry (yet) must not answer the same as one that does, or adding a
+      // gauge's document would never rebuild the instance that names it
+      // (issue #65).
+      if (!gauge) return 'absent';
+      var data = gauge.data;
+      if (!data) return 'present';
       // Everything a host is constructed from on the gauge side: the scale and
       // units (the static layer), the standalone thresholds and their zone
       // hysteresis/fade (the state layer), the base state palette the colour
@@ -712,6 +721,7 @@
       var lamp = gauge.style && gauge.style.lamp;
       var images = gauge.assets && gauge.assets.images;
       return JSON.stringify([
+        'present',
         data.range || null,
         data.units == null ? '' : data.units,
         data.low_crit == null ? null : data.low_crit,
@@ -953,6 +963,13 @@
    * range is the scale the static layer was drawn at and the units are
    * printed on the face.
    *
+   * **A new gauge document is added** (issue #65): the palette's Add creates
+   * one in the dash's gauge set, and the host's bundle is what every instance
+   * is built from. A document this bundle does not carry yet is appended, so
+   * the instance that references it has something to draw; the instance itself
+   * arrives through `setDash`, and the signature's presence fact is what makes
+   * the later push rebuild.
+   *
    * Returns whether anything rebuild; the same document again is a no-op, and
    * unusable input is reported rather than thrown.
    */
@@ -973,21 +990,28 @@
     }
     if (!state.bundle) return false;
 
-    var byId = {};
-    list.forEach(function (gauge) {
-      if (gauge && gauge.id != null) byId[String(gauge.id)] = gauge;
-    });
     var previous = bundleGauges();
-    var replaced = 0;
-    var next = previous.map(function (gauge) {
-      var edited = gauge && byId[String(gauge.id)];
-      if (!edited) return gauge;
-      replaced += 1;
-      return edited;
+    var next = previous.slice();
+    var touched = 0;
+    var seen = {};
+    list.forEach(function (gauge) {
+      if (!gauge || gauge.id == null) return;
+      var key = String(gauge.id);
+      if (seen[key]) return;
+      seen[key] = true;
+      var index = -1;
+      for (var i = 0; i < next.length; i += 1) {
+        if (next[i] && String(next[i].id) === key) { index = i; break; }
+      }
+      if (index >= 0) {
+        next[index] = gauge;
+      } else {
+        // A new gauge document: the dashboard's gauge set grew (issue #65).
+        next.push(gauge);
+      }
+      touched += 1;
     });
-    // A gauge this bundle does not carry is not the dashboard's to add: the
-    // document set decided what renders, and the seam only replaces facts.
-    if (replaced === 0) return false;
+    if (touched === 0) return false;
 
     var changed = bindingSignature(state.dash, previous) !==
       bindingSignature(state.dash, next);

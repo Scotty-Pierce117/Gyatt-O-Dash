@@ -93,6 +93,36 @@ for (const name of ['GaugeHost', 'createTestSignal', 'RecordingSink', 'validateP
   if (!(name in GaugeCore)) throw new Error(`GaugeCore.${name} is missing — host.js calls it`);
 }
 
+/**
+ * The curated renderer set the phone's palette offers starters for (issue
+ * #65), pinned here against the vendored engine's generated constants. The
+ * Kotlin mirror (`GaugeFiles.STARTER_RENDERERS`) is pinned by its JVM test to
+ * the same list, so a re-vendor that adds a renderer fails a gate instead of
+ * silently leaving the palette one type short.
+ */
+const CURATED_RENDERERS = [
+  'analog-dial',
+  'tach',
+  'arc-sweep',
+  'round',
+  'h-bar',
+  'v-bar',
+  'segmented-bar',
+  'digital-readout',
+  'trend',
+  'histogram',
+  'fuel-meter',
+  'led',
+  'label',
+  'pictogram',
+];
+if (JSON.stringify(GaugeCore.BUILTIN_RENDERERS) !== JSON.stringify(CURATED_RENDERERS)) {
+  throw new Error(
+    'the vendored engine\'s BUILTIN_RENDERERS drifted from the palette\'s starter list: ' +
+      JSON.stringify(GaugeCore.BUILTIN_RENDERERS),
+  );
+}
+
 // --- the runner host.js injects, mirrored here ------------------------------
 
 let runnerCalls = 0;
@@ -664,7 +694,9 @@ async function verifyGaugeEdits(bundle) {
     throw new Error('the rebuilt host does not carry the edited state colour');
   }
 
-  // Unusable input is reported, not thrown; an unknown gauge is not added.
+  // Unusable input is reported, not thrown. A gauge document the bundle does
+  // not yet carry is appended (the palette adds gauges, issue #65) but changes
+  // no binding fact while no instance names it, so it must not rebuild.
   const reportsBefore = harness.reports.length;
   harness.host.setGauges('{ not a list');
   if (harness.reports.length <= reportsBefore) {
@@ -674,13 +706,89 @@ async function verifyGaugeEdits(bundle) {
   unknown.id = 'not-in-this-bundle';
   const hostsBefore = harness.hosts.length;
   if (harness.host.setGauges([unknown])) {
-    throw new Error('setGauges added a gauge the bundle does not carry');
+    throw new Error('an unreferenced new gauge reported a rebuild');
   }
   if (harness.hosts.length !== hostsBefore) {
-    throw new Error('an unknown gauge rebuilt the GaugeHost');
+    throw new Error('an unreferenced new gauge rebuilt the GaugeHost');
   }
 
   return { gauge: item.gauge_ref, max: edited.data.range.max, units: reunit.data.units };
+}
+
+// --- adding a gauge (issue #65) ---------------------------------------------
+
+/**
+ * The palette's Add creates a gauge document and an instance in the buffered
+ * session, and the host is built from the **bundle's** gauges. This pins both
+ * halves of the seam:
+ *
+ * 1. a new gauge document pushed before its instance is appended without a
+ *    rebuild (nothing names it yet), and the dash push after it finds the
+ *    gauge and builds a real host;
+ * 2. in the reverse order the dash push reports the missing gauge, and the
+ *    gauge push **must** rebuild — the signature's `'absent'` fact is what
+ *    makes a new gauge's membership a rebuild trigger.
+ */
+async function verifyGaugeAdd(bundle) {
+  const pristine = JSON.parse(JSON.stringify(bundle));
+  const page = pristine.dash?.pages?.[0];
+  const item = page?.items?.[0];
+  const source = (pristine.gauges ?? []).find((gauge) => gauge.id === item?.gauge_ref);
+  if (!page || !item || !source) throw new Error('fixture has no placed gauge to copy');
+
+  const added = JSON.parse(JSON.stringify(source));
+  added.id = '01J8TESTADDGAUGE0000000000';
+  added.name = 'Added gauge';
+  added.data = { ...(added.data ?? {}), channel: source.data?.channel ?? '', range: { min: 0, max: 50 } };
+  added.style = {};
+  added.motion = {};
+  added.assets = {};
+
+  const withInstance = JSON.parse(JSON.stringify(pristine.dash));
+  const addedItem = {
+    gauge_ref: added.id,
+    layout: { x: 0.38, y: 0.38, w: 0.24, h: 0.24 },
+    z: 99,
+  };
+  withInstance.pages[0].items.push(addedItem);
+
+  // Document first, instance after: the order the palette's Add uses.
+  const harness = await loadHost(JSON.parse(JSON.stringify(pristine)));
+  let builds = harness.hosts.length;
+  if (harness.host.setGauges([added])) {
+    throw new Error('a new gauge document with no instance reported a rebuild');
+  }
+  if (harness.hosts.length !== builds) {
+    throw new Error('a new gauge document with no instance rebuilt the GaugeHost');
+  }
+  harness.host.setDash(JSON.stringify(withInstance));
+  if (harness.hosts.length <= builds) {
+    throw new Error('the new gauge instance did not rebuild the GaugeHost');
+  }
+  const addedHost = hostFor(harness.hosts, added.id);
+  if (addedHost.options.gauge?.id !== added.id) {
+    throw new Error('the rebuilt host does not carry the added gauge document');
+  }
+  const placement = harness.host.instances().find((entry) => entry.gauge_ref === added.id);
+  if (!placement || placement.layout.x !== addedItem.layout.x) {
+    throw new Error('the added instance never reached the laid-out surface');
+  }
+
+  // Instance first, document after: the document push must rebuild.
+  const reverse = await loadHost(JSON.parse(JSON.stringify(pristine)));
+  const beforeDocument = reverse.hosts.length;
+  reverse.host.setDash(JSON.stringify(withInstance));
+  if (!reverse.host.setGauges([added])) {
+    throw new Error('the new gauge document reported no rebuild for the instance that names it');
+  }
+  if (reverse.hosts.length <= beforeDocument) {
+    throw new Error('the new gauge document did not rebuild the instance that names it');
+  }
+  if (hostFor(reverse.hosts, added.id).options.gauge?.id !== added.id) {
+    throw new Error('the rebuilt host does not carry the added gauge after a document push');
+  }
+
+  return { gauge: added.id, page: page.id };
 }
 
 // --- the readout family's typography (issue #60, stage 3) --------------------
@@ -2157,6 +2265,7 @@ const canvas = await verifyCanvas(bundle);
 const background = await verifyBackground(bundle);
 const dashEdits = await verifyDashEdits(bundle);
 const gaugeEdits = await verifyGaugeEdits(bundle);
+const gaugeAdd = await verifyGaugeAdd(bundle);
 const typography = await verifyTypography();
 const fonts = await verifyFonts(bundle);
 const frameGate = await verifyFrameGate(bundle);
@@ -2180,6 +2289,8 @@ console.log(`    dash edits: ${dashEdits.gauge} -> ${dashEdits.channel} / ` +
   `${dashEdits.preset} motion, geometry without a rebuild`);
 console.log(`    gauge documents: ${gaugeEdits.gauge} re-scaled to ${gaugeEdits.max} / ` +
   `${gaugeEdits.units}, rebuild only on a binding fact`);
+console.log(`    add gauge: ${gaugeAdd.gauge} joins ${gaugeAdd.page}, document before ` +
+  `instance and membership alone rebuilds`);
 console.log(`    typography: ${typography.gauge} draws "${typography.text}" in ` +
   `${typography.font}`);
 console.log(`    fonts: ${fonts.faces} face(s) decoded before the static paint, ` +
