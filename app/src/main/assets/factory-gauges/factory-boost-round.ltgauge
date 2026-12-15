@@ -7,7 +7,9 @@
     "fallbacks": [
       "MAP",
       "boost",
+      "boostPressure",
       "manifoldPressure",
+      "mapSensor",
       "BOOST"
     ],
     "units": "kPa",
@@ -40,6 +42,11 @@
     }
   },
   "motion": {
-    "preset": "analog"
+    "preset": "analog",
+    "elements": {
+      "zone": {
+        "jitter": 2
+      }
+    }
   }
 }

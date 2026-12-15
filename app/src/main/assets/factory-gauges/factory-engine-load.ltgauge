@@ -3,11 +3,11 @@
   "id": "01J8DASHFG3Z00000000000000",
   "name": "Engine Load",
   "data": {
-    "channel": "fuelLoad",
+    "channel": "load",
     "fallbacks": [
-      "load",
-      "Load",
       "engineLoad",
+      "fuelLoad",
+      "Load",
       "fuelLoad1"
     ],
     "units": "%",
@@ -15,8 +15,6 @@
       "min": 0,
       "max": 100
     },
-    "warn": 85,
-    "crit": 95,
     "digits": 0
   },
   "renderer": {
