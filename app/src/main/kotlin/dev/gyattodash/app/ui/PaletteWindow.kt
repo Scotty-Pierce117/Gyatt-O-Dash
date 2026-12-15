@@ -34,6 +34,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -55,9 +56,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.webkit.WebViewAssetLoader
+import dev.gyattodash.decoder.ChannelEntry
 import dev.gyattodash.decoder.GaugeFamilies
 import dev.gyattodash.decoder.GaugeFiles
 import dev.gyattodash.decoder.GaugeLibrary
+import dev.gyattodash.decoder.PaletteDraft
 import dev.gyattodash.decoder.PaletteExpansion
 import dev.gyattodash.decoder.PalettePreview
 import dev.gyattodash.decoder.PaletteSection
@@ -115,6 +118,22 @@ internal fun PaletteWindowScreen(
     var pasteOpen by remember { mutableStateOf(false) }
     var placing by remember { mutableStateOf(false) }
     var pendingExport by remember { mutableStateOf<PaletteExport?>(null) }
+    // The pre-place editor's transient draft (issue #72): edits land here only,
+    // and are committed to the preview selection when the sheet returns.
+    var editing by remember { mutableStateOf<PaletteEditSession?>(null) }
+    var channels by remember { mutableStateOf<List<ChannelEntry>>(emptyList()) }
+
+    LaunchedEffect(Unit) {
+        channels = withContext(Dispatchers.IO) {
+            runCatching {
+                val last = store.lastUsed() ?: return@runCatching emptyList()
+                when (val opened = store.open(last.id)) {
+                    is OpenResult.Ready -> opened.bundle.channels.catalogue
+                    is OpenResult.Unreadable -> emptyList()
+                }
+            }.getOrDefault(emptyList())
+        }
+    }
 
     fun refresh() {
         runCatching { store.paletteEntries() }
@@ -213,6 +232,21 @@ internal fun PaletteWindowScreen(
                 message = "There is no file picker to save the gauge: ${it.message}"
                 messageIsError = true
             }
+    }
+
+    fun openTransientEditor() {
+        val preview = selection.preview ?: return
+        val session = PaletteEditSession(preview.key, PaletteDraft.of(preview.document))
+        editing = session
+    }
+
+    fun closeTransientEditor() {
+        val session = editing ?: return
+        editing = null
+        val preview = selection.preview
+        if (preview != null && preview.key == session.key && session.draft.edited) {
+            selection = selection.withDocument(session.draft.document)
+        }
     }
 
     fun place(preview: PalettePreview) {
@@ -465,17 +499,40 @@ internal fun PaletteWindowScreen(
                     )
                 }
             }
-            Button(
-                onClick = {
-                    val preview = selection.preview ?: return@Button
-                    place(preview)
-                },
-                enabled = preview != null && !placing,
+            Row(
                 modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Text(if (placing) "Placing…" else "Place")
+                OutlinedButton(
+                    onClick = { openTransientEditor() },
+                    enabled = preview != null && !placing,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text("Edit")
+                }
+                Button(
+                    onClick = {
+                        val selected = selection.preview ?: return@Button
+                        place(selected)
+                    },
+                    enabled = preview != null && !placing,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text(if (placing) "Placing…" else "Place")
+                }
             }
         }
+    }
+
+    // -- the transient pre-place editor (issue #72) ---------------------------
+
+    editing?.let { session ->
+        TransientGaugeEditor(
+            draft = session.draft,
+            channels = channels,
+            onDraft = { updated -> editing = editing?.copy(draft = updated) },
+            onDismiss = { closeTransientEditor() },
+        )
     }
 
     // -- dialogs -------------------------------------------------------------
@@ -913,3 +970,6 @@ private fun PalettePreviewSurface(gaugeJson: String, modifier: Modifier) {
  * the dashboard export follows.
  */
 private data class PaletteExport(val name: String, val text: String)
+
+/** An open transient editor: the previewed row and its edited copy. */
+private data class PaletteEditSession(val key: String, val draft: PaletteDraft)

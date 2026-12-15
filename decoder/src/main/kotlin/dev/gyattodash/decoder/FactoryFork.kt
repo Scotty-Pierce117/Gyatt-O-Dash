@@ -26,10 +26,16 @@ object FactoryFork {
         factoryEntries: List<GaugeLibrary.Entry>,
     ): GaugeLibrary.Entry? {
         if (factoryEntries.isEmpty()) return null
-        factoryEntries.firstOrNull { GaugeFiles.id(it.document) == gaugeId }?.let { return it }
-        if (!gaugeId.startsWith(GaugeLibrary.FACTORY_ID_PREFIX)) return null
-        if (placedDocument == null) return null
+        if (placedDocument == null) {
+            return factoryEntries.firstOrNull { GaugeFiles.id(it.document) == gaugeId }
+        }
+        // The factory-content check: an edited copy (a pre-place transient
+        // edit, issue #72) no longer matches the factory document, so it is
+        // not forked when it is touched again in the dashboard.
         val content = JsonObject(placedDocument - "id")
+        val exact = factoryEntries.firstOrNull { GaugeFiles.id(it.document) == gaugeId }
+        if (exact != null && JsonObject(exact.document - "id") == content) return exact
+        if (!gaugeId.startsWith(GaugeLibrary.FACTORY_ID_PREFIX)) return null
         return factoryEntries.firstOrNull { JsonObject(it.document - "id") == content }
     }
 }

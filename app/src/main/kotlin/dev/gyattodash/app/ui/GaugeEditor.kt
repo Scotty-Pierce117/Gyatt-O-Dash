@@ -157,6 +157,12 @@ internal fun GaugeEditorSheet(
     gauge: GaugeInfo,
     /** True when the gauge's document is a factory gauge (issue #68). */
     readOnly: Boolean = false,
+    /**
+     * True when the sheet edits the palette window's transient pre-place copy
+     * (issue #72): the edits land in the caller's copy only, so the factory
+     * note, group membership and Save-to-palette sections do not apply.
+     */
+    transient: Boolean = false,
     binding: String?,
     preset: String?,
     /** The gauge document's live facts; null when it has no document. */
@@ -232,19 +238,20 @@ internal fun GaugeEditorSheet(
             Spacer(Modifier.height(4.dp))
             Text(
                 when {
+                    transient -> "Editing a copy — nothing is saved until you Place it."
                     readOnly -> "Factory gauge — your first change saves a copy to your gauges."
                     canReset -> "Saves into the dashboard's documents; the Baseline stays untouched."
                     else -> "Saves into the dashboard's documents."
                 },
                 style = MaterialTheme.typography.bodySmall,
-                color = if (readOnly) {
+                color = if (readOnly && !transient) {
                     MaterialTheme.colorScheme.tertiary
                 } else {
                     MaterialTheme.colorScheme.onSurfaceVariant
                 },
             )
 
-            if (readOnly) {
+            if (readOnly && !transient) {
                 // A factory-placed gauge opens read-only (issue #68 re-scope):
                 // the seed file stays pristine, and the first edit attempt
                 // forks the gauge into the user's library and switches this
@@ -410,21 +417,23 @@ internal fun GaugeEditorSheet(
                 onApplyThresholds = onApplyThresholds,
             )
 
-            Spacer(Modifier.height(20.dp))
-            HorizontalDivider()
-            Spacer(Modifier.height(16.dp))
-            GroupSection(
-                gaugeName = gauge.name,
-                binding = binding,
-                facts = facts,
-                group = group,
-                channels = channels,
-                message = message,
-                onCreateGroup = onCreateGroup,
-                onJoinGroup = onJoinGroup,
-                onLeaveGroup = onLeaveGroup,
-                onEditGroup = onEditGroup,
-            )
+            if (!transient) {
+                Spacer(Modifier.height(20.dp))
+                HorizontalDivider()
+                Spacer(Modifier.height(16.dp))
+                GroupSection(
+                    gaugeName = gauge.name,
+                    binding = binding,
+                    facts = facts,
+                    group = group,
+                    channels = channels,
+                    message = message,
+                    onCreateGroup = onCreateGroup,
+                    onJoinGroup = onJoinGroup,
+                    onLeaveGroup = onLeaveGroup,
+                    onEditGroup = onEditGroup,
+                )
+            }
 
             Spacer(Modifier.height(20.dp))
             HorizontalDivider()
@@ -470,7 +479,7 @@ internal fun GaugeEditorSheet(
                 )
             }
 
-            if (!readOnly) {
+            if (!readOnly && !transient) {
                 Spacer(Modifier.height(20.dp))
                 HorizontalDivider()
                 Spacer(Modifier.height(16.dp))

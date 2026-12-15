@@ -129,4 +129,40 @@ class EditBubbleTest {
         assertEquals(20f, target.y, 0f)
         assertEquals(Offset(20f, 20f), bubbleCentre(BubbleSpot(0f, 1f), 40f, 40f, 36f))
     }
+
+    // -- the + popup (issue #72) ----------------------------------------------
+
+    @Test
+    fun `the + popup offers exactly Browse catalogue and Write with AI`() {
+        assertEquals(
+            listOf("Browse catalogue", "Write with AI"),
+            AddGaugeOption.entries.map { it.label },
+        )
+    }
+
+    @Test
+    fun `Browse catalogue routes to the palette window and only it`() {
+        var browsed = 0
+        var authored = 0
+        routeAddGaugeOption(
+            AddGaugeOption.BrowseCatalogue,
+            browseCatalogue = { browsed += 1 },
+            writeWithAi = { authored += 1 },
+        )
+        assertEquals(1, browsed)
+        assertEquals(0, authored)
+    }
+
+    @Test
+    fun `Write with AI routes to the authoring conversation and only it`() {
+        var browsed = 0
+        var authored = 0
+        routeAddGaugeOption(
+            AddGaugeOption.WriteWithAi,
+            browseCatalogue = { browsed += 1 },
+            writeWithAi = { authored += 1 },
+        )
+        assertEquals(0, browsed)
+        assertEquals(1, authored)
+    }
 }

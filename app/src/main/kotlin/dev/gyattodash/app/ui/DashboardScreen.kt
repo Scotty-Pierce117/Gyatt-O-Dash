@@ -439,6 +439,18 @@ fun DashboardScreen(
     }
 
     /**
+     * Opens the in-app authoring conversation (issue #72): the same entry the
+     * library's Author action uses, reached from the edit bubble's + popup.
+     */
+    fun openAuthoring() {
+        bubbleExpanded = false
+        runCatching { context.startActivity(AuthoringActivity.intent(context)) }
+            .onFailure {
+                error = "There is no authoring window to open: ${it.message}"
+            }
+    }
+
+    /**
      * Adds one palette document through the buffered session (issue #65): the
      * add is one undo step, lands at the frame's centre on the page the host
      * is showing, and becomes the selection so the finger can drag it at once.
@@ -1246,7 +1258,13 @@ fun DashboardScreen(
                     onToggleGrid = { gridOn = !gridOn },
                     onAlign = { alignSelected(it) },
                     onBackground = { openBackground() },
-                    onAddGauge = { openPaletteWindow() },
+                    onAddOption = { option ->
+                        routeAddGaugeOption(
+                            option,
+                            browseCatalogue = { openPaletteWindow() },
+                            writeWithAi = { openAuthoring() },
+                        )
+                    },
                     onResetAll = {
                         // "Reset all" is now "Reset to Baseline": the whole
                         // document set restored **in the buffer**, so it is an

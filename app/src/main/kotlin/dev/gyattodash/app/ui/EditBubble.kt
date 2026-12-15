@@ -21,6 +21,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -62,6 +63,31 @@ import kotlin.math.roundToInt
  * — bring the bubble back to the same place, which is why this is the shape
  * the session saves.
  */
+/**
+ * The panel's **+** popup options (issue #72): choose an add-gauge entry path
+ * and the popup closes. [label] is both what the menu row shows and what the
+ * phone-check looks for.
+ */
+internal enum class AddGaugeOption(val label: String) {
+    /** Opens the palette window, the same entry path Add gauge had before. */
+    BrowseCatalogue("Browse catalogue"),
+
+    /** Starts the in-app authoring conversation, the library's Author entry. */
+    WriteWithAi("Write with AI"),
+}
+
+/** The popup's one routing decision; pure so its option routing is testable. */
+internal fun routeAddGaugeOption(
+    option: AddGaugeOption,
+    browseCatalogue: () -> Unit,
+    writeWithAi: () -> Unit,
+) {
+    when (option) {
+        AddGaugeOption.BrowseCatalogue -> browseCatalogue()
+        AddGaugeOption.WriteWithAi -> writeWithAi()
+    }
+}
+
 internal data class BubbleSpot(val x: Float, val y: Float) {
     companion object {
         /**
@@ -218,8 +244,8 @@ internal fun EditBubble(
     onAlign: (AlignCommand) -> Unit,
     onBackground: () -> Unit,
     onResetAll: () -> Unit,
-    /** Opens the Add-gauge palette: the phone's way to add a gauge (#65). */
-    onAddGauge: () -> Unit,
+    /** The + popup's choice: Browse catalogue or Write with AI (#72). */
+    onAddOption: (AddGaugeOption) -> Unit,
 ) {
     val density = LocalDensity.current
     val handlePx = with(density) { BUBBLE_SIZE.toPx() }
@@ -330,7 +356,7 @@ internal fun EditBubble(
                     onAlign = onAlign,
                     onBackground = onBackground,
                     onResetAll = onResetAll,
-                    onAddGauge = onAddGauge,
+                    onAddOption = onAddOption,
                 )
             }
 
@@ -434,11 +460,14 @@ private fun EditBubblePanel(
     onAlign: (AlignCommand) -> Unit,
     onBackground: () -> Unit,
     onResetAll: () -> Unit,
-    onAddGauge: () -> Unit,
+    onAddOption: (AddGaugeOption) -> Unit,
 ) {
     // The 9-point popover is a detail of the panel: it closes on any command,
     // and a selection that goes away takes it with the commands it offered.
     var alignOpen by remember { mutableStateOf(false) }
+    // The + popup (issue #72): anchored, momentary, choose-and-gone. Material's
+    // DropdownMenu dismisses on Back and on a tap outside.
+    var addOpen by remember { mutableStateOf(false) }
     LaunchedEffect(canAlign) {
         if (!canAlign) alignOpen = false
     }
@@ -540,14 +569,53 @@ private fun EditBubblePanel(
                 )
             }
             // Adding is the one command that grows the dash rather than
-            // changing it, so it gets its own full-width row (issue #65).
+            // changing it, so it keeps its own row (issues #65, #72): a compact
+            // + icon button opening the anchored two-option popup.
             Row(modifier = Modifier.fillMaxWidth()) {
-                BubbleAction(
-                    "+",
-                    "Add gauge",
-                    onClick = onAddGauge,
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                Box {
+                    val addColours = MaterialTheme.colorScheme
+                    Surface(
+                        onClick = { addOpen = true },
+                        modifier = Modifier
+                            .size(48.dp)
+                            .semantics { contentDescription = "Add gauge" },
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (addOpen) {
+                            addColours.secondaryContainer
+                        } else {
+                            Color.Transparent
+                        },
+                        contentColor = if (addOpen) {
+                            addColours.onSecondaryContainer
+                        } else {
+                            addColours.onSurface
+                        },
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Text(
+                                "+",
+                                fontSize = 22.sp,
+                                lineHeight = 22.sp,
+                                maxLines = 1,
+                                modifier = Modifier.clearAndSetSemantics {},
+                            )
+                        }
+                    }
+                    DropdownMenu(
+                        expanded = addOpen,
+                        onDismissRequest = { addOpen = false },
+                    ) {
+                        AddGaugeOption.entries.forEach { option ->
+                            DropdownMenuItem(
+                                text = { Text(option.label) },
+                                onClick = {
+                                    addOpen = false
+                                    onAddOption(option)
+                                },
+                            )
+                        }
+                    }
+                }
             }
         }
     }

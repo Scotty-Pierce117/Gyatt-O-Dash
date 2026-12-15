@@ -1,6 +1,7 @@
 package dev.gyattodash.decoder
 
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 
 /**
  * One collapsible section of the **palette window** (ADR 0006): the factory
@@ -110,6 +111,15 @@ data class PaletteSelection(val preview: PalettePreview? = null) {
     /** The document Place sends, or null while nothing is selected. */
     val placeableDocument: JsonObject? get() = preview?.document
 
+    /**
+     * Replace the previewed document with an edited transient copy while
+     * keeping the row identity (key and title) that selected it.
+     */
+    fun withDocument(document: JsonObject): PaletteSelection {
+        val current = preview ?: return this
+        return copy(preview = current.copy(document = document))
+    }
+
     /** Tap a factory or saved row: preview exactly its stored document. */
     fun selectEntry(entry: GaugeLibrary.Entry): PaletteSelection =
         PaletteSelection(
@@ -140,5 +150,129 @@ data class PaletteSelection(val preview: PalettePreview? = null) {
     companion object {
         /** Nothing selected: the empty-state hint until a row is tapped. */
         val NONE = PaletteSelection()
+    }
+}
+
+/**
+ * The palette window's **transient edit copy** (issue #72).
+ *
+ * **Edit** beside Place opens the gauge editor against one of these instead of
+ * a library entry or a dashboard session. The draft starts as the previewed
+ * document, and every edit returns a new draft: nothing is written to the
+ * library, nothing forks into Your gauges, and no dashboard session document
+ * changes until Place sends [document] through the existing add path.
+ *
+ * Once a factory-origin document is actually edited, the copy gets a fresh
+ * ordinary user id. That makes the placed result an ordinary user gauge: the
+ * factory entry stays pristine, [FactoryFork]'s content match no longer
+ * recognises it as the factory document, and touching the placement again in
+ * the dashboard edits it directly instead of forking it.
+ */
+class PaletteDraft private constructor(
+    /** The document as selected from the palette; never changed by an edit. */
+    val source: JsonObject,
+    /** The working copy served to the preview and sent to Place. */
+    val document: JsonObject,
+) {
+    /** Whether any edit has moved the working copy away from the source. */
+    val edited: Boolean get() = document != source
+
+    /** What one transient edit did: the new draft, or why it was refused. */
+    sealed interface Result {
+        data class Edited(val draft: PaletteDraft) : Result
+
+        data class Refused(val message: String) : Result
+    }
+
+    private fun commit(next: JsonObject): PaletteDraft {
+        if (next == document) return this
+        val id = GaugeFiles.id(next)
+        val identified = if (id != null && id.startsWith(GaugeLibrary.FACTORY_ID_PREFIX)) {
+            GaugeFiles.withId(next, GaugeFiles.newId())
+        } else {
+            next
+        }
+        return PaletteDraft(source, identified)
+    }
+
+    private fun accept(next: JsonObject): Result = Result.Edited(commit(next))
+
+    /** The channel binding in the gauge document (`data.channel`). */
+    fun withChannel(channel: String): Result {
+        val clean = channel.trim()
+        if (clean.isEmpty()) return Result.Refused("A gauge needs a channel.")
+        val data = (document["data"] as? JsonObject) ?: JsonObject(emptyMap())
+        val next = JsonObject(
+            document + ("data" to JsonObject(data + ("channel" to JsonPrimitive(clean)))),
+        )
+        return accept(next)
+    }
+
+    /** The display range (`data.range`), validated like the store's write. */
+    fun withRange(min: Double, max: Double): Result {
+        GaugeEdits.rangeProblem(min, max)?.let { return Result.Refused(it) }
+        return accept(GaugeEdits.withRange(document, min, max))
+    }
+
+    /** The units (`data.units`); blank removes them. */
+    fun withUnits(units: String?): Result = accept(GaugeEdits.withUnits(document, units))
+
+    /** Range and units as one edit, the way the editor's Apply button runs. */
+    fun withRangeAndUnits(min: Double, max: Double, units: String?): Result {
+        GaugeEdits.rangeProblem(min, max)?.let { return Result.Refused(it) }
+        val next = GaugeEdits.withUnits(GaugeEdits.withRange(document, min, max), units)
+        return accept(next)
+    }
+
+    /** The gauge response preset (`motion.preset`). */
+    fun withMotionPreset(preset: String): Result {
+        val clean = preset.trim()
+        if (clean.isEmpty()) return Result.Refused("Choose a gauge response preset.")
+        val motion = (document["motion"] as? JsonObject) ?: JsonObject(emptyMap())
+        val next = JsonObject(
+            document + ("motion" to JsonObject(motion + ("preset" to JsonPrimitive(clean)))),
+        )
+        return accept(next)
+    }
+
+    /** The standalone thresholds, zone jitter and fade. */
+    fun withThresholds(
+        thresholds: Thresholds.Values,
+        jitter: Double?,
+        fadeMs: Double?,
+    ): Result {
+        Thresholds.problem(thresholds)?.let { return Result.Refused(it) }
+        Thresholds.marginProblem(jitter, "Jitter")?.let { return Result.Refused(it) }
+        Thresholds.fadeProblem(fadeMs)?.let { return Result.Refused(it) }
+        return accept(GaugeEdits.withThresholds(document, thresholds, jitter, fadeMs))
+    }
+
+    /** One base state colour of the gauge's palette. */
+    fun withStateColour(token: String, colour: String?): Result {
+        StateColours.problem(token, colour)?.let { return Result.Refused(it) }
+        return accept(GaugeEdits.withStateColour(document, token, colour))
+    }
+
+    /** The readout family's typography and digit count. */
+    fun withTypography(typography: GaugeEdits.Typography): Result {
+        GaugeEdits.typographyProblem(typography)?.let { return Result.Refused(it) }
+        return accept(GaugeEdits.withTypography(document, typography))
+    }
+
+    /** The label renderer's authored text and typography. */
+    fun withLabelTypography(label: GaugeEdits.LabelTypography): Result {
+        GaugeEdits.labelProblem(label)?.let { return Result.Refused(it) }
+        return accept(GaugeEdits.withLabelTypography(document, label))
+    }
+
+    /** One pictogram state's artwork; a null asset removes the slot. */
+    fun withPictogramImage(state: String, asset: JsonObject?): Result {
+        GaugeEdits.pictogramImageProblem(state)?.let { return Result.Refused(it) }
+        return accept(GaugeEdits.withPictogramImage(document, state, asset))
+    }
+
+    companion object {
+        /** Start a transient copy of [document]; the source is not modified. */
+        fun of(document: JsonObject): PaletteDraft = PaletteDraft(document, document)
     }
 }

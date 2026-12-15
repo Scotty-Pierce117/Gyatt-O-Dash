@@ -7,6 +7,7 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
+import kotlinx.serialization.json.contentOrNull
 
 
 /**
@@ -180,5 +181,169 @@ class PaletteWindowTest {
         val second = (PaletteSelection.NONE.selectStarter("tach") as PaletteSelect.Selected)
             .selection.preview!!.document
         assertTrue(GaugeFiles.id(first) != GaugeFiles.id(second), "two taps must not place the same document id")
+    }
+
+    // -- the transient edit copy (issue #72) -----------------------------------
+
+    private fun edited(result: PaletteDraft.Result): PaletteDraft =
+        (result as? PaletteDraft.Result.Edited)?.draft
+            ?: error("expected an edited draft, got $result")
+
+    private fun refused(result: PaletteDraft.Result): PaletteDraft.Result.Refused =
+        result as? PaletteDraft.Result.Refused
+            ?: error("expected a refusal, got $result")
+
+    @Test
+    fun `editing a transient copy never touches the library entry or its document`() {
+        val factory = entry("tach", "Race Tach", "factory-tach", readOnly = true)
+        val source = factory.document
+        val sourceText = source.toString()
+        val draft = PaletteDraft.of(source)
+        assertFalse(draft.edited)
+        assertEquals(sourceText, draft.document.toString())
+
+        val ranged = edited(draft.withRangeAndUnits(0.0, 9000.0, "rpm"))
+        assertTrue(ranged.edited)
+        assertEquals(9000.0, GaugeEdits.facts(ranged.document).max)
+        assertEquals("rpm", GaugeEdits.facts(ranged.document).units)
+
+        val tuned = edited(
+            ranged.withThresholds(Thresholds.Values(warn = 7000.0, crit = 8000.0), 50.0, 120.0),
+        )
+        assertEquals(7000.0, GaugeEdits.facts(tuned.document).thresholds.warn)
+
+        val coloured = edited(tuned.withStateColour("warn", "#ff0000"))
+        assertEquals("#ff0000", GaugeEdits.facts(coloured.document).palette["warn"])
+
+        val moved = edited(coloured.withMotionPreset("racing"))
+        assertEquals("racing", infoOf(moved.document)["motionPreset"])
+
+        val rebound = edited(moved.withChannel("RPMValue"))
+        assertEquals("RPMValue", infoOf(rebound.document)["channel"])
+
+        // The source document and its palette entry are untouched throughout.
+        assertEquals(sourceText, source.toString())
+        assertEquals(sourceText, factory.document.toString())
+        assertFalse(draft.edited)
+    }
+
+    @Test
+    fun `refused transient edits leave the draft unchanged`() {
+        val source = GaugeFiles.withId(GaugeFiles.starter("digital-readout")!!, "my-readout")
+        val draft = PaletteDraft.of(source)
+        val badRange = refused(draft.withRangeAndUnits(100.0, 100.0, "rpm"))
+        assertTrue(badRange.message.contains("less than"))
+        val badWeight = refused(draft.withTypography(GaugeEdits.Typography(weight = 50)))
+        assertTrue(badWeight.message.contains("weight"))
+        val badThresholds = refused(
+            draft.withThresholds(Thresholds.Values(warn = 90.0, crit = 80.0), null, null),
+        )
+        assertTrue(badThresholds.message.isNotBlank())
+        val badColour = refused(draft.withStateColour("warn", "not-a-colour"))
+        assertTrue(badColour.message.contains("not-a-colour"))
+        val blankLabel = refused(draft.withLabelTypography(GaugeEdits.LabelTypography(text = "")))
+        assertTrue(blankLabel.message.contains("empty"))
+        assertFalse(draft.edited)
+    }
+
+    @Test
+    fun `typography label and pictogram edits land on the transient copy only`() {
+        val readoutSource = GaugeFiles.withId(GaugeFiles.starter("digital-readout")!!, "my-readout")
+        val readout = PaletteDraft.of(readoutSource)
+        val styled = edited(
+            readout.withTypography(GaugeEdits.Typography(family = "Dash Sans", size = 0.5, digits = 2)),
+        )
+        assertEquals("Dash Sans", GaugeEdits.facts(styled.document).typography.family)
+        assertEquals(2, GaugeEdits.facts(styled.document).typography.digits)
+        assertEquals(readoutSource, readout.document)
+
+        val labelSource = GaugeFiles.withId(GaugeFiles.starter("label")!!, "my-label")
+        val label = PaletteDraft.of(labelSource)
+        val retexted = edited(
+            label.withLabelTypography(GaugeEdits.LabelTypography(text = "Coolant °F", align = "right")),
+        )
+        assertEquals("Coolant °F", GaugeEdits.facts(retexted.document).label.text)
+        assertEquals(labelSource, label.document)
+
+        val pictogramSource = GaugeFiles.withId(GaugeFiles.starter("pictogram")!!, "my-pictogram")
+        val gift = PaletteDraft.of(pictogramSource)
+        val asset = kotlinx.serialization.json.buildJsonObject {
+            put("id", kotlinx.serialization.json.JsonPrimitive("pict-warn"))
+            put("kind", kotlinx.serialization.json.JsonPrimitive("svg"))
+            put("data", kotlinx.serialization.json.JsonPrimitive("PHN2Zz48L3N2Zz4="))
+        }
+        val art = edited(gift.withPictogramImage("warn", asset))
+        assertEquals("pict-warn", GaugeEdits.facts(art.document).pictogramImages["warn"])
+        assertEquals(pictogramSource, gift.document)
+    }
+
+    @Test
+    fun `a pre-edited factory copy no longer matches the factory fork check`() {
+        val factoryId = "01J8DASHFG0000000000000001"
+        val factoryDoc = GaugeFiles.withId(GaugeFiles.starter("tach")!!, factoryId)
+        val factory = GaugeLibrary.Entry(
+            id = "factory-tach",
+            name = "Race Tach",
+            document = factoryDoc,
+            updatedAt = 1L,
+            readOnly = true,
+        )
+        // Before editing, the exact factory document is still factory origin.
+        assertEquals(
+            "factory-tach",
+            FactoryFork.sourceFor(factoryId, factoryDoc, listOf(factory))?.id,
+        )
+
+        val draft = PaletteDraft.of(factoryDoc)
+        val editedDoc = edited(draft.withRangeAndUnits(0.0, 9000.0, "rpm")).document
+        val editedId = GaugeFiles.id(editedDoc)!!
+        // The edited copy is an ordinary user document with a fresh id.
+        assertTrue(editedId != factoryId)
+        assertFalse(editedId.startsWith(GaugeLibrary.FACTORY_ID_PREFIX))
+        assertNull(FactoryFork.sourceFor(editedId, editedDoc, listOf(factory)))
+        // Even with a factory-prefixed (re-minted) id or the original factory
+        // id, the edited content fails the factory-content check.
+        assertNull(FactoryFork.sourceFor("01J8DASHFG0000000000000002", editedDoc, listOf(factory)))
+        assertNull(FactoryFork.sourceFor(factoryId, editedDoc, listOf(factory)))
+        // The library entry's source document is pristine.
+        assertEquals(factoryDoc, factory.document)
+    }
+
+    @Test
+    fun `a saved gauge keeps its id when edited`() {
+        val savedDoc = GaugeFiles.withId(GaugeFiles.starter("tach")!!, "saved-tach")
+        val saved = PaletteDraft.of(savedDoc)
+        // A no-op edit does not rewrite identity.
+        val same = edited(saved.withRangeAndUnits(0.0, 100.0, null))
+        assertEquals("saved-tach", GaugeFiles.id(same.document))
+        val changed = edited(saved.withRange(0.0, 9000.0))
+        assertEquals("saved-tach", GaugeFiles.id(changed.document))
+        assertTrue(changed.edited)
+        assertNull(GaugeFiles.problem(changed.document, "edited copy"))
+    }
+
+    @Test
+    fun `withDocument replaces the previewed document and keeps the row identity`() {
+        val factory = entry("tach", "Race Tach", "factory-tach", readOnly = true)
+        val selection = PaletteSelection.NONE.selectEntry(factory)
+        val draft = PaletteDraft.of(factory.document)
+        val editedDoc = edited(draft.withUnits("rpm")).document
+        val replaced = selection.withDocument(editedDoc)
+        assertEquals("entry:factory-tach", replaced.preview!!.key)
+        assertEquals("Race Tach", replaced.preview!!.title)
+        assertSame(editedDoc, replaced.preview!!.document)
+        assertSame(editedDoc, replaced.placeableDocument)
+        // An empty selection stays empty.
+        assertSame(PaletteSelection.NONE, PaletteSelection.NONE.withDocument(editedDoc))
+    }
+
+    /** Reads the few document facts the transient-edit test asserts. */
+    private fun infoOf(document: kotlinx.serialization.json.JsonObject): Map<String, String?> {
+        val data = document["data"] as? kotlinx.serialization.json.JsonObject
+        val motion = document["motion"] as? kotlinx.serialization.json.JsonObject
+        return mapOf(
+            "channel" to (data?.get("channel") as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull,
+            "motionPreset" to (motion?.get("preset") as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull,
+        )
     }
 }

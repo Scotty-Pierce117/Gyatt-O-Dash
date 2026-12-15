@@ -75,6 +75,18 @@ class FactoryForkTest {
     }
 
     @Test
+    fun `an edited document with the factory id does not fork`() {
+        val (lib, _) = libraryWithFactory()
+        // A pre-place transient edit (issue #72) changes the content while the
+        // id may still be the factory document's: the exact-id match must not
+        // fork an edited copy.
+        val edited = GaugeFiles.withName(factoryDoc(factoryId), "Edited before placing")
+        assertNull(lib.factoryEntryToFork(factoryId, edited))
+        // The untouched document still forks as before.
+        assertEquals("factory-tach", lib.factoryEntryToFork(factoryId, factoryDoc(factoryId))?.id)
+    }
+
+    @Test
     fun `a user gauge is never a factory fork source`() {
         val (lib, _) = libraryWithFactory()
         val user = GaugeFiles.starter("tach")!!
