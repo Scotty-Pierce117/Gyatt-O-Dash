@@ -259,22 +259,33 @@
 
   // --- the mount -------------------------------------------------------------
 
-  function stageSize() {
-    var stage = document.getElementById('gauge');
+  function boxSize(id) {
+    var element = document.getElementById(id);
     return {
-      w: stage ? (stage.clientWidth || 0) : 0,
-      h: stage ? (stage.clientHeight || 0) : 0,
+      w: element ? (element.clientWidth || 0) : 0,
+      h: element ? (element.clientHeight || 0) : 0,
     };
   }
 
+  /**
+   * The gauge box is what the engine paints into, but sizes are named for
+   * both layers (#stage and #gauge) in every report so a zero names the layer
+   * it belongs to instead of leaving the pane silently black.
+   */
+  function sizesText() {
+    var stage = boxSize('stage');
+    var gauge = boxSize('gauge');
+    return 'stage ' + stage.w + 'x' + stage.h + ', gauge ' + gauge.w + 'x' + gauge.h;
+  }
+
   function resize() {
-    var size = stageSize();
+    var size = boxSize('gauge');
     if (!state.host || size.w <= 0 || size.h <= 0) return false;
     state.host.resize(size.w, size.h, Math.min(window.devicePixelRatio || 1, MAX_DPR));
     state.sized = true;
     if (!state.sizeReported) {
       state.sizeReported = true;
-      report('info', 'stage ' + size.w + 'x' + size.h);
+      report('info', sizesText());
     }
     return true;
   }
@@ -292,13 +303,12 @@
     if (resize()) return;
     var timestamp = finiteNumber(now) ? now : 0;
     if (state.stagePollStartedAt === null) state.stagePollStartedAt = timestamp;
-    var size = stageSize();
     if (!state.zeroStageReported &&
         timestamp - state.stagePollStartedAt >= ZERO_STAGE_REPORT_MS) {
       state.zeroStageReported = true;
       report(
         'error',
-        'stage stayed ' + size.w + 'x' + size.h + ' for ' +
+        sizesText() + ' stayed for ' +
           Math.round(timestamp - state.stagePollStartedAt) + ' ms - nothing can paint',
       );
     }

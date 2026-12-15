@@ -1,9 +1,28 @@
 package dev.gyattodash.app
 
 import android.view.View
+import android.webkit.JavascriptInterface
 import android.webkit.WebView
 
 internal const val PREVIEW_URL = "https://appassets.androidplatform.net/assets/preview.html"
+
+/**
+ * The JS bridge both preview surfaces install as `PreviewBridge` (issues #68,
+ * #71). Every mount lifecycle line goes to Diag under the `preview` tag; when
+ * the mount reports a stalled stage, the WebView's own measured Android pixels
+ * are logged beside it, so one diagnostics.log line names both layers: the
+ * page's `#stage`/`#gauge` sizes from JS and the WebView's measured px from
+ * Android.
+ */
+internal class PreviewBridge(private val webView: WebView) {
+    @JavascriptInterface
+    fun report(message: String) {
+        Diag.event("preview", message)
+        if (message.startsWith("error:") && message.contains("nothing can paint")) {
+            Diag.event("preview", "webview ${webView.width}x${webView.height} px")
+        }
+    }
+}
 
 /**
  * Loads the shared preview mount once its WebView is attached and measured

@@ -7,7 +7,6 @@ import android.content.Intent
 import android.graphics.Color as AndroidColor
 import android.os.Bundle
 import android.view.ViewGroup
-import android.webkit.JavascriptInterface
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
@@ -180,15 +179,7 @@ private fun PreviewSurface(gaugeJson: String, modifier: Modifier) {
                 setVScrollingEnabledSafe(false)
                 overScrollMode = WebView.OVER_SCROLL_NEVER
 
-                addJavascriptInterface(
-                    object {
-                        @JavascriptInterface
-                        fun report(message: String) {
-                            Diag.event("preview", message)
-                        }
-                    },
-                    "PreviewBridge",
-                )
+                addJavascriptInterface(PreviewBridge(this), "PreviewBridge")
 
                 webViewClient = object : WebViewClient() {
                     override fun shouldInterceptRequest(

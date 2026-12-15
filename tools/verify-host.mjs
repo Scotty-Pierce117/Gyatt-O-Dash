@@ -399,11 +399,44 @@ async function loadHost(bundle, options = {}) {
 
 // --- the preview window's single-gauge mount (issue #68 re-scope) -----------
 
+const previewHtmlPath = fileURLToPath(new URL('app/src/main/assets/preview.html', root));
+const previewHtml = readFileSync(previewHtmlPath, 'utf8');
+
+/**
+ * The #gauge box is sized as a percentage of its viewport-filling parent
+ * #stage (issue #71): the 0.10.2 phone finding showed a `min(86vw, 58vh)`
+ * box computing to 0 on a Samsung WebView while the page was visibly laid
+ * out. The Node harness cannot model a device CSS viewport, so it pins the
+ * stylesheet contract itself: percentages, never vw/vh, and extracts those
+ * percentages to model the gauge box against a real, mutable #stage.
+ */
+function gaugeBoxPercent() {
+  const rule = previewHtml.match(/#gauge\s*\{([^}]*)\}/);
+  if (!rule) throw new Error('preview.html has no #gauge CSS rule');
+  const body = rule[1];
+  if (/\d+(?:\.\d+)?v[wh]\b/.test(body)) {
+    throw new Error('preview.html #gauge still sizes with vw/vh; it must use percentages of #stage');
+  }
+  const width = body.match(/(?:^|;)\s*width\s*:\s*([\d.]+)%/);
+  const height = body.match(/(?:^|;)\s*height\s*:\s*([\d.]+)%/);
+  if (!width || !height) {
+    throw new Error(`preview.html #gauge must size itself with percentages of #stage: ${body.trim()}`);
+  }
+  if (Number(width[1]) !== 86 || Number(height[1]) !== 58) {
+    throw new Error(
+      `preview.html #gauge box is ${width[1]}% x ${height[1]}%, expected 86% x 58% of #stage`,
+    );
+  }
+  return { width: Number(width[1]) / 100, height: Number(height[1]) / 100 };
+}
+
 /**
  * Loads `app/src/main/assets/preview.js` against the vendored engine contract
  * with one gauge document served from `/preview-gauge.ltgauge`, the way
  * PreviewActivity serves it. Returns the recording GaugeHost options and a
- * frame driver, plus any bridge reports.
+ * frame driver, plus any bridge reports. The page has two real layers: #stage
+ * is the viewport-filling parent, #gauge the percentage-sized box inside it
+ * that the engine paints.
  */
 async function loadPreview(gauge, options = {}) {
   const hosts = [];
@@ -427,9 +460,24 @@ async function loadPreview(gauge, options = {}) {
     dispose() {}
   }
 
+  const gaugePercent = gaugeBoxPercent();
   const stage = {
     clientWidth: options.stageWidth ?? 320,
     clientHeight: options.stageHeight ?? 320,
+  };
+  // A browser's clientWidth/clientHeight are integers, and a percentage box
+  // resolves against the parent's content box. `gaugeZero` models the 0.10.2
+  // phone finding directly: a real #stage with a zero #gauge.
+  const gaugeBox = {
+    parentElement: stage,
+    get clientWidth() {
+      if (options.gaugeZero) return 0;
+      return Math.round(stage.clientWidth * gaugePercent.width);
+    },
+    get clientHeight() {
+      if (options.gaugeZero) return 0;
+      return Math.round(stage.clientHeight * gaugePercent.height);
+    },
   };
   const errorBox = { style: {}, textContent: '' };
   const canvas = makeCanvas();
@@ -447,7 +495,8 @@ async function loadPreview(gauge, options = {}) {
       readyState: 'complete',
       createElement: () => makeCanvas(),
       getElementById: (id) => {
-        if (id === 'gauge') return stage;
+        if (id === 'stage') return stage;
+        if (id === 'gauge') return gaugeBox;
         if (id === 'gauge-canvas') return canvas;
         if (id === 'error') return errorBox;
         return null;
@@ -505,6 +554,7 @@ async function loadPreview(gauge, options = {}) {
     reports,
     canvas,
     stage,
+    gaugeBox,
     errorBox,
     /** Advance the preview's frame clock to `ms` since the first frame. */
     frameAt(ms) {
@@ -551,9 +601,17 @@ async function verifyPreview() {
   if (!resized || resized.w <= 0 || resized.h <= 0) {
     throw new Error('preview never resized its GaugeHost');
   }
+  // The engine paints into #gauge, which is now 86% x 58% of the 320x320
+  // #stage: 275x186. The resize path must read the percentage box, not #stage.
+  if (resized.w !== 275 || resized.h !== 186) {
+    throw new Error(
+      `preview resized its GaugeHost to ${resized.w}x${resized.h}, expected the percentage #gauge box 275x186 of the 320x320 #stage`,
+    );
+  }
 
   // Mount lifecycle is reported through PreviewBridge: mounted, fetch status,
-  // and the measured stage size, so a diagnostics.log can show what happened.
+  // and BOTH measured layers (#stage and #gauge) in one line, so a
+  // diagnostics.log names the zeroing layer instead of just "stage 0x0".
   const reportHas = (list, needle) => list.some((message) => message.includes(needle));
   if (!reportHas(harness.reports, 'mounted')) {
     throw new Error(`preview did not report its mount: ${JSON.stringify(harness.reports)}`);
@@ -561,8 +619,9 @@ async function verifyPreview() {
   if (!harness.reports.some((message) => message.includes('gauge fetch') && message.includes('ok'))) {
     throw new Error(`preview did not report a successful gauge fetch: ${JSON.stringify(harness.reports)}`);
   }
-  if (!reportHas(harness.reports, `${resized.w}x${resized.h}`)) {
-    throw new Error(`preview did not report its stage size ${resized.w}x${resized.h}`);
+  const lifecycleLine = `stage ${harness.stage.clientWidth}x${harness.stage.clientHeight}, gauge ${resized.w}x${resized.h}`;
+  if (!reportHas(harness.reports, lifecycleLine)) {
+    throw new Error(`preview did not report both sizes (${lifecycleLine}): ${JSON.stringify(harness.reports)}`);
   }
 
   const readSweep = (ms) => {
@@ -623,7 +682,8 @@ async function verifyPreview() {
   if (retry.events.some((event) => event.type === 'resize')) {
     throw new Error('preview resized on a 0x0 poll');
   }
-  // Second poll sees the real size: one resize, then the poll stops.
+  // Second poll sees the real size: one resize to the percentage #gauge box
+  // (86% x 58% of the 240x180 #stage = 206x104), then the poll stops.
   retry.stage.clientWidth = 240;
   retry.stage.clientHeight = 180;
   retry.frameAt(16);
@@ -631,11 +691,13 @@ async function verifyPreview() {
   if (retryResizes.length !== 1) {
     throw new Error(`the size-poll retry resized ${retryResizes.length} times, expected 1`);
   }
-  if (retryResizes[0].w !== 240 || retryResizes[0].h !== 180 || retryResizes[0].dpr !== 2) {
+  if (retryResizes[0].w !== 206 || retryResizes[0].h !== 104 || retryResizes[0].dpr !== 2) {
     throw new Error(`the size-poll retry resized to ${JSON.stringify(retryResizes[0])}`);
   }
-  if (!reportHas(retry.reports, '240x180')) {
-    throw new Error(`the size-poll retry did not report its stage 240x180: ${JSON.stringify(retry.reports)}`);
+  if (!reportHas(retry.reports, 'stage 240x180, gauge 206x104')) {
+    throw new Error(
+      `the size-poll retry did not report stage 240x180, gauge 206x104: ${JSON.stringify(retry.reports)}`,
+    );
   }
   // Later frames with a moved stage must not resize again: polling stopped.
   retry.stage.clientWidth = 500;
@@ -645,29 +707,69 @@ async function verifyPreview() {
   if (retry.events.filter((event) => event.type === 'resize').length !== 1) {
     throw new Error('the size poll kept running after its first successful resize');
   }
-  // The window 'resize' listener is still wired for later orientation changes.
+  // The window 'resize' listener is still wired for later orientation changes:
+  // 86% x 58% of 500x300 is 430x174.
   retry.dispatchWindow('resize');
   const afterWindowResize = retry.events.filter((event) => event.type === 'resize');
   if (afterWindowResize.length !== 2 ||
-      afterWindowResize[1].w !== 500 || afterWindowResize[1].h !== 300) {
-    throw new Error(`the window resize listener did not resize to 500x300: ${JSON.stringify(afterWindowResize)}`);
+      afterWindowResize[1].w !== 430 || afterWindowResize[1].h !== 174) {
+    throw new Error(
+      `the window resize listener did not resize to the 430x174 gauge box: ${JSON.stringify(afterWindowResize)}`,
+    );
   }
 
   // A stage that never gains a size reports through the bridge and shows the
-  // error overlay naming the measured size, instead of staying silently black.
+  // error overlay naming BOTH layers, instead of staying silently black.
   const stalled = await loadPreview(gauge, { stageWidth: 0, stageHeight: 0 });
   for (const ms of [0, 250, 500, 750, 1000]) stalled.frameAt(ms);
   const stalledError = stalled.reports.find(
-    (message) => message.startsWith('error:') && message.includes('0x0'),
+    (message) =>
+      message.startsWith('error:') &&
+      message.includes('stage 0x0, gauge 0x0') &&
+      message.includes('nothing can paint'),
   );
   if (!stalledError) {
-    throw new Error(`a permanently 0x0 stage was never reported: ${JSON.stringify(stalled.reports)}`);
+    throw new Error(
+      `a permanently 0x0 stage did not name both layers: ${JSON.stringify(stalled.reports)}`,
+    );
   }
   if (stalled.errorBox.style.display !== 'block') {
     throw new Error('a permanently 0x0 stage did not show the error overlay');
   }
-  if (!String(stalled.errorBox.textContent).includes('0x0')) {
-    throw new Error(`the error overlay did not state the measured size: ${stalled.errorBox.textContent}`);
+  if (!String(stalled.errorBox.textContent).includes('stage 0x0, gauge 0x0')) {
+    throw new Error(
+      `the error overlay did not state both measured sizes: ${stalled.errorBox.textContent}`,
+    );
+  }
+
+  // The 0.10.2 phone finding (#71): a real, laid-out #stage with a zero #gauge.
+  // The mount must not resize, must report the stall, and the one line must name
+  // stage 1032x744, gauge 0x0 so the zero names its layer immediately.
+  const layerZero = await loadPreview(gauge, {
+    stageWidth: 1032,
+    stageHeight: 744,
+    gaugeZero: true,
+  });
+  if (layerZero.events.some((event) => event.type === 'resize')) {
+    throw new Error('preview resized its GaugeHost into a zero #gauge box');
+  }
+  for (const ms of [0, 250, 500, 750, 1000]) layerZero.frameAt(ms);
+  const layerZeroError = layerZero.reports.find(
+    (message) =>
+      message.startsWith('error:') &&
+      message.includes('stage 1032x744, gauge 0x0') &&
+      message.includes('nothing can paint'),
+  );
+  if (!layerZeroError) {
+    throw new Error(
+      `a zero #gauge against a real #stage did not name both layers: ${JSON.stringify(layerZero.reports)}`,
+    );
+  }
+  if (layerZero.errorBox.style.display !== 'block' ||
+      !String(layerZero.errorBox.textContent).includes('stage 1032x744, gauge 0x0')) {
+    throw new Error(
+      `the zero-#gauge overlay did not state stage 1032x744, gauge 0x0: ${layerZero.errorBox.textContent}`,
+    );
   }
 
   return {
@@ -675,7 +777,13 @@ async function verifyPreview() {
     range: [min, max],
     sweep: [at0, atMid, atEnd],
     lamp: [on, off, onAgain],
-    lifecycle: { mounted: true, resize: [retryResizes[0].w, retryResizes[0].h], stallReported: true },
+    lifecycle: {
+      mounted: true,
+      resize: [retryResizes[0].w, retryResizes[0].h],
+      stageAndGauge: [harness.stage.clientWidth, harness.stage.clientHeight, resized.w, resized.h],
+      stallReported: true,
+      layerZeroReported: true,
+    },
   };
 }
 
@@ -2696,5 +2804,6 @@ console.log(`    label & pictogram: ${labelPictogram.label} draws "${labelPictog
   `(fallbacks + group member pinned)`);
 console.log(`    preview: ${preview.gauge} sweeps ${preview.sweep.join(' -> ')} ` +
   `(range ${preview.range.join('..')}), lamp toggles ${preview.lamp.join(' -> ')}; ` +
-  `lifecycle reports mounted/fetch/stage, 0x0 retry resizes ` +
-  `${preview.lifecycle.resize.join('x')} once and stops, stalled stage reported`);
+  `lifecycle reports mounted/fetch/stage+gauge, 0x0 retry resizes ` +
+  `${preview.lifecycle.resize.join('x')} (percentage #gauge of #stage) once and stops, ` +
+  `stalled stage reports both layers`);
