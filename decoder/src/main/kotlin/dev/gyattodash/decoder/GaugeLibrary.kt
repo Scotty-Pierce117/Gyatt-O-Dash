@@ -229,6 +229,11 @@ class GaugeLibrary(private val root: File) {
      * file-name slug comes from the gauge's own name.
      */
     fun importText(text: String): Outcome {
+        // The same 4 MB cap a file import enforces, applied to the text itself
+        // so the palette's Paste gauge JSON field cannot bypass it (issue #69).
+        if (text.toByteArray(Charsets.UTF_8).size > MAX_DOCUMENT_BYTES) {
+            return Outcome.Refused(TOO_LARGE)
+        }
         val document = runCatching { json.parseToJsonElement(text) as? JsonObject }.getOrNull()
             ?: return Outcome.Refused("That file is not a gauge document (.ltgauge).")
         GaugeFiles.problem(document, "That file")?.let { return Outcome.Refused(it) }
@@ -391,5 +396,11 @@ class GaugeLibrary(private val root: File) {
         /** The one refusal wording every read-only factory surface uses. */
         const val FACTORY_READ_ONLY =
             "Factory gauges are read-only. Duplicate it into your own library to make changes."
+
+        /** A `.ltgauge` document's size budget, shared by file and paste import. */
+        const val MAX_DOCUMENT_BYTES: Long = 4L * 1024 * 1024
+
+        /** The one refusal wording an oversized gauge import uses. */
+        const val TOO_LARGE = "That file is larger than 4 MB — not a gauge document (.ltgauge)."
     }
 }

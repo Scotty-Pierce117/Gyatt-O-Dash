@@ -153,6 +153,18 @@ object GaugeFiles {
         if (rendererId(document) == null) {
             return "$subject is not a gauge document: it has no `renderer.id`."
         }
+        // The thresholds are optional, but a present one must be finite and
+        // the set must ascend low_crit < low_warn < warn < crit — the same
+        // rule the model validator and the factory seed apply. A pasted
+        // document with NaN/Infinity or an out-of-order set is refused here
+        // exactly as a file import is.
+        Thresholds.problem(Thresholds.of(data))?.let {
+            val sentence = if (it.endsWith(".")) it else "$it."
+            return "$subject is not a gauge document: $sentence"
+        }
+        // A source-bearing renderer is sandbox-gated before it enters the
+        // palette (issue #69): the same rule file import and paste share.
+        PainterSource.problem(document, subject)?.let { return it }
         return null
     }
 
