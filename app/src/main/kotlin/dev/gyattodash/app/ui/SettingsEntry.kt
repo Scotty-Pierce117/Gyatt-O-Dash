@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -24,6 +25,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
@@ -41,7 +43,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import dev.gyattodash.decoder.LlmProviderConfig
+import dev.gyattodash.decoder.LlmProviders
 import kotlin.math.roundToInt
 
 /** The lowest cap the settings offer; below it a dash reads as frozen. */
@@ -67,9 +73,11 @@ internal fun SettingsScreen(
     frameRateFps: Int?,
     pollHz: Int?,
     dynamicColor: Boolean,
+    authoringConfig: LlmProviderConfig,
     onFrameRate: (Int?) -> Unit,
     onPollHz: (Int?) -> Unit,
     onDynamicColor: (Boolean) -> Unit,
+    onAuthoringConfig: (LlmProviderConfig) -> Unit,
     onShareDiagnostics: () -> Unit,
     onBack: () -> Unit,
 ) {
@@ -144,6 +152,101 @@ internal fun SettingsScreen(
                             )
                         }
                     }
+                }
+
+                SettingsDivider()
+
+                SettingsSection("AI authoring") {
+                    Text(
+                        "Bring your own API key for in-app gauge authoring. The key is " +
+                            "stored encrypted on this device and sent only to the provider " +
+                            "endpoint you choose.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    val currentProvider = authoringConfig.provider
+                        .trim()
+                        .lowercase()
+                        .ifEmpty { LlmProviders.PROVIDER_OPENAI }
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        for (id in LlmProviders.PROVIDERS) {
+                            FilterChip(
+                                selected = currentProvider == id ||
+                                    (id == LlmProviders.PROVIDER_OPENAI && currentProvider == ""),
+                                onClick = {
+                                    onAuthoringConfig(
+                                        authoringConfig.copy(
+                                            provider = id,
+                                            // A compatible base URL is only meaningful for
+                                            // that provider; clear it when leaving so a hidden
+                                            // value cannot redirect a native provider.
+                                            baseUrl = if (id == LlmProviders.PROVIDER_COMPATIBLE) {
+                                                authoringConfig.baseUrl
+                                            } else {
+                                                ""
+                                            },
+                                        ),
+                                    )
+                                },
+                                label = { Text(providerLabel(id)) },
+                            )
+                        }
+                    }
+                    if (currentProvider == LlmProviders.PROVIDER_COMPATIBLE) {
+                        Spacer(Modifier.height(8.dp))
+                        OutlinedTextField(
+                            value = authoringConfig.baseUrl,
+                            onValueChange = {
+                                onAuthoringConfig(authoringConfig.copy(baseUrl = it))
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true,
+                            label = { Text("Base URL") },
+                            supportingText = {
+                                Text(
+                                    "Required for OpenAI-compatible endpoints, e.g. " +
+                                        "https://api.deepseek.com/v1 or http://localhost:11434/v1",
+                                )
+                            },
+                        )
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = authoringConfig.model,
+                        onValueChange = {
+                            onAuthoringConfig(authoringConfig.copy(model = it))
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        label = { Text("Model") },
+                        supportingText = { Text(modelHint(currentProvider)) },
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = authoringConfig.apiKey,
+                        onValueChange = {
+                            onAuthoringConfig(authoringConfig.copy(apiKey = it))
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        label = { Text("API key") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                        supportingText = {
+                            Text(
+                                if (currentProvider == LlmProviders.PROVIDER_COMPATIBLE) {
+                                    "Optional for local endpoints. Stored encrypted " +
+                                        "(Android Keystore); never logged."
+                                } else {
+                                    "Stored encrypted (Android Keystore); never logged."
+                                },
+                            )
+                        },
+                    )
                 }
 
                 SettingsDivider()
@@ -228,6 +331,22 @@ internal fun SettingsScreen(
             },
         )
     }
+}
+
+private fun providerLabel(id: String): String = when (id) {
+    LlmProviders.PROVIDER_OPENAI -> "OpenAI"
+    LlmProviders.PROVIDER_ANTHROPIC -> "Anthropic"
+    LlmProviders.PROVIDER_GOOGLE -> "Google"
+    LlmProviders.PROVIDER_COMPATIBLE -> "OpenAI-compatible"
+    else -> id
+}
+
+private fun modelHint(provider: String): String = when (provider) {
+    LlmProviders.PROVIDER_OPENAI -> "e.g. gpt-4o-mini or gpt-4o"
+    LlmProviders.PROVIDER_ANTHROPIC -> "e.g. claude-3-5-sonnet-20241022"
+    LlmProviders.PROVIDER_GOOGLE -> "e.g. gemini-1.5-pro"
+    LlmProviders.PROVIDER_COMPATIBLE -> "e.g. deepseek-flash, llama3.1, qwen2.5"
+    else -> ""
 }
 
 /** The cap, as a slider from the floor to the display's rate; the top is default. */

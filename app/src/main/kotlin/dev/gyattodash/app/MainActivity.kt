@@ -52,12 +52,19 @@ class MainActivity : ComponentActivity() {
             Diag.event("palette", "factory gauge $id refused: $why")
         }
         val settingsStore = SettingsStore(this)
+        val authoringConfigStore = EncryptedAuthoringConfigStore(this)
         setContent {
             var settings by remember { mutableStateOf(settingsStore.load()) }
+            var authoringConfig by remember { mutableStateOf(authoringConfigStore.load()) }
             GyattTheme(dynamicColor = settings.dynamicColor) {
                 App(
                     store = store,
                     settings = settings,
+                    authoringConfig = authoringConfig,
+                    onAuthoringConfig = { next ->
+                        authoringConfig = next
+                        authoringConfigStore.save(next)
+                    },
                     activity = this,
                     onSettings = { next ->
                         settings = next
@@ -75,6 +82,8 @@ class MainActivity : ComponentActivity() {
 fun App(
     store: LibraryStore,
     settings: Settings,
+    authoringConfig: dev.gyattodash.decoder.LlmProviderConfig,
+    onAuthoringConfig: (dev.gyattodash.decoder.LlmProviderConfig) -> Unit,
     activity: ComponentActivity,
     onSettings: (Settings) -> Unit,
 ) {
@@ -397,9 +406,11 @@ fun App(
                 frameRateFps = settings.frameRateFps,
                 pollHz = settings.pollHz,
                 dynamicColor = settings.dynamicColor,
+                authoringConfig = authoringConfig,
                 onFrameRate = { onSettings(settings.copy(frameRateFps = it)) },
                 onPollHz = { onSettings(settings.copy(pollHz = it)) },
                 onDynamicColor = { onSettings(settings.copy(dynamicColor = it)) },
+                onAuthoringConfig = onAuthoringConfig,
                 onShareDiagnostics = {
                     shareDiagnostics(context) { message = NO_DIAGNOSTICS_MESSAGE }
                 },
@@ -418,6 +429,8 @@ fun App(
             store = store,
             settings = settings,
             onSettings = onSettings,
+            authoringConfig = authoringConfig,
+            onAuthoringConfig = onAuthoringConfig,
             onBack = {
                 openId = null
                 // The surface may have cached a thumbnail while it was open.

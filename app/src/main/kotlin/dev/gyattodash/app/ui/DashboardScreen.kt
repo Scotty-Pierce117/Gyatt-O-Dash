@@ -100,6 +100,8 @@ fun DashboardScreen(
     store: LibraryStore,
     settings: Settings,
     onSettings: (Settings) -> Unit,
+    authoringConfig: dev.gyattodash.decoder.LlmProviderConfig,
+    onAuthoringConfig: (dev.gyattodash.decoder.LlmProviderConfig) -> Unit,
     onBack: () -> Unit,
     onOrientation: (String) -> Unit,
     onScale: (String) -> Unit,
@@ -1527,9 +1529,11 @@ fun DashboardScreen(
                 frameRateFps = settings.frameRateFps,
                 pollHz = settings.pollHz,
                 dynamicColor = settings.dynamicColor,
+                authoringConfig = authoringConfig,
                 onFrameRate = { onSettings(settings.copy(frameRateFps = it)) },
                 onPollHz = { onSettings(settings.copy(pollHz = it)) },
                 onDynamicColor = { onSettings(settings.copy(dynamicColor = it)) },
+                onAuthoringConfig = onAuthoringConfig,
                 onShareDiagnostics = {
                     shareDiagnostics(context) { error = NO_DIAGNOSTICS_MESSAGE }
                 },

@@ -165,6 +165,10 @@ _Avoid_: authoring pack, prompt chooser, prompt template, plugin
 The dedicated Authoring Activity conversation entered from the library's **Author** area: it sends the **authoring skill** as the lead prompt to the user's configured provider (BYO API key), keeps multi-turn context, extracts one `.ltgauge` per reply, validates it through the same sandbox-gated reader as **Paste gauge JSON**, opens the **preview window** with confirm label "Add to library", and writes it into Your gauges only on confirm.
 _Avoid_: AI chat popup, assistant sheet, prompt chooser
 
+**Authoring provider**:
+The user's configured LLM endpoint for **in-app authoring**: OpenAI, Anthropic, Google, or any OpenAI-compatible base URL (DeepSeek, Ollama/LM Studio local), with a model name and an API key kept in `EncryptedSharedPreferences` (Android Keystore). The key is sent only to that endpoint and never logged.
+_Avoid_: AI account, built-in bot, API key setting
+
 **Test signal**:
 A synthetic value sweep that drives every **gauge** with no ECU attached.
 _Avoid_: demo mode, preview, simulation

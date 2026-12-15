@@ -235,6 +235,29 @@ class AuthoringChatTest {
     }
 
     @Test
+    fun `the config store interface round-trips provider settings for the conversation`() {
+        val store = FakeStore(LlmProviderConfig(provider = "openai", model = ""))
+        val transport = FakeTransport { chatReply("```json\n$validGauge\n```") }
+        val chat = AuthoringChat(store, skill, transport)
+        store.save(
+            LlmProviderConfig(
+                provider = "compatible",
+                baseUrl = "http://localhost:1234/v1",
+                apiKey = "local-key",
+                model = "qwen2.5",
+            ),
+        )
+        assertEquals(1, store.saves)
+        expect(chat.send("Make a gauge"), AuthoringChat.SendResult.Candidate::class.java)
+        val request = transport.requests.single()
+        assertEquals("http://localhost:1234/v1/chat/completions", request.url)
+        assertEquals("Bearer local-key", request.headers["Authorization"])
+        assertTrue(
+            Json.parseToJsonElement(request.body).jsonObject["model"]!!.jsonPrimitive.content == "qwen2.5",
+        )
+    }
+
+    @Test
     fun `the compatible provider posts to the user-configured endpoint with its key`() {
         val store = FakeStore(
             LlmProviderConfig(
