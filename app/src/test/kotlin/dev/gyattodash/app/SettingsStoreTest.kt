@@ -26,7 +26,29 @@ class SettingsStoreTest {
         assertNull("no cap means the display's own rate", settings.frameRateFps)
         assertNull("no target means the unpaced link", settings.pollHz)
         assertEquals("dynamic colour is on unless turned off", true, settings.dynamicColor)
+        assertNull("no adapter means the USB cable", settings.bluetoothAddress)
+        assertNull(settings.bluetoothName)
+        assertEquals("nothing has warned yet", emptyList<String>(), settings.bluetoothWarned)
         assertEquals(Settings(), settings)
+    }
+
+    @Test
+    fun `the Bluetooth choice and its warning survive a restart`() {
+        val root = tmp.newFolder("bluetooth")
+        val store = SettingsStore(root)
+        store.save(
+            Settings(
+                bluetoothAddress = "AA:BB:CC:DD:EE:FF",
+                bluetoothName = "BT578",
+                bluetoothWarned = listOf("AA:BB:CC:DD:EE:FF"),
+            ),
+        )
+
+        val reloaded = SettingsStore(root).load()
+
+        assertEquals("the adapter choice is the transport choice", "AA:BB:CC:DD:EE:FF", reloaded.bluetoothAddress)
+        assertEquals("BT578", reloaded.bluetoothName)
+        assertEquals(listOf("AA:BB:CC:DD:EE:FF"), reloaded.bluetoothWarned)
     }
 
     @Test
