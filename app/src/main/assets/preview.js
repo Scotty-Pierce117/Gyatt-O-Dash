@@ -1,0 +1,354 @@
+/**
+ * The single-gauge preview mount for the preview window (issue #68 re-scope).
+ *
+ * This is a preview-specific page, deliberately separate from host.js's
+ * dashboard contract: it fetches one `.ltgauge` document from
+ * `/preview-gauge.ltgauge` (intercepted by PreviewActivity), mounts one
+ * gauge-core GaugeHost on the page's canvas, and drives it with a JS-side
+ * synthetic channel value that sweeps the gauge's range min → max → min over
+ * an 8 s cycle (with a short dwell at each end, matching host.js's test
+ * signal). The engine's own motion smoothing animates the needle/bar; zone
+ * colours and threshold transitions follow the raw value; an `led` lamp
+ * toggles its on_when rule over a 3.6 s cycle so both states show.
+ */
+(function () {
+  'use strict';
+
+  var SWEEP_PERIOD_MS = 8000;   // one full min -> max -> min sweep
+  var SWITCH_PERIOD_MS = 3600;  // one on state plus one off state for lamps
+  var SWEEP_DWELL = 0.12;       // fraction resting at each end
+  var MAX_DPR = 2;
+  var FONT_TIMEOUT_MS = 3000;
+
+  var state = {
+    gauge: null,
+    host: null,
+    plan: null,
+    clock: 0,
+    startedAt: 0,
+    ready: false,
+  };
+
+  function report(kind, message) {
+    var text = kind + ': ' + message;
+    try {
+      if (window.PreviewBridge && window.PreviewBridge.report) {
+        window.PreviewBridge.report(text);
+      }
+    } catch (e) { /* bridge unavailable in a plain browser */ }
+    if (kind === 'error') {
+      var box = document.getElementById('error');
+      if (box) {
+        box.style.display = 'block';
+        box.textContent += text + '\n';
+      }
+    }
+    return false;
+  }
+
+  function finiteNumber(value) {
+    return typeof value === 'number' && isFinite(value);
+  }
+
+  function normalizeChannel(name) {
+    return String(name == null ? '' : name).trim().toLowerCase();
+  }
+
+  function rangeOf(gauge) {
+    var r = gauge && gauge.data && gauge.data.range;
+    if (!r || !finiteNumber(r.min) || !finiteNumber(r.max)) return { min: 0, max: 1 };
+    return r;
+  }
+
+  function isIndicator(gauge) {
+    return !!(gauge.renderer && gauge.renderer.id === 'led');
+  }
+
+  /** The host's lamp rule, reproduced so the preview shows both lamp states. */
+  function matchesRule(raw, rule) {
+    var threshold = rule.value ?? 0;
+    var base;
+    switch (rule.op) {
+      case 'truthy': base = raw !== 0; break;
+      case 'gt': base = raw > threshold; break;
+      case 'gte': base = raw >= threshold; break;
+      case 'lt': base = raw < threshold; break;
+      case 'lte': base = raw <= threshold; break;
+      case 'eq': base = raw === threshold; break;
+      case 'neq': base = raw !== threshold; break;
+      default: base = raw !== 0;
+    }
+    return rule.invert === true ? !base : base;
+  }
+
+  /** Two values that put a lamp into opposite states (same rule as host.js). */
+  function switchLevels(gauge) {
+    var range = rangeOf(gauge);
+    var lo = range.min;
+    var hi = range.max;
+    var rule = gauge.data && gauge.data.on_when;
+    if (!rule) return { on: hi, off: lo };
+    if (rule.op === 'truthy') return rule.invert ? { on: 0, off: 1 } : { on: 1, off: 0 };
+
+    var span = Math.abs(hi - lo) || Math.max(Math.abs(rule.value ?? 0), 1);
+    var margin = Math.max(span * 0.1, 0.5);
+    var threshold = rule.value ?? 0;
+
+    if (rule.op === 'eq' || rule.op === 'neq') {
+      var offThreshold = threshold === hi ? hi - margin : threshold + margin;
+      var lit = rule.op === 'eq' ? threshold : offThreshold;
+      var dark = rule.op === 'eq' ? offThreshold : threshold;
+      return rule.invert ? { on: dark, off: lit } : { on: lit, off: dark };
+    }
+
+    var atLo = matchesRule(lo, rule);
+    var atHi = matchesRule(hi, rule);
+    if (atLo !== atHi) return atLo ? { on: lo, off: hi } : { on: hi, off: lo };
+
+    var above = threshold + margin;
+    var below = threshold - margin;
+    var on = matchesRule(above, rule) ? above : below;
+    return { on: on, off: on === above ? below : above };
+  }
+
+  /** Where the sweep sits (0 = min, 1 = max) at a 0..1 position in the cycle. */
+  function sweepPosition(phase) {
+    var travel = 0.5 - SWEEP_DWELL;
+    if (phase < SWEEP_DWELL) return 0;
+    if (phase < 0.5) return (phase - SWEEP_DWELL) / travel;
+    if (phase < 0.5 + SWEEP_DWELL) return 1;
+    return 1 - (phase - 0.5 - SWEEP_DWELL) / travel;
+  }
+
+  function planFor(gauge) {
+    if (isIndicator(gauge)) {
+      var levels = switchLevels(gauge);
+      return { kind: 'switch', on: levels.on, off: levels.off, phaseMs: 0 };
+    }
+    var range = rangeOf(gauge);
+    if (!finiteNumber(range.min) || !finiteNumber(range.max) || range.max <= range.min) {
+      return { kind: 'constant', value: finiteNumber(range.min) ? range.min : 0 };
+    }
+    return { kind: 'sweep', min: range.min, max: range.max };
+  }
+
+  function inputPlanFor(input) {
+    var r = input && input.range;
+    if (!r || !finiteNumber(r.min) || !finiteNumber(r.max) || r.max <= r.min) {
+      return { kind: 'constant', value: finiteNumber(r && r.min) ? r.min : 0 };
+    }
+    return { kind: 'sweep', min: r.min, max: r.max };
+  }
+
+  function samplePlan(plan, nowMs) {
+    var t = finiteNumber(nowMs) && nowMs > 0 ? nowMs : 0;
+    if (plan.kind === 'constant') return plan.value;
+    if (plan.kind === 'sweep') {
+      var phase = (t % SWEEP_PERIOD_MS) / SWEEP_PERIOD_MS;
+      return plan.min + sweepPosition(phase) * (plan.max - plan.min);
+    }
+    var switchPhase = (t + (plan.phaseMs || 0)) % SWITCH_PERIOD_MS;
+    return switchPhase < SWITCH_PERIOD_MS / 2 ? plan.on : plan.off;
+  }
+
+  /** Runs a custom painter in-process, exactly as host.js does. */
+  function createSandboxRunner(source) {
+    if (window.GaugeCore && GaugeCore.validatePainterSource) {
+      var check = GaugeCore.validatePainterSource(source);
+      if (!check.ok) {
+        var first = (check.diagnostics && check.diagnostics[0]) || {};
+        report('error', 'painter rejected: ' + (first.message || 'validation failed'));
+        throw new Error('painter rejected by the sandbox validator');
+      }
+    }
+
+    var fns = new Function(
+      source +
+        '\n;return {' +
+        ' drawStatic: typeof drawStatic === "function" ? drawStatic : undefined,' +
+        ' drawDynamic: typeof drawDynamic === "function" ? drawDynamic : undefined' +
+        ' };',
+    )();
+    if (!fns.drawStatic && !fns.drawDynamic) {
+      throw new Error('painter defines neither drawStatic nor drawDynamic');
+    }
+
+    function run(fn, frame) {
+      return new Promise(function (resolve) {
+        if (!fn) return resolve([]);
+        var sink = new GaugeCore.RecordingSink();
+        try {
+          fn(Object.assign({}, frame, { sink: sink }));
+          resolve(sink.getOps());
+        } catch (e) {
+          report('error', 'painter: ' + (e && e.message ? e.message : e));
+          resolve([]);
+        }
+      });
+    }
+
+    return {
+      renderStatic: function (frame) { return run(fns.drawStatic, frame); },
+      renderDynamic: function (frame) { return run(fns.drawDynamic, frame); },
+      dispose: function () {},
+    };
+  }
+
+  // --- fonts (fail-open, same rule as host.js) -------------------------------
+
+  function faceFailed(family, error) {
+    report('error', 'font ' + family + ': ' + (error && error.message ? error.message : error));
+    return false;
+  }
+
+  function registerFace(asset) {
+    var face;
+    try {
+      face = new FontFace(asset.family, 'data:font/ttf;base64,' + asset.data, {
+        weight: asset.weight == null ? 'normal' : String(asset.weight),
+        style: asset.italic ? 'italic' : 'normal',
+      });
+      document.fonts.add(face);
+    } catch (e) {
+      return Promise.resolve(faceFailed(asset.family, e));
+    }
+    return face.load().then(function () { return true; }, function (e) {
+      return faceFailed(asset.family, e);
+    });
+  }
+
+  function registerGaugeFonts(gauge) {
+    var assets = (gauge.assets && gauge.assets.fonts) || [];
+    if (assets.length === 0) return null;
+    if (typeof FontFace !== 'function' || !document.fonts || !document.fonts.add) {
+      report('error', 'fonts: FontFace is unavailable; using the system fallback');
+      return null;
+    }
+    var seen = Object.create(null);
+    var unique = [];
+    assets.forEach(function (asset) {
+      if (!asset || !asset.family) return;
+      if (typeof asset.data !== 'string' || !asset.data) {
+        report('error', 'font ' + asset.family + ': no embedded data');
+        return;
+      }
+      var key = asset.family + '|' +
+        (asset.weight == null ? '' : asset.weight) + '|' + (asset.italic ? 'i' : '');
+      if (seen[key]) return;
+      seen[key] = true;
+      unique.push(asset);
+    });
+    if (unique.length === 0) return null;
+    return Promise.all(unique.map(registerFace)).then(function () { return true; });
+  }
+
+  function withTimeout(promise, ms) {
+    return new Promise(function (resolve) {
+      var timer = setTimeout(function () { resolve('timeout'); }, ms);
+      promise.then(function (value) {
+        clearTimeout(timer);
+        resolve(value);
+      });
+    });
+  }
+
+  // --- the mount -------------------------------------------------------------
+
+  function resize() {
+    var stage = document.getElementById('gauge');
+    var w = stage ? (stage.clientWidth || 0) : 0;
+    var h = stage ? (stage.clientHeight || 0) : 0;
+    if (state.host && w > 0 && h > 0) {
+      state.host.resize(w, h, Math.min(window.devicePixelRatio || 1, MAX_DPR));
+    }
+  }
+
+  function frame(now) {
+    if (!state.startedAt) state.startedAt = now;
+    state.clock = now - state.startedAt;
+    if (state.host) {
+      try {
+        state.host.render(state.clock);
+      } catch (e) {
+        report('error', 'render: ' + (e && e.message ? e.message : e));
+      }
+    }
+    window.requestAnimationFrame(frame);
+  }
+
+  function build(gauge) {
+    var canvas = document.getElementById('gauge-canvas');
+    if (!canvas) throw new Error('the preview canvas is missing');
+    var plan = planFor(gauge);
+    state.plan = plan;
+
+    var inputs = (gauge.data && gauge.data.inputs) || {};
+    var inputPlans = {};
+    var inputNames = {};
+    Object.keys(inputs).forEach(function (name) {
+      var def = inputs[name] || {};
+      inputPlans[name] = inputPlanFor(def);
+      inputNames[name] = [def.channel].concat(def.fallbacks || [])
+        .map(normalizeChannel)
+        .filter(function (n, i, all) { return n.length > 0 && all.indexOf(n) === i; });
+    });
+
+    var primaryName = normalizeChannel(gauge.data && gauge.data.channel);
+    var channelSource = {
+      getValue: function (name) {
+        return normalizeChannel(name) === primaryName ? samplePlan(plan, state.clock) : undefined;
+      },
+    };
+
+    state.host = new GaugeCore.GaugeHost({
+      canvas: canvas,
+      gauge: gauge,
+      dashboardDefaults: null,
+      instance: { gauge_ref: gauge.id, layout: { x: 0, y: 0, w: 1, h: 1 }, z: 0 },
+      groups: null,
+      pageId: 'preview',
+      valueProvider: function () { return samplePlan(plan, state.clock); },
+      inputValueProvider: function (name) {
+        var p = inputPlans[name];
+        return p ? samplePlan(p, state.clock) : undefined;
+      },
+      channelSource: channelSource,
+      createSandboxRunner: createSandboxRunner,
+      createStaticCanvas: function (w, h) {
+        var c = document.createElement('canvas');
+        c.width = w;
+        c.height = h;
+        return c;
+      },
+    });
+
+    resize();
+    state.ready = true;
+    window.requestAnimationFrame(frame);
+  }
+
+  function boot() {
+    fetch('/preview-gauge.ltgauge', { cache: 'no-store' })
+      .then(function (r) {
+        if (!r.ok) throw new Error('gauge fetch failed: HTTP ' + r.status);
+        return r.json();
+      })
+      .then(function (gauge) {
+        state.gauge = gauge;
+        var fonts = registerGaugeFonts(gauge);
+        if (!fonts) { build(gauge); return; }
+        return withTimeout(fonts, FONT_TIMEOUT_MS).then(function () { build(gauge); });
+      })
+      .catch(function (e) {
+        report('error', e && e.message ? e.message : String(e));
+      });
+  }
+
+  window.addEventListener('resize', resize);
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', boot);
+  } else {
+    boot();
+  }
+})();

@@ -37,7 +37,10 @@ import kotlinx.serialization.json.JsonObject
 /**
  * The **Add-gauge palette** (issue #65): the Edit bubble's "Add gauge" opens
  * this sheet, which lists the phone's saved gauges and one blank starter per
- * curated renderer. Tapping a row adds it at the frame's centre, selected.
+ * curated renderer. Tapping a row opens the preview window (issue #68
+ * re-scope) instead of placing directly: the preview renders the gauge on its
+ * test-signal sweep, and Place commits the add through the buffered session
+ * (Back cancels and leaves this sheet open).
  *
  * - **Factory gauges** (issue #68) lists the seeded, read-only set above the
  *   user's own gauges, grouped into renderer-family sections (curated family
@@ -48,7 +51,7 @@ import kotlinx.serialization.json.JsonObject
  *   row actions (duplicate, rename, delete, export), and the trailing Export is
  *   the same action without the press.
  * - **Start from type** has no actions: a starter is disposable, so renaming or
- *   deleting one would describe nothing.
+ *   deleting one would describe nothing; a tap also previews before placing.
  * - **Import** reads a `.ltgauge` through the system picker; the store refuses
  *   a dashboard or any other JSON by name.
  * - **Paste gauge JSON** (issue #69) opens a text field that runs the same
@@ -57,9 +60,10 @@ import kotlinx.serialization.json.JsonObject
  *   success or the refusal message so the dialog can stay open with the
  *   pasted text intact.
  *
- * Nothing here writes: every callback is the store's decision, and the sheet
- * closes only after [onAdd] has succeeded. This split is what lets the palette
- * be exercised off-device through [LibraryStore].
+ * Nothing here writes: a row tap calls [onPreview] / [onPreviewStarter] (the
+ * caller opens the preview window and commits on Place), and the sheet closes
+ * only after the add has succeeded. This split is what lets the palette be
+ * exercised off-device through [LibraryStore].
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
@@ -75,10 +79,10 @@ internal fun GaugePaletteSheet(
     onImport: () -> Unit,
     /** Pasted gauge JSON: returns null on success, or the refusal message. */
     onPaste: (String) -> String?,
-    /** A saved gauge's document, to add to the dash being edited. */
-    onAdd: (JsonObject) -> Unit,
-    /** A curated renderer id: the caller mints the blank document on the tap. */
-    onAddStarter: (String) -> Unit,
+    /** A saved gauge's document: the caller opens the preview window for it. */
+    onPreview: (JsonObject) -> Unit,
+    /** A curated renderer id: the caller mints the blank document and previews it. */
+    onPreviewStarter: (String) -> Unit,
     onDuplicate: (String) -> Unit,
     onRename: (String, String) -> Unit,
     onDelete: (String) -> Unit,
@@ -101,7 +105,8 @@ internal fun GaugePaletteSheet(
             Column(modifier = Modifier.fillMaxWidth()) {
                 Text("Add gauge", style = MaterialTheme.typography.headlineSmall)
                 Text(
-                    "One tap places it at the frame's centre; drag it where you want it.",
+                    "Tap a gauge to preview it on the test signal, then tap Place to add it " +
+                        "at the frame's centre; drag it where you want it.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -151,7 +156,7 @@ internal fun GaugePaletteSheet(
                         PaletteRow(
                             title = entry.name,
                             detail = "Factory · ${entry.rendererId ?: "gauge"}",
-                            onClick = { onAdd(entry.document) },
+                            onClick = { onPreview(entry.document) },
                             onLongClick = { actionsFor = entry },
                         )
                     }
@@ -174,7 +179,7 @@ internal fun GaugePaletteSheet(
                 PaletteRow(
                     title = entry.name,
                     detail = entry.rendererId ?: "gauge",
-                    onClick = { onAdd(entry.document) },
+                    onClick = { onPreview(entry.document) },
                     onLongClick = { actionsFor = entry },
                     trailing = {
                         TextButton(onClick = { onExport(entry) }) { Text("Export") }
@@ -195,7 +200,7 @@ internal fun GaugePaletteSheet(
                 PaletteRow(
                     title = label,
                     detail = renderer,
-                    onClick = { onAddStarter(renderer) },
+                    onClick = { onPreviewStarter(renderer) },
                 )
             }
         }

@@ -146,11 +146,15 @@ The floating, draggable handle that carries the edit surface's controls — tap 
 _Avoid_: toolbar, FAB, menu
 
 **Gauge palette**:
-The add-gauge surface: a sheet listing **factory gauges** (curated, tuned, read-only; long-press offers Duplicate and Export), **saved gauges** (the phone's `.ltgauge`-shaped library, one JSON per gauge) and **type starters** (blank gauges from the curated renderers). Tapping an entry places it at the frame's centre, selected; long-press acts on a saved entry (duplicate, rename, delete, export).
+The add-gauge surface: a sheet listing **factory gauges** (curated, tuned, read-only, grouped by renderer family; long-press offers Duplicate and Export), **saved gauges** (the phone's `.ltgauge`-shaped library, one JSON per gauge) and **type starters** (blank gauges from the curated renderers). Tapping an entry opens the **preview window**; Place commits the add at the frame's centre, selected, and Back cancels. Long-press acts on a saved entry (duplicate, rename, delete, export).
 _Avoid_: widget drawer, toolbox, gallery
 
+**Preview window**:
+The dedicated Activity that renders one **gauge** on the **test signal**'s sweep before placing it; confirm (Place for the palette) commits the caller's action and Back cancels. Not a dialog over the sheet.
+_Avoid_: popup, preview dialog
+
 **Factory gauge**:
-One of the curated, tuned **gauges** shipped with the app and seeded read-only into the **gauge palette** on first run and on every launch, filling only what is missing. A factory gauge can be placed in a dashboard as-is (its **gauge editor** opens read-only with a note pointing at Duplicate); **Duplicate** forks it into the user's own saved gauge with a fresh identity, fully editable. Re-seeding never overwrites factory files or a user's copy.
+One of the curated, tuned **gauges** shipped with the app and seeded read-only into the **gauge palette** on first run and on every launch, filling only what is missing. A factory gauge opens in the **gauge editor** read-only, but its first edit attempt duplicates it into Your gauges (with a toast) and edits the copy, leaving the factory entry pristine; **Duplicate** on a factory row forks it directly. Re-seeding never overwrites factory files or a user's copy.
 _Avoid_: default gauge, built-in gauge, preset gauge, template
 
 **Authoring pack**:

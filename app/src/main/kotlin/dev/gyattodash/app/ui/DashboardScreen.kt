@@ -256,6 +256,10 @@ fun DashboardScreen(
     // its document id; a save or delete changes that answer.
     var paletteVersion by remember(entry.id) { mutableStateOf(0) }
     var pendingPaletteExport by remember { mutableStateOf<PaletteExport?>(null) }
+    // The preview window's completion contract (issue #68 re-scope): the doc
+    // text and requested action wait here across the Activity round trip.
+    var pendingPreviewJson by rememberSaveable(entry.id) { mutableStateOf<String?>(null) }
+    var pendingPreviewAction by rememberSaveable(entry.id) { mutableStateOf<String?>(null) }
     val paletteScope = rememberCoroutineScope()
 
     // The same Save-to-Files contract the dashboards use (issue #56): the
@@ -552,6 +556,62 @@ fun DashboardScreen(
             view.evaluateJavascript(PAGE_INDEX_PROBE) { raw ->
                 add(raw?.trim('"')?.toIntOrNull() ?: 0)
             }
+        }
+    }
+
+    // The preview window (issue #68 re-scope): tapping a palette row opens
+    // PreviewActivity on its own window; RESULT_OK with the Place action runs
+    // the existing add-through-session path. Back returns RESULT_CANCELED and
+    // leaves the palette sheet open.
+    val previewLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        val json = pendingPreviewJson
+        val requested = pendingPreviewAction
+        pendingPreviewJson = null
+        pendingPreviewAction = null
+        if (result.resultCode != Activity.RESULT_OK || json == null) return@rememberLauncherForActivityResult
+        val returned = result.data?.getStringExtra(PreviewActivity.EXTRA_ACTION)
+            ?: PreviewActivity.ACTION_PLACE
+        val wanted = requested ?: PreviewActivity.ACTION_PLACE
+        if (returned != wanted || returned != PreviewActivity.ACTION_PLACE) {
+            return@rememberLauncherForActivityResult
+        }
+        val document = runCatching {
+            Json.parseToJsonElement(json).jsonObject
+        }.getOrNull()
+        if (document == null) {
+            paletteMessage = "That gauge document could not be read."
+            paletteMessageIsError = true
+        } else {
+            addPaletteDocument(document)
+        }
+    }
+
+    /**
+     * Opens the preview window for one gauge document with the palette's
+     * completion contract: confirm label "Place", action [PreviewActivity.ACTION_PLACE].
+     * A later model-authored-gauge flow reuses the same Activity with its own
+     * label/action and interprets the result itself.
+     */
+    fun previewGaugeDocument(document: JsonObject) {
+        val json = document.toString()
+        pendingPreviewJson = json
+        pendingPreviewAction = PreviewActivity.ACTION_PLACE
+        runCatching {
+            previewLauncher.launch(
+                PreviewActivity.intent(
+                    context = context,
+                    gaugeJson = json,
+                    confirmLabel = "Place",
+                    action = PreviewActivity.ACTION_PLACE,
+                ),
+            )
+        }.onFailure {
+            pendingPreviewJson = null
+            pendingPreviewAction = null
+            paletteMessage = "There is no preview window to open: ${it.message}"
+            paletteMessageIsError = true
         }
     }
 
@@ -1822,15 +1882,15 @@ fun DashboardScreen(
                     refreshPalette()
                     if (outcome is GaugeLibrary.Outcome.Refused) outcome.message else null
                 },
-                onAdd = { document -> addPaletteDocument(document) },
-                onAddStarter = { renderer ->
+                onPreview = { document -> previewGaugeDocument(document) },
+                onPreviewStarter = { renderer ->
                     val document = store.starter(renderer)
                     if (document == null) {
                         paletteMessage =
                             "\"$renderer\" is not a renderer this build ships a starter for."
                         paletteMessageIsError = true
                     } else {
-                        addPaletteDocument(document)
+                        previewGaugeDocument(document)
                     }
                 },
                 onDuplicate = { id ->
