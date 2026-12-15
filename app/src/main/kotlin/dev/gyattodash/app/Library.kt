@@ -115,6 +115,21 @@ sealed interface RenameResult {
 }
 
 /**
+ * The first-edit fork of a factory-placed gauge (issue #68 re-scope): the
+ * palette entry just saved to Your gauges, the fresh gauge document id the
+ * placement now uses, and the buffered session state, or the refusal.
+ */
+sealed interface FactoryForkOutcome {
+    data class Forked(
+        val gaugeId: String,
+        val entry: GaugeLibrary.Entry,
+        val state: EditSession.State,
+    ) : FactoryForkOutcome
+
+    data class Refused(val message: String) : FactoryForkOutcome
+}
+
+/**
  * The longest dashboard name the library accepts. It matches the 64-character
  * `dashboard_id` cap: a name and its slug travel together into every export.
  */
@@ -688,6 +703,39 @@ class LibraryStore(
 
     /** Whether [gaugeId] names a factory gauge document. */
     fun isFactoryGauge(gaugeId: String): Boolean = gaugePalette.isFactoryGauge(gaugeId)
+
+    /**
+     * Fork-on-first-edit (issue #68 re-scope): duplicates the factory palette
+     * entry behind a placed factory gauge into a fresh, editable Your-gauges
+     * entry through [GaugeLibrary.duplicate], then swaps the placement's gauge
+     * document and every reference to it in the buffered session for the
+     * copy's fresh document id in one undoable action. The factory entry and
+     * its file stay untouched, and re-seeding is unchanged. Returns the new
+     * gauge id (which is also the new placement `gauge_ref`).
+     */
+    fun forkFactoryGauge(id: String, gaugeId: String): FactoryForkOutcome {
+        val placedDocument = try {
+            documents.gaugeDocument(id, gaugeId)
+        } catch (e: DocumentException) {
+            null
+        }
+        val source = gaugePalette.factoryEntryToFork(gaugeId, placedDocument)
+            ?: return FactoryForkOutcome.Refused("This gauge is not one of the factory gauges.")
+        val fork = when (val outcome = gaugePalette.duplicate(source.id)) {
+            is GaugeLibrary.Outcome.Ok -> outcome.entry
+            is GaugeLibrary.Outcome.Refused -> return FactoryForkOutcome.Refused(outcome.message)
+        }
+        return when (val replaced = documents.replaceGauge(id, gaugeId, fork.document)) {
+            is DocumentStore.ReplaceGaugeOutcome.Replaced ->
+                FactoryForkOutcome.Forked(replaced.gaugeId, fork, replaced.state)
+            is DocumentStore.ReplaceGaugeOutcome.Refused -> {
+                // The placement could not switch to the copy: do not leave a
+                // stray duplicate in Your gauges.
+                runCatching { gaugePalette.delete(fork.id) }
+                FactoryForkOutcome.Refused(replaced.message)
+            }
+        }
+    }
 
     /** The one palette entry a gauge document came from, when exactly one does. */
     fun paletteOriginFor(gaugeId: String): GaugeLibrary.Entry? =

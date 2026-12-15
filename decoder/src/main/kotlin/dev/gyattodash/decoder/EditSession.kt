@@ -321,6 +321,40 @@ class EditSession internal constructor(
     }
 
     /**
+     * Swaps one gauge document for another id (issue #68 re-scope, fork on
+     * first edit): the new document takes the old one's place in the buffer,
+     * every placement and group membership that named [oldId] is re-pointed at
+     * the new document's id, and the old document is tombstoned so Save
+     * removes its file if one was committed. One action, so Undo returns the
+     * dashboard to the factory gauge. Returns the new gauge id, or null when
+     * the old document is absent, the new id is missing, malformed, unchanged
+     * or already in use.
+     */
+    fun replaceGauge(oldId: String, document: JsonObject): String? {
+        val newId = GaugeFiles.id(document) ?: return null
+        if (!FILE_ID_PATTERN.matches(newId)) return null
+        if (newId == oldId || gauges.containsKey(newId)) return null
+        if (!gauges.containsKey(oldId)) return null
+        action {
+            val nextDash = DocumentStore.withGaugeRef(dash, oldId, newId)
+            val nextGauges = LinkedHashMap<String, JsonObject>()
+            for ((id, gauge) in gauges) {
+                if (id == oldId) nextGauges[newId] = document else nextGauges[id] = gauge
+            }
+            gauges.clear()
+            gauges.putAll(nextGauges)
+            gaugeTexts.remove(oldId)
+            gaugeTexts.remove(newId)
+            removed.add(oldId)
+            removed.remove(newId)
+            dash = nextDash
+            dashText = null
+            differsFromBaselineCache = null
+        }
+        return newId
+    }
+
+    /**
      * "Reset all": the Baseline's whole document set replaces the buffer's.
      * Gauges the Baseline does not carry are tombstoned; Save deletes their
      * files. Returns false when the entry has no Baseline to reset to.

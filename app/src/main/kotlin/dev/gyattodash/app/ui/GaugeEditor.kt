@@ -232,7 +232,7 @@ internal fun GaugeEditorSheet(
             Spacer(Modifier.height(4.dp))
             Text(
                 when {
-                    readOnly -> "Factory gauge — read-only."
+                    readOnly -> "Factory gauge — your first change saves a copy to your gauges."
                     canReset -> "Saves into the dashboard's documents; the Baseline stays untouched."
                     else -> "Saves into the dashboard's documents."
                 },
@@ -245,53 +245,23 @@ internal fun GaugeEditorSheet(
             )
 
             if (readOnly) {
-                // A factory-placed gauge opens read-only (issue #68): show its
-                // facts, make every control absent, and point at Duplicate in
-                // the Add gauge palette for an editable copy.
+                // A factory-placed gauge opens read-only (issue #68 re-scope):
+                // the seed file stays pristine, and the first edit attempt
+                // forks the gauge into the user's library and switches this
+                // editor to the copy (the dashboard handles the fork before the
+                // write lands).
                 Spacer(Modifier.height(12.dp))
                 Text(
-                    "This gauge is part of the factory set, so its binding, range, " +
-                        "thresholds, colours and type are read-only. Open Add gauge, " +
-                        "long-press this gauge and choose Duplicate to make an editable " +
-                        "copy of your own.",
+                    "This gauge is part of the factory set. Touch any attribute and a " +
+                        "copy is saved to Your gauges — you'll keep editing that copy. " +
+                        "The factory gauge stays untouched.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Spacer(Modifier.height(16.dp))
                 HorizontalDivider()
                 Spacer(Modifier.height(12.dp))
-                ReadOnlyFact("Channel", binding ?: gauge.channel ?: "Unbound")
-                ReadOnlyFact(
-                    "Display range",
-                    if (facts?.hasRange == true) {
-                        "${numberText(facts.min)} – ${numberText(facts.max)}"
-                    } else {
-                        "—"
-                    },
-                )
-                ReadOnlyFact("Units", facts?.units ?: gauge.units ?: "—")
-                ReadOnlyFact(
-                    "Thresholds",
-                    facts?.thresholds?.let { values ->
-                        Thresholds.BOUNDARIES
-                            .mapNotNull { boundary ->
-                                values.get(boundary)?.let { "$boundary ${numberText(it)}" }
-                            }
-                            .joinToString(" · ")
-                            .ifBlank { "None" }
-                    } ?: "None",
-                )
-                ReadOnlyFact("Gauge response", preset ?: gauge.motionPreset ?: "Family default")
-                if (gauge.isLabel) {
-                    ReadOnlyFact("Label text", facts?.label?.text.orEmpty().ifBlank { "—" })
-                }
-                if (gauge.isPictogram) {
-                    ReadOnlyFact(
-                        "Pictogram art",
-                        "${facts?.pictogramImages?.size ?: 0} of ${GaugeEdits.PICTOGRAM_STATES.size} states",
-                    )
-                }
-            } else {
+            }
 
             // A label binds nothing and never joins a group (issue #44): its
             // only authored surface is its text and typography.
@@ -500,35 +470,38 @@ internal fun GaugeEditorSheet(
                 )
             }
 
-            Spacer(Modifier.height(20.dp))
-            HorizontalDivider()
-            Spacer(Modifier.height(16.dp))
-            Text("Palette", style = MaterialTheme.typography.titleMedium)
-            Text(
-                "Save this gauge — thresholds, art, typography and colours — to your " +
-                    "library, ready to add to any dashboard.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Spacer(Modifier.height(8.dp))
-            Button(
-                onClick = {
-                    if (paletteOrigin != null) paletteChoice = true else paletteNameOpen = true
-                },
-            ) { Text("Save to palette") }
-            paletteMessage?.let {
-                Spacer(Modifier.height(4.dp))
+            if (!readOnly) {
+                Spacer(Modifier.height(20.dp))
+                HorizontalDivider()
+                Spacer(Modifier.height(16.dp))
+                Text("Palette", style = MaterialTheme.typography.titleMedium)
                 Text(
-                    it,
+                    "Save this gauge — thresholds, art, typography and colours — to your " +
+                        "library, ready to add to any dashboard.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-            }
+                Spacer(Modifier.height(8.dp))
+                Button(
+                    onClick = {
+                        if (paletteOrigin != null) paletteChoice = true else paletteNameOpen = true
+                    },
+                ) { Text("Save to palette") }
+                paletteMessage?.let {
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        it,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
 
-            Spacer(Modifier.height(20.dp))
-            if (canReset) {
-                TextButton(onClick = onReset) { Text("Reset this placement to the Baseline") }
-            }
+                Spacer(Modifier.height(20.dp))
+                if (canReset) {
+                    TextButton(onClick = onReset) {
+                        Text("Reset this placement to the Baseline")
+                    }
+                }
             }
         }
     }

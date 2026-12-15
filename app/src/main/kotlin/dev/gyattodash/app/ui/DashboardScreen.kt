@@ -12,6 +12,7 @@ import android.hardware.usb.UsbManager
 import android.os.Build
 import android.view.WindowManager
 import android.webkit.WebView
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -597,6 +598,38 @@ fun DashboardScreen(
         }
         paletteMessageIsError = outcome is GaugeLibrary.Outcome.Refused
         refreshPalette()
+    }
+
+    /**
+     * Fork-on-first-edit (issue #68 re-scope): the gauge id an editor write
+     * should target. A user gauge is returned as-is; a factory gauge is first
+     * duplicated into Your gauges and the placed document/placement switch to
+     * the copy in the buffered session (one undoable action), the editor's
+     * selection moves to the copy, and a toast announces the fork. Null means
+     * the fork was refused and [editorMessage] says why.
+     */
+    fun editableGaugeId(gaugeId: String, pageId: String): String? {
+        val factory = runCatching { store.isFactoryGauge(gaugeId) }.getOrDefault(false)
+        if (!factory) return gaugeId
+        val outcome = runCatching { store.forkFactoryGauge(entry.id, gaugeId) }.getOrElse {
+            FactoryForkOutcome.Refused(it.message ?: "The gauge could not be copied.")
+        }
+        return when (outcome) {
+            is FactoryForkOutcome.Refused -> {
+                editorMessage = outcome.message
+                null
+            }
+            is FactoryForkOutcome.Forked -> {
+                editorMessage = null
+                applySession(outcome.state, pushGauges = true)
+                session = session.copy(
+                    selectedKey = "$pageId::${outcome.gaugeId}",
+                ).normalized()
+                refreshPalette()
+                Toast.makeText(context, FACTORY_FORK_TOAST, Toast.LENGTH_SHORT).show()
+                outcome.gaugeId
+            }
+        }
     }
 
     /** A row action that reads the palette: a torn entry is a message, not a crash. */
@@ -1553,124 +1586,148 @@ fun DashboardScreen(
                             editorMessage = null
                             session = session.copy(editorOpen = false, groupEditorOpen = false)
                         },
-                        onPickChannel = { session = session.copy(pickerOpen = true) },
+                        onPickChannel = {
+                            if (editableGaugeId(sheetGauge.id, sheetInstance.pageId) != null) {
+                                session = session.copy(pickerOpen = true)
+                            }
+                        },
                         onPreset = { id ->
-                            patch(sheetInstance.pageId, sheetInstance.gaugeRef, persist = true) {
-                                it.copy(motion = MotionOverride(id))
+                            editableGaugeId(sheetGauge.id, sheetInstance.pageId)?.let { gaugeId ->
+                                patch(sheetInstance.pageId, gaugeId, persist = true) {
+                                    it.copy(motion = MotionOverride(id))
+                                }
                             }
                         },
                         onApply = { min, max, units ->
-                            applyGauge(sheetGauge.id, min, max, units)
+                            editableGaugeId(sheetGauge.id, sheetInstance.pageId)?.let { gaugeId ->
+                                applyGauge(gaugeId, min, max, units)
+                            }
                         },
                         onApplyThresholds = { thresholds, jitter, fade ->
-                            applyGaugeOutcome(
-                                store.setGaugeThresholds(
-                                    entry.id,
-                                    sheetGauge.id,
-                                    thresholds,
-                                    jitter,
-                                    fade,
-                                ),
-                            )
+                            editableGaugeId(sheetGauge.id, sheetInstance.pageId)?.let { gaugeId ->
+                                applyGaugeOutcome(
+                                    store.setGaugeThresholds(
+                                        entry.id,
+                                        gaugeId,
+                                        thresholds,
+                                        jitter,
+                                        fade,
+                                    ),
+                                )
+                            }
                         },
                         onCreateGroup = { name, channel, thresholds, jitter, fade ->
-                            applyDashOutcome(
-                                store.createGroup(
-                                    entry.id,
-                                    sheetInstance.pageId,
-                                    sheetInstance.gaugeRef,
-                                    name,
-                                    channel,
-                                    thresholds,
-                                    jitter,
-                                    fade,
-                                ),
-                            )
+                            editableGaugeId(sheetGauge.id, sheetInstance.pageId)?.let { gaugeId ->
+                                applyDashOutcome(
+                                    store.createGroup(
+                                        entry.id,
+                                        sheetInstance.pageId,
+                                        gaugeId,
+                                        name,
+                                        channel,
+                                        thresholds,
+                                        jitter,
+                                        fade,
+                                    ),
+                                )
+                            }
                         },
                         onJoinGroup = { groupId ->
-                            applyDashOutcome(
-                                store.joinGroup(
-                                    entry.id,
-                                    sheetInstance.pageId,
-                                    sheetInstance.gaugeRef,
-                                    groupId,
-                                ),
-                            )
+                            editableGaugeId(sheetGauge.id, sheetInstance.pageId)?.let { gaugeId ->
+                                applyDashOutcome(
+                                    store.joinGroup(
+                                        entry.id,
+                                        sheetInstance.pageId,
+                                        gaugeId,
+                                        groupId,
+                                    ),
+                                )
+                            }
                         },
                         onLeaveGroup = {
-                            val left = applyDashOutcome(
-                                store.leaveGroup(
-                                    entry.id,
-                                    sheetInstance.pageId,
-                                    sheetInstance.gaugeRef,
-                                ),
-                            )
-                            if (left) session = session.copy(groupEditorOpen = false)
+                            editableGaugeId(sheetGauge.id, sheetInstance.pageId)?.let { gaugeId ->
+                                val left = applyDashOutcome(
+                                    store.leaveGroup(
+                                        entry.id,
+                                        sheetInstance.pageId,
+                                        gaugeId,
+                                    ),
+                                )
+                                if (left) session = session.copy(groupEditorOpen = false)
+                            }
                         },
                         onEditGroup = {
                             editorMessage = null
                             session = session.copy(groupEditorOpen = true)
                         },
                         onStateColour = { token, colour ->
-                            val member = groupSection?.group
-                            if (member != null) {
-                                // A member owns its per-state look on the
-                                // placement; the group owns only the thresholds.
-                                applyDashOutcome(
-                                    store.setMemberStateColour(
-                                        entry.id,
-                                        sheetInstance.pageId,
-                                        sheetInstance.gaugeRef,
-                                        token,
-                                        colour,
-                                    ),
-                                )
-                            } else {
-                                // A standalone gauge's state colours are its
-                                // base palette, shared by every placement.
-                                applyGaugeOutcome(
-                                    store.setGaugeStateColour(
-                                        entry.id,
-                                        sheetGauge.id,
-                                        token,
-                                        colour,
-                                    ),
-                                )
+                            editableGaugeId(sheetGauge.id, sheetInstance.pageId)?.let { gaugeId ->
+                                val member = groupSection?.group
+                                if (member != null) {
+                                    // A member owns its per-state look on the
+                                    // placement; the group owns only the thresholds.
+                                    applyDashOutcome(
+                                        store.setMemberStateColour(
+                                            entry.id,
+                                            sheetInstance.pageId,
+                                            gaugeId,
+                                            token,
+                                            colour,
+                                        ),
+                                    )
+                                } else {
+                                    // A standalone gauge's state colours are its
+                                    // base palette, shared by every placement.
+                                    applyGaugeOutcome(
+                                        store.setGaugeStateColour(
+                                            entry.id,
+                                            gaugeId,
+                                            token,
+                                            colour,
+                                        ),
+                                    )
+                                }
                             }
                         },
                         onApplyTypography = { typography ->
                             // The readout's type is a gauge-document fact: one
                             // atomic write, then the host rebuilds the gauge.
-                            applyGaugeOutcome(
-                                store.setGaugeTypography(
-                                    entry.id,
-                                    sheetGauge.id,
-                                    typography,
-                                ),
-                            )
+                            editableGaugeId(sheetGauge.id, sheetInstance.pageId)?.let { gaugeId ->
+                                applyGaugeOutcome(
+                                    store.setGaugeTypography(
+                                        entry.id,
+                                        gaugeId,
+                                        typography,
+                                    ),
+                                )
+                            }
                         },
                         onApplyLabelTypography = { label ->
                             // The label's authored text + type is a gauge-document
                             // fact (style.label): one atomic write, then rebuild.
-                            applyGaugeOutcome(
-                                store.setGaugeLabelTypography(
-                                    entry.id,
-                                    sheetGauge.id,
-                                    label,
-                                ),
-                            )
+                            editableGaugeId(sheetGauge.id, sheetInstance.pageId)?.let { gaugeId ->
+                                applyGaugeOutcome(
+                                    store.setGaugeLabelTypography(
+                                        entry.id,
+                                        gaugeId,
+                                        label,
+                                    ),
+                                )
+                            }
                         },
                         onSetPictogramImage = { state, image ->
                             // One state's artwork: upsert/prune the gauge's own
                             // asset and style.pictogram.images in one atomic write.
-                            applyGaugeOutcome(
-                                store.setGaugePictogramImage(
-                                    entry.id,
-                                    sheetGauge.id,
-                                    state,
-                                    image,
-                                ),
-                            )
+                            editableGaugeId(sheetGauge.id, sheetInstance.pageId)?.let { gaugeId ->
+                                applyGaugeOutcome(
+                                    store.setGaugePictogramImage(
+                                        entry.id,
+                                        gaugeId,
+                                        state,
+                                        image,
+                                    ),
+                                )
+                            }
                         },
                         // The palette entry whose document id this gauge carries,
                         // when exactly one does (issue #65): the editor offers
@@ -1894,6 +1951,10 @@ internal const val NO_DIAGNOSTICS_MESSAGE = "No diagnostics yet — connect once
 
 /** Save's answer when there is no buffered edit session behind the button. */
 internal const val NO_EDIT_SESSION_TO_SAVE = "No edit session is open to save."
+
+/** The toast that announces a factory gauge's first edit forked it (issue #68 re-scope). */
+internal const val FACTORY_FORK_TOAST =
+    "Saved a copy to your gauges — editing your copy"
 
 /**
  * The dirty bit as the store knows it, not as the screen's last mirror saw it

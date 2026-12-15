@@ -350,6 +350,98 @@ class FactoryPaletteStoreTest {
     }
 
     @Test
+    fun `first edit forks a factory placement into Your gauges and switches the session to the copy`() {
+        val (store, root) = seededStore()
+        val entry = store.entries().single()
+        val coolant = store.factoryPaletteEntries().first { it.name == "Coolant" }
+        val factoryFile = File(root.parentFile, "gauges/factory/${coolant.id}.json")
+        val factoryBytes = factoryFile.readBytes()
+        assertNotNull(store.openEditSession(entry.id))
+        val added = store.addGaugeToSession(entry.id, "page-main", coolant.document)
+            as DocumentStore.AddGaugeOutcome.Added
+        assertEquals(GaugeFiles.id(coolant.document), added.gaugeId)
+        val oldDoc = store.gaugeDocument(entry.id, added.gaugeId)!!
+        // Put the factory placement in a group so the fork's membership rewrite is checked.
+        assertTrue(
+            store.createGroup(
+                entry.id,
+                "page-main",
+                added.gaugeId,
+                "Coolant alarm",
+                "clt",
+                Thresholds.Values(lowWarn = 160.0, warn = 225.0, crit = 250.0),
+                emptyMap(),
+                null,
+            ) is dev.gyattodash.decoder.GroupEdits.Outcome.Written,
+        )
+
+        val fork = store.forkFactoryGauge(entry.id, added.gaugeId)
+        assertTrue("fork: $fork", fork is FactoryForkOutcome.Forked)
+        fork as FactoryForkOutcome.Forked
+
+        // The copy is a fresh editable user entry in Your gauges.
+        assertFalse(fork.entry.readOnly)
+        assertEquals("Coolant copy", fork.entry.name)
+        assertFalse(store.isFactoryGauge(fork.gaugeId))
+        assertEquals(fork.gaugeId, GaugeFiles.id(fork.entry.document))
+        assertTrue(store.isFactoryGauge(added.gaugeId))
+        assertTrue(store.paletteEntries().any { it.id == fork.entry.id && !it.readOnly })
+        // The placement and its group membership now point at the copy.
+        assertNull(store.gaugeDocument(entry.id, added.gaugeId))
+        val placed = store.gaugeDocument(entry.id, fork.gaugeId)!!
+        assertEquals(fork.gaugeId, GaugeFiles.id(placed))
+        assertEquals(oldDoc["data"], placed["data"])
+        val state = fork.state
+        assertTrue(state.dashJson.contains(fork.gaugeId))
+        assertTrue(!state.dashJson.contains("\"${added.gaugeId}\""))
+        assertEquals(
+            "coolant-alarm",
+            store.groupSection(entry.id, "page-main", fork.gaugeId)?.group?.id,
+        )
+        // The fork is editable through the ordinary gauge-edit path.
+        val written = store.setGaugeRange(entry.id, fork.gaugeId, 0.0, 300.0)
+        assertTrue("edit after fork: $written", written is GaugeEdits.Outcome.Written)
+
+        // Factory file and palette entry are pristine; re-seed changes nothing.
+        assertTrue(factoryFile.readBytes().contentEquals(factoryBytes))
+        assertTrue(store.isFactoryGauge(GaugeFiles.id(coolant.document)!!))
+        val report = store.seedFactoryGauges(factorySources())
+        assertTrue(report.added.isEmpty())
+        assertTrue(report.refused.isEmpty())
+        assertTrue(factoryFile.readBytes().contentEquals(factoryBytes))
+    }
+
+    @Test
+    fun `a second factory placement re-minted under the prefix forks to the same factory source`() {
+        val (store, _) = seededStore()
+        val entry = store.entries().single()
+        val coolant = store.factoryPaletteEntries().first { it.name == "Coolant" }
+        assertNotNull(store.openEditSession(entry.id))
+        val first = store.addGaugeToSession(entry.id, "page-main", coolant.document)
+            as DocumentStore.AddGaugeOutcome.Added
+        val second = store.addGaugeToSession(entry.id, "page-main", coolant.document)
+            as DocumentStore.AddGaugeOutcome.Added
+        assertTrue(first.gaugeId != second.gaugeId)
+        assertTrue(store.isFactoryGauge(second.gaugeId))
+
+        val fork = store.forkFactoryGauge(entry.id, second.gaugeId)
+        assertTrue("fork: $fork", fork is FactoryForkOutcome.Forked)
+        fork as FactoryForkOutcome.Forked
+        assertEquals("Coolant copy", fork.entry.name)
+        assertFalse(store.isFactoryGauge(fork.gaugeId))
+        // The first factory placement is untouched by the second's fork.
+        assertTrue(store.isFactoryGauge(first.gaugeId))
+        assertNotNull(store.gaugeDocument(entry.id, first.gaugeId))
+        // Both placements still carry their own distinct document.
+        assertEquals(GaugeFiles.id(fork.entry.document), fork.gaugeId)
+        assertNull(store.gaugeDocument(entry.id, second.gaugeId))
+        // The fork's first edit lands on the copy, not on the factory placement.
+        assertTrue(
+            store.setGaugeUnits(entry.id, fork.gaugeId, "K") is GaugeEdits.Outcome.Written,
+        )
+    }
+
+    @Test
     fun `seeding again after a fork never touches the factory set or the user copy`() {
         val (store, root) = seededStore()
         val sources = factorySources()
