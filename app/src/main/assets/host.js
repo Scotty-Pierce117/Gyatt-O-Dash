@@ -563,6 +563,9 @@
       return { warning: 'background image "' + imageId + '" has no decodable data' };
     }
     var url = 'data:' + imageMime(asset.kind) + ';base64,' + data;
+    // Keep only the active page's composed URL: an old multi-megabyte data URL
+    // must not stay resident after a background swap.
+    state.backgroundCache = {};
     state.backgroundCache[key] = url;
     return { url: url };
   }
@@ -583,9 +586,12 @@
    * rebuild and a background edit all land here, so a background edit survives
    * `setDash` without a host rebuild.
    *
-   * Only the visible page is materialised. Hidden pages would otherwise each
-   * hold a multi-megabyte CSS string and a decoded bitmap for the life of the
-   * surface; a switch paints the page that comes forward.
+   * Only the active page is composed (its data URL is built and its
+   * `backgroundImage` painted) before it is shown; a hidden page is not
+   * painted on a rebuild. A page that has been visited keeps its composed CSS
+   * `backgroundImage` on its (hidden) wrapper for the life of the surface —
+   * switching away does not clear it — while `backgroundCache` retains only
+   * the active page's key (and is dropped when `dash.assets` changes).
    */
   function applyPageBackgrounds() {
     var dash = state.dash || {};
@@ -598,7 +604,15 @@
       if (doc) page.doc = doc;
     });
     var active = state.pages[state.page];
-    if (active) applyPageBackground(active);
+    if (active) {
+      // Keep only the active page's composed data URL; a visited page's CSS
+      // string stays on its wrapper, but its cache entry does not accumulate.
+      var prefix = String(active.pageId) + '\u0000';
+      Object.keys(state.backgroundCache).forEach(function (key) {
+        if (key.indexOf(prefix) !== 0) delete state.backgroundCache[key];
+      });
+      applyPageBackground(active);
+    }
   }
 
 
@@ -923,6 +937,14 @@
     var previous = state.dash;
     var changedBindings = bindingSignature(previous, bundleGauges()) !==
       bindingSignature(value, bundleGauges());
+    // Composed background data URLs are keyed by (page, image id, payload
+    // length). When the document's assets change, that key can collide (same
+    // length, new bytes) or refer to a removed image: drop the whole cache so
+    // the old multi-megabyte URLs are not retained and the next resolve
+    // composes from the new asset bytes.
+    var previousAssets = previous && previous.assets ? JSON.stringify(previous.assets) : '';
+    var nextAssets = value.assets ? JSON.stringify(value.assets) : '';
+    if (previousAssets !== nextAssets) state.backgroundCache = {};
     state.dash = value;
     if (state.bundle) state.bundle.dash = value;
     if (!state.ready) return;

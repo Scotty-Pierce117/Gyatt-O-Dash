@@ -112,6 +112,17 @@ class EditBubbleTest {
     }
 
     @Test
+    fun `the default spot is clear of the readout chip and mid-height corner handles`() {
+        val centre = bubbleCentre(BubbleSpot.DEFAULT, width, height, inset)
+        // Low on the rail: far below the top-centre readout chip and the
+        // right-edge mid-height corner-handle band around y = 0.55.
+        assertTrue("default y must sit in the lower rail", BubbleSpot.DEFAULT.y > 0.75f)
+        assertTrue(centre.y > height * 0.75f)
+        // Still on the right edge magnet rail.
+        assertEquals(width - inset, centre.x, 0f)
+    }
+
+    @Test
     fun `a surface too small for both margins still answers with its middle`() {
         val target = magnetTarget(Offset(5f, 5f), 40f, 40f, 36f)
         assertEquals(20f, target.x, 0f)

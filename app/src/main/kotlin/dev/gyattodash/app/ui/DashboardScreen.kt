@@ -429,9 +429,17 @@ fun DashboardScreen(
             store.discardEditSession(entry.id)
             dashJson = store.dashJson(entry.id).orEmpty()
             // Gauge documents the buffer pushed may differ from the committed
-            // set: put the documents' own values back into the host.
-            runCatching { store.gaugeJsonTexts(entry.id) }.getOrDefault(emptyList())
-                .let { pushGaugeDocuments(it) }
+            // set: put the documents' own values back into the host. A torn
+            // committed gauge cannot be read; fall back to the bundle the
+            // surface loaded with so the host never keeps rendering the
+            // discarded buffer, and surface the read failure.
+            val (texts, problem) = discardGaugeTexts(
+                store,
+                entry.id,
+                bundle?.gaugesJson.orEmpty(),
+            )
+            problem?.let { error = it }
+            pushGaugeDocuments(texts)
             gaugeVersion += 1
         } else {
             store.discardEditSession(entry.id)
@@ -472,7 +480,18 @@ fun DashboardScreen(
      * lose.
      */
     fun requestExitEdit() {
-        if (dirty) unsavedWarning = true else finishExit(discardBuffer = false)
+        // Read the store, not the composition mirror: a Back delivered in the
+        // recreate window (before LaunchedEffect's applySession) used to see
+        // dirty=false and discard a dirty buffer's draft. If this store has not
+        // opened the session yet, open it now so its restored draft answers.
+        val state = store.editSessionState(entry.id)
+            ?: runCatching { store.openEditSession(entry.id) }.getOrNull()
+        if (state?.dirty == true) {
+            applySession(state)
+            unsavedWarning = true
+        } else {
+            finishExit(discardBuffer = false)
+        }
     }
 
     /** Save, then either stay in edit or leave it (the warning's Save). */
@@ -483,7 +502,10 @@ fun DashboardScreen(
             error = "The edits could not be saved: ${e.message ?: "storage failed"}"
             false
         }
-        if (!saved) return
+        if (!saved) {
+            error = NO_EDIT_SESSION_TO_SAVE
+            return
+        }
         store.editSessionState(entry.id)?.let { applySession(it) }
         dirty = false
         savedFlash = true
@@ -954,7 +976,7 @@ fun DashboardScreen(
                     canAlign = selected != null,
                     canUndo = canUndo,
                     canRedo = canRedo,
-                    dirty = dirty,
+                    dirty = editSessionIsDirty(store, entry.id),
                     savedFlash = savedFlash,
                     note = sessionNote,
                     onDone = { requestExitEdit() },
@@ -1392,6 +1414,36 @@ private fun sameUnits(a: String?, b: String?): Boolean {
  * fresh install never meets a dead button.
  */
 internal const val NO_DIAGNOSTICS_MESSAGE = "No diagnostics yet — connect once, then share."
+
+/** Save's answer when there is no buffered edit session behind the button. */
+internal const val NO_EDIT_SESSION_TO_SAVE = "No edit session is open to save."
+
+/**
+ * The dirty bit as the store knows it, not as the screen's last mirror saw it
+ * (issue #66): Back can arrive in the recreate window before applySession has
+ * run, and the bubble's Save enablement must agree with the same source.
+ */
+internal fun editSessionIsDirty(store: LibraryStore, entryId: String): Boolean =
+    store.editSessionState(entryId)?.dirty == true
+
+/**
+ * The committed gauge texts for a Discard, falling back to the surface's
+ * loaded bundle when a committed gauge document is torn. The host is always
+ * given a set to render — never the empty list that used to leave the
+ * discarded buffer's gauges on screen.
+ */
+internal fun discardGaugeTexts(
+    store: LibraryStore,
+    entryId: String,
+    fallback: List<String>,
+): Pair<List<String>, String?> = runCatching { store.gaugeJsonTexts(entryId) }.fold(
+    onSuccess = { it to null },
+    onFailure = { error ->
+        fallback to (
+            error.message ?: "This dashboard's gauge documents could not be read."
+            )
+    },
+)
 
 /**
  * Shares the rolling diagnostics log through the same FileProvider contract the

@@ -61,9 +61,18 @@ object GroupEdits {
         val stateColours: Map<String, String>,
     )
 
-    /** What one write did: the dash document as it now stands, or why not. */
+    /**
+     * What one write did: the dash document as it now stands, or why not.
+     *
+     * [Written] carries the immutable `JsonObject` so a buffered session can
+     * keep its structural sharing (a group edit reuses every untouched subtree
+     * by reference); [text] is rendered lazily for the no-session commit path
+     * and the host push, never reparsed back into a fresh object graph.
+     */
     sealed interface Outcome {
-        data class Written(val text: String) : Outcome
+        data class Written(val dash: JsonObject) : Outcome {
+            val text: String by lazy(LazyThreadSafetyMode.NONE) { dash.toString() }
+        }
 
         data class Refused(val message: String) : Outcome
     }
@@ -131,7 +140,7 @@ object GroupEdits {
         next = withMembership(next, pageId, gaugeRef, id)
             ?: return Outcome.Refused("This gauge is not placed on that page any more.")
         next = withInstanceFade(next, pageId, gaugeRef, fadeMs)
-        return Outcome.Written(next.toString())
+        return Outcome.Written(next)
     }
 
     /** Joins [groupId], leaving any previous group; its last member's group is pruned. */
@@ -148,8 +157,8 @@ object GroupEdits {
         // The group's fade is authored on its members; a newcomer adopts it.
         val fade = fadeOf(dash, facts(dash, target))
         return Outcome.Written(
-            if (fade == null) next.toString()
-            else withInstanceFade(next, pageId, gaugeRef, fade).toString(),
+            if (fade == null) next
+            else withInstanceFade(next, pageId, gaugeRef, fade),
         )
     }
 
@@ -168,7 +177,7 @@ object GroupEdits {
         if (!claimed && !hinted) return Outcome.Refused("This gauge is not in a group.")
         val next = withMembership(dash, pageId, gaugeRef, null)
             ?: return Outcome.Refused("This gauge is not placed on that page any more.")
-        return Outcome.Written(next.toString())
+        return Outcome.Written(next)
     }
 
     /**
@@ -208,7 +217,7 @@ object GroupEdits {
         for (member in members) {
             next = withInstanceFade(next, member.pageId, member.gaugeRef, fadeMs)
         }
-        return Outcome.Written(next.toString())
+        return Outcome.Written(next)
     }
 
     /**
@@ -244,7 +253,7 @@ object GroupEdits {
             else JsonObject(item + ("state_style" to nextStates))
         }
         if (!found) return Outcome.Refused("This gauge is not placed on that page any more.")
-        return Outcome.Written(next.toString())
+        return Outcome.Written(next)
     }
 
     // -- shared rules -----------------------------------------------------------

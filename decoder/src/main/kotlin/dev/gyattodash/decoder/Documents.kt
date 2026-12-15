@@ -174,6 +174,11 @@ class DocumentStore(private val root: File) {
 
     fun sessionOpen(id: String): Boolean = sessions.containsKey(id)
 
+    /** Test seam: waits for the session's background recovery-draft write. */
+    fun flushScratch(id: String) {
+        sessions[id]?.flushScratch()
+    }
+
     /**
      * Commits the buffer through the existing atomic write path: the dash and
      * every gauge document whose text actually changed. Untouched documents are
@@ -824,6 +829,9 @@ class DocumentStore(private val root: File) {
         }
         val dash = readDash(id) ?: return null
         writeAtomically(dashFile(id), JsonObject(dash + ("name" to JsonPrimitive(name))).toString())
+        // A committed dash write invalidates any recovery draft derived from
+        // the pre-rename document; restoring it later would undo this rename.
+        discardSessionDraft(id)
         return name
     }
 
@@ -957,6 +965,8 @@ class DocumentStore(private val root: File) {
             return GaugeEdits.Outcome.Written(buffered.toString())
         }
         writeAtomically(gaugeFile(id, gaugeId), next.toString())
+        // A committed document write supersedes any draft from a dead session.
+        discardSessionDraft(id)
         return GaugeEdits.Outcome.Written(next.toString())
     }
 
@@ -1082,13 +1092,16 @@ class DocumentStore(private val root: File) {
             is GroupEdits.Outcome.Written -> {
                 val session = sessions[id]
                 if (session != null) {
-                    val buffered = parseObjectOrNull(outcome.text)
-                        ?: return GroupEdits.Outcome.Refused(
-                            "That group edit could not be applied to the session.",
-                        )
-                    session.editDash { buffered }
+                    // Keep the outcome's JsonObject: re-parsing its serialised
+                    // text would give every checkpoint an independent copy of
+                    // a multi-megabyte background asset (defeating structural
+                    // sharing and doing a full parse on the UI thread).
+                    session.editDash { outcome.dash }
                 } else {
+                    // No session: the document is written straight out; the
+                    // outcome's text is rendered lazily only here.
                     writeAtomically(dashFile(id), outcome.text)
+                    discardSessionDraft(id)
                 }
                 outcome
             }
@@ -1115,6 +1128,7 @@ class DocumentStore(private val root: File) {
         val dash = dashDocument(id) ?: return null
         val next = bake(dash, patches)
         writeAtomically(dashFile(id), next.toString())
+        discardSessionDraft(id)
         return next.toString()
     }
 
@@ -1133,6 +1147,7 @@ class DocumentStore(private val root: File) {
         val dash = dashDocument(id) ?: return null
         val next = withInstance(dash, pageId, gaugeRef, item)
         writeAtomically(dashFile(id), next.toString())
+        discardSessionDraft(id)
         return next.toString()
     }
 
@@ -1163,6 +1178,7 @@ class DocumentStore(private val root: File) {
         val dash = dashDocument(id) ?: return null
         val next = backgroundEdit(dash, pageId, color, image, imageAsset)
         writeAtomically(dashFile(id), next.toString())
+        discardSessionDraft(id)
         return next.toString()
     }
 
@@ -1197,6 +1213,7 @@ class DocumentStore(private val root: File) {
         val dash = dashDocument(id) ?: return null
         val next = Backgrounds.withoutPageBackgroundImage(dash, pageId)
         writeAtomically(dashFile(id), next.toString())
+        discardSessionDraft(id)
         return next.toString()
     }
 
@@ -1209,15 +1226,20 @@ class DocumentStore(private val root: File) {
             ?.mapNotNull { it as? JsonObject }
             ?: emptyList()
         if (!hasDocuments(id)) return false
+        // The phone-owned `name` survives a reset (issue #57/#66): restoring
+        // the Baseline's `dash` verbatim would un-name a renamed dashboard.
+        val currentName = dashDocument(id)?.get("name")
+        val preservedDash =
+            if (currentName != null) JsonObject(dash + ("name" to currentName)) else dash
         entryDir(id).mkdirs()
         // The Baseline is the whole document set: a gauge it does not carry
         // must not survive the reset as an orphan — a spare document that an
         // export would then ship as an unreferenced gauge. Same rule as adopt.
         gaugeDir(id).deleteRecursively()
         gaugeDir(id).mkdirs()
-        writeDocuments(id, dash, gauges)
+        writeDocuments(id, preservedDash, gauges)
         // A stale draft from a dead session must not later undo this reset.
-        sessionDraftFile(id).delete()
+        discardSessionDraft(id)
         return true
     }
 
@@ -1422,9 +1444,9 @@ class DocumentStore(private val root: File) {
         manifestFile(id).takeIf { it.isFile }
             ?.let { file -> runCatching { parse(file.readText()) as? JsonObject }.getOrNull() }
 
-    /** The instance's effective channel remaps, for the decoder's poll math. */
-    fun channelOverrides(id: String): List<ChannelOverride> =
-        dashDocument(id)?.let(::channelOverridesOf) ?: emptyList()
+    // (`channelOverrides(id)` was removed: it read the committed document only
+    // and so bypassed the buffered session. The live seam is the stateless
+    // `channelOverridesOf(dash)` over the session-aware `dashJson(id)`.)
 
     /**
      * Applies one sparse patch map to a dash document. Pure.
@@ -1565,6 +1587,17 @@ class DocumentStore(private val root: File) {
     /** Lenient sidecar read: absent or unreadable means "nothing to bake". */
     private fun parsePatches(text: String): JsonObject? =
         runCatching { parse(text) as? JsonObject }.getOrNull()
+
+    /**
+     * A no-session document write commits over the documents the draft was
+     * derived from; the draft must go with it or a later restore would replay
+     * stale edits over the commit. (A stale draft has no document
+     * fingerprint; a future revision may keep one to reject a mismatched
+     * draft rather than deleting it here.)
+     */
+    private fun discardSessionDraft(id: String) {
+        sessionDraftFile(id).delete()
+    }
 
     companion object {
 

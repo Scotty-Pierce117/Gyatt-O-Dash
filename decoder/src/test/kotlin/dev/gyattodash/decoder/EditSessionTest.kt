@@ -18,6 +18,7 @@ import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.io.TempDir
 
 /**
@@ -33,6 +34,11 @@ class EditSessionTest {
 
     @TempDir
     lateinit var tmp: File
+
+    @AfterEach
+    fun drainScratchWrites() {
+        EditSession.awaitScratchIdle()
+    }
 
     private val id = "format-fixture"
 
@@ -133,6 +139,7 @@ class EditSessionTest {
             val file = if (name == "dash.json") store.dashFile(id) else store.gaugeFile(id, name.removeSuffix(".json"))
             assertTrue(file.readBytes().contentEquals(bytes), "$name was touched before Save")
         }
+        store.flushScratch(id)
         assertTrue(store.sessionDraftFile(id).isFile, "the recovery draft mirrors the buffer")
     }
 
@@ -245,6 +252,7 @@ class EditSessionTest {
         val stayed = store.sessionState(id)!!
         assertTrue(stayed.dirty)
         assertEquals(0.42, layoutX(store), 1e-9)
+        store.flushScratch(id)
         assertTrue(store.sessionDraftFile(id).isFile)
 
         // Save: the documents take the buffer.
@@ -271,6 +279,7 @@ class EditSessionTest {
         val bufferedDash = store.dashJson(id)
         val bufferedGauge = store.gaugeDocument(id, "fixture-tach").toString()
         val diskBefore = store.dashFile(id).readText()
+        store.flushScratch(id)
         assertTrue(store.sessionDraftFile(id).isFile)
 
         // Process death: a fresh store over the same library, no memory shared.
@@ -314,6 +323,31 @@ class EditSessionTest {
         val undone = scratchJson(store)
         assertEquals(1, undone["actions"]!!.jsonPrimitive.content.toInt())
         assertEquals(Json.parseToJsonElement(store.dashJson(id)!!), undone["dash"])
+    }
+
+    @Test
+    fun `rapid actions coalesce to the newest recovery draft off the caller`() {
+        val store = thawed()
+        store.openSession(id)
+        for (i in 1..60) writeAction(store, i / 200.0)
+
+        val draft = scratchJson(store)
+        val state = store.sessionState(id)!!
+        assertEquals(60, draft["actions"]!!.jsonPrimitive.content.toInt())
+        assertEquals(state.serial, draft["serial"]!!.jsonPrimitive.content.toLong())
+        assertEquals(Json.parseToJsonElement(store.dashJson(id)!!), draft["dash"])
+        // The draft is one buffer, the newest one; the last edit is in it.
+        assertEquals(60 / 200.0, layoutX(store), 1e-9)
+    }
+
+    @Test
+    fun `save invalidates a pending background draft write`() {
+        val store = thawed()
+        store.openSession(id)
+        writeAction(store, 0.42)
+        assertTrue(store.saveSession(id))
+        store.flushScratch(id)
+        assertFalse(store.sessionDraftFile(id).exists(), "no queued write may resurrect the draft")
     }
 
     @Test
@@ -555,7 +589,7 @@ class EditSessionTest {
         prepare(store, id)
         val before = bufferState(store)
         val bytesBefore = documentBytes(store)
-        val depthBefore = if (store.sessionDraftFile(id).isFile) undoDepth(store) else 0
+        val depthBefore = if (store.sessionState(id)!!.canUndo) undoDepth(store) else 0
 
         mutate(store, id)
         val after = bufferState(store)
@@ -772,8 +806,164 @@ class EditSessionTest {
         return outcome as GaugeEdits.Outcome.Written
     }
 
+    // -- review fixes (issue #66) -----------------------------------------------
+
+    @Test
+    fun `reset all preserves the phone-owned dashboard name`() {
+        val store = thawed()
+        store.openSession(id)
+        store.rename(id, "Highway Dash")
+        store.patchDash(id, patch(0.42))
+
+        assertTrue(store.resetToBaseline(id))
+
+        val reset = dashObject(store)
+        assertEquals("Highway Dash", reset["name"]!!.jsonPrimitive.content)
+        // The rest of the document really came from the Baseline…
+        assertEquals(
+            DocumentStore.instanceOf(
+                Json.parseToJsonElement(store.baselineDash(id)!!.toString()).jsonObject,
+                "page-main",
+                "fixture-tach",
+            )!!["layout"],
+            DocumentStore.instanceOf(reset, "page-main", "fixture-tach")!!["layout"],
+        )
+        // …and the preserved name still differs from the Baseline's.
+        assertTrue(store.dashDiffers(id))
+        assertTrue(store.saveSession(id))
+        assertEquals("Highway Dash", dashObject(store)["name"]!!.jsonPrimitive.content)
+    }
+
+    @Test
+    fun `a no-session reset also preserves a renamed name`() {
+        val store = thawed()
+        store.rename(id, "Highway Dash")
+        store.patchDash(id, patch(0.42))
+
+        assertTrue(store.resetToBaseline(id))
+
+        assertEquals("Highway Dash", dashObject(store)["name"]!!.jsonPrimitive.content)
+        assertEquals(
+            0.02,
+            DocumentStore.instanceOf(dashObject(store), "page-main", "fixture-tach")!!
+                ["layout"]!!.jsonObject["x"]!!.jsonPrimitive.doubleOrNull!!,
+            1e-9,
+        )
+    }
+
+    @Test
+    fun `a no-op Apply adds no undo step, leaves redo and does not write a draft`() {
+        val store = thawed()
+        store.openSession(id)
+
+        // The authored units are already "rpm": the editor rebuilds the gauge
+        // object anyway, so only text comparison can tell it changed nothing.
+        store.setGaugeUnits(id, "fixture-tach", "rpm")
+        assertFalse(store.sessionState(id)!!.canUndo, "a no-op must not light Undo")
+        assertFalse(store.sessionState(id)!!.dirty)
+        store.flushScratch(id)
+        assertFalse(store.sessionDraftFile(id).exists())
+
+        // A real action, then a no-op after Undo must not clear Redo.
+        store.setGaugeUnits(id, "fixture-tach", "kN")
+        assertEquals(1, undoDepth(store))
+        store.undoSession(id)
+        assertTrue(store.sessionState(id)!!.canRedo)
+        store.setGaugeUnits(id, "fixture-tach", "rpm")
+        assertTrue(store.sessionState(id)!!.canRedo, "a no-op cleared the redo stack")
+
+        // A burst of no-op applies must not evict real history from the ring.
+        store.redoSession(id)
+        repeat(120) { store.setGaugeUnits(id, "fixture-tach", "kN") }
+        assertEquals(1, undoDepth(store))
+        assertTrue(store.undoSession(id) != null)
+        assertEquals("rpm", store.gaugeFacts(id, "fixture-tach")?.units)
+    }
+
+    @Test
+    fun `a no-session rename deletes a stale recovery draft`() {
+        val store = thawed()
+        store.openSession(id)
+        writeAction(store, 0.42)
+        store.flushScratch(id)
+        assertTrue(store.sessionDraftFile(id).isFile)
+
+        // Process death: a fresh store over the same library, no session open.
+        val restarted = DocumentStore(store.dashFile(id).parentFile!!.parentFile!!)
+        assertNotNull(restarted.rename(id, "Renamed"))
+        assertFalse(store.sessionDraftFile(id).exists(), "the rename must drop the draft")
+
+        val restored = restarted.openSession(id)!!
+        assertFalse(restored.restored, "the stale draft must not come back after the rename")
+        assertFalse(restored.dirty)
+        assertEquals(
+            "Renamed",
+            Json.parseToJsonElement(restored.dashJson).jsonObject["name"]!!.jsonPrimitive.content,
+        )
+    }
+
+    @Test
+    fun `a no-session gauge write also deletes a stale recovery draft`() {
+        val store = thawed()
+        store.openSession(id)
+        writeAction(store, 0.42)
+        store.flushScratch(id)
+
+        val restarted = DocumentStore(store.dashFile(id).parentFile!!.parentFile!!)
+        restarted.setGaugeUnits(id, "fixture-tach", "kN")
+        assertFalse(store.sessionDraftFile(id).exists())
+
+        val restored = restarted.openSession(id)!!
+        assertFalse(restored.restored)
+        assertFalse(restored.dirty)
+        assertEquals("kN", restarted.gaugeFacts(id, "fixture-tach")?.units)
+    }
+
+    @Test
+    fun `an action that throws still records its checkpoint and draft`() {
+        val scratch = File(tmp, "throwing-action-draft.json")
+        val root = Json.parseToJsonElement(fixtureFile().readText()).jsonObject
+        val dash = root["dash"]!!.jsonObject
+        val gauges = (root["gauges"] as JsonArray).associate { element ->
+            val gauge = element.jsonObject
+            (gauge["id"] as JsonPrimitive).content to gauge
+        }
+        val session = EditSession(
+            entryId = id,
+            scratchFile = scratch,
+            dash = dash,
+            gauges = gauges,
+            baselineDash = null,
+            baselineGauges = null,
+            draft = null,
+        )
+        val original = session.dashJson()
+        val dashField = EditSession::class.java.getDeclaredField("dash").apply { isAccessible = true }
+        val dashTextField = EditSession::class.java.getDeclaredField("dashText")
+            .apply { isAccessible = true }
+
+        assertFailsWith<IllegalStateException> {
+            session.action {
+                // A throwing block that moved the buffer before it failed.
+                dashField.set(session, JsonObject(dash + ("name" to JsonPrimitive("Mutated"))))
+                dashTextField.set(session, null)
+                throw IllegalStateException("boom")
+            }
+        }
+
+        assertTrue(session.canUndo, "the failed action must be undoable")
+        session.flushScratch()
+        assertTrue(scratch.isFile, "the failed action must still write a recovery draft")
+        assertTrue(scratch.readText().contains("Mutated"))
+        assertTrue(session.undo())
+        session.flushScratch()
+        assertEquals(original, session.dashJson())
+    }
+
     // -- helpers ----------------------------------------------------------------
 
-    private fun scratchJson(store: DocumentStore, entry: String = id): JsonObject =
-        Json.parseToJsonElement(store.sessionDraftFile(entry).readText()).jsonObject
+    private fun scratchJson(store: DocumentStore, entry: String = id): JsonObject {
+        store.flushScratch(entry)
+        return Json.parseToJsonElement(store.sessionDraftFile(entry).readText()).jsonObject
+    }
 }

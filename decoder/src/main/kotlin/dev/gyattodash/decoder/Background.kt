@@ -415,42 +415,15 @@ object Backgrounds {
         if (value.isEmpty() || value.equals("none", ignoreCase = true)) {
             return ColorCheck.Ok(null)
         }
-        if (value == "transparent") return ColorCheck.Ok(value)
-
-        if (value.startsWith("#")) {
-            val hex = value.substring(1)
-            if (hex.length in setOf(3, 4, 6, 8) && hex.all { it.isHexDigit() }) {
-                return ColorCheck.Ok(value)
-            }
-            return ColorCheck.Invalid(invalidColor(value))
-        }
-
-        val lower = value.lowercase(Locale.ROOT)
-        if (lower.startsWith("rgb(") && lower.endsWith(")")) {
-            val parts = lower.substring(4, lower.length - 1).split(',')
-            if (parts.size == 3 && parts.all { it.trim().toIntOrNull()?.let { n -> n in 0..255 } == true }) {
-                return ColorCheck.Ok(value)
-            }
-            return ColorCheck.Invalid(invalidColor(value))
-        }
-        if (lower.startsWith("rgba(") && lower.endsWith(")")) {
-            val parts = lower.substring(5, lower.length - 1).split(',').map { it.trim() }
-            if (parts.size == 4 &&
-                parts.take(3).all { it.toIntOrNull()?.let { n -> n in 0..255 } == true } &&
-                parts[3].toDoubleOrNull()?.isFinite() == true
-            ) {
-                return ColorCheck.Ok(value)
-            }
-            return ColorCheck.Invalid(invalidColor(value))
-        }
-        return ColorCheck.Invalid(invalidColor(value))
+        // One colour rule for the whole phone: the same mirror of validate.rs
+        // that the state-colour editor enforces, so a page background can
+        // never author a colour the state editor would refuse.
+        if (!StateColours.isValid(value)) return ColorCheck.Invalid(invalidColor(value))
+        return ColorCheck.Ok(value)
     }
 
     private fun invalidColor(value: String): String =
         "\"$value\" is not a CSS colour (use #rrggbb / #rrggbbaa / rgb() / rgba())."
-
-    private fun Char.isHexDigit(): Boolean =
-        this in '0'..'9' || this in 'a'..'f' || this in 'A'..'F'
 
     // -- document shape ---------------------------------------------------------
 

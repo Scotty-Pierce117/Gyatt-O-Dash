@@ -110,9 +110,18 @@ object Thresholds {
         return null
     }
 
-    /** 0.0 prints as "0": the message is read by a person, not a parser. */
-    fun number(value: Double): String =
-        if (value == value.toLong().toDouble()) value.toLong().toString() else value.toString()
+    /**
+     * A number as a person reads it in a refusal message: integral values lose
+     * the `.0`, decimals lose Java's scientific notation (`1.0E300` becomes
+     * its plain decimal form) and trailing zeros are stripped.
+     */
+    fun number(value: Double): String {
+        if (value.isNaN()) return "NaN"
+        if (value.isInfinite()) return if (value > 0) "Infinity" else "-Infinity"
+        if (value == 0.0) return "0"
+        if (value == value.toLong().toDouble()) return value.toLong().toString()
+        return java.math.BigDecimal.valueOf(value).stripTrailingZeros().toPlainString()
+    }
 
     private fun number(obj: JsonObject, key: String): Double? =
         (obj[key] as? JsonPrimitive)?.doubleOrNull

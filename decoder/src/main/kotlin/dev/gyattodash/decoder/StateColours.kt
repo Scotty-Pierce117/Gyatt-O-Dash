@@ -50,7 +50,7 @@ object StateColours {
             val parts = inner.dropLast(1).split(",").map { it.trim() }
             return parts.size == 4 &&
                 parts.take(3).all { byte(it) } &&
-                parts[3].toDoubleOrNull() != null
+                alpha(parts[3])
         }
         return false
     }
@@ -59,4 +59,20 @@ object StateColours {
         val value = text.toIntOrNull() ?: return false
         return value in 0..255
     }
+
+    /**
+     * The model's `validate.rs` rule accepts an `rgba()` alpha only when it is
+     * a number (never a Java `toDoubleOrNull` extra like `0.5f` or a hex
+     * float), and the phone narrows that further to a finite fraction in 0..1:
+     * `NaN`, `Infinity`, an overflowed `1e400` and an oversized `1e300` must
+     * never be authored into a document.
+     */
+    private fun alpha(text: String): Boolean {
+        if (!NUMBER.matches(text)) return false
+        val value = text.toDoubleOrNull() ?: return false
+        return value.isFinite() && value in 0.0..1.0
+    }
+
+    /** A plain decimal (with optional exponent) in the shape Rust's `f64` parser takes. */
+    private val NUMBER = Regex("^[+-]?(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:[eE][+-]?\\d+)?$")
 }

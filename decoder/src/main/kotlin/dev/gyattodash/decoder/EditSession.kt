@@ -8,6 +8,10 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.longOrNull
 import java.io.File
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * One entry's **buffered edit session** (issue #62, decision #36).
@@ -64,11 +68,38 @@ class EditSession internal constructor(
         val actions: Int,
     )
 
-    /** A buffer state: the dash document, every gauge document, and tombstones. */
+    /**
+     * A buffer state: the dash document, every gauge document, and tombstones.
+     *
+     * The text caches are carried into a checkpoint only when they already
+     * exist (or are rendered by the no-op comparison), so a real edit does not
+     * pay for serializing a document that never changed; and a no-op edit
+     * compares the rendered text the session already keeps rather than
+     * trusting reference identity alone.
+     */
     private class Checkpoint(
         val dash: JsonObject,
         val gauges: Map<String, JsonObject>,
         val removed: Set<String>,
+        var dashText: String? = null,
+    ) {
+        val gaugeTexts = HashMap<String, String>()
+
+        fun dashText(): String = dashText ?: dash.toString().also { dashText = it }
+
+        fun gaugeText(id: String): String =
+            gaugeTexts.getOrPut(id) { gauges.getValue(id).toString() }
+    }
+
+    /** One recoverable copy of the buffer, taken on the calling thread. */
+    private class ScratchSnapshot(
+        val epoch: Long,
+        val serial: Long,
+        val actions: Int,
+        val redo: Int,
+        val dash: JsonObject,
+        val gauges: List<JsonObject>,
+        val removed: List<String>,
     )
 
     /**
@@ -107,9 +138,17 @@ class EditSession internal constructor(
     private var batchDepth = 0
     private var batchBefore: Checkpoint? = null
     private var serial = 0L
+    @Volatile
     private var note: String? = null
     /** Cached `dash != baseline`; edits and undo/redo invalidate it. */
     private var differsFromBaselineCache: Boolean? = null
+
+    // The recovery draft is written on one background thread; only the newest
+    // snapshot needs to land, so a burst of actions coalesces to one write.
+    private val scratchLock = Any()
+    private var scratchEpoch = 0L
+    private val pendingScratch = AtomicReference<ScratchSnapshot?>(null)
+    private val scratchQueued = AtomicBoolean(false)
 
     /** Whether the buffer came back from a scratch draft. */
     val restored: Boolean = draft != null
@@ -184,9 +223,13 @@ class EditSession internal constructor(
     fun <T> action(block: () -> T): T {
         if (batchDepth > 0) return block()
         val before = checkpoint()
-        val result = block()
-        record(before)
-        return result
+        return try {
+            block()
+        } finally {
+            // A throwing block may have moved the buffer before it failed; the
+            // checkpoint and draft must still exist so Undo can take it back.
+            record(before)
+        }
     }
 
     /**
@@ -250,11 +293,16 @@ class EditSession internal constructor(
     fun resetAll(): Boolean {
         val baseDash = baselineDash ?: return false
         val baseGauges = baselineGauges ?: emptyMap()
+        // `name` is phone-owned (issue #57): the Baseline predates a rename, so
+        // restoring its `dash` verbatim would silently un-name the dashboard in
+        // the document and every export while the index keeps the new name.
+        val name = dash["name"]
+        val nextDash = if (name != null) JsonObject(baseDash + ("name" to name)) else baseDash
         action {
             val before = gauges.keys.toSet()
-            dash = baseDash
+            dash = nextDash
             dashText = null
-            differsFromBaselineCache = false
+            differsFromBaselineCache = baseDash !== nextDash && baseDash != nextDash
             gauges.clear()
             gauges.putAll(baseGauges)
             gaugeTexts.clear()
@@ -314,40 +362,108 @@ class EditSession internal constructor(
     // -- scratch ---------------------------------------------------------------
 
     /**
-     * Mirrors the buffer to the atomic scratch file. The draft is the only copy
-     * of an uncommitted edit if the process dies, so a write failure is
-     * reported in the session note rather than thrown into the edit surface.
+     * Mirrors the buffer to the atomic scratch file on a background
+     * single-thread executor. The snapshot is taken synchronously (it is a few
+     * immutable references, with structural sharing) and the multi-megabyte
+     * serialisation + fsync happen off the UI thread. A burst of actions
+     * coalesces by serial: only the newest snapshot is retained pending and
+     * written, so the draft stays one recoverable buffer without blocking the
+     * edit surface on every tap.
+     *
+     * The draft is the only copy of an uncommitted edit if the process dies, so
+     * a write failure is reported in the session note rather than thrown into
+     * the edit surface.
      */
     fun persistScratch() {
+        val epoch = synchronized(scratchLock) { scratchEpoch }
+        val snapshot = ScratchSnapshot(
+            epoch = epoch,
+            serial = serial,
+            actions = undoStack.size,
+            redo = redoStack.size,
+            dash = dash,
+            gauges = gauges.values.toList(),
+            removed = removed.toList(),
+        )
+        pendingScratch.set(snapshot)
+        enqueueScratchDrain()
+    }
+
+    private fun enqueueScratchDrain() {
+        if (!scratchQueued.compareAndSet(false, true)) return
+        scratchExecutor.execute {
+            try {
+                drainScratch()
+            } finally {
+                scratchQueued.set(false)
+                // A snapshot may have arrived between the empty poll and the
+                // flag clearing; make sure it is not stranded.
+                if (pendingScratch.get() != null) enqueueScratchDrain()
+            }
+        }
+    }
+
+    private fun drainScratch() {
+        while (true) {
+            val snapshot = pendingScratch.getAndSet(null) ?: return
+            writeScratch(snapshot)
+        }
+    }
+
+    private fun writeScratch(snapshot: ScratchSnapshot) {
         val root = JsonObject(
             buildMap {
                 put("kind", JsonPrimitive(SCRATCH_KIND))
                 put("format_version", JsonPrimitive(SCRATCH_VERSION))
                 put("dashboard_id", JsonPrimitive(entryId))
-                put("serial", JsonPrimitive(serial))
-                put("actions", JsonPrimitive(undoStack.size))
-                put("redo", JsonPrimitive(redoStack.size))
-                put("dash", dash)
-                put("gauges", JsonArray(gauges.values.toList()))
-                put("removed_gauges", JsonArray(removed.map { JsonPrimitive(it) }))
+                put("serial", JsonPrimitive(snapshot.serial))
+                put("actions", JsonPrimitive(snapshot.actions))
+                put("redo", JsonPrimitive(snapshot.redo))
+                put("dash", snapshot.dash)
+                put("gauges", JsonArray(snapshot.gauges))
+                put("removed_gauges", JsonArray(snapshot.removed.map { JsonPrimitive(it) }))
             },
         )
-        try {
-            writeAtomically(scratchFile, root.toString())
-        } catch (e: Exception) {
-            note = "The recovery draft could not be written: ${e.message ?: "storage failed"}"
+        val text = root.toString()
+        synchronized(scratchLock) {
+            // A Save or Discard superseded this snapshot while it was being
+            // rendered: it must not resurrect the draft afterwards.
+            if (snapshot.epoch != scratchEpoch) return
+            try {
+                writeAtomically(scratchFile, text)
+            } catch (e: Exception) {
+                note = "The recovery draft could not be written: ${e.message ?: "storage failed"}"
+            }
         }
     }
 
-    /** Deletes the scratch draft once the buffer is saved or deliberately dropped. */
+    /**
+     * Deletes the scratch draft once the buffer is saved or deliberately
+     * dropped. Any pending or in-flight background write is invalidated first;
+     * an in-flight write holds [scratchLock], so the delete happens after it
+     * completes and no stale snapshot can land afterwards.
+     */
     fun discardScratch() {
-        runCatching { scratchFile.delete() }
+        synchronized(scratchLock) {
+            scratchEpoch += 1
+            pendingScratch.set(null)
+            runCatching { scratchFile.delete() }
+        }
+    }
+
+    /** Test seam: waits for every scheduled background draft write to finish. */
+    internal fun flushScratch() {
+        val latch = java.util.concurrent.CountDownLatch(1)
+        scratchExecutor.execute { latch.countDown() }
+        latch.await(5, java.util.concurrent.TimeUnit.SECONDS)
     }
 
     // -- internals -------------------------------------------------------------
 
     private fun checkpoint(): Checkpoint =
-        Checkpoint(dash, LinkedHashMap(gauges), LinkedHashSet(removed))
+        Checkpoint(dash, LinkedHashMap(gauges), LinkedHashSet(removed), dashText).also { c ->
+            c.gaugeTexts.putAll(gaugeTexts)
+        }
 
     private fun apply(state: Checkpoint) {
         dash = state.dash
@@ -364,7 +480,14 @@ class EditSession internal constructor(
 
     private fun record(before: Checkpoint) {
         val after = checkpoint()
-        if (same(before, after)) return
+        val unchanged = same(before, after)
+        // Keep the texts the comparison rendered for reuse by the next
+        // checkpoint and by the host push (the buffer still carries them).
+        after.dashText?.let { dashText = it }
+        for ((id, text) in after.gaugeTexts) {
+            if (gauges.containsKey(id)) gaugeTexts[id] = text
+        }
+        if (unchanged) return
         undoStack.addLast(before)
         if (undoStack.size > MAX_HISTORY) undoStack.removeFirst()
         redoStack.clear()
@@ -373,15 +496,22 @@ class EditSession internal constructor(
     }
 
     /**
-     * Reference identity is the right equality here: every edit hands back the
-     * same object when it changed nothing and a new one when it did, and an
-     * unchanged document is shared between checkpoints.
+     * Reference identity is the fast path, not the truth: the editors rebuild
+     * immutable JSON objects even when the values they wrote did not change,
+     * so two references that differ may still be the same document. Fall back
+     * to comparing the rendered text (cached on the checkpoint) before calling
+     * an action a change — a no-op Apply must not add an undo step, clear redo
+     * or evict real history.
      */
     private fun same(a: Checkpoint, b: Checkpoint): Boolean {
-        if (a.dash !== b.dash) return false
+        if (a.dash !== b.dash && a.dashText() != b.dashText()) return false
         if (a.removed != b.removed) return false
         if (a.gauges.keys != b.gauges.keys) return false
-        return a.gauges.all { (id, gauge) -> b.gauges[id] === gauge }
+        for ((id, gauge) in a.gauges) {
+            val other = b.gauges[id] ?: return false
+            if (gauge !== other && a.gaugeText(id) != b.gaugeText(id)) return false
+        }
+        return true
     }
 
     private fun gaugeText(id: String): String =
@@ -393,6 +523,21 @@ class EditSession internal constructor(
 
         private const val SCRATCH_KIND = "gyatt-session-draft"
         private const val SCRATCH_VERSION = 1
+
+        /** One background writer for every session's recovery draft. */
+        private val scratchExecutor: ExecutorService =
+            Executors.newSingleThreadExecutor { runnable ->
+                Thread(runnable, "gyatt-scratch").apply { isDaemon = true }
+            }
+
+        /** Test seam: drains every session's scheduled recovery-draft writes. */
+        internal fun awaitScratchIdle() {
+            repeat(3) {
+                val latch = java.util.concurrent.CountDownLatch(1)
+                scratchExecutor.execute { latch.countDown() }
+                if (!latch.await(5, java.util.concurrent.TimeUnit.SECONDS)) return
+            }
+        }
 
         private val json = Json {
             ignoreUnknownKeys = true
