@@ -381,6 +381,12 @@ fun App(
                     }
                 }
             },
+            onInAppAuthor = {
+                runCatching { context.startActivity(AuthoringActivity.intent(context)) }
+                    .onFailure {
+                        message = "There is no authoring window to open: ${it.message}"
+                    }
+            },
         )
         if (settingsOpen) {
             // The library's Settings entry (issue #46): the same app-scoped

@@ -26,6 +26,8 @@
 
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
+    <!-- In-app authoring talks to the user's configured LLM provider endpoint. -->
+    <uses-permission android:name="android.permission.INTERNET" />
 
     <application
         android:name=".GyattApp"
@@ -73,6 +75,15 @@
         <activity
             android:name=".PreviewActivity"
             android:exported="false"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|uiMode"
+            android:theme="@style/Theme.GyattODash" />
+
+        <!-- In-app authoring (issue #69 re-scope): its own Activity/window,
+             entered from the library's Author area. -->
+        <activity
+            android:name=".AuthoringActivity"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|uiMode"
             android:theme="@style/Theme.GyattODash" />
 

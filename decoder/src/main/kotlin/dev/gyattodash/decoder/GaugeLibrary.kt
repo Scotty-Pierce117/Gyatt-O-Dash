@@ -243,14 +243,10 @@ class GaugeLibrary(private val root: File) {
      * file-name slug comes from the gauge's own name.
      */
     fun importText(text: String): Outcome {
-        // The same 4 MB cap a file import enforces, applied to the text itself
-        // so the palette's Paste gauge JSON field cannot bypass it (issue #69).
-        if (text.toByteArray(Charsets.UTF_8).size > MAX_DOCUMENT_BYTES) {
-            return Outcome.Refused(TOO_LARGE)
+        val document = when (val checked = validateText(text)) {
+            is TextCheck.Refused -> return Outcome.Refused(checked.message)
+            is TextCheck.Ok -> checked.document
         }
-        val document = runCatching { json.parseToJsonElement(text) as? JsonObject }.getOrNull()
-            ?: return Outcome.Refused("That file is not a gauge document (.ltgauge).")
-        GaugeFiles.problem(document, "That file")?.let { return Outcome.Refused(it) }
         val name = (GaugeFiles.name(document) ?: "Gauge").take(GaugeFiles.MAX_NAME_LENGTH)
         val id = firstFree(Manifests.slug(name, "gauge"))
         return try {
@@ -396,7 +392,39 @@ class GaugeLibrary(private val root: File) {
         }
     }
 
+    /** The result of validating `.ltgauge` text without writing anything. */
+    sealed interface TextCheck {
+        data class Ok(val document: JsonObject) : TextCheck
+        data class Refused(val message: String) : TextCheck
+    }
+
     companion object {
+        private val validationJson = Json { ignoreUnknownKeys = true }
+
+        /**
+         * The exact sandbox-gated reader the palette's Paste gauge JSON field
+         * and `.ltgauge` file import share (issue #69): the 4 MB cap, JSON
+         * object parse, [GaugeFiles.problem] (schema, range/threshold finite
+         * and ascending, painter sandbox gate) — without writing anything.
+         *
+         * In-app authoring runs model output through this check before opening
+         * the preview window, so a refusal names the same reason as a paste
+         * and nothing is ever written until the user confirms.
+         */
+        fun validateText(text: String): TextCheck {
+            if (text.toByteArray(Charsets.UTF_8).size > MAX_DOCUMENT_BYTES) {
+                return TextCheck.Refused(TOO_LARGE)
+            }
+            val document = runCatching {
+                validationJson.parseToJsonElement(text) as? JsonObject
+            }.getOrNull()
+                ?: return TextCheck.Refused("That file is not a gauge document (.ltgauge).")
+            GaugeFiles.problem(document, "That file")?.let {
+                return TextCheck.Refused(it)
+            }
+            return TextCheck.Ok(document)
+        }
+
         /** The subdirectory under the palette root that holds seeded factory gauges. */
         const val FACTORY_DIR = "factory"
 

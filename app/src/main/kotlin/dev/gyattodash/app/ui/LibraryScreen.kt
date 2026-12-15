@@ -81,6 +81,7 @@ fun LibraryScreen(
     onSettings: () -> Unit,
     onSaveAuthoringSkill: () -> Unit,
     onShareAuthoringSkill: () -> Unit,
+    onInAppAuthor: () -> Unit,
 ) {
     var newDashboardOpen by remember { mutableStateOf(false) }
     // The card's action dialog (issue #57): save through the picker (the
@@ -103,6 +104,10 @@ fun LibraryScreen(
             onShareSkill = {
                 authorOpen = false
                 onShareAuthoringSkill()
+            },
+            onInAppAuthor = {
+                authorOpen = false
+                onInAppAuthor()
             },
             onDismiss = { authorOpen = false },
         )
@@ -235,8 +240,8 @@ fun LibraryScreen(
                 OutlinedButton(onClick = { authorOpen = true }) { Text("Author") }
                 Spacer(Modifier.width(12.dp))
                 Text(
-                    "Export the authoring skill for a coding agent, then bring the " +
-                        "gauge back as a .ltgauge file or pasted JSON.",
+                    "Export the authoring skill for a coding agent, or write a gauge " +
+                        "in the app with your own API key.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -275,6 +280,7 @@ fun LibraryScreen(
 private fun AuthorDialog(
     onSaveSkill: () -> Unit,
     onShareSkill: () -> Unit,
+    onInAppAuthor: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     AlertDialog(
@@ -300,6 +306,12 @@ private fun AuthorDialog(
                     title = "Share skill…",
                     detail = "Send the markdown skill to a coding agent or another app.",
                     onClick = onShareSkill,
+                )
+                EntryAction(
+                    title = "Write with AI in the app…",
+                    detail = "Chat with your own provider key; every gauge is validated and " +
+                        "previewed before it can enter Your gauges.",
+                    onClick = onInAppAuthor,
                 )
             }
         },
