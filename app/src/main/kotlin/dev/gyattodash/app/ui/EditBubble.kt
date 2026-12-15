@@ -213,6 +213,8 @@ internal fun EditBubble(
     onAlign: (AlignCommand) -> Unit,
     onBackground: () -> Unit,
     onResetAll: () -> Unit,
+    /** Opens the Add-gauge palette: the phone's way to add a gauge (#65). */
+    onAddGauge: () -> Unit,
 ) {
     val density = LocalDensity.current
     val handlePx = with(density) { BUBBLE_SIZE.toPx() }
@@ -323,6 +325,7 @@ internal fun EditBubble(
                     onAlign = onAlign,
                     onBackground = onBackground,
                     onResetAll = onResetAll,
+                    onAddGauge = onAddGauge,
                 )
             }
 
@@ -426,6 +429,7 @@ private fun EditBubblePanel(
     onAlign: (AlignCommand) -> Unit,
     onBackground: () -> Unit,
     onResetAll: () -> Unit,
+    onAddGauge: () -> Unit,
 ) {
     // The 9-point popover is a detail of the panel: it closes on any command,
     // and a selection that goes away takes it with the commands it offered.
@@ -528,6 +532,16 @@ private fun EditBubblePanel(
                     enabled = canReset,
                     onClick = onResetAll,
                     modifier = Modifier.weight(1f),
+                )
+            }
+            // Adding is the one command that grows the dash rather than
+            // changing it, so it gets its own full-width row (issue #65).
+            Row(modifier = Modifier.fillMaxWidth()) {
+                BubbleAction(
+                    "+",
+                    "Add gauge",
+                    onClick = onAddGauge,
+                    modifier = Modifier.fillMaxWidth(),
                 )
             }
         }

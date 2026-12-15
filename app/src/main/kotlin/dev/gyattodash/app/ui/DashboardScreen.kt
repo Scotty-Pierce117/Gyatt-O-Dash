@@ -10,6 +10,8 @@ import android.hardware.usb.UsbManager
 import android.view.WindowManager
 import android.webkit.WebView
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -25,6 +27,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -51,11 +54,16 @@ import dev.gyattodash.decoder.Bundle
 import dev.gyattodash.decoder.DocumentStore
 import dev.gyattodash.decoder.EditSession
 import dev.gyattodash.decoder.GaugeEdits
+import dev.gyattodash.decoder.GaugeFiles
+import dev.gyattodash.decoder.GaugeLibrary
 import dev.gyattodash.decoder.GroupEdits
 import dev.gyattodash.decoder.Thresholds
 import dev.gyattodash.decoder.deviceChannels
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
@@ -161,6 +169,69 @@ fun DashboardScreen(
     val pollRate = remember { PollRate() }
     val context = LocalContext.current
 
+    // The gauge palette (issue #65): the sheet lists the store's saved gauges
+    // and a starter per curated renderer. The list is a store read, so it is
+    // refreshed whenever an action changed it rather than held as a copy.
+    var paletteEntries by remember(entry.id) {
+        mutableStateOf<List<GaugeLibrary.Entry>>(emptyList())
+    }
+    var paletteMessage by remember(entry.id) { mutableStateOf<String?>(null) }
+    var paletteMessageIsError by remember(entry.id) { mutableStateOf(false) }
+    // A saved gauge's editor asks whether exactly one palette entry carries
+    // its document id; a save or delete changes that answer.
+    var paletteVersion by remember(entry.id) { mutableStateOf(0) }
+    var pendingPaletteExport by remember { mutableStateOf<PaletteExport?>(null) }
+    val paletteScope = rememberCoroutineScope()
+
+    // The same Save-to-Files contract the dashboards use (issue #56): the
+    // picker names the file, so a dismissed picker writes nothing.
+    val paletteExporter = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json"),
+    ) { uri ->
+        val pending = pendingPaletteExport
+        pendingPaletteExport = null
+        if (uri == null) return@rememberLauncherForActivityResult
+        if (pending == null) {
+            // The process was recreated while the picker was open: writing now
+            // would leave an empty document behind.
+            paletteMessage = "The export was interrupted before it could be written. " +
+                "Export the gauge again."
+            paletteMessageIsError = true
+            return@rememberLauncherForActivityResult
+        }
+        paletteScope.launch {
+            val saved = withContext(Dispatchers.IO) {
+                runCatching { store.exportTo(uri, context.contentResolver, pending.text) }
+            }
+            paletteMessage = saved.fold(
+                onSuccess = { "Exported \"${pending.name}\"." },
+                onFailure = { "The gauge could not be exported: ${it.message}" },
+            )
+            paletteMessageIsError = saved.isFailure
+        }
+    }
+
+    // `.ltgauge` import through the existing document picker; the store
+    // validates and refuses a dashboard or any other JSON by name.
+    val paletteImporter = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        paletteScope.launch {
+            val outcome = withContext(Dispatchers.IO) {
+                runCatching { store.importPaletteGauge(uri, context.contentResolver) }
+                    .getOrElse { GaugeLibrary.Outcome.Refused("The file could not be read: ${it.message}") }
+            }
+            paletteMessage = when (outcome) {
+                is GaugeLibrary.Outcome.Ok -> "Imported \"${outcome.entry.name}\"."
+                is GaugeLibrary.Outcome.Refused -> outcome.message
+            }
+            paletteMessageIsError = outcome is GaugeLibrary.Outcome.Refused
+            paletteEntries = store.paletteEntries()
+            paletteVersion += 1
+        }
+    }
+
     val dashDoc = remember(dashJson) {
         runCatching { Json.parseToJsonElement(dashJson).jsonObject }.getOrNull()
     }
@@ -188,7 +259,15 @@ fun DashboardScreen(
             pendingOverrides)
             .distinct()
     }
-    val gauges = remember(bundle) { bundle?.gaugeInfo().orEmpty() }
+    // The authored facts of every gauge the edit surface can see: the bundle's
+    // committed documents plus the session buffer's, which is the only place a
+    // gauge the palette just added exists (issue #65).
+    val gauges = remember(bundle, sessionGauges) {
+        val byId = LinkedHashMap<String, GaugeInfo>()
+        (bundle?.gaugesJson ?: emptyList()).gaugeInfo().forEach { (id, info) -> byId[id] = info }
+        sessionGauges.gaugeInfo().forEach { (id, info) -> byId[id] = info }
+        byId
+    }
     val catalogue = bundle?.channels?.catalogue.orEmpty()
     // A from-scratch dashboard has no Baseline: nothing to reset to (ADR 0004).
     val hasBaseline = remember(entry.id) { store.hasBaseline(entry.id) }
@@ -224,6 +303,10 @@ fun DashboardScreen(
     // leave the sheet showing a value the document does not carry.
     var gaugeVersion by remember(entry.id) { mutableStateOf(0) }
     var editorMessage by remember(entry.id) { mutableStateOf<String?>(null) }
+    // Save to palette's own result, shown beside its button: the palette
+    // section is at the bottom of the sheet and the general editor message at
+    // the top would scroll out of sight (issue #65).
+    var paletteSaveMessage by remember(entry.id) { mutableStateOf<String?>(null) }
     val editorFacts = remember(entry.id, session.selectedKey, editorOpen, gaugeVersion) {
         val ref = selected?.gaugeRef
         if (ref == null) {
@@ -323,6 +406,157 @@ fun DashboardScreen(
 
     fun refreshSession(pushGauges: Boolean = false) {
         applySession(store.editSessionState(entry.id), pushGauges)
+    }
+
+    // -- the gauge palette (issue #65) -----------------------------------------
+
+    fun refreshPalette() {
+        runCatching { store.paletteEntries() }
+            .onSuccess { paletteEntries = it }
+            .onFailure {
+                paletteEntries = emptyList()
+                paletteMessage = it.message ?: "The palette could not be read."
+                paletteMessageIsError = true
+            }
+        paletteVersion += 1
+    }
+
+    fun openPalette() {
+        paletteMessage = null
+        paletteMessageIsError = false
+        refreshPalette()
+        bubbleExpanded = false
+        session = session.copy(paletteOpen = true)
+    }
+
+    /**
+     * Adds one palette document through the buffered session (issue #65): the
+     * add is one undo step, lands at the frame's centre on the page the host
+     * is showing, and becomes the selection so the finger can drag it at once.
+     */
+    fun addPaletteDocument(document: JsonObject) {
+        val doc = dashDoc
+        if (doc == null) {
+            paletteMessage = "This dashboard's document could not be read."
+            paletteMessageIsError = true
+            return
+        }
+        fun add(index: Int) {
+            val pageId = pageIdAt(doc, index) ?: pageIdAt(doc, 0)
+            if (pageId == null) {
+                paletteMessage = "This dashboard has no page to place a gauge on."
+                paletteMessageIsError = true
+                return
+            }
+            when (val outcome = store.addGaugeToSession(entry.id, pageId, document)) {
+                is DocumentStore.AddGaugeOutcome.Refused -> {
+                    paletteMessage = outcome.message
+                    paletteMessageIsError = true
+                }
+                is DocumentStore.AddGaugeOutcome.Added -> {
+                    // The gauge document reaches the host before the instance
+                    // that names it, so its first build already carries it.
+                    applySession(outcome.state, pushGauges = true)
+                    paletteMessage = null
+                    paletteMessageIsError = false
+                    refreshPalette()
+                    session = session.copy(
+                        selectedKey = "$pageId::${outcome.gaugeId}",
+                        paletteOpen = false,
+                        editorOpen = false,
+                        groupEditorOpen = false,
+                        pickerOpen = false,
+                    ).normalized()
+                }
+            }
+        }
+        val view = webViewRef.value
+        if (view == null) {
+            add(0)
+        } else {
+            view.evaluateJavascript(PAGE_INDEX_PROBE) { raw ->
+                add(raw?.trim('"')?.toIntOrNull() ?: 0)
+            }
+        }
+    }
+
+    /**
+     * The gauge editor's Save to palette: the buffer's tuned document — with
+     * uncommitted edits — becomes a library entry, or replaces the one it came
+     * from. Works on the document, not a copy, so a gauge tuned before Save in
+     * the dash still saves its full state.
+     */
+    fun saveGaugeToPalette(gaugeId: String, name: String, overwrite: String?) {
+        val document = try {
+            store.gaugeDocument(entry.id, gaugeId)
+        } catch (e: Exception) {
+            null
+        }
+        if (document == null) {
+            paletteSaveMessage = "This gauge's document could not be read, so it was not saved."
+            return
+        }
+        when (
+            val outcome = runCatching {
+                store.saveGaugeToPalette(document, name, overwrite)
+            }.getOrElse {
+                GaugeLibrary.Outcome.Refused(it.message ?: "The gauge could not be saved.")
+            }
+        ) {
+            is GaugeLibrary.Outcome.Ok -> {
+                paletteSaveMessage = if (overwrite != null) {
+                    "Replaced \"${outcome.entry.name}\" in the palette."
+                } else {
+                    "Saved to the palette as \"${outcome.entry.name}\"."
+                }
+                refreshPalette()
+            }
+            is GaugeLibrary.Outcome.Refused -> paletteSaveMessage = outcome.message
+        }
+    }
+
+    /** One palette row action's result, in the palette's message line. */
+    fun paletteOutcome(outcome: GaugeLibrary.Outcome, verb: String) {
+        paletteMessage = when (outcome) {
+            is GaugeLibrary.Outcome.Ok -> "$verb \"${outcome.entry.name}\"."
+            is GaugeLibrary.Outcome.Refused -> outcome.message
+        }
+        paletteMessageIsError = outcome is GaugeLibrary.Outcome.Refused
+        refreshPalette()
+    }
+
+    /** A row action that reads the palette: a torn entry is a message, not a crash. */
+    fun paletteAction(verb: String, block: () -> GaugeLibrary.Outcome) {
+        paletteOutcome(
+            runCatching(block).getOrElse {
+                GaugeLibrary.Outcome.Refused(it.message ?: "The palette could not be read.")
+            },
+            verb,
+        )
+    }
+
+    fun exportPaletteGauge(entry: GaugeLibrary.Entry) {
+        val text = runCatching { store.paletteExportText(entry.id) }.getOrNull()
+        if (text == null) {
+            paletteMessage = "That palette entry is no longer there."
+            paletteMessageIsError = true
+            refreshPalette()
+            return
+        }
+        pendingPaletteExport = PaletteExport(entry.name, text)
+        runCatching { paletteExporter.launch(GaugeFiles.exportFileName(entry.name)) }
+            .onFailure {
+                pendingPaletteExport = null
+                paletteMessage = "There is no file picker to save the gauge: ${it.message}"
+                paletteMessageIsError = true
+            }
+    }
+
+    // A restored session can bring the palette back with it (a recreate while
+    // it is open); the list is a store read, so it is re-read rather than
+    // restored from a stale Bundle.
+    LaunchedEffect(session.paletteOpen) {
+        if (session.paletteOpen) refreshPalette()
     }
 
     /**
@@ -922,6 +1156,7 @@ fun DashboardScreen(
                     onOpenEditor = {
                         // A body hold selects the gauge it opens (issue #60).
                         editorMessage = null
+                        paletteSaveMessage = null
                         session = session.copy(
                             selectedKey = it.key,
                             editorOpen = true,
@@ -964,6 +1199,7 @@ fun DashboardScreen(
                     onToggleGrid = { gridOn = !gridOn },
                     onAlign = { alignSelected(it) },
                     onBackground = { openBackground() },
+                    onAddGauge = { openPalette() },
                     onResetAll = {
                         // "Reset all" is now "Reset to Baseline": the whole
                         // document set restored **in the buffer**, so it is an
@@ -1135,6 +1371,7 @@ fun DashboardScreen(
                         channels = catalogue,
                         canReset = hasBaseline,
                         message = editorMessage,
+                        paletteMessage = paletteSaveMessage,
                         onDismiss = {
                             editorMessage = null
                             session = session.copy(editorOpen = false, groupEditorOpen = false)
@@ -1258,6 +1495,15 @@ fun DashboardScreen(
                                 ),
                             )
                         },
+                        // The palette entry whose document id this gauge carries,
+                        // when exactly one does (issue #65): the editor offers
+                        // replace-or-new only then.
+                        paletteOrigin = remember(entry.id, sheetGauge.id, paletteVersion) {
+                            runCatching { store.paletteOriginFor(sheetGauge.id) }.getOrNull()
+                        },
+                        onSaveToPalette = { name, overwrite ->
+                            saveGaugeToPalette(sheetGauge.id, name, overwrite)
+                        },
                         onReset = {
                             // The Baseline's instance is restored into the
                             // buffer. The gauge document's own facts (its range
@@ -1304,6 +1550,57 @@ fun DashboardScreen(
                     },
                 )
             }
+        }
+
+        // The Add-gauge palette (issue #65): both halves are store reads, so an
+        // import or a row action refreshes the list rather than patching it.
+        if (session.paletteOpen) {
+            val starters = remember { store.starterRenderers() }
+            GaugePaletteSheet(
+                entries = paletteEntries,
+                starters = starters,
+                message = paletteMessage,
+                messageIsError = paletteMessageIsError,
+                onDismiss = {
+                    paletteMessage = null
+                    paletteMessageIsError = false
+                    session = session.copy(paletteOpen = false)
+                },
+                onImport = {
+                    paletteImporter.launch(
+                        arrayOf("application/json", "application/octet-stream", "text/plain", "*/*"),
+                    )
+                },
+                onAdd = { document -> addPaletteDocument(document) },
+                onAddStarter = { renderer ->
+                    val document = store.starter(renderer)
+                    if (document == null) {
+                        paletteMessage =
+                            "\"$renderer\" is not a renderer this build ships a starter for."
+                        paletteMessageIsError = true
+                    } else {
+                        addPaletteDocument(document)
+                    }
+                },
+                onDuplicate = { id ->
+                    paletteAction("Duplicated") { store.duplicatePaletteGauge(id) }
+                },
+                onRename = { id, name ->
+                    paletteAction("Renamed to") { store.renamePaletteGauge(id, name) }
+                },
+                onDelete = { id ->
+                    val name = paletteEntries.firstOrNull { it.id == id }?.name ?: id
+                    val deleted = runCatching { store.deletePaletteGauge(id) }.getOrDefault(false)
+                    paletteMessage = if (deleted) {
+                        "Deleted \"$name\"."
+                    } else {
+                        "That palette entry is no longer there."
+                    }
+                    paletteMessageIsError = !deleted
+                    refreshPalette()
+                },
+                onExport = { entry -> exportPaletteGauge(entry) },
+            )
         }
 
         backgroundDraft?.let { draft ->
@@ -1359,6 +1656,14 @@ fun DashboardScreen(
         }
     }
 }
+
+/**
+ * A palette gauge waiting for the Save-to-Files picker (issue #65): the name
+ * the row shows and the `.ltgauge` text. Deliberately not saveable — a
+ * recreate while the picker is open writes nothing rather than an empty file,
+ * the same rule the dashboard export follows.
+ */
+private data class PaletteExport(val name: String, val text: String)
 
 /**
  * One instance's in-flight rect as the host's geometry-only preview payload.
