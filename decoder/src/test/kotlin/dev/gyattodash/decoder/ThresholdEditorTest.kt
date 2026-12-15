@@ -3,8 +3,10 @@ package dev.gyattodash.decoder
 import java.io.File
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -15,6 +17,7 @@ import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.io.TempDir
 
 /**
@@ -40,6 +43,11 @@ class ThresholdEditorTest {
 
     @TempDir
     lateinit var tmp: File
+
+    @AfterEach
+    fun drainScratchWrites() {
+        EditSession.awaitScratchIdle()
+    }
 
     private val id = "format-fixture"
     private val groupFixtureId = "groups-demo"
@@ -603,6 +611,114 @@ class ThresholdEditorTest {
                 ?.get("palette"),
             "the emptied state entry is pruned",
         )
+    }
+
+    @Test
+    fun `a state colour alpha must be a finite fraction`() {
+        for (ok in listOf(
+            "rgba(10, 20, 30, 0.5)",
+            "rgba(10,20,30,0)",
+            "rgba(10,20,30,1)",
+            "rgba(10,20,30,.25)",
+            "#123",
+            "#1234",
+            "#123456",
+            "#12345678",
+            "rgb(0, 255, 10)",
+            "transparent",
+        )) {
+            assertTrue(StateColours.isValid(ok), "rejected valid colour $ok")
+        }
+        for (bad in listOf(
+            "rgba(10,20,30,NaN)",
+            "rgba(10,20,30,Infinity)",
+            "rgba(10,20,30,-Infinity)",
+            "rgba(10,20,30,1e400)",
+            "rgba(10,20,30,1e300)",
+            "rgba(10,20,30,1.5)",
+            "rgba(10,20,30,-0.1)",
+            "rgba(10,20,30,0.5f)",
+            "rgba(10,20,30,0x1p0)",
+            "rgba(1,2,3)",
+            "rgb(1,2)",
+        )) {
+            assertFalse(StateColours.isValid(bad), "accepted invalid colour $bad")
+        }
+        val store = newStore("groups-demo.gdash")
+        val before = store.dashDocument(groupFixtureId).toString()
+        assertTrue(
+            dashRefused(
+                store.setMemberStateColour(
+                    groupFixtureId,
+                    "main",
+                    coolantDemo,
+                    "warn",
+                    "rgba(10, 20, 30, 1.5)",
+                ),
+            ).contains("not a colour"),
+        )
+        assertEquals(before, store.dashDocument(groupFixtureId).toString())
+    }
+
+    @Test
+    fun `refusal messages render large and small numbers without scientific notation`() {
+        assertEquals("6500", Thresholds.number(6500.0))
+        assertEquals("0", Thresholds.number(0.0))
+        assertEquals("0.25", Thresholds.number(0.25))
+        assertEquals("1" + "0".repeat(300), Thresholds.number(1e300))
+        assertFalse(Thresholds.number(1e300).contains("E"))
+    }
+
+    @Test
+    fun `a group edit outcome carries the object and shares untouched subtrees`() {
+        val store = newStore("groups-demo.gdash")
+        val base = store.dashDocument(groupFixtureId)!!
+        val bigAsset = JsonObject(
+            mapOf(
+                "id" to JsonPrimitive("big-bg"),
+                "kind" to JsonPrimitive("png"),
+                "data" to JsonPrimitive("A".repeat(2048)),
+            ),
+        )
+        val assets = JsonObject(mapOf("images" to JsonArray(listOf(bigAsset))))
+        val dash = JsonObject(base + ("assets" to assets))
+
+        val outcome = GroupEdits.update(
+            dash,
+            "coolant",
+            Thresholds.Values(
+                lowCrit = 30.0,
+                lowWarn = 150.0,
+                warn = 230.0,
+                crit = 250.0,
+            ),
+            mapOf("warn" to 1.5),
+            300.0,
+        )
+        assertTrue(outcome is GroupEdits.Outcome.Written, "expected a write, got $outcome")
+        outcome as GroupEdits.Outcome.Written
+        // The outcome carries the JsonObject and the untouched asset subtree is
+        // the very same object (no serialise + reparse copy in the undo ring).
+        assertSame(assets, outcome.dash["assets"])
+        assertEquals(outcome.dash.toString(), outcome.text)
+    }
+
+    @Test
+    fun `a no-op group state colour Apply adds no undo step in a session`() {
+        val store = newStore("groups-demo.gdash")
+        store.openSession(groupFixtureId)
+        val before = store.dashJson(groupFixtureId)
+
+        // Setting the colour the placement already carries rebuilds the JSON
+        // object graph but changes nothing the document says.
+        dashWritten(
+            store.setMemberStateColour(groupFixtureId, "main", coolantDemo, "low_warn", "#38bdf8"),
+        )
+
+        val state = store.sessionState(groupFixtureId)!!
+        assertFalse(state.canUndo, "a no-op group Apply must not add an undo step")
+        assertFalse(state.dirty)
+        assertEquals(before, store.dashJson(groupFixtureId))
     }
 
     // -- the export -------------------------------------------------------------

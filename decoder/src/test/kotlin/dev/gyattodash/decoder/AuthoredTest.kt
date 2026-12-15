@@ -272,7 +272,7 @@ class AuthoredTest {
             """{"pages":{"page-main":{"ghost":{"channel":"RPMValue"}}}}""",
         )
         assertEquals(before, patched)
-        assertEquals(0, store.channelOverrides(created.id).size)
+        assertEquals(0, DocumentStore.channelOverridesOf(store.dashDocument(created.id)!!).size)
 
         // There is no Baseline to reset to; the call is a no-op, not an error.
         assertFalse(store.resetToBaseline(created.id))

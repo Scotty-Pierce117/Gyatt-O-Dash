@@ -64,8 +64,13 @@ import kotlin.math.roundToInt
  */
 internal data class BubbleSpot(val x: Float, val y: Float) {
     companion object {
-        /** The right edge, a little below the middle: clear of the readout chip. */
-        val DEFAULT = BubbleSpot(1f, 0.55f)
+        /**
+         * The right edge, low on the rail (86% down): clear of the top-centre
+         * readout chip and of the right-edge mid-height corner-handle targets
+         * a right-aligned selection puts there, while still on the edge magnet
+         * rail within reach of the thumb.
+         */
+        val DEFAULT = BubbleSpot(1f, 0.86f)
 
         /** The session's saved form: two fractions, nothing else. */
         val Saver = listSaver<BubbleSpot, Float>(

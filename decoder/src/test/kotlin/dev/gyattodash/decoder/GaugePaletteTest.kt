@@ -17,6 +17,7 @@ import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.io.TempDir
 
 /**
@@ -26,6 +27,14 @@ import org.junit.jupiter.api.io.TempDir
  * could not get its first gauge before this issue.
  */
 class GaugePaletteTest {
+
+    @AfterEach
+    fun drainScratchWrites() {
+        // The session's recovery draft writes asynchronously (the 0.7.x review
+        // fixes); without the drain a pending write races this test's @TempDir
+        // cleanup — the exact race EditSessionTest drains the same way.
+        EditSession.awaitScratchIdle()
+    }
 
     @TempDir
     lateinit var tmp: File

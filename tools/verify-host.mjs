@@ -2199,6 +2199,24 @@ async function verifyBackground(bundle) {
     throw new Error('an undecodable background payload was never reported');
   }
 
+  // Replacing an asset with different bytes of the same length must drop the
+  // composed-data-URL cache: its key is (page, image id, payload length), so a
+  // stale entry would paint the old bytes for the rest of the surface's life.
+  const swappedData = BACKGROUND_PNG.slice(0, 20) +
+    (BACKGROUND_PNG[20] === 'A' ? 'B' : 'A') + BACKGROUND_PNG.slice(21);
+  if (swappedData === BACKGROUND_PNG || swappedData.length !== BACKGROUND_PNG.length) {
+    throw new Error('the background swap fixture failed to build a same-length payload');
+  }
+  const swapped = JSON.parse(JSON.stringify(recoloured));
+  swapped.assets.images = swapped.assets.images.map((asset) =>
+    asset.id === assetId ? { ...asset, data: swappedData } : asset);
+  harness.host.setDash(JSON.stringify(swapped));
+  const swappedWrap = wrapFor(page.id);
+  const swappedImage = String(swappedWrap.style.backgroundImage ?? '');
+  if (!swappedImage.includes(swappedData) || swappedImage.includes(BACKGROUND_PNG)) {
+    throw new Error('a same-length asset replacement kept the stale cached background data URL');
+  }
+
   return { page: page.id, asset: assetId, rebuilds: 2 };
 }
 

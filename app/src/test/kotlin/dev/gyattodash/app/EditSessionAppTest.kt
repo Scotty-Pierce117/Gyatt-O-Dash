@@ -81,6 +81,7 @@ class EditSessionAppTest {
         edit(store, entry.id, "sd_present")
         assertEquals("the document is untouched before Save", before, diskDash.readText())
         assertTrue(store.editSessionState(entry.id)!!.dirty)
+        store.flushEditSessionScratch(entry.id)
         assertTrue(File(library, "${entry.id}/session-draft.json").isFile)
 
         assertTrue(store.saveEditSession(entry.id))
@@ -100,6 +101,7 @@ class EditSessionAppTest {
         edit(store, entry.id, "sd_present")
         val drafted = store.dashJson(entry.id)
         assertNotNull(drafted)
+        store.flushEditSessionScratch(entry.id)
 
         // A recreate: a brand-new LibraryStore over the same directory, no
         // in-memory session carried over.
@@ -135,5 +137,47 @@ class EditSessionAppTest {
         assertEquals(initial, store.dashJson(entry.id))
         assertNotNull(store.redoEditSession(entry.id))
         assertEquals("sd_present", channelOf(store, entry.id))
+        store.flushEditSessionScratch(entry.id)
+    }
+
+    @Test
+    fun `the exit guard reads dirty from the session state, not a screen mirror`() {
+        val store = newStore()
+        val entry = (store.importText(fixtureText()) as ImportResult.Ok).entry
+        store.openEditSession(entry.id)
+        assertFalse(editSessionIsDirty(store, entry.id))
+
+        edit(store, entry.id, "sd_present")
+        assertTrue(editSessionIsDirty(store, entry.id))
+
+        store.undoEditSession(entry.id)
+        assertFalse(editSessionIsDirty(store, entry.id))
+
+        store.redoEditSession(entry.id)
+        store.discardEditSession(entry.id)
+        assertFalse(editSessionIsDirty(store, entry.id))
+    }
+
+    @Test
+    fun `discarding with a torn committed gauge falls back to the loaded bundle`() {
+        val store = newStore()
+        val entry = (store.importText(fixtureText()) as ImportResult.Ok).entry
+        val bundle = store.load(entry)!!
+        store.openEditSession(entry.id)
+        edit(store, entry.id, "sd_present")
+
+        // The committed gauge document becomes unreadable on disk.
+        val torn = File(library, "${entry.id}/gauges/fixture-tach.json")
+        torn.writeText("""{"id":"fixture-tach",""")
+        store.discardEditSession(entry.id)
+
+        val (texts, problem) = discardGaugeTexts(
+            store,
+            entry.id,
+            bundle.gaugesJson,
+        )
+        assertNotNull(problem, "the torn committed gauge must be reported")
+        assertEquals("the host gets the loaded committed set, not nothing", bundle.gaugesJson, texts)
+        assertTrue(texts.isNotEmpty())
     }
 }

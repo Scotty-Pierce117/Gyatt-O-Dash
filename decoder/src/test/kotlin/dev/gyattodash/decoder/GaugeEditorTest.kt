@@ -221,7 +221,7 @@ class GaugeEditorTest {
         // The binding the decoder polls is the instance's, not the gauge's.
         assertEquals(
             listOf(ChannelOverride(tach, "MAPValue", "page-main")),
-            store.channelOverrides(id),
+            DocumentStore.channelOverridesOf(store.dashDocument(id)!!),
         )
         // The gauge document keeps its authored channel: the edit is per instance.
         assertEquals("RPMValue", dataOf(store)["channel"]!!.jsonPrimitive.content)

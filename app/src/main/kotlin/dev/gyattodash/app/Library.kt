@@ -195,6 +195,16 @@ class LibraryStore(
     /** The phone's saved gauges: the palette's library half. */
     val gaugePalette = GaugeLibrary(gaugeRoot)
 
+    /**
+     * One lock around every index read-modify-write. Index writers arrive from
+     * concurrent `Dispatchers.IO` calls (`setOrientation`, `setScale`,
+     * `setAspect`, `markOpened`, `rename`, import/resolve/create); without it
+     * two writers read the same snapshot and the later write drops the other's
+     * update. The monitor is reentrant, so `readIndex()` may heal a corrupt
+     * index under the same lock.
+     */
+    private val indexLock = Any()
+
     private val indexFile = File(root, "index.json")
     private val thumbDir = File(root, "thumbs")
     private val json = Json {
@@ -264,14 +274,16 @@ class LibraryStore(
      */
     fun setAspect(id: String, aspect: Double?) {
         val next = aspect?.takeIf(USABLE_ASPECT)
-        val index = readIndex()
-        writeIndex(
-            index.copy(
-                entries = index.entries.map {
-                    if (it.id == id) it.copy(aspect = next) else it
-                },
-            ),
-        )
+        synchronized(indexLock) {
+            val index = readIndex()
+            writeIndex(
+                index.copy(
+                    entries = index.entries.map {
+                        if (it.id == id) it.copy(aspect = next) else it
+                    },
+                ),
+            )
+        }
     }
 
     /**
@@ -307,8 +319,10 @@ class LibraryStore(
                 scale = "fill",
                 signature = created.signature,
             )
-            val index = readIndex()
-            writeIndex(index.copy(entries = index.entries + entry))
+            synchronized(indexLock) {
+                val index = readIndex()
+                writeIndex(index.copy(entries = index.entries + entry))
+            }
             CreateResult.Ok(entry)
         } catch (e: BundleException) {
             CreateResult.Failed(e.message ?: "The dashboard could not be created.")
@@ -362,29 +376,35 @@ class LibraryStore(
     fun bundleText(id: String): String? = documents.composeBundle(id)
 
     fun markOpened(id: String) {
-        writeIndex(readIndex().copy(lastUsed = id))
+        synchronized(indexLock) {
+            writeIndex(readIndex().copy(lastUsed = id))
+        }
     }
 
     fun setOrientation(id: String, orientation: String) {
-        val index = readIndex()
-        writeIndex(
-            index.copy(
-                entries = index.entries.map {
-                    if (it.id == id) it.copy(orientation = orientation) else it
-                },
-            ),
-        )
+        synchronized(indexLock) {
+            val index = readIndex()
+            writeIndex(
+                index.copy(
+                    entries = index.entries.map {
+                        if (it.id == id) it.copy(orientation = orientation) else it
+                    },
+                ),
+            )
+        }
     }
 
     fun setScale(id: String, scale: String) {
-        val index = readIndex()
-        writeIndex(
-            index.copy(
-                entries = index.entries.map {
-                    if (it.id == id) it.copy(scale = scale) else it
-                },
-            ),
-        )
+        synchronized(indexLock) {
+            val index = readIndex()
+            writeIndex(
+                index.copy(
+                    entries = index.entries.map {
+                        if (it.id == id) it.copy(scale = scale) else it
+                    },
+                ),
+            )
+        }
     }
 
     /**
@@ -410,26 +430,42 @@ class LibraryStore(
         val existing = entry(id)
             ?: return RenameResult.Failed("This dashboard is not in the library any more.")
 
-        return try {
+        // The document is the source of truth and is written first. Its
+        // failure means nothing happened; an index failure afterwards means
+        // the document DID rename and must be reported honestly, not as if no
+        // change landed.
+        val stored = try {
             // A torn or missing document is refused with its repair: renaming
             // is a document write, and there is nothing readable to write to.
-            val stored = documents.rename(id, clean)
+            documents.rename(id, clean)
                 ?: return RenameResult.Failed(
                     editBlocker(id) ?: "This dashboard could not be renamed.",
                 )
-            val index = readIndex()
-            val renamed = (index.entries.firstOrNull { it.id == id } ?: existing)
-                .copy(name = stored)
-            writeIndex(
-                index.copy(
-                    entries = index.entries.map { if (it.id == id) renamed else it },
-                ),
-            )
-            RenameResult.Ok(renamed)
         } catch (e: DocumentException) {
-            RenameResult.Failed(e.message ?: "This dashboard could not be renamed.")
+            return RenameResult.Failed(e.message ?: "This dashboard could not be renamed.")
         } catch (e: Exception) {
-            RenameResult.Failed("The dashboard could not be renamed: ${e.message}")
+            return RenameResult.Failed("The dashboard could not be renamed: ${e.message}")
+        }
+
+        return try {
+            val renamed = synchronized(indexLock) {
+                val index = readIndex()
+                val entry = (index.entries.firstOrNull { it.id == id } ?: existing)
+                    .copy(name = stored)
+                writeIndex(
+                    index.copy(
+                        entries = index.entries.map { if (it.id == id) entry else it },
+                    ),
+                )
+                entry
+            }
+            RenameResult.Ok(renamed)
+        } catch (e: Exception) {
+            RenameResult.Failed(
+                "The dashboard's document was renamed to \"$stored\", but the " +
+                    "library index could not be updated: ${e.message ?: "storage failed"}. " +
+                    "Reopen the app to rebuild the list.",
+            )
         }
     }
 
@@ -469,6 +505,11 @@ class LibraryStore(
 
     fun redoEditSession(id: String): EditSession.State? =
         documents.redoSession(id)
+
+    /** Test seam: waits for the session's background recovery-draft write. */
+    internal fun flushEditSessionScratch(id: String) {
+        documents.flushScratch(id)
+    }
 
     /** Runs [block] with every store write inside it counting as one action. */
     fun <T> batchEditSession(id: String, block: () -> T): T =
@@ -836,9 +877,21 @@ class LibraryStore(
             // A fresh install invalidates any cached render.
             thumbFile(id).delete()
 
-            val index = readIndex()
-            val entry = entryFor(id, freshSummary, bundle.orientation, bundle.iniSignature, existing)
-            writeIndex(index.copy(entries = index.entries.filterNot { it.id == entry.id } + entry))
+            val entry = synchronized(indexLock) {
+                val index = readIndex()
+                val previous = index.entries.firstOrNull { it.id == id } ?: existing
+                val entry = entryFor(
+                    id,
+                    freshSummary,
+                    bundle.orientation,
+                    bundle.iniSignature,
+                    previous,
+                )
+                writeIndex(
+                    index.copy(entries = index.entries.filterNot { it.id == entry.id } + entry),
+                )
+                entry
+            }
             ImportResult.Ok(entry, replaced = existing != null || hadStorage)
         } catch (e: DocumentException) {
             ImportResult.Failed(e.message ?: "The bundle could not be installed.")
@@ -854,27 +907,36 @@ class LibraryStore(
      * answer was given.
      */
     fun resolve(pending: PendingImport, choice: ReimportChoice): ImportResult {
-        val index = readIndex()
-        val previous = index.entries.firstOrNull { it.id == pending.id } ?: pending.existing
-
         return try {
             when (choice) {
                 ReimportChoice.KeepEdits -> {
                     val summary = documents.reimportNewBaseline(pending.id, pending.text)
-                    val entry = entryFor(
-                        pending.id, summary, pending.orientation, pending.signature, previous,
-                    )
-                    replaceInIndex(index, entry)
-                    ImportResult.Ok(entry, replaced = previous != null)
+                    val (entry, replaced) = synchronized(indexLock) {
+                        val index = readIndex()
+                        val previous =
+                            index.entries.firstOrNull { it.id == pending.id } ?: pending.existing
+                        val entry = entryFor(
+                            pending.id, summary, pending.orientation, pending.signature, previous,
+                        )
+                        replaceInIndex(index, entry)
+                        entry to (previous != null)
+                    }
+                    ImportResult.Ok(entry, replaced = replaced)
                 }
 
                 ReimportChoice.Adopt -> {
                     val summary = documents.reimportAdopt(pending.id, pending.text)
-                    val entry = entryFor(
-                        pending.id, summary, pending.orientation, pending.signature, previous,
-                    )
-                    replaceInIndex(index, entry)
-                    ImportResult.Ok(entry, replaced = previous != null)
+                    val (entry, replaced) = synchronized(indexLock) {
+                        val index = readIndex()
+                        val previous =
+                            index.entries.firstOrNull { it.id == pending.id } ?: pending.existing
+                        val entry = entryFor(
+                            pending.id, summary, pending.orientation, pending.signature, previous,
+                        )
+                        replaceInIndex(index, entry)
+                        entry to (previous != null)
+                    }
+                    ImportResult.Ok(entry, replaced = replaced)
                 }
 
                 ReimportChoice.KeepBoth -> {
@@ -891,7 +953,10 @@ class LibraryStore(
                         orientation = pending.orientation,
                         signature = pending.signature,
                     )
-                    writeIndex(index.copy(entries = index.entries + entry))
+                    synchronized(indexLock) {
+                        val index = readIndex()
+                        writeIndex(index.copy(entries = index.entries + entry))
+                    }
                     ImportResult.Ok(entry, replaced = false)
                 }
             }
@@ -933,7 +998,11 @@ class LibraryStore(
         writeIndex(index.copy(entries = index.entries.filterNot { it.id == entry.id } + entry))
     }
 
-    private fun readIndex(): LibraryIndex {
+    private fun readIndex(): LibraryIndex = synchronized(indexLock) {
+        readIndexLocked()
+    }
+
+    private fun readIndexLocked(): LibraryIndex {
         if (!indexFile.isFile) {
             // No index is not an empty library: every entry's documents are
             // still on disk, and a legacy library has never had an index.
@@ -1011,10 +1080,12 @@ class LibraryStore(
     }
 
     private fun writeIndex(index: LibraryIndex) {
-        root.mkdirs()
-        writeAtomically(
-            indexFile,
-            json.encodeToString(LibraryIndex.serializer(), index),
-        )
+        synchronized(indexLock) {
+            root.mkdirs()
+            writeAtomically(
+                indexFile,
+                json.encodeToString(LibraryIndex.serializer(), index),
+            )
+        }
     }
 }

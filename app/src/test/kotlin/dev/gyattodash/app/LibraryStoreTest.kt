@@ -1,6 +1,9 @@
 package dev.gyattodash.app
 
 import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import dev.gyattodash.decoder.Bundle
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -812,6 +815,106 @@ class LibraryStoreTest {
         val exported = Bundle.parse(store.exportText(created.id).text)
         val exportedDash = Json.parseToJsonElement(exported.dashJson!!).jsonObject
         assertEquals("Aardvark", exportedDash["name"]!!.jsonPrimitive.content)
+    }
+
+    @Test
+    fun `a rename whose index write fails still reports that the document wrote`() {
+        val store = newStore()
+        val entry = (store.importText(fixtureText()) as ImportResult.Ok).entry
+
+        // Make the index write fail while leaving the index readable-as-rebuilt:
+        // replace index.json with a non-empty directory so the atomic replace
+        // cannot land.
+        val index = library.resolve("index.json")
+        index.delete()
+        index.mkdirs()
+        File(index, "blocker").writeText("in the way")
+
+        val result = store.rename(entry.id, "Highway Dash")
+
+        assertTrue("expected an honest failure, got $result", result is RenameResult.Failed)
+        val message = (result as RenameResult.Failed).message
+        assertTrue(message, message.contains("document was renamed"))
+        assertTrue(message, message.contains("Highway Dash"))
+        assertTrue(message, message.contains("index"))
+        // The document really did rename; the error must not claim otherwise.
+        val dash = Json.parseToJsonElement(
+            library.resolve("${entry.id}/dash.json").readText(),
+        ).jsonObject
+        assertEquals("Highway Dash", dash["name"]!!.jsonPrimitive.content)
+    }
+
+    @Test
+    fun `concurrent index writers never drop each other's updates`() {
+        val store = newStore()
+        val entry = (store.importText(fixtureText()) as ImportResult.Ok).entry
+        val second = (store.create("Second", entry.id) as CreateResult.Ok).entry
+
+        val workers = 5
+        val iterations = 80
+        val start = CountDownLatch(1)
+        val pool = Executors.newFixedThreadPool(workers)
+        val tasks = listOf(
+            Runnable {
+                start.await()
+                repeat(iterations) { store.setOrientation(entry.id, "portrait") }
+            },
+            Runnable {
+                start.await()
+                repeat(iterations) { store.setScale(entry.id, "fit") }
+            },
+            Runnable {
+                start.await()
+                repeat(iterations) { store.setAspect(entry.id, 1.5) }
+            },
+            Runnable {
+                start.await()
+                repeat(iterations) { store.markOpened(second.id) }
+            },
+            Runnable {
+                start.await()
+                repeat(iterations) { store.setScale(second.id, "fit") }
+            },
+        )
+        tasks.forEach { pool.submit(it) }
+        start.countDown()
+        pool.shutdown()
+        assertTrue("concurrent writers did not finish", pool.awaitTermination(30, TimeUnit.SECONDS))
+
+        val reread = LibraryStore(library)
+        val first = reread.entry(entry.id)!!
+        assertEquals("portrait", first.orientation)
+        assertEquals("fit", first.scale)
+        assertEquals(1.5, first.aspect!!, 1e-9)
+        assertEquals(second.id, reread.lastUsed()?.id)
+        assertEquals("fit", reread.entry(second.id)!!.scale)
+        assertEquals("Second", reread.entry(second.id)!!.name)
+    }
+
+    @Test
+    fun `a no-session reset preserves the renamed document name`() {
+        val store = newStore()
+        val entry = (store.importText(fixtureText()) as ImportResult.Ok).entry
+        store.rename(entry.id, "Highway Dash")
+        store.patchDash(
+            entry.id,
+            """{"pages":{"page-main":{"fixture-tach":{"channel":"fuelTankLevel"}}}}""",
+        )
+        val baseline = Json.parseToJsonElement(
+            library.resolve("${entry.id}.baseline.gdash").readText(),
+        ).jsonObject["dash"]!!.jsonObject
+
+        assertTrue(store.resetToBaseline(entry.id))
+
+        val dash = Json.parseToJsonElement(
+            library.resolve("${entry.id}/dash.json").readText(),
+        ).jsonObject
+        assertEquals("Highway Dash", dash["name"]!!.jsonPrimitive.content)
+        // Everything else came from the Baseline (the remap is gone).
+        assertEquals(
+            baseline["pages"].toString(),
+            dash["pages"].toString(),
+        )
     }
 
     /**
