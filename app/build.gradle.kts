@@ -121,6 +121,14 @@ tasks.withType<Test>().configureEach {
         "factory.gauges",
         rootProject.file("app/src/main/assets/factory-gauges").absolutePath,
     )
+    systemProperty(
+        "authoring.pack",
+        rootProject.file("app/src/main/assets/authoring-pack.md").absolutePath,
+    )
+    systemProperty(
+        "authoring.pack.doc",
+        rootProject.file("docs/authoring-pack.md").absolutePath,
+    )
 }
 
 

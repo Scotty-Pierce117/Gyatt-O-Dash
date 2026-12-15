@@ -2,6 +2,7 @@ package dev.gyattodash.app
 
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -48,6 +49,11 @@ import kotlinx.serialization.json.JsonObject
  *   deleting one would describe nothing.
  * - **Import** reads a `.ltgauge` through the system picker; the store refuses
  *   a dashboard or any other JSON by name.
+ * - **Paste gauge JSON** (issue #69) opens a text field that runs the same
+ *   reader, sandbox gate and 4 MB / finite-value refusals as a file import —
+ *   the fast return path from a chat on a phone. [onPaste] returns null on
+ *   success or the refusal message so the dialog can stay open with the
+ *   pasted text intact.
  *
  * Nothing here writes: every callback is the store's decision, and the sheet
  * closes only after [onAdd] has succeeded. This split is what lets the palette
@@ -65,6 +71,8 @@ internal fun GaugePaletteSheet(
     messageIsError: Boolean,
     onDismiss: () -> Unit,
     onImport: () -> Unit,
+    /** Pasted gauge JSON: returns null on success, or the refusal message. */
+    onPaste: (String) -> String?,
     /** A saved gauge's document, to add to the dash being edited. */
     onAdd: (JsonObject) -> Unit,
     /** A curated renderer id: the caller mints the blank document on the tap. */
@@ -78,6 +86,7 @@ internal fun GaugePaletteSheet(
     var actionsFor by remember { mutableStateOf<GaugeLibrary.Entry?>(null) }
     var renameFor by remember { mutableStateOf<GaugeLibrary.Entry?>(null) }
     var deleteFor by remember { mutableStateOf<GaugeLibrary.Entry?>(null) }
+    var pasteOpen by remember { mutableStateOf(false) }
 
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
         Column(
@@ -87,16 +96,20 @@ internal fun GaugePaletteSheet(
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 28.dp),
         ) {
-            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("Add gauge", style = MaterialTheme.typography.headlineSmall)
-                    Text(
-                        "One tap places it at the frame's centre; drag it where you want it.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Text("Add gauge", style = MaterialTheme.typography.headlineSmall)
+                Text(
+                    "One tap places it at the frame's centre; drag it where you want it.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                ) {
+                    TextButton(onClick = onImport) { Text("Import .ltgauge") }
+                    TextButton(onClick = { pasteOpen = true }) { Text("Paste gauge JSON") }
                 }
-                TextButton(onClick = onImport) { Text("Import .ltgauge") }
             }
             message?.let {
                 Spacer(Modifier.height(8.dp))
@@ -175,6 +188,20 @@ internal fun GaugePaletteSheet(
                 )
             }
         }
+    }
+
+    if (pasteOpen) {
+        GaugePasteDialog(
+            onDismiss = { pasteOpen = false },
+            onConfirm = { text ->
+                if (text.isBlank()) {
+                    "Paste a gauge document (.ltgauge JSON) first."
+                } else {
+                    onPaste(text)
+                }
+            },
+            onSuccess = { pasteOpen = false },
+        )
     }
 
     // -- row actions ------------------------------------------------------------
@@ -301,6 +328,71 @@ private fun PaletteAction(label: String, onClick: () -> Unit) {
     ) {
         Text(label, modifier = Modifier.fillMaxWidth())
     }
+}
+
+/**
+ * The palette's **Paste gauge JSON** dialog (issue #69): a multiline text
+ * field for a gauge copied out of a chat. Confirm calls [onConfirm], whose
+ * non-null return is the store's refusal message — shown in place, with the
+ * pasted text kept so the user can fix it; null closes the dialog.
+ */
+@Composable
+private fun GaugePasteDialog(
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> String?,
+    onSuccess: () -> Unit,
+) {
+    var text by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Paste gauge JSON") },
+        text = {
+            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                Text(
+                    "Paste a complete .ltgauge JSON document from a chat. It runs the same " +
+                        "check as importing a file, including the painter sandbox gate.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = {
+                        text = it
+                        error = null
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    minLines = 5,
+                    maxLines = 10,
+                    label = { Text("Gauge JSON") },
+                )
+                error?.let {
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        it,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    val refusal = onConfirm(text)
+                    if (refusal == null) {
+                        onSuccess()
+                    } else {
+                        error = refusal
+                    }
+                },
+            ) { Text("Import") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        },
+    )
 }
 
 /**

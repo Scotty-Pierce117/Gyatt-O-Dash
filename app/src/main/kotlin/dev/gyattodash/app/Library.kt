@@ -216,7 +216,7 @@ class LibraryStore(
     private val maxBundleBytes = 16L * 1024 * 1024
 
     /** A `.ltgauge` is a gauge document: a few KB, and artwork at most. */
-    private val maxGaugeBytes = 4L * 1024 * 1024
+    private val maxGaugeBytes = GaugeLibrary.MAX_DOCUMENT_BYTES
 
     /**
      * The one-time ADR 0004 upgrade: every frozen `<id>.gdash` +
@@ -719,14 +719,16 @@ class LibraryStore(
         val bytes = readBytes(uri, resolver, maxGaugeBytes)
             ?: return GaugeLibrary.Outcome.Refused("The file could not be opened.")
         if (bytes.size > maxGaugeBytes) {
-            return GaugeLibrary.Outcome.Refused(
-                "That file is larger than 4 MB — not a gauge document (.ltgauge).",
-            )
+            return GaugeLibrary.Outcome.Refused(GaugeLibrary.TOO_LARGE)
         }
         return gaugePalette.importText(bytes.decodeToString())
     }
 
-    /** The part worth testing: text in, imported or refused by name. */
+    /**
+     * The palette's Paste gauge JSON field (issue #69): the same reader,
+     * sandbox gate and 4 MB / finite-value refusals as a `.ltgauge` file import.
+     * The part worth testing: text in, imported or refused by name.
+     */
     fun importPaletteGaugeText(text: String): GaugeLibrary.Outcome =
         gaugePalette.importText(text)
 

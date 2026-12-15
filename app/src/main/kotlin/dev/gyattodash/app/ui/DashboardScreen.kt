@@ -1748,6 +1748,23 @@ fun DashboardScreen(
                         arrayOf("application/json", "application/octet-stream", "text/plain", "*/*"),
                     )
                 },
+                onPaste = { text ->
+                    // Issue #69: pasted text runs the store's own import path —
+                    // same reader, sandbox gate and refusals as a .ltgauge file.
+                    val outcome = runCatching { store.importPaletteGaugeText(text) }
+                        .getOrElse {
+                            GaugeLibrary.Outcome.Refused(
+                                it.message ?: "The gauge could not be imported.",
+                            )
+                        }
+                    paletteMessage = when (outcome) {
+                        is GaugeLibrary.Outcome.Ok -> "Imported \"${outcome.entry.name}\"."
+                        is GaugeLibrary.Outcome.Refused -> outcome.message
+                    }
+                    paletteMessageIsError = outcome is GaugeLibrary.Outcome.Refused
+                    refreshPalette()
+                    if (outcome is GaugeLibrary.Outcome.Refused) outcome.message else null
+                },
                 onAdd = { document -> addPaletteDocument(document) },
                 onAddStarter = { renderer ->
                     val document = store.starter(renderer)
