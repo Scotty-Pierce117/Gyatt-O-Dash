@@ -1,0 +1,45 @@
+{
+  "schema_version": 2,
+  "id": "01J8DASHFG3Z00000000000000",
+  "name": "Engine Load",
+  "data": {
+    "channel": "fuelLoad",
+    "fallbacks": [
+      "load",
+      "Load",
+      "engineLoad",
+      "fuelLoad1"
+    ],
+    "units": "%",
+    "range": {
+      "min": 0,
+      "max": 100
+    },
+    "warn": 85,
+    "crit": 95,
+    "digits": 0
+  },
+  "renderer": {
+    "id": "v-bar"
+  },
+  "style": {
+    "palette": {
+      "face": "#14181f",
+      "face_accent": "#1d232e",
+      "needle": "#60a5fa",
+      "hub": "#334155",
+      "trim": "#94a3b8",
+      "label": "#cbd5e1",
+      "value": "#e2e8f0",
+      "warn": "#f59e0b",
+      "crit": "#ef4444",
+      "low_warn": "#4fc3f7",
+      "low_crit": "#8b5cf6",
+      "plate": "#0b0e13",
+      "glow": "#3b82f6"
+    }
+  },
+  "motion": {
+    "preset": "responsive"
+  }
+}

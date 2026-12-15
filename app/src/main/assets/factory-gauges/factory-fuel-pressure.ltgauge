@@ -1,0 +1,47 @@
+{
+  "schema_version": 2,
+  "id": "01J8DASHFG2800000000000000",
+  "name": "Fuel Pressure",
+  "data": {
+    "channel": "fuelPressure",
+    "fallbacks": [
+      "fuelPress",
+      "fuel_pressure",
+      "fuelPress1",
+      "sensor03"
+    ],
+    "units": "psi",
+    "range": {
+      "min": 0,
+      "max": 100
+    },
+    "low_crit": 25,
+    "low_warn": 35,
+    "warn": 80,
+    "crit": 90,
+    "digits": 0
+  },
+  "renderer": {
+    "id": "round"
+  },
+  "style": {
+    "palette": {
+      "face": "#14181f",
+      "face_accent": "#1d232e",
+      "needle": "#fb7185",
+      "hub": "#334155",
+      "trim": "#94a3b8",
+      "label": "#cbd5e1",
+      "value": "#e2e8f0",
+      "warn": "#f59e0b",
+      "crit": "#ef4444",
+      "low_warn": "#38bdf8",
+      "low_crit": "#8b5cf6",
+      "plate": "#0b0e13",
+      "glow": "#f43f5e"
+    }
+  },
+  "motion": {
+    "preset": "analog"
+  }
+}

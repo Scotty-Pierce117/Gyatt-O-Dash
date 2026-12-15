@@ -1,0 +1,45 @@
+{
+  "schema_version": 2,
+  "id": "01J8DASHFG3200000000000000",
+  "name": "Battery Voltage Bar",
+  "data": {
+    "channel": "batteryVoltage",
+    "fallbacks": [
+      "battery",
+      "batteryVolt",
+      "batt",
+      "vbatt"
+    ],
+    "units": "V",
+    "range": {
+      "min": 8,
+      "max": 16
+    },
+    "low_crit": 10.5,
+    "low_warn": 12,
+    "digits": 1
+  },
+  "renderer": {
+    "id": "v-bar"
+  },
+  "style": {
+    "palette": {
+      "face": "#14181f",
+      "face_accent": "#1d232e",
+      "needle": "#22c55e",
+      "hub": "#334155",
+      "trim": "#94a3b8",
+      "label": "#cbd5e1",
+      "value": "#e2e8f0",
+      "warn": "#eab308",
+      "crit": "#ef4444",
+      "low_warn": "#f59e0b",
+      "low_crit": "#ef4444",
+      "plate": "#0b0e13",
+      "glow": "#22c55e"
+    }
+  },
+  "motion": {
+    "preset": "smooth"
+  }
+}

@@ -146,8 +146,12 @@ The floating, draggable handle that carries the edit surface's controls — tap 
 _Avoid_: toolbar, FAB, menu
 
 **Gauge palette**:
-The add-gauge surface: a sheet listing **saved gauges** (the phone's `.ltgauge`-shaped library, one JSON per gauge) and **type starters** (blank gauges from the curated renderers). Tapping an entry places it at the frame's centre, selected; long-press acts on the entry (duplicate, rename, delete).
+The add-gauge surface: a sheet listing **factory gauges** (curated, tuned, read-only; long-press offers Duplicate and Export), **saved gauges** (the phone's `.ltgauge`-shaped library, one JSON per gauge) and **type starters** (blank gauges from the curated renderers). Tapping an entry places it at the frame's centre, selected; long-press acts on a saved entry (duplicate, rename, delete, export).
 _Avoid_: widget drawer, toolbox, gallery
+
+**Factory gauge**:
+One of the curated, tuned **gauges** shipped with the app and seeded read-only into the **gauge palette** on first run and on every launch, filling only what is missing. A factory gauge can be placed in a dashboard as-is (its **gauge editor** opens read-only with a note pointing at Duplicate); **Duplicate** forks it into the user's own saved gauge with a fresh identity, fully editable. Re-seeding never overwrites factory files or a user's copy.
+_Avoid_: default gauge, built-in gauge, preset gauge, template
 
 **Test signal**:
 A synthetic value sweep that drives every **gauge** with no ECU attached.

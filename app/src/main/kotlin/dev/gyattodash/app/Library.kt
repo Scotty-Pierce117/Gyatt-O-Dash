@@ -546,25 +546,40 @@ class LibraryStore(
     fun gaugeFacts(id: String, gaugeId: String): GaugeEdits.Facts? =
         documents.gaugeFacts(id, gaugeId)
 
+    /**
+     * Refuses a gauge-document edit for a factory-placed gauge (issue #68).
+     * The read-only rule is enforced at the store too, not only in the sheet:
+     * a factory placement opens read-only in the editor, and no write path
+     * can slip past that UI.
+     */
+    private fun factoryGaugeRefusal(gaugeId: String): GaugeEdits.Outcome? =
+        if (gaugePalette.isFactoryGauge(gaugeId)) {
+            GaugeEdits.Outcome.Refused(GaugeLibrary.FACTORY_READ_ONLY)
+        } else {
+            null
+        }
+
     fun setGaugeRange(id: String, gaugeId: String, min: Double, max: Double): GaugeEdits.Outcome =
-        documents.setGaugeRange(id, gaugeId, min, max)
+        factoryGaugeRefusal(gaugeId) ?: documents.setGaugeRange(id, gaugeId, min, max)
 
     fun setGaugeUnits(id: String, gaugeId: String, units: String?): GaugeEdits.Outcome =
-        documents.setGaugeUnits(id, gaugeId, units)
+        factoryGaugeRefusal(gaugeId) ?: documents.setGaugeUnits(id, gaugeId, units)
 
     /** The readout family's typography, written into the gauge document. */
     fun setGaugeTypography(
         id: String,
         gaugeId: String,
         typography: GaugeEdits.Typography,
-    ): GaugeEdits.Outcome = documents.setGaugeTypography(id, gaugeId, typography)
+    ): GaugeEdits.Outcome =
+        factoryGaugeRefusal(gaugeId) ?: documents.setGaugeTypography(id, gaugeId, typography)
 
     /** The label family's authored text and typography, in the gauge document. */
     fun setGaugeLabelTypography(
         id: String,
         gaugeId: String,
         label: GaugeEdits.LabelTypography,
-    ): GaugeEdits.Outcome = documents.setGaugeLabelTypography(id, gaugeId, label)
+    ): GaugeEdits.Outcome =
+        factoryGaugeRefusal(gaugeId) ?: documents.setGaugeLabelTypography(id, gaugeId, label)
 
     /** One pictogram state's artwork, in the gauge document. */
     fun setGaugePictogramImage(
@@ -572,7 +587,8 @@ class LibraryStore(
         gaugeId: String,
         state: String,
         image: Backgrounds.PreparedImage?,
-    ): GaugeEdits.Outcome = documents.setGaugePictogramImage(id, gaugeId, state, image)
+    ): GaugeEdits.Outcome =
+        factoryGaugeRefusal(gaugeId) ?: documents.setGaugePictogramImage(id, gaugeId, state, image)
 
     /** The gauge's standalone thresholds, zone jitter and fade (issue #60). */
     fun setGaugeThresholds(
@@ -582,7 +598,8 @@ class LibraryStore(
         jitter: Double?,
         fadeMs: Double?,
     ): GaugeEdits.Outcome =
-        documents.setGaugeThresholds(id, gaugeId, thresholds, jitter, fadeMs)
+        factoryGaugeRefusal(gaugeId)
+            ?: documents.setGaugeThresholds(id, gaugeId, thresholds, jitter, fadeMs)
 
     /** One base state colour of a standalone gauge. */
     fun setGaugeStateColour(
@@ -590,7 +607,8 @@ class LibraryStore(
         gaugeId: String,
         token: String,
         colour: String?,
-    ): GaugeEdits.Outcome = documents.setGaugeStateColour(id, gaugeId, token, colour)
+    ): GaugeEdits.Outcome =
+        factoryGaugeRefusal(gaugeId) ?: documents.setGaugeStateColour(id, gaugeId, token, colour)
 
     /** The placement's group, every group for the join list, and its colours. */
     fun groupSection(id: String, pageId: String, gaugeRef: String): GroupEdits.Section? =
@@ -649,6 +667,28 @@ class LibraryStore(
     /** Every saved gauge, newest first. */
     fun paletteEntries(): List<GaugeLibrary.Entry> = gaugePalette.entries()
 
+    /**
+     * Seeds the curated factory gauges (issue #68): fill missing files only,
+     * never overwrite a factory file or a user copy. Safe to call on every
+     * launch. [sources] keys are asset names (with or without `.ltgauge`);
+     * the Android asset wrapper in `FactoryGauges` reads the shipped set.
+     */
+    fun seedFactoryGauges(sources: Map<String, String>): GaugeLibrary.SeedReport =
+        gaugePalette.seedFactory(sources)
+
+    /** The read-only factory entries, for the palette's Factory gauges section. */
+    fun factoryPaletteEntries(): List<GaugeLibrary.Entry> = gaugePalette.factoryEntries()
+
+    /**
+     * The factory entry whose document carries [gaugeId], or null: a placed
+     * gauge with one is factory-placed and opens read-only in the editor.
+     */
+    fun factoryPaletteEntryFor(gaugeId: String): GaugeLibrary.Entry? =
+        gaugePalette.factoryEntryForGauge(gaugeId)
+
+    /** Whether [gaugeId] names a factory gauge document. */
+    fun isFactoryGauge(gaugeId: String): Boolean = gaugePalette.isFactoryGauge(gaugeId)
+
     /** The one palette entry a gauge document came from, when exactly one does. */
     fun paletteOriginFor(gaugeId: String): GaugeLibrary.Entry? =
         gaugePalette.entryForGauge(gaugeId)
@@ -700,7 +740,33 @@ class LibraryStore(
         pageId: String,
         document: JsonObject,
         placement: GaugeFiles.Placement = GaugeFiles.centrePlacement(),
-    ): DocumentStore.AddGaugeOutcome = documents.addGauge(id, pageId, document, placement)
+    ): DocumentStore.AddGaugeOutcome {
+        val documentId = GaugeFiles.id(document)
+        // Placing the same factory gauge twice collides on its document id;
+        // mint the second placement's id under the factory prefix so it is
+        // still recognised as factory-placed (read-only) rather than turning
+        // into an editable copy by accident.
+        val prepared = if (
+            documentId != null &&
+            isFactoryGauge(documentId) &&
+            runCatching { documents.gaugeDocument(id, documentId) }.getOrNull() != null
+        ) {
+            GaugeFiles.withId(document, freshFactoryPlacementId())
+        } else {
+            document
+        }
+        return documents.addGauge(id, pageId, prepared, placement)
+    }
+
+    /** A fresh ULID under the factory prefix for a second factory placement. */
+    private fun freshFactoryPlacementId(): String {
+        val alphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+        val random = java.security.SecureRandom()
+        val suffix = buildString(16) {
+            repeat(16) { append(alphabet[random.nextInt(alphabet.length)]) }
+        }
+        return GaugeLibrary.FACTORY_ID_PREFIX + suffix
+    }
 
     /** The type starters: one blank gauge document per curated renderer. */
     fun starter(renderer: String): JsonObject? = GaugeFiles.starter(renderer)

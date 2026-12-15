@@ -1,0 +1,55 @@
+{
+  "schema_version": 2,
+  "id": "01J8DASHFG3100000000000000",
+  "name": "Battery Voltage",
+  "data": {
+    "channel": "batteryVoltage",
+    "fallbacks": [
+      "battery",
+      "batteryVolt",
+      "batt",
+      "vbatt"
+    ],
+    "units": "V",
+    "range": {
+      "min": 8,
+      "max": 16
+    },
+    "low_crit": 10.5,
+    "low_warn": 12,
+    "digits": 1
+  },
+  "renderer": {
+    "id": "digital-readout"
+  },
+  "style": {
+    "palette": {
+      "face": "#14181f",
+      "face_accent": "#1d232e",
+      "needle": "#22c55e",
+      "hub": "#334155",
+      "trim": "#94a3b8",
+      "label": "#cbd5e1",
+      "value": "#e2e8f0",
+      "warn": "#eab308",
+      "crit": "#ef4444",
+      "low_warn": "#f59e0b",
+      "low_crit": "#ef4444",
+      "plate": "#0b0e13",
+      "glow": "#22c55e"
+    },
+    "readout": {
+      "align": "center",
+      "plate": true,
+      "tabular": true,
+      "unit_inline": true,
+      "size": 0.44
+    },
+    "title": {
+      "position": "top"
+    }
+  },
+  "motion": {
+    "preset": "smooth"
+  }
+}

@@ -155,6 +155,8 @@ internal val MOTION_PRESETS = listOf(
 @Composable
 internal fun GaugeEditorSheet(
     gauge: GaugeInfo,
+    /** True when the gauge's document is a factory gauge (issue #68). */
+    readOnly: Boolean = false,
     binding: String?,
     preset: String?,
     /** The gauge document's live facts; null when it has no document. */
@@ -229,14 +231,67 @@ internal fun GaugeEditorSheet(
             Text(gauge.name, style = MaterialTheme.typography.headlineSmall)
             Spacer(Modifier.height(4.dp))
             Text(
-                if (canReset) {
-                    "Saves into the dashboard's documents; the Baseline stays untouched."
-                } else {
-                    "Saves into the dashboard's documents."
+                when {
+                    readOnly -> "Factory gauge — read-only."
+                    canReset -> "Saves into the dashboard's documents; the Baseline stays untouched."
+                    else -> "Saves into the dashboard's documents."
                 },
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = if (readOnly) {
+                    MaterialTheme.colorScheme.tertiary
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
             )
+
+            if (readOnly) {
+                // A factory-placed gauge opens read-only (issue #68): show its
+                // facts, make every control absent, and point at Duplicate in
+                // the Add gauge palette for an editable copy.
+                Spacer(Modifier.height(12.dp))
+                Text(
+                    "This gauge is part of the factory set, so its binding, range, " +
+                        "thresholds, colours and type are read-only. Open Add gauge, " +
+                        "long-press this gauge and choose Duplicate to make an editable " +
+                        "copy of your own.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(16.dp))
+                HorizontalDivider()
+                Spacer(Modifier.height(12.dp))
+                ReadOnlyFact("Channel", binding ?: gauge.channel ?: "Unbound")
+                ReadOnlyFact(
+                    "Display range",
+                    if (facts?.hasRange == true) {
+                        "${numberText(facts.min)} – ${numberText(facts.max)}"
+                    } else {
+                        "—"
+                    },
+                )
+                ReadOnlyFact("Units", facts?.units ?: gauge.units ?: "—")
+                ReadOnlyFact(
+                    "Thresholds",
+                    facts?.thresholds?.let { values ->
+                        Thresholds.BOUNDARIES
+                            .mapNotNull { boundary ->
+                                values.get(boundary)?.let { "$boundary ${numberText(it)}" }
+                            }
+                            .joinToString(" · ")
+                            .ifBlank { "None" }
+                    } ?: "None",
+                )
+                ReadOnlyFact("Gauge response", preset ?: gauge.motionPreset ?: "Family default")
+                if (gauge.isLabel) {
+                    ReadOnlyFact("Label text", facts?.label?.text.orEmpty().ifBlank { "—" })
+                }
+                if (gauge.isPictogram) {
+                    ReadOnlyFact(
+                        "Pictogram art",
+                        "${facts?.pictogramImages?.size ?: 0} of ${GaugeEdits.PICTOGRAM_STATES.size} states",
+                    )
+                }
+            } else {
 
             // A label binds nothing and never joins a group (issue #44): its
             // only authored surface is its text and typography.
@@ -473,6 +528,7 @@ internal fun GaugeEditorSheet(
             Spacer(Modifier.height(20.dp))
             if (canReset) {
                 TextButton(onClick = onReset) { Text("Reset this placement to the Baseline") }
+            }
             }
         }
     }
@@ -1903,6 +1959,27 @@ private fun <T> TypographyChoice(
                 label = { Text(name) },
             )
         }
+    }
+}
+
+@Composable
+private fun ReadOnlyFact(label: String, value: String) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 5.dp),
+    ) {
+        Text(
+            label,
+            modifier = Modifier.weight(1f),
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Text(
+            value,
+            modifier = Modifier.weight(1.4f),
+            style = MaterialTheme.typography.bodyMedium,
+        )
     }
 }
 

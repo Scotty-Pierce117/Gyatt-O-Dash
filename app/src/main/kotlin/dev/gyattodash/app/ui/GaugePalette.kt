@@ -37,8 +37,12 @@ import kotlinx.serialization.json.JsonObject
  * this sheet, which lists the phone's saved gauges and one blank starter per
  * curated renderer. Tapping a row adds it at the frame's centre, selected.
  *
- * - **Your gauges** loads [entries] newest first; long-press opens the row
- *   actions (duplicate, rename, delete, export), and the trailing Export is
+ * - **Factory gauges** (issue #68) lists the seeded, read-only set above the
+ *   user's own gauges. Long-press offers Duplicate (the fork into a fully
+ *   editable user entry) and Export, never Rename or Delete; the store refuses
+ *   those writes as well.
+ * - **Your gauges** loads the user's entries newest first; long-press opens the
+ *   row actions (duplicate, rename, delete, export), and the trailing Export is
  *   the same action without the press.
  * - **Start from type** has no actions: a starter is disposable, so renaming or
  *   deleting one would describe nothing.
@@ -109,9 +113,31 @@ internal fun GaugePaletteSheet(
 
             Spacer(Modifier.height(16.dp))
             HorizontalDivider()
+            val factoryEntries = entries.filter { it.readOnly }
+                .sortedBy { it.name.lowercase() }
+            val userEntries = entries.filterNot { it.readOnly }
+            if (factoryEntries.isNotEmpty()) {
+                Spacer(Modifier.height(16.dp))
+                Text("Factory gauges", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    "Tuned and ready to use. Read-only — long-press to Duplicate and make your own.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                for (entry in factoryEntries) {
+                    PaletteRow(
+                        title = entry.name,
+                        detail = "Factory · ${entry.rendererId ?: "gauge"}",
+                        onClick = { onAdd(entry.document) },
+                        onLongClick = { actionsFor = entry },
+                    )
+                }
+                Spacer(Modifier.height(20.dp))
+                HorizontalDivider()
+            }
             Spacer(Modifier.height(16.dp))
             Text("Your gauges", style = MaterialTheme.typography.titleMedium)
-            if (entries.isEmpty()) {
+            if (userEntries.isEmpty()) {
                 Spacer(Modifier.height(4.dp))
                 Text(
                     "No saved gauges yet. Tune one and use Save to palette in its editor, " +
@@ -120,7 +146,7 @@ internal fun GaugePaletteSheet(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            for (entry in entries) {
+            for (entry in userEntries) {
                 PaletteRow(
                     title = entry.name,
                     detail = entry.rendererId ?: "gauge",
@@ -159,21 +185,35 @@ internal fun GaugePaletteSheet(
             title = { Text(entry.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
             text = {
                 Column {
-                    PaletteAction("Export .ltgauge") {
-                        actionsFor = null
-                        onExport(entry)
-                    }
-                    PaletteAction("Duplicate") {
-                        actionsFor = null
-                        onDuplicate(entry.id)
-                    }
-                    PaletteAction("Rename") {
-                        actionsFor = null
-                        renameFor = entry
-                    }
-                    PaletteAction("Delete") {
-                        actionsFor = null
-                        deleteFor = entry
+                    if (entry.readOnly) {
+                        // Factory gauges are read-only: Duplicate forks them
+                        // into a fully editable user entry. Rename/Delete are
+                        // absent here and refused by the store too.
+                        PaletteAction("Duplicate") {
+                            actionsFor = null
+                            onDuplicate(entry.id)
+                        }
+                        PaletteAction("Export .ltgauge") {
+                            actionsFor = null
+                            onExport(entry)
+                        }
+                    } else {
+                        PaletteAction("Export .ltgauge") {
+                            actionsFor = null
+                            onExport(entry)
+                        }
+                        PaletteAction("Duplicate") {
+                            actionsFor = null
+                            onDuplicate(entry.id)
+                        }
+                        PaletteAction("Rename") {
+                            actionsFor = null
+                            renameFor = entry
+                        }
+                        PaletteAction("Delete") {
+                            actionsFor = null
+                            deleteFor = entry
+                        }
                     }
                 }
             },

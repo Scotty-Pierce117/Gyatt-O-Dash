@@ -1,0 +1,56 @@
+{
+  "schema_version": 2,
+  "id": "01J8DASHFG3800000000000000",
+  "name": "Cooling Fan",
+  "data": {
+    "channel": "fan",
+    "fallbacks": [
+      "fanOn",
+      "fan1",
+      "coolingFan"
+    ],
+    "range": {
+      "min": 0,
+      "max": 1
+    },
+    "on_when": {
+      "op": "truthy"
+    }
+  },
+  "renderer": {
+    "id": "led"
+  },
+  "style": {
+    "palette": {
+      "face": "#14181f",
+      "face_accent": "#1d232e",
+      "needle": "#e2e8f0",
+      "hub": "#3a4150",
+      "trim": "#94a3b8",
+      "label": "#38bdf8",
+      "value": "#e2e8f0",
+      "warn": "#eab308",
+      "crit": "#ef4444",
+      "low_warn": "#4fc3f7",
+      "low_crit": "#8b5cf6",
+      "plate": "#0b0e13",
+      "glow": "#38bdf8"
+    },
+    "lamp": {
+      "text_only": true,
+      "fit": "contain",
+      "glow": 0.25,
+      "off_dim": 0.22,
+      "label": true,
+      "value": false
+    },
+    "title": {
+      "size": 0.22,
+      "transform": "upper",
+      "position": "auto"
+    }
+  },
+  "motion": {
+    "preset": "instant"
+  }
+}

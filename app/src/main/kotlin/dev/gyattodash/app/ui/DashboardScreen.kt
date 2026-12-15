@@ -1520,8 +1520,20 @@ fun DashboardScreen(
                         },
                     )
                 } else {
+                    // A factory-placed gauge (its document id resolves to a
+                    // seeded factory entry) opens read-only with a note
+                    // pointing at Duplicate (issue #68).
+                    val sheetFactory = remember(
+                        entry.id,
+                        sheetGauge.id,
+                        paletteVersion,
+                        editorOpen,
+                    ) {
+                        runCatching { store.isFactoryGauge(sheetGauge.id) }.getOrDefault(false)
+                    }
                     GaugeEditorSheet(
                         gauge = sheetGauge,
+                        readOnly = sheetFactory,
                         binding = selectedBinding,
                         preset = selectedPreset,
                         facts = editorFacts,

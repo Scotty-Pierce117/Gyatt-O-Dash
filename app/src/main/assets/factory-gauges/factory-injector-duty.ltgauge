@@ -1,0 +1,45 @@
+{
+  "schema_version": 2,
+  "id": "01J8DASHFG2900000000000000",
+  "name": "Injector Duty",
+  "data": {
+    "channel": "injDuty",
+    "fallbacks": [
+      "injDutyCycle",
+      "dutyCycle",
+      "injDuty1",
+      "injDutyPct"
+    ],
+    "units": "%",
+    "range": {
+      "min": 0,
+      "max": 100
+    },
+    "warn": 80,
+    "crit": 90,
+    "digits": 0
+  },
+  "renderer": {
+    "id": "h-bar"
+  },
+  "style": {
+    "palette": {
+      "face": "#14181f",
+      "face_accent": "#1d232e",
+      "needle": "#f97316",
+      "hub": "#334155",
+      "trim": "#94a3b8",
+      "label": "#cbd5e1",
+      "value": "#e2e8f0",
+      "warn": "#f59e0b",
+      "crit": "#ef4444",
+      "low_warn": "#4fc3f7",
+      "low_crit": "#8b5cf6",
+      "plate": "#0b0e13",
+      "glow": "#fb923c"
+    }
+  },
+  "motion": {
+    "preset": "responsive"
+  }
+}

@@ -41,6 +41,16 @@ class MainActivity : ComponentActivity() {
         migration?.skipped?.forEach { skip ->
             Diag.event("library", "migration skipped ${skip.id}: ${skip.reason}")
         }
+        // Issue #68: every launch seeds the curated factory gauges, filling
+        // only missing files. Never overwrites a factory file or a user copy;
+        // a damaged asset is logged and skipped rather than aborting launch.
+        val seeded = runCatching { FactoryGauges.seed(this, store) }
+            .onFailure { Diag.event("palette", "factory gauge seeding failed: $it") }
+            .getOrNull()
+        seeded?.added?.forEach { id -> Diag.event("palette", "seeded factory gauge $id") }
+        seeded?.refused?.forEach { (id, why) ->
+            Diag.event("palette", "factory gauge $id refused: $why")
+        }
         val settingsStore = SettingsStore(this)
         setContent {
             var settings by remember { mutableStateOf(settingsStore.load()) }
