@@ -47,6 +47,11 @@
     }
   },
   "motion": {
-    "preset": "racing"
+    "preset": "racing",
+    "elements": {
+      "zone": {
+        "jitter": 80
+      }
+    }
   }
 }

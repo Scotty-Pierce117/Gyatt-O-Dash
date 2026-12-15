@@ -3,10 +3,12 @@
   "id": "01J8DASHFG3800000000000000",
   "name": "Cooling Fan",
   "data": {
-    "channel": "fan",
+    "channel": "fanOnOff",
     "fallbacks": [
+      "fan",
       "fanOn",
       "fan1",
+      "fan1radiatorFanStatus",
       "coolingFan"
     ],
     "range": {

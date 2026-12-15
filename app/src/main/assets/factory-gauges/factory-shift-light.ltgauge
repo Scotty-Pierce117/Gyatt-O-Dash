@@ -56,6 +56,7 @@
   },
   "motion": {
     "preset": "instant",
+    "jitter": 50,
     "blink": {
       "enabled": true,
       "period_ms": 160,

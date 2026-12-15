@@ -15,7 +15,7 @@
       "max": 8000
     },
     "warn": 6500,
-    "crit": 7500,
+    "crit": 7200,
     "digits": 0
   },
   "renderer": {
@@ -49,6 +49,11 @@
     }
   },
   "motion": {
-    "preset": "instant"
+    "preset": "instant",
+    "elements": {
+      "zone": {
+        "jitter": 80
+      }
+    }
   }
 }

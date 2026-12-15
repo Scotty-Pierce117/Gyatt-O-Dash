@@ -39,6 +39,11 @@
     }
   },
   "motion": {
-    "preset": "analog"
+    "preset": "analog",
+    "elements": {
+      "zone": {
+        "jitter": 80
+      }
+    }
   }
 }

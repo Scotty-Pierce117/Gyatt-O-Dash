@@ -6,6 +6,7 @@
     "channel": "vss1",
     "fallbacks": [
       "speed",
+      "vehicleSpeedKph",
       "VEHICLESPEED",
       "vehicleSpeed",
       "vss"
@@ -15,6 +16,8 @@
       "min": 0,
       "max": 160
     },
+    "warn": 85,
+    "crit": 120,
     "digits": 0
   },
   "renderer": {
@@ -48,6 +51,11 @@
     }
   },
   "motion": {
-    "preset": "responsive"
+    "preset": "responsive",
+    "elements": {
+      "zone": {
+        "jitter": 2
+      }
+    }
   }
 }
