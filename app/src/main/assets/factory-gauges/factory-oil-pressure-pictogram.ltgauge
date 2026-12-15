@@ -3,11 +3,12 @@
   "id": "01J8DASHFG1300000000000000",
   "name": "Oil Pressure Pictogram",
   "data": {
-    "channel": "oilPressure",
+    "channel": "sensor01",
     "fallbacks": [
+      "oilPressure",
       "oilPress",
       "oilpress",
-      "sensor01",
+      "oil_pressure",
       "sensor04"
     ],
     "units": "psi",
@@ -51,7 +52,12 @@
     }
   },
   "motion": {
-    "preset": "instant"
+    "preset": "instant",
+    "elements": {
+      "zone": {
+        "jitter": 1
+      }
+    }
   },
   "assets": {
     "images": [
@@ -63,7 +69,7 @@
       {
         "id": "oil-pict-low_warn",
         "kind": "svg",
-        "data": "PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCI+PHBhdGggZD0iTTMyIDdjOCAxMiAxNSAyMCAxNSAyOWExNSAxNSAwIDAgMS0zMCAwYzAtOSA3LTE3IDE1LTI5eiIgZmlsbD0iIzM4YmRmOCIvPjxwYXRoIGQ9Ik0yNCAzOGE4IDggMCAwIDAgOCA4IiBmaWxsPSJub25lIiBzdHJva2U9IiNmZmZmZmYiIHN0cm9rZS1vcGFjaXR5PSIwLjQ1IiBzdHJva2Utd2lkdGg9IjMiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIvPjwvc3ZnPg=="
+        "data": "PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCI+PHBhdGggZD0iTTMyIDdjOCAxMiAxNSAyMCAxNSAyOWExNSAxNSAwIDAgMS0zMCAwYzAtOSA3LTE3IDE1LTI5eiIgZmlsbD0iIzRmYzNmNyIvPjxwYXRoIGQ9Ik0yNCAzOGE4IDggMCAwIDAgOCA4IiBmaWxsPSJub25lIiBzdHJva2U9IiNmZmZmZmYiIHN0cm9rZS1vcGFjaXR5PSIwLjQ1IiBzdHJva2Utd2lkdGg9IjMiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIvPjwvc3ZnPg=="
       },
       {
         "id": "oil-pict-normal",
@@ -73,7 +79,7 @@
       {
         "id": "oil-pict-warn",
         "kind": "svg",
-        "data": "PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCI+PHBhdGggZD0iTTMyIDdjOCAxMiAxNSAyMCAxNSAyOWExNSAxNSAwIDAgMS0zMCAwYzAtOSA3LTE3IDE1LTI5eiIgZmlsbD0iI2Y1OWUwYiIvPjxwYXRoIGQ9Ik0yNCAzOGE4IDggMCAwIDAgOCA4IiBmaWxsPSJub25lIiBzdHJva2U9IiNmZmZmZmYiIHN0cm9rZS1vcGFjaXR5PSIwLjQ1IiBzdHJva2Utd2lkdGg9IjMiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIvPjwvc3ZnPg=="
+        "data": "PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCI+PHBhdGggZD0iTTMyIDdjOCAxMiAxNSAyMCAxNSAyOWExNSAxNSAwIDAgMS0zMCAwYzAtOSA3LTE3IDE1LTI5eiIgZmlsbD0iI2VhYjMwOCIvPjxwYXRoIGQ9Ik0yNCAzOGE4IDggMCAwIDAgOCA4IiBmaWxsPSJub25lIiBzdHJva2U9IiNmZmZmZmYiIHN0cm9rZS1vcGFjaXR5PSIwLjQ1IiBzdHJva2Utd2lkdGg9IjMiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIvPjwvc3ZnPg=="
       },
       {
         "id": "oil-pict-crit",

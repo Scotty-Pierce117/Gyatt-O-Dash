@@ -33,13 +33,18 @@
       "value": "#e2e8f0",
       "warn": "#f59e0b",
       "crit": "#ef4444",
-      "low_warn": "#38bdf8",
+      "low_warn": "#4fc3f7",
       "low_crit": "#8b5cf6",
       "plate": "#0b0e13",
       "glow": "#38bdf8"
     }
   },
   "motion": {
-    "preset": "smooth"
+    "preset": "smooth",
+    "elements": {
+      "zone": {
+        "jitter": 2
+      }
+    }
   }
 }

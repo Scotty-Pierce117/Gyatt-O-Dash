@@ -3,11 +3,11 @@
   "id": "01J8DASHFG1500000000000000",
   "name": "Oil Temperature Digital",
   "data": {
-    "channel": "oilTemp",
+    "channel": "sensor02",
     "fallbacks": [
       "oilTemperature",
+      "oilTemp",
       "oil_temp",
-      "sensor02",
       "sensor05"
     ],
     "units": "°F",
@@ -50,6 +50,11 @@
     }
   },
   "motion": {
-    "preset": "smooth"
+    "preset": "smooth",
+    "elements": {
+      "zone": {
+        "jitter": 2
+      }
+    }
   }
 }
