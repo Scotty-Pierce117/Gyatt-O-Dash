@@ -32,7 +32,10 @@ class AuthoringPackTest {
                 ?: "src/main/assets/authoring-skill.md",
         )
         assertTrue("authoring skill asset missing: $file", file.isFile)
-        return file.readText(Charsets.UTF_8)
+        // Normalize at the read boundary: a Windows checkout with
+        // core.autocrlf=true expands committed blobs to CRLF on disk, and the
+        // front-matter/regex assertions below are about the committed text.
+        return file.readText(Charsets.UTF_8).replace("\r\n", "\n")
     }
 
     private fun docsText(): String {
@@ -41,7 +44,7 @@ class AuthoringPackTest {
                 ?: "../docs/authoring-skill.md",
         )
         assertTrue("authoring skill doc missing: $file", file.isFile)
-        return file.readText(Charsets.UTF_8)
+        return file.readText(Charsets.UTF_8).replace("\r\n", "\n")
     }
 
     private fun workedExampleJson(text: String): String {
