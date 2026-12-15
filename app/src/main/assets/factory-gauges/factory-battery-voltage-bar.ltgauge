@@ -3,12 +3,13 @@
   "id": "01J8DASHFG3200000000000000",
   "name": "Battery Voltage Bar",
   "data": {
-    "channel": "batteryVoltage",
+    "channel": "batteryVolt",
     "fallbacks": [
+      "batteryVoltage",
       "battery",
-      "batteryVolt",
       "batt",
-      "vbatt"
+      "vbatt",
+      "vbat"
     ],
     "units": "V",
     "range": {
@@ -40,6 +41,11 @@
     }
   },
   "motion": {
-    "preset": "smooth"
+    "preset": "smooth",
+    "elements": {
+      "zone": {
+        "jitter": 0.1
+      }
+    }
   }
 }

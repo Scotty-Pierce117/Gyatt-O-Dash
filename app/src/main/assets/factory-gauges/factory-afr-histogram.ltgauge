@@ -40,6 +40,11 @@
     }
   },
   "motion": {
-    "preset": "instant"
+    "preset": "instant",
+    "elements": {
+      "zone": {
+        "jitter": 0.1
+      }
+    }
   }
 }

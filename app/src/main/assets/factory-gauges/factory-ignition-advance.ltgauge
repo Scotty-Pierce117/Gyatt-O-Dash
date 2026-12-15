@@ -7,6 +7,8 @@
     "fallbacks": [
       "ADVANCE",
       "ignitionAdvance",
+      "sparkAdvance",
+      "sparkAdv",
       "adv"
     ],
     "units": "°",

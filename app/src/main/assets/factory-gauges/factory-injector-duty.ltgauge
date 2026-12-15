@@ -15,8 +15,8 @@
       "min": 0,
       "max": 100
     },
-    "warn": 80,
-    "crit": 90,
+    "warn": 85,
+    "crit": 95,
     "digits": 0
   },
   "renderer": {
@@ -40,6 +40,11 @@
     }
   },
   "motion": {
-    "preset": "responsive"
+    "preset": "responsive",
+    "elements": {
+      "zone": {
+        "jitter": 1
+      }
+    }
   }
 }
