@@ -31,15 +31,18 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -106,6 +109,9 @@ fun DashboardScreen(
     val webViewRef = remember { mutableStateOf<WebView?>(null) }
     var captured by remember(entry.id) { mutableStateOf(store.thumbnail(entry.id) != null) }
     var chromeVisible by remember { mutableStateOf(false) }
+    // The top system inset in CSS pixels (issue #67): the region Android owns
+    // for its transient bars; a swipe starting there never opens app chrome.
+    var safeInsetTop by remember { mutableStateOf(0f) }
     val idleState = remember { MutableStateFlow<LinkState>(LinkState.Idle) }
     var serviceStarted by remember { mutableStateOf(false) }
     // A recreate is not a cold start: the toggle the user flipped comes back.
@@ -1168,7 +1174,7 @@ fun DashboardScreen(
         }
     }
 
-    DashboardWindowEffects()
+    DashboardWindowEffects(onSafeInsetTop = { safeInsetTop = it })
 
     // Back's route in one place: settings, then the unsaved-changes warning,
     // then an edit sheet, then an open Edit bubble, then the edit surface,
@@ -1233,6 +1239,7 @@ fun DashboardScreen(
                 gaugesJson = sessionGauges,
                 layoutPreview = layoutPreview,
                 editMode = editMode,
+                safeInsetTop = safeInsetTop,
                 onInstances = { json ->
                     if (editMode && !manipulating) {
                         placed = parseInstances(json)
@@ -1918,21 +1925,37 @@ internal fun shareDiagnostics(context: Context, onEmpty: () -> Unit = {}) {
 
 /** Hides the system bars and keeps the screen on — only while a dash is open. */
 @Composable
-private fun DashboardWindowEffects() {
+private fun DashboardWindowEffects(onSafeInsetTop: (Float) -> Unit = {}) {
     val context = LocalContext.current
+    val density = LocalDensity.current.density
+    val latestSafeInset = rememberUpdatedState(onSafeInsetTop)
     DisposableEffect(Unit) {
         val activity = context.findActivity()
         val window = activity?.window
         if (window == null) {
             onDispose { }
         } else {
+            val decor = window.decorView
             WindowCompat.setDecorFitsSystemWindows(window, false)
-            val controller = WindowInsetsControllerCompat(window, window.decorView)
+            val controller = WindowInsetsControllerCompat(window, decor)
             controller.hide(WindowInsetsCompat.Type.systemBars())
             controller.systemBarsBehavior =
                 WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            // The hidden bars' own insets still describe Android's swipe zone
+            // (issue #67): status bars ignoring visibility plus any top cutout.
+            ViewCompat.setOnApplyWindowInsetsListener(decor) { _, insets ->
+                val bars = insets.getInsetsIgnoringVisibility(WindowInsetsCompat.Type.systemBars())
+                val cutout = insets.getInsets(WindowInsetsCompat.Type.displayCutout())
+                val topPx = maxOf(bars.top, cutout.top)
+                val topCssPx = if (density > 0f) topPx / density else 0f
+                latestSafeInset.value(topCssPx)
+                insets
+            }
+            ViewCompat.requestApplyInsets(decor)
             window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             onDispose {
+                ViewCompat.setOnApplyWindowInsetsListener(decor, null)
+                latestSafeInset.value(0f)
                 window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 controller.show(WindowInsetsCompat.Type.systemBars())
                 WindowCompat.setDecorFitsSystemWindows(window, true)

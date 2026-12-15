@@ -58,6 +58,8 @@ fun GaugeSurface(
     /** In-flight drag rects for the geometry-only preview seam; "" is idle. */
     layoutPreview: String = "",
     editMode: Boolean = false,
+    /** The top system inset in CSS pixels (issue #67): Android's gesture zone. */
+    safeInsetTop: Float = 0f,
     onInstances: (String) -> Unit = {},
     onFrame: (String) -> Unit = {},
 ) {
@@ -73,6 +75,7 @@ fun GaugeSurface(
     val latestEditMode = rememberUpdatedState(editMode)
     val latestInstances = rememberUpdatedState(onInstances)
     val latestFrame = rememberUpdatedState(onFrame)
+    val latestSafeInsetTop = rememberUpdatedState(safeInsetTop)
     val webViewRef = remember { mutableStateOf<WebView?>(null) }
 
     // The page owns the geometry, so scale is applied there, on change and again
@@ -134,6 +137,15 @@ fun GaugeSurface(
         )
     }
 
+    // The gesture zones (issue #67): the top system inset is Android's, the
+    // canvas below it reveals app chrome. Pushed on change like the aspect.
+    LaunchedEffect(safeInsetTop) {
+        webViewRef.value?.evaluateJavascript(
+            "window.GyattHost && GyattHost.setSafeInset(${safeInsetCss(safeInsetTop)})",
+            null,
+        )
+    }
+
     AndroidView(
         modifier = modifier,
         factory = { context ->
@@ -180,6 +192,10 @@ fun GaugeSurface(
                                 )
                                 webViewRef.value?.evaluateJavascript(
                                     "window.GyattHost && GyattHost.setTestSignal(${latestTestSignal.value})",
+                                    null,
+                                )
+                                webViewRef.value?.evaluateJavascript(
+                                    "window.GyattHost && GyattHost.setSafeInset(${safeInsetCss(latestSafeInsetTop.value)})",
                                     null,
                                 )
                                 latestLoaded.value()
@@ -253,6 +269,9 @@ fun GaugeSurface(
         }
     }
 }
+
+/** A finite, non-negative CSS-pixel inset (issue #67); unusable values mean none. */
+private fun safeInsetCss(top: Float): Float = if (top.isFinite() && top > 0f) top else 0f
 
 /** The dash document is an object literal the host lays out from directly. */
 private fun WebView.setDash(json: String) {

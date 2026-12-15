@@ -223,6 +223,7 @@ function visibleRectOf(node) {
 }
 
 function makeElement() {
+  const listeners = new Map();
   const node = {
     style: {},
     children: [],
@@ -243,7 +244,14 @@ function makeElement() {
       node.children.push(child);
       return child;
     },
-    addEventListener() {},
+    addEventListener(type, fn) {
+      if (!listeners.has(type)) listeners.set(type, []);
+      listeners.get(type).push(fn);
+    },
+    /** Dispatch a synthetic event to the listeners host.js bound. */
+    dispatch(type, event) {
+      for (const fn of listeners.get(type) ?? []) fn(event);
+    },
     set innerHTML(value) {
       node.children.length = 0;
     },
@@ -259,6 +267,7 @@ async function loadHost(bundle, options = {}) {
   const events = [];
   const reports = [];
   const faces = [];
+  const chromeRequests = [];
   const rejectFamilies = new Set(options.rejectFontFamilies ?? []);
 
   class RecordingHost {
@@ -330,6 +339,9 @@ async function loadHost(bundle, options = {}) {
       report(message) {
         reports.push(message);
       },
+      showChrome() {
+        chromeRequests.push(true);
+      },
     },
     document: {
       readyState: 'complete',
@@ -375,6 +387,7 @@ async function loadHost(bundle, options = {}) {
     events,
     reports,
     faces,
+    chromeRequests,
     /** The stage node: one `.page` wrapper per document page, in order. */
     stage,
     frameAt(ms) {
@@ -1912,6 +1925,79 @@ async function verifyModeStability(bundle) {
   return { hosts: live };
 }
 
+// --- gesture zones (issue #67) -----------------------------------------------
+
+/**
+ * The top system inset belongs to Android: `setSafeInset(top)` defines the
+ * region, and a swipe whose origin sits inside it (originY < inset) must never
+ * call `GyattBridge.showChrome`. A swipe originating at or below the inset is
+ * canvas and behaves as before. The pure predicate's boundary (origin above,
+ * at and below the inset) is exercised through the real pointer handlers and a
+ * recording `showChrome` bridge call.
+ */
+async function verifyGestureZones(bundle) {
+  const harness = await loadHost(bundle);
+  const swipe = (fromX, fromY, toX, toY) => {
+    const before = harness.chromeRequests.length;
+    harness.stage.dispatch('pointerdown', { clientX: fromX, clientY: fromY });
+    harness.stage.dispatch('pointerup', { clientX: toX, clientY: toY });
+    return harness.chromeRequests.length - before;
+  };
+
+  // With no pushed inset (0), any canvas-origin downward swipe opens chrome.
+  if (swipe(100, 10, 100, 100) !== 1) {
+    throw new Error('a downward canvas swipe without an inset did not ask for chrome');
+  }
+  if (swipe(10, 10, 200, 100) !== 0) {
+    throw new Error('a horizontal-dominant swipe opened chrome');
+  }
+  if (swipe(100, 10, 100, 50) !== 0) {
+    throw new Error('a swipe shorter than the 48 px threshold opened chrome');
+  }
+
+  // The bridge push reserves the top inset: origin above it belongs to Android;
+  // origin exactly at or below it is canvas.
+  harness.host.setSafeInset(40);
+  if (swipe(100, 10, 100, 110) !== 0) {
+    throw new Error('a swipe originating above the top inset opened app chrome');
+  }
+  if (swipe(100, 40, 100, 140) !== 1) {
+    throw new Error('a swipe originating at the top inset boundary did not open chrome');
+  }
+  if (swipe(100, 60, 100, 160) !== 1) {
+    throw new Error('a swipe originating below the top inset did not open chrome');
+  }
+  // A new inset is consulted immediately, and unusable values clear the zone.
+  harness.host.setSafeInset(80);
+  if (swipe(100, 60, 100, 160) !== 0) {
+    throw new Error('a raised top inset did not block the old canvas zone');
+  }
+  harness.host.setSafeInset(-10);
+  if (swipe(100, 10, 100, 110) !== 1) {
+    throw new Error('a negative inset did not clear the reserved zone');
+  }
+
+  // A cancelled gesture is dropped; edit mode still consumes every pointer.
+  harness.host.setSafeInset(40);
+  const beforeCancel = harness.chromeRequests.length;
+  harness.stage.dispatch('pointerdown', { clientX: 100, clientY: 60 });
+  harness.stage.dispatch('pointercancel', {});
+  harness.stage.dispatch('pointerup', { clientX: 100, clientY: 160 });
+  if (harness.chromeRequests.length !== beforeCancel) {
+    throw new Error('a cancelled pointer still opened chrome');
+  }
+  harness.host.setEditMode(true);
+  if (swipe(100, 60, 100, 160) !== 0) {
+    throw new Error('edit mode let a swipe reveal the app chrome');
+  }
+  harness.host.setEditMode(false);
+  if (swipe(100, 60, 100, 160) !== 1) {
+    throw new Error('leaving edit mode did not restore the canvas swipe');
+  }
+
+  return { inset: 40, blocked: 10, boundary: 40, canvas: 60 };
+}
+
 // --- the fixed page canvas (ADR 0005) ----------------------------------------
 
 /**
@@ -2288,6 +2374,7 @@ const typography = await verifyTypography();
 const fonts = await verifyFonts(bundle);
 const frameGate = await verifyFrameGate(bundle);
 const modeStability = await verifyModeStability(bundle);
+const gestureZones = await verifyGestureZones(bundle);
 const groups = await verifyGroups();
 const authoredGroup = await verifyStoreAuthoredGroup();
 const labelPictogram = await verifyLabelPictogram();
@@ -2315,6 +2402,8 @@ console.log(`    fonts: ${fonts.faces} face(s) decoded before the static paint, 
   `${fonts.rejected} rejected and reported`);
 console.log(`    frame gate: ${frameGate.fps} fps skips a 16 ms tick, draws the 34 ms one`);
 console.log(`    mode seam: ${modeStability.hosts} hosts steady across repeated live-refresh pushes`);
+console.log(`    gesture zones: inset ${gestureZones.inset} blocks origin ${gestureZones.blocked}, ` +
+  `boundary ${gestureZones.boundary} and canvas ${gestureZones.canvas} open chrome`);
 console.log(`    groups: ${groups.member} five states (${groups.states.join('/')}), ` +
   `${groups.fadeMs} ms fade, ${groups.nonMember} keeps its own thresholds`);
 console.log(`    authored group: ${authoredGroup.member} sweeps ` +

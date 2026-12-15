@@ -22,7 +22,10 @@
  *   - `GyattBridge.loaded(pageCount)` tells Kotlin the surface is live, which is
  *     when it captures the thumbnail,
  *   - `GyattBridge.showChrome()` asks for the Back / name / orientation bar on a
- *     downward swipe.
+ *     downward swipe,
+ *   - `GyattHost.setSafeInset(top)` pushes the top system inset in CSS pixels
+ *     (issue #67): a swipe originating inside that Android-owned region never
+ *     opens app chrome; a canvas-origin swipe behaves as before.
  *
  * Everything under `window.GyattHost` is the seam #9 uses to push channel values
  * instead of the test signal.
@@ -57,6 +60,7 @@
     aspect: DEFAULT_ASPECT,   // the page frame's width / height (ADR 0005)
     aspectPinned: false,      // Kotlin pushed the entry's decoded frame aspect
     editMode: false,
+    safeInsetTop: 0,          // top system inset in CSS px; Android owns this zone
     frameRate: null,          // null = the display's own rate; otherwise a cap
     lastFrameAt: 0,           // timestamp of the last drawn frame
     ready: false,
@@ -1290,6 +1294,17 @@
 
   // --- input ----------------------------------------------------------------
 
+  /**
+   * The gesture-zone predicate (issue #67): a press whose origin is at or
+   * below the pushed top inset is canvas; one starting inside the inset
+   * (originY < inset) belongs to Android and never opens app chrome. A
+   * missing, negative or non-finite inset is "no reserved zone".
+   */
+  function originInCanvas(originY, safeInset) {
+    var inset = finiteNumber(safeInset) && safeInset > 0 ? safeInset : 0;
+    return !finiteNumber(originY) || originY >= inset;
+  }
+
   function bindInput() {
     var stage = document.getElementById('stage');
     var start = null;
@@ -1304,10 +1319,14 @@
       if (state.editMode || !start) return;
       var dx = e.clientX - start.x;
       var dy = e.clientY - start.y;
+      var originY = start.y;
       start = null;
 
       // Swipe down asks the shell to reveal its chrome (Back, name, orientation).
-      if (dy > 48 && Math.abs(dy) > Math.abs(dx) * 1.5) {
+      // A swipe that began in the top system inset instead belongs to Android:
+      // its transient bars answer that gesture, never the app's chrome.
+      if (dy > 48 && Math.abs(dy) > Math.abs(dx) * 1.5 &&
+          originInCanvas(originY, state.safeInsetTop)) {
         try {
           if (window.GyattBridge && window.GyattBridge.showChrome) window.GyattBridge.showChrome();
         } catch (err) { /* no bridge in a plain browser */ }
@@ -1427,6 +1446,13 @@
     setEditMode: function (on) {
       state.editMode = !!on;
       publishInstances();
+    },
+    /**
+     * The top system inset in CSS pixels (issue #67). Swipes starting inside
+     * it are Android's; canvas-origin swipes reveal app chrome.
+     */
+    setSafeInset: function (top) {
+      state.safeInsetTop = finiteNumber(top) && top > 0 ? top : 0;
     },
     /**
      * The pushed dash document (object or JSON text). Safe to call before the
