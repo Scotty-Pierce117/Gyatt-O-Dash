@@ -25,3 +25,15 @@ a renderer change gets it from LibreTune, not from a fork here.
 
 `host.html` and `host.js` are ours: they mount `GaugeHost`, one canvas per gauge
 instance, and drive either the engine's test signal or values pushed from Kotlin.
+
+## Material Symbols icons
+
+The curated vector drawables under `app/src/main/res/drawable/ic_*.xml`
+(`dashboard`, `auto_awesome`, `save`, `photo_camera`, `stop`, `content_copy`,
+`attach_file`, `history`, `file_upload`, `undo`, `redo`, `grid`, `background`,
+`reset`) are path data from Google's
+[Material Symbols](https://fonts.google.com/icons), licensed under the Apache
+License, Version 2.0; `ic_align.xml` is a simple original nine-point grid
+drawn for the Align action. They are checked in as small XML drawables instead
+of adding the 35 MB `material-icons-extended` artifact; the few remaining
+icons come from `material-icons-core` (also Apache-2.0).

@@ -3,8 +3,11 @@ package dev.gyattodash.app
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
@@ -13,16 +16,22 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import java.io.File
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * **In-app authoring** (#69 re-scope, overhauled by #76): a dedicated
@@ -35,11 +44,17 @@ import java.io.File
  * existing validation and preview/accept gate before anything is written; the
  * Accept screens carry an editable name. Accepted designs become new library
  * entries and bind the conversation's lineage for later revisions.
+ *
+ * Overhaul phase 1B embeds the same [AuthoringHost] in MainActivity's AI tab;
+ * this Activity remains the standalone wrapper for existing callers such as
+ * the palette window's "Revise with AI…", sharing the persisted conversation
+ * store and using the same [AuthoringHostState].
  */
 class AuthoringActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enableGyattEdgeToEdge()
         val skill = AuthoringPack.read(this)
         val conversations = AuthoringConversations(File(filesDir, "authoring_conversations"))
         val configStore = EncryptedAuthoringConfigStore(this)
@@ -53,108 +68,121 @@ class AuthoringActivity : ComponentActivity() {
             currentDesignJson = intent.getStringExtra(EXTRA_CURRENT_DESIGN_JSON),
             startNewChat = intent.getBooleanExtra(EXTRA_START_NEW_CHAT, false),
         )
+        val hostState = AuthoringHostState(
+            skillPrompt = skill,
+            store = library,
+            conversations = conversations,
+            configStore = configStore,
+            initialRoute = authoringInitialRoute(launch),
+        )
         setContent {
             var settings by remember { mutableStateOf(settingsStore.load()) }
             var authoringConfig by remember { mutableStateOf(configStore.load()) }
-            GyattTheme(dynamicColor = settings.dynamicColor) {
-                if (skill == null) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(24.dp),
-                        verticalArrangement = Arrangement.Center,
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                    ) {
-                        Text(
-                            "The authoring skill could not be read.",
-                            style = MaterialTheme.typography.titleMedium,
-                        )
-                        Spacer(Modifier.size(12.dp))
-                        Button(onClick = { finish() }) { Text("Back") }
-                    }
-                } else {
-                    var route by remember {
-                        mutableStateOf<AuthoringRoute>(
-                            if (launch.openChat) {
-                                AuthoringRoute.Chat(
-                                    conversationId = launch.conversationId,
-                                    initialTarget = launch.target,
-                                    token = 0,
-                                )
-                            } else {
-                                AuthoringRoute.Home
-                            },
-                        )
-                    }
-                    var nextToken by remember { mutableStateOf(1) }
-                    when (val current = route) {
-                        AuthoringRoute.Home -> AuthoringHomeScreen(
-                            store = library,
-                            conversations = conversations,
-                            onNewChat = {
-                                route = AuthoringRoute.Chat(
-                                    conversationId = null,
-                                    initialTarget = ConversationTarget(),
-                                    token = nextToken++,
-                                )
-                            },
-                            onOpenConversation = { id ->
-                                route = AuthoringRoute.Chat(
-                                    conversationId = id,
-                                    initialTarget = ConversationTarget(),
-                                    token = nextToken++,
-                                )
-                            },
-                            onReviseDashboard = { entry, designJson ->
-                                route = AuthoringRoute.Chat(
-                                    conversationId = null,
-                                    initialTarget = ConversationTarget(
-                                        kind = ConversationTargetKind.DASHBOARD,
-                                        linkedEntryId = entry.id,
-                                        linkedName = entry.name,
-                                        currentDesignJson = designJson,
-                                    ),
-                                    token = nextToken++,
-                                )
-                            },
-                            onReviseGauge = { entry ->
-                                route = AuthoringRoute.Chat(
-                                    conversationId = null,
-                                    initialTarget = ConversationTarget(
-                                        kind = ConversationTargetKind.GAUGE,
-                                        linkedEntryId = entry.id,
-                                        linkedName = entry.name,
-                                        currentDesignJson = entry.document.toString(),
-                                    ),
-                                    token = nextToken++,
-                                )
-                            },
-                            onClose = { finish() },
-                        )
-
-                        is AuthoringRoute.Chat -> key(current.token) {
-                            AuthoringChatScreen(
-                                skillPrompt = skill,
-                                store = library,
-                                conversations = conversations,
-                                configStore = configStore,
-                                conversationId = current.conversationId,
-                                initialTarget = current.initialTarget,
-                                settings = settings,
-                                onSettings = { next ->
-                                    settings = next
-                                    settingsStore.save(next)
-                                },
-                                authoringConfig = authoringConfig,
-                                onAuthoringConfig = { next ->
-                                    authoringConfig = next
-                                    configStore.save(next)
-                                },
-                                onBack = { route = AuthoringRoute.Home },
-                            )
+            val context = LocalContext.current
+            val scope = rememberCoroutineScope()
+            var pendingSkillText by remember { mutableStateOf<String?>(null) }
+            val skillSaver = rememberLauncherForActivityResult(
+                ActivityResultContracts.CreateDocument("text/markdown"),
+            ) { uri ->
+                val pending = pendingSkillText
+                pendingSkillText = null
+                if (uri == null || pending == null) return@rememberLauncherForActivityResult
+                scope.launch {
+                    val saved = withContext(Dispatchers.IO) {
+                        runCatching {
+                            val stream = context.contentResolver.openOutputStream(uri)
+                                ?: error("The chosen location could not be opened.")
+                            stream.use { it.write(pending.toByteArray(Charsets.UTF_8)) }
                         }
                     }
+                    saved.onSuccess { Diag.event("export", "saved authoring skill to $uri") }
+                        .onFailure { Diag.event("export", "saving the authoring skill failed: ${it.message}") }
+                    Toast.makeText(
+                        context,
+                        if (saved.isSuccess) {
+                            "Saved \"${AuthoringPack.SUGGESTED_NAME}\"."
+                        } else {
+                            "The authoring skill could not be saved: ${saved.exceptionOrNull()?.message}"
+                        },
+                        Toast.LENGTH_SHORT,
+                    ).show()
                 }
+            }
+            GyattTheme(dynamicColor = settings.dynamicColor) {
+                AuthoringHost(
+                    state = hostState,
+                    settings = settings,
+                    onSettings = { next ->
+                        settings = next
+                        settingsStore.save(next)
+                    },
+                    authoringConfig = authoringConfig,
+                    onAuthoringConfig = { next ->
+                        authoringConfig = next
+                        configStore.save(next)
+                    },
+                    active = true,
+                    onClose = { finish() },
+                    onSaveSkill = {
+                        val text = AuthoringPack.read(context)
+                        if (text == null) {
+                            Toast.makeText(
+                                context,
+                                "The authoring skill could not be read.",
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                        } else {
+                            pendingSkillText = text
+                            runCatching { skillSaver.launch(AuthoringPack.SUGGESTED_NAME) }
+                                .onFailure {
+                                    pendingSkillText = null
+                                    Toast.makeText(
+                                        context,
+                                        "There is no file picker to save the skill: ${it.message}",
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
+                                }
+                        }
+                    },
+                    onShareSkill = {
+                        val text = AuthoringPack.read(context)
+                        if (text == null) {
+                            Toast.makeText(
+                                context,
+                                "The authoring skill could not be read.",
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                        } else {
+                            runCatching {
+                                val send = Intent(Intent.ACTION_SEND).apply {
+                                    type = "text/plain"
+                                    putExtra(Intent.EXTRA_SUBJECT, AuthoringPack.SHARE_SUBJECT)
+                                    putExtra(Intent.EXTRA_TEXT, text)
+                                }
+                                context.startActivity(
+                                    Intent.createChooser(send, "Share authoring skill"),
+                                )
+                            }.onFailure {
+                                Toast.makeText(
+                                    context,
+                                    "Could not open the share sheet: ${it.message}",
+                                    Toast.LENGTH_SHORT,
+                                ).show()
+                            }
+                        }
+                    },
+                    onPasteDashboard = {
+                        runCatching {
+                            startActivity(MainActivity.pasteIntent(context))
+                        }.onFailure {
+                            Toast.makeText(
+                                context,
+                                "There is no paste screen to open: ${it.message}",
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                        }
+                    },
+                )
             }
         }
     }
@@ -193,12 +221,29 @@ class AuthoringActivity : ComponentActivity() {
     }
 }
 
-internal sealed interface AuthoringRoute {
-    data object Home : AuthoringRoute
-
-    data class Chat(
-        val conversationId: String?,
-        val initialTarget: ConversationTarget,
-        val token: Int,
-    ) : AuthoringRoute
+/** Shown when the bundled authoring skill asset cannot be read. */
+@Composable
+internal fun AuthoringSkillMissing(onClose: (() -> Unit)?) {
+    Surface(
+        modifier = Modifier.fillMaxSize(),
+        color = MaterialTheme.colorScheme.background,
+        contentColor = MaterialTheme.colorScheme.onBackground,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(24.dp),
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Text(
+                "The authoring skill could not be read.",
+                style = MaterialTheme.typography.titleMedium,
+            )
+            if (onClose != null) {
+                Spacer(Modifier.size(12.dp))
+                Button(onClick = onClose) { Text("Back") }
+            }
+        }
+    }
 }

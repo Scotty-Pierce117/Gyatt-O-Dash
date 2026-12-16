@@ -15,19 +15,25 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -36,10 +42,10 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -73,7 +79,14 @@ internal fun frameRateCeiling(refreshHz: Float): Int =
     if (refreshHz.isFinite() && refreshHz >= FRAME_RATE_MIN) refreshHz.roundToInt() else FRAME_RATE_MIN
 
 /**
- * The settings surface: frame rate, poll rate, appearance and about.
+ * The settings surface: frame rate, poll rate, AI authoring, appearance,
+ * diagnostics and about, grouped into Material 3 tonal cards.
+ *
+ * It is the Settings tab of the three-tab shell (no back affordance) and also
+ * the dashboard chrome's Settings overlay ([onBack] non-null shows a back
+ * icon so the user returns to the dashboard). Diagnostics — the rolling log,
+ * Share diagnostics, the last crash report and Clear crash log — live here,
+ * not in a Library top-bar button or an About dialog.
  *
  * Inline English strings on purpose — the app is one screen of a car cluster
  * and has never had a resource catalogue.
@@ -89,15 +102,20 @@ internal fun SettingsScreen(
     onPollHz: (Int?) -> Unit,
     onDynamicColor: (Boolean) -> Unit,
     onAuthoringConfig: (LlmProviderConfig) -> Unit,
-    onShareDiagnostics: () -> Unit,
-    onBack: () -> Unit,
+    onBack: (() -> Unit)? = null,
+    onCrashLogCleared: () -> Unit = {},
+    /** Bumped by the shell when the crash report changed elsewhere. */
+    refreshToken: Int = 0,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val maxFps = remember(context) { frameRateCeiling(displayRefreshRate(context)) }
     val dynamicSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
-    var crashOpen by remember { mutableStateOf(false) }
-    var crashLog by remember { mutableStateOf<String?>(null) }
+    var crashText by remember { mutableStateOf(CrashLog.read(context)) }
+    var diagMessage by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(refreshToken) {
+        crashText = CrashLog.read(context)
+    }
 
     Surface(
         modifier = Modifier.fillMaxSize(),
@@ -107,12 +125,25 @@ internal fun SettingsScreen(
         Scaffold(
             topBar = {
                 TopAppBar(
-                    title = { Text("Settings") },
+                    title = {
+                        Text(
+                            "Settings",
+                            style = MaterialTheme.typography.titleLarge,
+                        )
+                    },
                     navigationIcon = {
-                        TextButton(onClick = onBack) { Text("Back") }
+                        if (onBack != null) {
+                            IconButton(onClick = onBack) {
+                                Icon(
+                                    Icons.AutoMirrored.Filled.ArrowBack,
+                                    contentDescription = "Back",
+                                )
+                            }
+                        }
                     },
                     colors = TopAppBarDefaults.topAppBarColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                        containerColor = MaterialTheme.colorScheme.surface,
+                        titleContentColor = MaterialTheme.colorScheme.onSurface,
                     ),
                 )
             },
@@ -121,10 +152,12 @@ internal fun SettingsScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(padding)
+                    .imePadding()
                     .verticalScroll(rememberScrollState())
-                    .padding(vertical = 8.dp),
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                SettingsSection("Frame rate") {
+                SettingsCard("Frame rate") {
                     Text(
                         "How often the dash redraws. The display's own rate is the default.",
                         style = MaterialTheme.typography.bodyMedium,
@@ -137,9 +170,7 @@ internal fun SettingsScreen(
                     )
                 }
 
-                SettingsDivider()
-
-                SettingsSection("Poll rate") {
+                SettingsCard("Poll rate") {
                     Text(
                         "How often the ECU is asked for data. The chrome bar shows the " +
                             "achieved rate; unpaced is how the link has always run.",
@@ -166,9 +197,7 @@ internal fun SettingsScreen(
                     }
                 }
 
-                SettingsDivider()
-
-                SettingsSection("AI authoring") {
+                SettingsCard("AI authoring") {
                     Text(
                         "Bring your own API key for in-app gauge and dashboard authoring. " +
                             "The key is stored encrypted on this device and sent only to the " +
@@ -251,11 +280,14 @@ internal fun SettingsScreen(
                             label = { Text("Model") },
                             supportingText = { Text(modelHint(currentProvider)) },
                             trailingIcon = {
-                                TextButton(
+                                IconButton(
                                     onClick = { modelMenuOpen = true },
                                     enabled = modelOptions.isNotEmpty(),
                                 ) {
-                                    Text("▾")
+                                    Icon(
+                                        Icons.Filled.ArrowDropDown,
+                                        contentDescription = "Choose from loaded models",
+                                    )
                                 }
                             },
                         )
@@ -421,9 +453,7 @@ internal fun SettingsScreen(
                     )
                 }
 
-                SettingsDivider()
-
-                SettingsSection("Appearance") {
+                SettingsCard("Appearance") {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text("Dynamic color", style = MaterialTheme.typography.titleMedium)
@@ -447,63 +477,92 @@ internal fun SettingsScreen(
                     }
                 }
 
-                SettingsDivider()
+                SettingsCard("Diagnostics") {
+                    val summary = diagnosticsSummary(Diag.file(context), crashText)
+                    Text(
+                        summary.text,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                diagMessage = null
+                                shareDiagnostics(context) { diagMessage = NO_DIAGNOSTICS_MESSAGE }
+                            },
+                        ) {
+                            Icon(
+                                Icons.Filled.Share,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text("Share diagnostics")
+                        }
+                        OutlinedButton(
+                            enabled = crashText != null,
+                            onClick = {
+                                CrashLog.clear(context)
+                                crashText = CrashLog.read(context)
+                                diagMessage = "Crash log cleared."
+                                onCrashLogCleared()
+                            },
+                        ) {
+                            Text("Clear crash log")
+                        }
+                    }
+                    diagMessage?.let {
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            it,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    Text("Last crash report", style = MaterialTheme.typography.titleSmall)
+                    Spacer(Modifier.height(4.dp))
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = MaterialTheme.shapes.medium,
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 200.dp)
+                                .verticalScroll(rememberScrollState())
+                                .padding(12.dp),
+                        ) {
+                            Text(
+                                crashText ?: "No crash has been recorded.",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontFamily = FontFamily.Monospace,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
 
-                SettingsSection("About") {
+                SettingsCard("About") {
                     Text(
                         "Gyatt-O-Dash ${BuildConfig.VERSION_NAME}",
                         style = MaterialTheme.typography.titleMedium,
                     )
                     Text(
-                        "A peer editor and viewer for LibreTune dashboard clusters: import a " +
-                            ".gdash bundle, tune gauges and dashboards on the phone, and export " +
-                            "it back — or author new ones with AI.",
+                        "A peer editor and author for LibreTune dashboard clusters: import a " +
+                            ".gdash bundle, tune gauges and dashboards on the phone, author new " +
+                            "ones with AI, and export it back — it never writes to the ECU.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    Spacer(Modifier.height(12.dp))
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        OutlinedButton(onClick = onShareDiagnostics) {
-                            Text("Share diagnostics")
-                        }
-                        OutlinedButton(
-                            onClick = {
-                                crashLog = CrashLog.read(context)
-                                crashOpen = true
-                            },
-                        ) {
-                            Text("Crash log")
-                        }
-                    }
                 }
             }
         }
-    }
-
-    if (crashOpen) {
-        AlertDialog(
-            onDismissRequest = { crashOpen = false },
-            title = { Text("Crash log") },
-            text = {
-                Box(
-                    modifier = Modifier
-                        .heightIn(max = 360.dp)
-                        .verticalScroll(rememberScrollState()),
-                ) {
-                    Text(
-                        crashLog ?: "No crash has been recorded.",
-                        style = MaterialTheme.typography.bodySmall,
-                        fontFamily = FontFamily.Monospace,
-                    )
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { crashOpen = false }) { Text("Close") }
-            },
-        )
     }
 }
 
@@ -571,26 +630,24 @@ private fun FrameRateSlider(current: Int?, maxFps: Int, onFrameRate: (Int?) -> U
     )
 }
 
+/** One Material 3 tonal group card in [SettingsScreen]. */
 @Composable
-private fun SettingsSection(title: String, content: @Composable ColumnScope.() -> Unit) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 24.dp, vertical = 12.dp),
+private fun SettingsCard(title: String, content: @Composable ColumnScope.() -> Unit) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
     ) {
-        Text(
-            title,
-            style = MaterialTheme.typography.labelLarge,
-            color = MaterialTheme.colorScheme.primary,
-        )
-        Spacer(Modifier.height(6.dp))
-        content()
+        Column(modifier = Modifier.padding(16.dp)) {
+            Text(
+                title,
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.primary,
+            )
+            Spacer(Modifier.height(8.dp))
+            content()
+        }
     }
-}
-
-@Composable
-private fun SettingsDivider() {
-    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 }
 
 /**

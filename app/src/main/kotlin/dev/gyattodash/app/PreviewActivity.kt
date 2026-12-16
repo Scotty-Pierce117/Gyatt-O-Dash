@@ -48,6 +48,7 @@ class PreviewActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enableGyattEdgeToEdge()
         val gaugeJson = intent.getStringExtra(EXTRA_GAUGE_JSON)
         if (gaugeJson.isNullOrBlank()) {
             setResult(Activity.RESULT_CANCELED)

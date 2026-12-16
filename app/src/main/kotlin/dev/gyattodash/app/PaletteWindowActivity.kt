@@ -24,6 +24,7 @@ class PaletteWindowActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enableGyattEdgeToEdge()
         val store = LibraryStore(applicationContext)
         val dynamicColor = SettingsStore(applicationContext).load().dynamicColor
         setContent {
