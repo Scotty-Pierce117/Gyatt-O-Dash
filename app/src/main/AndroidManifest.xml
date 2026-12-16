@@ -63,6 +63,7 @@
             android:name=".MainActivity"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|uiMode"
             android:exported="true"
+            android:windowSoftInputMode="adjustResize"
             android:theme="@style/Theme.GyattODash">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -75,6 +76,7 @@
         <activity
             android:name=".PreviewActivity"
             android:exported="false"
+            android:windowSoftInputMode="adjustResize"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|uiMode"
             android:theme="@style/Theme.GyattODash" />
 

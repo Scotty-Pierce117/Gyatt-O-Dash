@@ -21,10 +21,11 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
@@ -299,7 +300,7 @@ private fun FullScreenReveal(scrim: Color, content: @Composable () -> Unit) {
 private fun crashBannerText(report: String): String =
     "The last run crashed:\n" + report.lineSequence().take(6).joinToString("\n")
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 internal fun App(
     store: LibraryStore,
@@ -674,10 +675,11 @@ internal fun App(
     )
     // Material chat behavior: hide the bottom NavigationBar and FAB while the
     // keyboard is open so the outer Scaffold stops reserving bar height above
-    // the IME. Reading the IME inset in px keeps this robust across inset
-    // animations; the bar returns as soon as the keyboard closes and the
-    // selected tab never changes.
-    val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+    // the IME. isImeVisible is a snapshot-backed insets read (not a one-shot
+    // pixel check), so the bar reacts as the keyboard animates in and out
+    // instead of staying stale until the activity is focused again. The
+    // selected tab and transitions are untouched.
+    val imeVisible = WindowInsets.isImeVisible
     val showChrome = bottomChromeVisible(showBar, imeVisible)
 
     // System Back on a top-level tab returns to Dashboards before leaving the

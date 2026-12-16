@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -183,6 +184,10 @@ fun PasteDashboardScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
+                // The Scaffold padding already reserves the navigation-bar
+                // inset; consume it so imePadding adds only the keyboard height
+                // above that instead of stacking both insets.
+                .consumeWindowInsets(padding)
                 .imePadding()
                 .padding(horizontal = 16.dp, vertical = 8.dp),
         ) {
