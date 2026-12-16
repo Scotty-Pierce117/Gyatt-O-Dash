@@ -38,12 +38,25 @@ class ShellLogicTest {
     )
 
     @Test
+    fun `bottom nav declares AI left Dashboards center Settings right`() {
+        assertEquals(
+            listOf("AI", "Dashboards", "Settings"),
+            AppTab.entries.map { it.label },
+        )
+    }
+
+    @Test
     fun `tab switches carry a shared-axis direction`() {
-        assertEquals(1, tabTransitionDirection(AppTab.Dashboards, AppTab.AI))
+        // Visual order: AI (0), Dashboards (1), Settings (2).
+        assertEquals(-1, tabTransitionDirection(AppTab.Dashboards, AppTab.AI))
+        assertEquals(1, tabTransitionDirection(AppTab.AI, AppTab.Dashboards))
         assertEquals(1, tabTransitionDirection(AppTab.AI, AppTab.Settings))
-        assertEquals(-1, tabTransitionDirection(AppTab.Settings, AppTab.Dashboards))
+        assertEquals(1, tabTransitionDirection(AppTab.Dashboards, AppTab.Settings))
         assertEquals(-1, tabTransitionDirection(AppTab.Settings, AppTab.AI))
+        assertEquals(-1, tabTransitionDirection(AppTab.Settings, AppTab.Dashboards))
         assertEquals(0, tabTransitionDirection(AppTab.Dashboards, AppTab.Dashboards))
+        assertEquals(0, tabTransitionDirection(AppTab.AI, AppTab.AI))
+        assertEquals(0, tabTransitionDirection(AppTab.Settings, AppTab.Settings))
     }
 
     @Test
@@ -53,6 +66,14 @@ class ShellLogicTest {
         assertFalse("paste editor hides bar", bottomBarVisible(false, true, false, false))
         assertFalse("staged preview hides bar", bottomBarVisible(false, false, true, false))
         assertFalse("AI staged full-screen hides bar", bottomBarVisible(false, false, false, true))
+    }
+
+    @Test
+    fun `bottom chrome hides while the keyboard is visible`() {
+        assertTrue(bottomChromeVisible(showBar = true, imeVisible = false))
+        assertFalse(bottomChromeVisible(showBar = true, imeVisible = true))
+        assertFalse(bottomChromeVisible(showBar = false, imeVisible = false))
+        assertFalse(bottomChromeVisible(showBar = false, imeVisible = true))
     }
 
     @Test

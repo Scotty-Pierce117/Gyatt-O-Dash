@@ -10,10 +10,15 @@ import java.util.Locale
  * Kept free of Compose and Android types so every rule tests on the plain JVM.
  */
 
-/** The three top-level destinations in the bottom navigation bar. */
+/**
+ * The three top-level destinations in the bottom navigation bar, declared in
+ * their visual left-to-right order (AI left, Dashboards center, Settings
+ * right). [tabTransitionDirection] reads the ordinal, so the enum order must
+ * stay in step with the NavigationBar's item order.
+ */
 enum class AppTab(val label: String) {
-    Dashboards("Dashboards"),
     AI("AI"),
+    Dashboards("Dashboards"),
     Settings("Settings"),
 }
 
@@ -30,6 +35,16 @@ fun bottomBarVisible(
     stagedPreview: Boolean,
     authoringFullScreen: Boolean,
 ): Boolean = !openDashboard && !pasteOpen && !stagedPreview && !authoringFullScreen
+
+/**
+ * The shell's bottom chrome (NavigationBar and Dashboard FAB) is hidden while
+ * the IME is visible, Material-style. Keeping the bar out of the layout lets
+ * the outer Scaffold stop reserving its height above the keyboard so the AI
+ * chat composer can sit directly on the IME instead of floating a bar-height
+ * above it. The selected tab and transitions are untouched.
+ */
+fun bottomChromeVisible(showBar: Boolean, imeVisible: Boolean): Boolean =
+    showBar && !imeVisible
 
 /**
  * Which way a top-level tab switch moves in the shared-axis transition:

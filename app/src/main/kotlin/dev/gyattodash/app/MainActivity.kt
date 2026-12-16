@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
@@ -671,6 +672,13 @@ internal fun App(
         stagedPreview = activeStaged != null,
         authoringFullScreen = authoringFullScreen,
     )
+    // Material chat behavior: hide the bottom NavigationBar and FAB while the
+    // keyboard is open so the outer Scaffold stops reserving bar height above
+    // the IME. Reading the IME inset in px keeps this robust across inset
+    // animations; the bar returns as soon as the keyboard closes and the
+    // selected tab never changes.
+    val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+    val showChrome = bottomChromeVisible(showBar, imeVisible)
 
     // System Back on a top-level tab returns to Dashboards before leaving the
     // app; a chat's own BackHandler (composed later) wins while it is active.
@@ -684,7 +692,7 @@ internal fun App(
             contentWindowInsets = WindowInsets(0, 0, 0, 0),
             bottomBar = {
                 AnimatedVisibility(
-                    visible = showBar,
+                    visible = showChrome,
                     enter = slideInVertically(
                         initialOffsetY = { it },
                         animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
@@ -695,17 +703,6 @@ internal fun App(
                     ) + fadeOut(tween(durationMillis = 120)),
                 ) {
                     NavigationBar {
-                        NavigationBarItem(
-                            selected = selectedTab == AppTab.Dashboards,
-                            onClick = { selectedTab = AppTab.Dashboards },
-                            icon = {
-                                Icon(
-                                    painterResource(R.drawable.ic_dashboard),
-                                    contentDescription = null,
-                                )
-                            },
-                            label = { Text(AppTab.Dashboards.label) },
-                        )
                         NavigationBarItem(
                             selected = selectedTab == AppTab.AI,
                             onClick = {
@@ -724,6 +721,17 @@ internal fun App(
                             label = { Text(AppTab.AI.label) },
                         )
                         NavigationBarItem(
+                            selected = selectedTab == AppTab.Dashboards,
+                            onClick = { selectedTab = AppTab.Dashboards },
+                            icon = {
+                                Icon(
+                                    painterResource(R.drawable.ic_dashboard),
+                                    contentDescription = null,
+                                )
+                            },
+                            label = { Text(AppTab.Dashboards.label) },
+                        )
+                        NavigationBarItem(
                             selected = selectedTab == AppTab.Settings,
                             onClick = { selectedTab = AppTab.Settings },
                             icon = {
@@ -739,7 +747,7 @@ internal fun App(
             },
             floatingActionButton = {
                 AnimatedVisibility(
-                    visible = showBar &&
+                    visible = showChrome &&
                         !authoringFullScreen &&
                         selectedTab == AppTab.Dashboards,
                     enter = fadeIn(tween(durationMillis = 180)) + scaleIn(
