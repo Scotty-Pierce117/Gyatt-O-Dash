@@ -227,7 +227,7 @@ The add-gauge surface: a dedicated Activity, not a sheet. A landscape split — 
 _Avoid_: widget drawer, toolbox, gallery, palette sheet, add-gauge dialog
 
 **Preview window**:
-The dedicated Activity that renders one **gauge** on the **test signal**'s sweep before committing it — the accept step for **in-app authoring**, whose confirm is labelled "Add to library"; Back cancels. It shows an editable name field prefilled with the suggested/default name and returns the confirmed name. Not a dialog. The **palette window** has its own embedded preview pane; this Activity is the list-less preview.
+The dedicated Activity that renders one **gauge** on the **test signal**'s sweep before committing it — the accept step for **in-app authoring**, whose confirm is labelled "Add to library"; Back cancels. It shows an editable name field prefilled with the suggested/default name and returns the confirmed name, and carries the **preview actions** (Save to device, Share and the Rendered / Code tabs with copy/collapse). In read-only mode for a historical **design card** it keeps Back only in its chrome while Save to device, Share and Code stay available. Not a dialog. The **palette window** has its own embedded preview pane; this Activity is the list-less preview.
 _Avoid_: popup, preview dialog
 
 **Factory gauge**:

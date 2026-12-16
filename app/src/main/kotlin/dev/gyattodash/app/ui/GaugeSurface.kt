@@ -1,6 +1,7 @@
 ﻿package dev.gyattodash.app.ui
 
 import dev.gyattodash.app.Diag
+import dev.gyattodash.app.FirstPaintGate
 
 import android.annotation.SuppressLint
 import android.graphics.Bitmap
@@ -11,6 +12,7 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -18,6 +20,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.webkit.WebViewAssetLoader
 import org.json.JSONObject
@@ -61,11 +64,14 @@ fun GaugeSurface(
     safeInsetTop: Float = 0f,
     onInstances: (String) -> Unit = {},
     onFrame: (String) -> Unit = {},
+    /** Fired once when the host reports its first painted dashboard frame. */
+    onFirstPaint: () -> Unit = {},
 ) {
     val latestBundle = rememberUpdatedState(bundleJson)
     val latestLoaded = rememberUpdatedState(onLoaded)
     val latestError = rememberUpdatedState(onError)
     val latestShowChrome = rememberUpdatedState(onShowChrome)
+    val latestFirstPaint = rememberUpdatedState(onFirstPaint)
     val latestAspect = rememberUpdatedState(frameAspect)
     val latestTestSignal = rememberUpdatedState(testSignalOn)
     val latestDash = rememberUpdatedState(dashJson)
@@ -75,6 +81,7 @@ fun GaugeSurface(
     val latestFrame = rememberUpdatedState(onFrame)
     val latestSafeInsetTop = rememberUpdatedState(safeInsetTop)
     val webViewRef = remember { mutableStateOf<WebView?>(null) }
+    val backgroundArgb = MaterialTheme.colorScheme.background.toArgb()
 
     // The frame aspect is parsed once, in Kotlin, and pushed: the viewer and
     // the edit overlay then share one mapping (ADR 0005).
@@ -143,7 +150,7 @@ fun GaugeSurface(
                 .build()
 
             WebView(context).apply {
-                setBackgroundColor(android.graphics.Color.BLACK)
+                setBackgroundColor(backgroundArgb)
                 settings.javaScriptEnabled = true
                 settings.domStorageEnabled = true
                 // A local file is the one thing this page never needs to touch.
@@ -200,11 +207,19 @@ fun GaugeSurface(
                         @JavascriptInterface
                         fun report(message: String) {
                             Diag.event("js", message)
-                            // Warnings (a missing optional asset, a fallback)
-                            // belong in the log, not in a strip that covers the
-                            // dash; errors stay on screen, as before.
-                            if (!message.startsWith("warning:")) {
-                                this@apply.post { latestError.value(message) }
+                            when {
+                                // Warnings (a missing optional asset, a fallback)
+                                // belong in the log, not in a strip that covers
+                                // the dash; errors stay on screen, as before.
+                                message.startsWith("warning:") -> Unit
+                                // Lifecycle/first-paint reports reveal the
+                                // dashboard surface; they are not errors.
+                                message.startsWith("info:") -> {
+                                    if (message.trim().endsWith(FirstPaintGate.FIRST_PAINT_TOKEN)) {
+                                        this@apply.post { latestFirstPaint.value() }
+                                    }
+                                }
+                                else -> this@apply.post { latestError.value(message) }
                             }
                         }
 

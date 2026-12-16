@@ -95,6 +95,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
@@ -150,6 +151,10 @@ internal fun AuthoringChatScreen(
     onSaveSkill: () -> Unit = {},
     onShareSkill: () -> Unit = {},
     onPasteDashboard: () -> Unit = {},
+    /** A staged dashboard was accepted: refresh the shell's library entries. */
+    onLibraryChanged: () -> Unit = {},
+    /** A staged dashboard was accepted: open the new entry on the Dashboards tab. */
+    onOpenDashboard: (String) -> Unit = {},
 ) {
     var chatMenuOpen by remember { mutableStateOf(false) }
     val context = LocalContext.current
@@ -234,6 +239,37 @@ internal fun AuthoringChatScreen(
     var stagedName by remember { mutableStateOf("") }
     var stagedBusy by remember { mutableStateOf(false) }
     var stagedMessage by remember { mutableStateOf<String?>(null) }
+    var stagedMessageIsError by remember { mutableStateOf(true) }
+    var pendingStagedSave by remember { mutableStateOf<PendingPreviewExport?>(null) }
+
+    val stagedSaver = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json"),
+    ) { uri ->
+        val pending = pendingStagedSave
+        pendingStagedSave = null
+        if (uri == null) return@rememberLauncherForActivityResult
+        if (pending == null) {
+            stagedMessage = "The export was interrupted before it could be written. " +
+                "Save the preview again."
+            stagedMessageIsError = true
+            return@rememberLauncherForActivityResult
+        }
+        scope.launch {
+            val saved = withContext(Dispatchers.IO) {
+                runCatching { writeTextToDocument(context.contentResolver, uri, pending.text) }
+            }
+            saved.onSuccess {
+                Diag.event("export", "saved \"${pending.name}\" to $uri")
+                stagedMessage = unresolvedMessage(pending.name, pending.unresolved)
+                    ?: "Saved \"${pending.name}\"."
+                stagedMessageIsError = false
+            }.onFailure {
+                Diag.event("export", "saving \"${pending.name}\" failed: ${it.message}")
+                stagedMessage = "The preview could not be saved: ${it.message}"
+                stagedMessageIsError = true
+            }
+        }
+    }
 
     var cameraTempFile by remember { mutableStateOf<File?>(null) }
 
@@ -472,7 +508,10 @@ internal fun AuthoringChatScreen(
             }
             stagedBusy = false
             staged = null
+            stagedName = ""
             stagedMessage = null
+            stagedMessageIsError = true
+            pendingStagedSave = null
             val updated = withContext(Dispatchers.IO) {
                 val id = conversationAtStaged ?: return@withContext null
                 runCatching {
@@ -491,24 +530,97 @@ internal fun AuthoringChatScreen(
         }
     }
 
+    fun saveStagedPreview() {
+        val current = staged ?: return
+        if (stagedBusy) return
+        val override = stagedName.trim().ifEmpty { null }
+        val effectiveName = stagedName.trim().ifEmpty { current.entry.name }
+        stagedMessage = null
+        stagedMessageIsError = true
+        scope.launch {
+            val exported = withContext(Dispatchers.IO) {
+                store.exportStagedText(current.stagedId, override)
+            }
+            when (exported) {
+                is StagedExportResult.Failed -> {
+                    stagedMessage = exported.message
+                    stagedMessageIsError = true
+                }
+                is StagedExportResult.Ok -> {
+                    val export = exported.export
+                    pendingStagedSave = PendingPreviewExport(
+                        name = effectiveName,
+                        text = export.text,
+                        unresolved = export.unresolved,
+                    )
+                    runCatching {
+                        stagedSaver.launch(
+                            PreviewActionModel.suggestedFileName(
+                                PreviewDocumentKind.DASHBOARD,
+                                effectiveName,
+                            ),
+                        )
+                    }.onFailure { error ->
+                        pendingStagedSave = null
+                        stagedMessage = "There is no file picker to save the preview: ${error.message}"
+                        stagedMessageIsError = true
+                    }
+                }
+            }
+        }
+    }
+
+    fun shareStagedPreview() {
+        val current = staged ?: return
+        if (stagedBusy) return
+        val override = stagedName.trim().ifEmpty { null }
+        val effectiveName = stagedName.trim().ifEmpty { current.entry.name }
+        stagedMessage = null
+        stagedMessageIsError = true
+        scope.launch {
+            val shared = withContext(Dispatchers.IO) {
+                runCatching { store.export(current.stagedId, override) }
+            }
+            shared.onSuccess { outcome ->
+                runCatching {
+                    shareExportedFile(context, outcome.file, effectiveName, "Share dashboard")
+                }.onSuccess {
+                    unresolvedMessage(effectiveName, outcome.unresolved)?.let { message ->
+                        stagedMessage = message
+                        stagedMessageIsError = false
+                    }
+                }.onFailure { error ->
+                    Diag.event("export", "sharing \"$effectiveName\" failed: ${error.message}")
+                    stagedMessage = "The preview could not be shared: ${error.message}"
+                    stagedMessageIsError = true
+                }
+            }.onFailure { error ->
+                stagedMessage = error.message ?: "The preview could not be exported."
+                stagedMessageIsError = true
+            }
+        }
+    }
+
     fun acceptStagedPreview() {
         val current = staged ?: return
         if (stagedBusy) return
         stagedBusy = true
         stagedMessage = null
+        stagedMessageIsError = true
         val override = stagedName.trim().ifEmpty { null }
         val conversationAtStaged = activeId
         scope.launch {
             val result = withContext(Dispatchers.IO) {
                 store.acceptStaged(current, override)
             }
-            when (result) {
-                is AcceptResult.Failed -> {
+            when (val decision = AcceptNavigation.afterAccept(result)) {
+                is AcceptNavigationDecision.StayOnPreview -> {
                     stagedBusy = false
-                    stagedMessage = result.message
+                    stagedMessage = decision.message
+                    stagedMessageIsError = true
                 }
-                is AcceptResult.Ok -> {
-                    val entry = result.entry
+                is AcceptNavigationDecision.OpenAccepted -> {
+                    val entry = (result as AcceptResult.Ok).entry
                     val updated = withContext(Dispatchers.IO) {
                         val id = conversationAtStaged ?: return@withContext null
                         val bundleJson = (store.open(entry.id) as? OpenResult.Ready)?.bundleJson
@@ -532,7 +644,10 @@ internal fun AuthoringChatScreen(
                     }
                     stagedBusy = false
                     staged = null
+                    stagedName = ""
                     stagedMessage = null
+                    stagedMessageIsError = true
+                    pendingStagedSave = null
                     pendingDashboard = null
                     if (updated != null) {
                         conversation = updated
@@ -540,6 +655,8 @@ internal fun AuthoringChatScreen(
                     } else {
                         showLocalNotice("Added \"${entry.name}\" to your dashboards.")
                     }
+                    if (decision.refreshEntries) onLibraryChanged()
+                    onOpenDashboard(decision.entryId)
                 }
             }
         }
@@ -612,20 +729,44 @@ internal fun AuthoringChatScreen(
         }
     }
 
-    LaunchedEffect(completedRun?.id, active, resumed) {
+    LaunchedEffect(completedRun?.id, appliedCompletionId, active, resumed) {
         val run = completedRun ?: return@LaunchedEffect
-        if (!AuthoringResultPresentation.shouldAutoOpen(active, resumed, liveRunId == run.id)) {
-            return@LaunchedEffect
-        }
-        liveRunId = null
+        if (appliedCompletionId != run.id) return@LaunchedEffect
         val done = run.completion ?: return@LaunchedEffect
-        if (done.candidateGauge != null) {
-            val candidate = runManager.takeGaugeCandidate(run.id)
-            if (candidate != null) launchGaugePreview(candidate)
-        }
-        if (done.candidateDashboard != null) {
-            val candidate = runManager.takeDashboardCandidate(run.id)
-            if (candidate != null) openSourcePicker(candidate)
+        val live = liveRunId == run.id
+        val hasCandidate = done.candidateGauge != null || done.candidateDashboard != null
+        // Spec #93: let the committed chat turn settle for a couple of drawn
+        // frames before auto-launching the preview window/source picker, so
+        // the end-of-stream row swap has finished and there is no dip.
+        var frames = 0
+        while (true) {
+            when (
+                AuthoringAutoOpen.decide(
+                    active = active,
+                    resumed = resumed,
+                    observedLiveRun = live,
+                    framesSinceCommitted = frames,
+                    hasCandidate = hasCandidate,
+                )
+            ) {
+                ChatAutoOpenDecision.StayInChat -> return@LaunchedEffect
+                ChatAutoOpenDecision.WaitForSettle -> {
+                    withFrameNanos { }
+                    frames += 1
+                }
+                ChatAutoOpenDecision.OpenNow -> {
+                    liveRunId = null
+                    if (done.candidateGauge != null) {
+                        val candidate = runManager.takeGaugeCandidate(run.id)
+                        if (candidate != null) launchGaugePreview(candidate)
+                    }
+                    if (done.candidateDashboard != null) {
+                        val candidate = runManager.takeDashboardCandidate(run.id)
+                        if (candidate != null) openSourcePicker(candidate)
+                    }
+                    return@LaunchedEffect
+                }
+            }
         }
     }
 
@@ -779,6 +920,9 @@ internal fun AuthoringChatScreen(
                 onDiscard = { discardStagedPreview() },
                 editableName = stagedName,
                 onEditableNameChange = { stagedName = it },
+                messageIsError = stagedMessageIsError,
+                onSaveToDevice = { saveStagedPreview() },
+                onShare = { shareStagedPreview() },
             ),
         )
         return
@@ -896,7 +1040,10 @@ internal fun AuthoringChatScreen(
                 items(messages, key = { it.id }) { message ->
                     Box(
                         modifier = Modifier.animateItem(
-                            fadeInSpec = tween(durationMillis = 180),
+                            // Committed user/assistant rows swap opaque instead
+                            // of fading in from alpha 0 over the dark background
+                            // (Spec #93 end-of-stream dip fix).
+                            fadeInSpec = null,
                             placementSpec = spring(
                                 dampingRatio = Spring.DampingRatioNoBouncy,
                                 stiffness = Spring.StiffnessMediumLow,
@@ -1238,6 +1385,8 @@ internal fun AuthoringChatScreen(
                                 stagedName = candidate.suggestedName
                                     .ifBlank { result.staged.entry.name }
                                 stagedMessage = null
+                                stagedMessageIsError = true
+                                pendingStagedSave = null
                                 sourcePickerOpen = false
                             }
                             is StageResult.Refused -> sourceMessage = result.message

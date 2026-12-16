@@ -1,7 +1,6 @@
 package dev.gyattodash.app
 
 import android.annotation.SuppressLint
-import android.graphics.Color as AndroidColor
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.JavascriptInterface
@@ -9,6 +8,17 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -17,7 +27,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.webkit.WebViewAssetLoader
 import java.io.ByteArrayInputStream
@@ -30,15 +44,72 @@ internal const val PREVIEW_URL = "https://appassets.androidplatform.net/assets/p
  * the mount reports a stalled stage, the WebView's own measured Android pixels
  * are logged beside it, so one diagnostics.log line names both layers: the
  * page's `#stage`/`#gauge` sizes from JS and the WebView's measured px from
- * Android.
+ * Android. [onReport] feeds the first-paint gate ([FirstPaintGate]) on the main
+ * thread; the raw report line is kept unchanged for diagnostics.
  */
-internal class PreviewBridge(private val webView: WebView) {
+internal class PreviewBridge(
+    private val webView: WebView,
+    private val onReport: (String) -> Unit = {},
+) {
     @JavascriptInterface
     fun report(message: String) {
         Diag.event("preview", message)
         if (message.startsWith("error:") && message.contains("nothing can paint")) {
             Diag.event("preview", "webview ${webView.width}x${webView.height} px")
         }
+        webView.post { onReport(message) }
+    }
+}
+
+/**
+ * Themed loading placeholder for gauge and dashboard preview surfaces
+ * (Spec #93 black-flash fix). Shown over the mount until the asset reports
+ * `info: first-painted`, so the surface is never an empty dark pane while
+ * fonts and the host load.
+ */
+@Composable
+internal fun PreviewLoadingPlaceholder(
+    modifier: Modifier = Modifier,
+    label: String = "Loading preview…",
+) {
+    Box(
+        modifier = modifier.background(MaterialTheme.colorScheme.background),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(28.dp),
+                strokeWidth = 3.dp,
+            )
+            Spacer(Modifier.height(10.dp))
+            Text(
+                label,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+            )
+        }
+    }
+}
+
+/** Themed failure surface for a preview mount whose first frame failed. */
+@Composable
+internal fun PreviewErrorPlaceholder(
+    message: String,
+    modifier: Modifier = Modifier,
+) {
+    Box(
+        modifier = modifier
+            .background(MaterialTheme.colorScheme.background)
+            .padding(24.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            message,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.error,
+            textAlign = TextAlign.Center,
+        )
     }
 }
 
@@ -109,6 +180,10 @@ internal class PreviewPageLoader(private val view: WebView) {
  * [gaugeJson] and defers the load through [PreviewPageLoader] until the view
  * is attached and measured. [reloadOnChange] reloads when the caller swaps the
  * selected gauge; the preview Activity holds one gauge for its lifetime.
+ *
+ * The WebView and page use theme surface tokens instead of pure black, and a
+ * themed loading placeholder covers the mount until `preview.js` reports its
+ * first painted frame (Spec #93).
  */
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
@@ -121,61 +196,85 @@ internal fun PreviewGaugeSurface(
     val webViewRef = remember { mutableStateOf<WebView?>(null) }
     val loaderRef = remember { mutableStateOf<PreviewPageLoader?>(null) }
     var loadedGauge by remember { mutableStateOf(gaugeJson) }
+    val paintState = remember { mutableStateOf(FirstPaintGate.initial()) }
+    val background = MaterialTheme.colorScheme.background
+    val backgroundArgb = background.toArgb()
 
-    AndroidView(
-        modifier = modifier,
-        factory = { context ->
-            val assetLoader = WebViewAssetLoader.Builder()
-                .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(context))
-                .build()
+    Box(modifier = modifier.background(background)) {
+        AndroidView(
+            modifier = Modifier.fillMaxSize(),
+            factory = { context ->
+                val assetLoader = WebViewAssetLoader.Builder()
+                    .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(context))
+                    .build()
 
-            WebView(context).apply {
-                setBackgroundColor(AndroidColor.BLACK)
-                settings.javaScriptEnabled = true
-                settings.domStorageEnabled = true
-                settings.allowFileAccess = false
-                settings.allowContentAccess = false
-                settings.mediaPlaybackRequiresUserGesture = false
-                isVerticalScrollBarEnabled = false
-                isHorizontalScrollBarEnabled = false
-                overScrollMode = WebView.OVER_SCROLL_NEVER
+                WebView(context).apply {
+                    setBackgroundColor(backgroundArgb)
+                    settings.javaScriptEnabled = true
+                    settings.domStorageEnabled = true
+                    settings.allowFileAccess = false
+                    settings.allowContentAccess = false
+                    settings.mediaPlaybackRequiresUserGesture = false
+                    isVerticalScrollBarEnabled = false
+                    isHorizontalScrollBarEnabled = false
+                    overScrollMode = WebView.OVER_SCROLL_NEVER
 
-                addJavascriptInterface(PreviewBridge(this), "PreviewBridge")
-
-                webViewClient = object : WebViewClient() {
-                    override fun shouldInterceptRequest(
-                        view: WebView,
-                        request: WebResourceRequest,
-                    ): WebResourceResponse? {
-                        if (request.url.path?.endsWith("/preview-gauge.ltgauge") == true) {
-                            return WebResourceResponse(
-                                "application/json",
-                                "utf-8",
-                                ByteArrayInputStream(
-                                    latestGauge.value.toByteArray(Charsets.UTF_8),
-                                ),
+                    addJavascriptInterface(
+                        PreviewBridge(this) { message ->
+                            paintState.value = FirstPaintGate.onBridgeMessage(
+                                paintState.value,
+                                message,
                             )
-                        }
-                        return assetLoader.shouldInterceptRequest(request.url)
-                    }
-                }
+                        },
+                        "PreviewBridge",
+                    )
 
-                // The load is gated on attach + a non-zero measured layout
-                // (PreviewPageLoader): a WebView created on a row tap can be
-                // laid out at 0x0 if loadUrl runs inside this factory (#71).
-                webViewRef.value = this
-                loaderRef.value = PreviewPageLoader(this).also { it.start() }
+                    webViewClient = object : WebViewClient() {
+                        override fun shouldInterceptRequest(
+                            view: WebView,
+                            request: WebResourceRequest,
+                        ): WebResourceResponse? {
+                            if (request.url.path?.endsWith("/preview-gauge.ltgauge") == true) {
+                                return WebResourceResponse(
+                                    "application/json",
+                                    "utf-8",
+                                    ByteArrayInputStream(
+                                        latestGauge.value.toByteArray(Charsets.UTF_8),
+                                    ),
+                                )
+                            }
+                            return assetLoader.shouldInterceptRequest(request.url)
+                        }
+                    }
+
+                    // The load is gated on attach + a non-zero measured layout
+                    // (PreviewPageLoader): a WebView created on a row tap can be
+                    // laid out at 0x0 if loadUrl runs inside this factory (#71).
+                    webViewRef.value = this
+                    loaderRef.value = PreviewPageLoader(this).also { it.start() }
+                }
+            },
+        )
+
+        val paint = paintState.value
+        if (paint.showLoading) {
+            PreviewLoadingPlaceholder(Modifier.fillMaxSize())
+        } else {
+            paint.error?.let { error ->
+                PreviewErrorPlaceholder(error, Modifier.fillMaxSize())
             }
-        },
-    )
+        }
+    }
 
     if (reloadOnChange) {
         // A different row tapped while the pane stays open: reload the same
         // mount so preview.js fetches the newly selected document. Before the
-        // first load the deferred gate already serves the latest document.
+        // first load the deferred gate already serves the latest document; the
+        // placeholder returns until the reloaded gauge paints its first frame.
         LaunchedEffect(gaugeJson) {
             if (gaugeJson == loadedGauge) return@LaunchedEffect
             loadedGauge = gaugeJson
+            paintState.value = FirstPaintGate.initial()
             loaderRef.value?.reload()
         }
     }

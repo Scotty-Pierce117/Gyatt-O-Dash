@@ -44,6 +44,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.SideEffect
@@ -64,8 +65,9 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
-import androidx.core.content.FileProvider
-import dev.gyattodash.decoder.Exports
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import dev.gyattodash.decoder.LlmProviderConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
@@ -347,7 +349,7 @@ internal fun App(
     // The export text waits here for the system's create-document picker: the
     // user names the file and chooses the destination (issue #56). A dismissed
     // picker drops it and writes nothing.
-    var pendingExport by remember { mutableStateOf<PendingExport?>(null) }
+    var pendingExport by remember { mutableStateOf<PendingPreviewExport?>(null) }
     // A re-import waits here for ADR 0004's decision; until answered, the
     // bundle is not installed and dismissing it installs nothing.
     var pendingImport by remember { mutableStateOf<PendingImport?>(null) }
@@ -360,6 +362,8 @@ internal fun App(
     var staged by remember { mutableStateOf<StagedDashboard?>(null) }
     var previewBusy by remember { mutableStateOf(false) }
     var previewMessage by remember { mutableStateOf<String?>(null) }
+    var previewMessageIsError by remember { mutableStateOf(true) }
+    var pendingPreviewSave by remember { mutableStateOf<PendingPreviewExport?>(null) }
     // A crash in the car has no adb: home shows the previous report until
     // dismissed, and its dismiss clears CrashLog. Ordinary messages never
     // touch CrashLog (overhaul phase 1A note); they are snackbars below.
@@ -370,12 +374,38 @@ internal fun App(
     var pendingUndo by remember { mutableStateOf<PendingUndo?>(null) }
     var crashLogEpoch by remember { mutableStateOf(0) }
     val scope = rememberCoroutineScope()
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var appResumed by remember {
+        mutableStateOf(
+            lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED),
+        )
+    }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> appResumed = true
+                Lifecycle.Event.ON_PAUSE -> appResumed = false
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     LaunchedEffect(selectedTab) {
         if (selectedTab == AppTab.AI) aiVisited = true
     }
+    // Spec #93: returning to / landing on the Dashboards list re-reads entries,
+    // covering a staged dashboard accepted in standalone AuthoringActivity.
+    LaunchedEffect(selectedTab, appResumed, openId, pasteOpen, staged?.stagedId) {
+        if (openId == null && !pasteOpen && staged == null &&
+            AcceptNavigation.shouldRefreshEntries(selectedTab, resumed = appResumed)
+        ) {
+            entries = store.entries()
+        }
+    }
     // Re-read the crash report when returning to the home tab so a crash log
-    // cleared from Settings → Diagnostics does not leave a stale banner.
+    // cleared from Settings â†’ Diagnostics does not leave a stale banner.
     LaunchedEffect(selectedTab, openId, pasteOpen, staged?.stagedId) {
         if (selectedTab == AppTab.Dashboards && openId == null && !pasteOpen && staged == null) {
             crashBanner = CrashLog.read(context)?.let(::crashBannerText)
@@ -438,7 +468,7 @@ internal fun App(
 
     // Issue #56: the Export action saves through the system's create-document
     // picker, so the user renames the file and picks somewhere the Files app
-    // can show — Downloads, Drive, anywhere the picker offers. A dismissed
+    // can show â€” Downloads, Drive, anywhere the picker offers. A dismissed
     // picker writes nothing and says nothing.
     val exportSaver = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/json"),
@@ -466,6 +496,38 @@ internal fun App(
             }.onFailure {
                 Diag.event("export", "saving \"${pending.name}\" failed: ${it.message}")
                 exportError = "The export could not be saved: ${it.message}"
+            }
+        }
+    }
+
+    // Spec #93: Save to device for a staged dashboard preview. The text is
+    // produced by the staged-aware export API and streamed to the picker's Uri;
+    // feedback lands on the preview overlay that asked for it.
+    val stagedPreviewSaver = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json"),
+    ) { uri ->
+        val pending = pendingPreviewSave
+        pendingPreviewSave = null
+        if (uri == null) return@rememberLauncherForActivityResult
+        if (pending == null) {
+            previewMessage = "The export was interrupted before it could be written. " +
+                "Save the preview again."
+            previewMessageIsError = true
+            return@rememberLauncherForActivityResult
+        }
+        scope.launch {
+            val saved = withContext(Dispatchers.IO) {
+                runCatching { writeTextToDocument(context.contentResolver, uri, pending.text) }
+            }
+            saved.onSuccess {
+                Diag.event("export", "saved \"${pending.name}\" to $uri")
+                previewMessage = unresolvedMessage(pending.name, pending.unresolved)
+                    ?: "Saved \"${pending.name}\"."
+                previewMessageIsError = false
+            }.onFailure {
+                Diag.event("export", "saving \"${pending.name}\" failed: ${it.message}")
+                previewMessage = "The preview could not be saved: ${it.message}"
+                previewMessageIsError = true
             }
         }
     }
@@ -635,22 +697,28 @@ internal fun App(
         if (current != null && !previewBusy) {
             previewBusy = true
             previewMessage = null
+            previewMessageIsError = true
             scope.launch {
                 val result = withContext(Dispatchers.IO) { store.acceptStaged(current) }
                 previewBusy = false
-                when (result) {
-                    is AcceptResult.Ok -> {
-                        entries = store.entries()
+                when (val decision = AcceptNavigation.afterAccept(result)) {
+                    is AcceptNavigationDecision.StayOnPreview -> {
+                        previewMessage = decision.message
+                        previewMessageIsError = true
+                    }
+                    is AcceptNavigationDecision.OpenAccepted -> {
+                        if (decision.refreshEntries) entries = store.entries()
                         staged = null
                         previewMessage = null
+                        previewMessageIsError = true
+                        pendingPreviewSave = null
                         pasteOpen = false
                         pasteText = ""
                         pasteError = null
-                        selectedTab = AppTab.Dashboards
-                        openId = result.entry.id
-                        scope.launch(Dispatchers.IO) { store.markOpened(result.entry.id) }
+                        selectedTab = decision.selectTab
+                        openId = decision.entryId
+                        scope.launch(Dispatchers.IO) { store.markOpened(decision.entryId) }
                     }
-                    is AcceptResult.Failed -> previewMessage = result.message
                 }
             }
         }
@@ -664,6 +732,83 @@ internal fun App(
                 previewBusy = false
                 staged = null
                 previewMessage = null
+                previewMessageIsError = true
+                pendingPreviewSave = null
+            }
+        }
+    }
+    val saveStagedPreview: () -> Unit = {
+        val current = activeStaged
+        if (current != null && !previewBusy) {
+            previewMessage = null
+            previewMessageIsError = true
+            scope.launch {
+                val exported = withContext(Dispatchers.IO) {
+                    store.exportStagedText(current.stagedId)
+                }
+                when (exported) {
+                    is StagedExportResult.Failed -> {
+                        previewMessage = exported.message
+                        previewMessageIsError = true
+                    }
+                    is StagedExportResult.Ok -> {
+                        val export = exported.export
+                        pendingPreviewSave = PendingPreviewExport(
+                            name = current.entry.name,
+                            text = export.text,
+                            unresolved = export.unresolved,
+                        )
+                        runCatching {
+                            stagedPreviewSaver.launch(
+                                PreviewActionModel.suggestedFileName(
+                                    PreviewDocumentKind.DASHBOARD,
+                                    current.entry.name,
+                                ),
+                            )
+                        }.onFailure { error ->
+                            pendingPreviewSave = null
+                            previewMessage = "There is no file picker to save the preview: ${error.message}"
+                            previewMessageIsError = true
+                        }
+                    }
+                }
+            }
+        }
+    }
+    val shareStagedPreview: () -> Unit = {
+        val current = activeStaged
+        if (current != null && !previewBusy) {
+            previewMessage = null
+            previewMessageIsError = true
+            scope.launch {
+                val shared = withContext(Dispatchers.IO) {
+                    runCatching { store.export(current.stagedId) }
+                }
+                shared.onSuccess { outcome ->
+                    runCatching {
+                        shareExportedFile(
+                            context,
+                            outcome.file,
+                            current.entry.name,
+                            "Share dashboard",
+                        )
+                    }.onSuccess {
+                        unresolvedMessage(current.entry.name, outcome.unresolved)?.let {
+                            previewMessage = it
+                            previewMessageIsError = false
+                        }
+                    }.onFailure { error ->
+                        Diag.event(
+                            "export",
+                            "sharing \"${current.entry.name}\" failed: ${error.message}",
+                        )
+                        previewMessage = "The preview could not be shared: ${error.message}"
+                        previewMessageIsError = true
+                    }
+                }.onFailure { error ->
+                    previewMessage = error.message ?: "The preview could not be exported."
+                    previewMessageIsError = true
+                }
             }
         }
     }
@@ -845,7 +990,7 @@ internal fun App(
                                     runCatching { store.exportText(entry.id) }
                                 }
                                 exported.onSuccess { outcome ->
-                                    pendingExport = PendingExport(
+                                    pendingExport = PendingPreviewExport(
                                         name = entry.name,
                                         text = outcome.text,
                                         unresolved = outcome.unresolved,
@@ -864,8 +1009,8 @@ internal fun App(
                         onShare = { entry ->
                             scope.launch {
                                 // Issue #57: Share reuses the store's own export
-                                // file — `dashboards/exports/<id>.gdash`, which the
-                                // FileProvider's root already exposes — so the save
+                                // file â€” `dashboards/exports/<id>.gdash`, which the
+                                // FileProvider's root already exposes â€” so the save
                                 // path is untouched and never writes a copy the user
                                 // did not choose.
                                 val shared = withContext(Dispatchers.IO) {
@@ -873,19 +1018,11 @@ internal fun App(
                                 }
                                 shared.onSuccess { outcome ->
                                     runCatching {
-                                        val uri = FileProvider.getUriForFile(
+                                        shareExportedFile(
                                             context,
-                                            "${context.packageName}.files",
                                             outcome.file,
-                                        )
-                                        val send = Intent(Intent.ACTION_SEND).apply {
-                                            type = "application/json"
-                                            putExtra(Intent.EXTRA_STREAM, uri)
-                                            putExtra(Intent.EXTRA_SUBJECT, entry.name)
-                                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                        }
-                                        context.startActivity(
-                                            Intent.createChooser(send, "Share dashboard"),
+                                            entry.name,
+                                            "Share dashboard",
                                         )
                                     }.onFailure {
                                         Diag.event(
@@ -941,6 +1078,17 @@ internal fun App(
                             onShareSkill = onShareAuthoringSkill,
                             onPasteDashboard = onPasteDashboard,
                             onFullScreen = { authoringFullScreen = it },
+                            onLibraryChanged = { entries = store.entries() },
+                            onOpenDashboard = { entryId ->
+                                entries = store.entries()
+                                staged = null
+                                previewMessage = null
+                                previewMessageIsError = true
+                                pendingPreviewSave = null
+                                selectedTab = AppTab.Dashboards
+                                openId = entryId
+                                scope.launch(Dispatchers.IO) { store.markOpened(entryId) }
+                            },
                         )
                     }
                 }
@@ -993,6 +1141,9 @@ internal fun App(
                         message = previewMessage,
                         onAccept = acceptStaged,
                         onDiscard = discardStaged,
+                        messageIsError = previewMessageIsError,
+                        onSaveToDevice = saveStagedPreview,
+                        onShare = shareStagedPreview,
                     ),
                 )
             }
@@ -1015,6 +1166,8 @@ internal fun App(
                         when (result) {
                             is StageResult.Ok -> {
                                 previewMessage = null
+                                previewMessageIsError = true
+                                pendingPreviewSave = null
                                 pasteError = null
                                 staged = result.staged
                             }
@@ -1106,37 +1259,4 @@ internal fun App(
             else -> android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         }
     }
-}
-
-/**
- * An export waiting for the create-document picker (issue #56). The text is
- * produced once Export is tapped and held here while the picker owns the file
- * name and the destination; the write happens when it returns a Uri. It is
- * deliberately not saveable: the export text can be hundreds of KB, and a
- * recreate in the middle of picking writes nothing rather than an empty file.
- */
-private data class PendingExport(
-    val name: String,
-    val text: String,
-    val unresolved: List<Exports.Unresolved>,
-)
-
-/**
- * The report for an export that landed: which channels the Baseline does not
- * carry and will render unbound, named so a typo'd binding is findable
- * (issue #55). Null when every binding resolved — a clean export says nothing.
- *
- * Shared by both routes (issue #57): the document-picker save and Share land
- * the same bundle, so they say the same thing about it.
- */
-private fun unresolvedMessage(name: String, unresolved: List<Exports.Unresolved>): String? {
-    if (unresolved.isEmpty()) return null
-    val names = unresolved.map { it.channel }.distinctBy { it.lowercase() }
-    val shown = if (names.size > 6) {
-        names.take(6).joinToString(", ") + ", +${names.size - 6} more"
-    } else {
-        names.joinToString(", ")
-    }
-    return "Exported \"$name\". ${names.size} channel(s) not in this Baseline will render " +
-        "unbound: $shown."
 }

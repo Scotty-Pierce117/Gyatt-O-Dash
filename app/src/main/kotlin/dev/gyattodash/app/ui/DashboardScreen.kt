@@ -27,14 +27,20 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -117,6 +123,14 @@ data class StagedPreviewUi(
     /** When non-null together with [onEditableNameChange], the Accept overlay shows a name field. */
     val editableName: String? = null,
     val onEditableNameChange: ((String) -> Unit)? = null,
+    /** Whether [message] is a failure (error colour) or plain feedback (Spec #93). */
+    val messageIsError: Boolean = true,
+    /** Non-destructive preview actions wired by the host; null hides the button. */
+    val onSaveToDevice: (() -> Unit)? = null,
+    val onShare: (() -> Unit)? = null,
+    /** Compact overlay test-signal toggle; filled from DashboardScreen's live state. */
+    val testSignalOn: Boolean = false,
+    val onToggleTestSignal: (() -> Unit)? = null,
 )
 
 @Composable
@@ -631,7 +645,7 @@ fun DashboardScreen(
         }
     }
 
-    Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
+    Box(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         DashboardStageSurface(
             bundleJson = bundleJson,
             bundle = bundle,
@@ -645,7 +659,16 @@ fun DashboardScreen(
             editMode = editMode,
             safeInsetTop = safeInsetTop,
             onLoaded = { surfaceReady = true },
-            onError = { error = it },
+            onFirstPaint = {
+                firstPaint = FirstPaintGate.onBridgeMessage(
+                    firstPaint,
+                    FirstPaintGate.FIRST_PAINT_REPORT,
+                )
+            },
+            onError = { message ->
+                error = message
+                firstPaint = FirstPaintGate.onBridgeMessage(firstPaint, message)
+            },
             onShowChrome = {
                 if (!previewMode) {
                     moreOpen = false
@@ -666,6 +689,17 @@ fun DashboardScreen(
             },
             onFrame = { json -> parseFrame(json)?.let { frame = it } },
         )
+
+        if (
+            bundleJson != null &&
+            bundle != null &&
+            firstPaint.showLoading
+        ) {
+            PreviewLoadingPlaceholder(
+                modifier = Modifier.fillMaxSize(),
+                label = "Loading dashboard…",
+            )
+        }
 
         if (editMode) {
             DashboardEditOverlayLayer(
@@ -816,7 +850,14 @@ fun DashboardScreen(
 
         DashboardStatusStrips(sensorHint = sensorHint, error = error)
 
-        DashboardStagedPreview(preview)
+        DashboardStagedPreview(
+            preview?.copy(
+                testSignalOn = testSignalOn,
+                onToggleTestSignal = {
+                    testSignalOn = PreviewTestSignal.toggled(testSignalOn)
+                },
+            ),
+        )
 
         DashboardSettingsHost(
             settingsOpen = settingsOpen,
@@ -1085,6 +1126,8 @@ private class DashboardState(
 
     // The saved state: a recreate returns it coherently (see DashboardSession).
     var testSignalOn by testSignalOnState
+    /** First-paint gate for the themed loading placeholder over the surface. */
+    var firstPaint by mutableStateOf(FirstPaintGate.initial())
     var session by sessionState
     var gridOn by gridOnState
     var bubbleSpot by bubbleSpotState
@@ -1687,8 +1730,11 @@ private fun rememberDashboardState(
     previewMode: Boolean,
 ): DashboardState {
     // A recreate is not a cold start: the toggle the user flipped comes back.
-    // TEST_SIGNAL_DEFAULT still governs a fresh launch (see TestSignalMode.kt).
-    val testSignalOnState = rememberSaveable(entry.id) { mutableStateOf(TEST_SIGNAL_DEFAULT) }
+    // TEST_SIGNAL_DEFAULT still governs a fresh normal dashboard; a staged
+    // whole-dashboard preview starts sweeping (Spec #93, PreviewTestSignal).
+    val testSignalOnState = rememberSaveable(entry.id) {
+        mutableStateOf(PreviewTestSignal.initialOn(isStagedPreview = previewMode))
+    }
     // What the user is inside: edit mode, the selection, the sheets and the
     // settings overlay. It is one saveable object because a recreation (a
     // headlight day/night switch, a font-scale change) must bring all of it
@@ -1751,6 +1797,7 @@ private fun BoxScope.DashboardStageSurface(
     editMode: Boolean,
     safeInsetTop: Float,
     onLoaded: () -> Unit,
+    onFirstPaint: () -> Unit,
     onError: (String) -> Unit,
     onShowChrome: () -> Unit,
     onViewReady: (WebView) -> Unit,
@@ -1770,6 +1817,7 @@ private fun BoxScope.DashboardStageSurface(
             frameAspect = frameAspect,
             testSignalOn = testSignalOn,
             onLoaded = onLoaded,
+            onFirstPaint = onFirstPaint,
             onError = onError,
             onShowChrome = onShowChrome,
             onViewReady = onViewReady,
@@ -1998,10 +2046,26 @@ private fun BoxScope.DashboardStagedPreview(preview: StagedPreviewUi?) {
             tonalElevation = 4.dp,
         ) {
             Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
-                Text(
-                    "Preview — not in the library yet",
-                    style = MaterialTheme.typography.titleSmall,
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        "Preview — not in the library yet",
+                        style = MaterialTheme.typography.titleSmall,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (stagedPreview.onToggleTestSignal != null) {
+                        FilterChip(
+                            selected = stagedPreview.testSignalOn,
+                            onClick = {
+                                stagedPreview.onToggleTestSignal?.invoke()
+                            },
+                            enabled = !stagedPreview.busy,
+                            label = { Text("Test signal") },
+                        )
+                    }
+                }
                 val warnings = dev.gyattodash.app.DashboardPasteUi.warningSummary(
                     stagedPreview.warnings,
                 )
@@ -2018,7 +2082,11 @@ private fun BoxScope.DashboardStagedPreview(preview: StagedPreviewUi?) {
                     Text(
                         message,
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
+                        color = if (stagedPreview.messageIsError) {
+                            MaterialTheme.colorScheme.error
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
                     )
                 }
                 if (
@@ -2034,20 +2102,46 @@ private fun BoxScope.DashboardStagedPreview(preview: StagedPreviewUi?) {
                         label = { Text("Name") },
                     )
                 }
-                androidx.compose.foundation.layout.Row(
-                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-                    horizontalArrangement = androidx.compose.foundation.layout.Arrangement.End,
+                if (
+                    stagedPreview.onSaveToDevice != null ||
+                    stagedPreview.onShare != null
                 ) {
-                    androidx.compose.material3.OutlinedButton(
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        stagedPreview.onSaveToDevice?.let { save ->
+                            OutlinedButton(
+                                enabled = !stagedPreview.busy,
+                                onClick = save,
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Text("Save to device")
+                            }
+                        }
+                        stagedPreview.onShare?.let { share ->
+                            OutlinedButton(
+                                enabled = !stagedPreview.busy,
+                                onClick = share,
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Text("Share")
+                            }
+                        }
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                    horizontalArrangement = Arrangement.End,
+                ) {
+                    OutlinedButton(
                         enabled = !stagedPreview.busy,
                         onClick = stagedPreview.onDiscard,
                     ) {
                         Text("Discard")
                     }
-                    androidx.compose.foundation.layout.Spacer(
-                        Modifier.width(10.dp),
-                    )
-                    androidx.compose.material3.Button(
+                    Spacer(Modifier.width(10.dp))
+                    Button(
                         enabled = !stagedPreview.busy,
                         onClick = stagedPreview.onAccept,
                     ) {

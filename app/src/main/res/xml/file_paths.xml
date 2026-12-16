@@ -3,4 +3,6 @@
     <!-- Diagnostics and the last crash are the only files ever shared. -->
     <files-path name="logs" path="logs/" />
     <files-path name="root" path="." />
+    <!-- Gauge preview Share copies (Spec #93); ephemeral cache files. -->
+    <cache-path name="preview" path="exports/" />
 </paths>

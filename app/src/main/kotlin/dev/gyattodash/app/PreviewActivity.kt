@@ -6,7 +6,9 @@ import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -17,20 +19,26 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
@@ -38,22 +46,36 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.gyattodash.decoder.GaugeFiles
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
 /**
@@ -69,6 +91,12 @@ import org.json.JSONObject
  * ([EXTRA_EDITABLE_NAME]). The window itself performs no placement or write;
  * it reports `RESULT_OK` with the action id and the confirmed name
  * ([EXTRA_CHOSEN_NAME]), or `RESULT_CANCELED` on Back.
+ *
+ * Spec #93 adds the non-destructive **preview actions**: Save to device and
+ * Share (prefilled from the editable name, `.ltgauge`), and the Rendered /
+ * Code tabs with copy/collapse. [EXTRA_READ_ONLY] opens it for a historical
+ * **design card**: Back only in the bottom chrome while Save to device, Share
+ * and Code stay available (Ticket C).
  *
  * Activity-level window enter/exit transitions are intentionally skipped here
  * (like the palette and standalone authoring windows) to avoid WebView
@@ -86,11 +114,12 @@ class PreviewActivity : ComponentActivity() {
             finish()
             return
         }
+        val readOnly = intent.getBooleanExtra(EXTRA_READ_ONLY, false)
         val confirmLabel = intent.getStringExtra(EXTRA_CONFIRM_LABEL)
             ?.takeIf { it.isNotBlank() }
         val action = intent.getStringExtra(EXTRA_ACTION)
             ?.takeIf { it.isNotBlank() }
-        if (confirmLabel == null || action == null) {
+        if (!readOnly && (confirmLabel == null || action == null)) {
             setResult(Activity.RESULT_CANCELED)
             finish()
             return
@@ -109,18 +138,24 @@ class PreviewActivity : ComponentActivity() {
                     gaugeJson = gaugeJson,
                     gaugeName = gaugeName,
                     confirmLabel = confirmLabel,
+                    action = action,
                     editableName = editableName,
+                    readOnly = readOnly,
                     onCancel = {
                         setResult(Activity.RESULT_CANCELED)
                         finish()
                     },
                     onConfirm = { chosenName ->
-                        setResult(
-                            Activity.RESULT_OK,
-                            Intent()
-                                .putExtra(EXTRA_ACTION, action)
-                                .putExtra(EXTRA_CHOSEN_NAME, chosenName),
-                        )
+                        if (action == null) {
+                            setResult(Activity.RESULT_CANCELED)
+                        } else {
+                            setResult(
+                                Activity.RESULT_OK,
+                                Intent()
+                                    .putExtra(EXTRA_ACTION, action)
+                                    .putExtra(EXTRA_CHOSEN_NAME, chosenName),
+                            )
+                        }
                         finish()
                     },
                 )
@@ -139,6 +174,9 @@ class PreviewActivity : ComponentActivity() {
         /** The name the user confirmed on the Accept screen (trimmed, never blank). */
         const val EXTRA_CHOSEN_NAME = "dev.gyattodash.app.PREVIEW_CHOSEN_NAME"
 
+        /** Read-only historical preview: Back only, no confirm/Add to library. */
+        const val EXTRA_READ_ONLY = "dev.gyattodash.app.PREVIEW_READ_ONLY"
+
         /** Build the preview window's intent: document + accept contract + name. */
         fun intent(
             context: Context,
@@ -151,7 +189,27 @@ class PreviewActivity : ComponentActivity() {
             .putExtra(EXTRA_CONFIRM_LABEL, confirmLabel)
             .putExtra(EXTRA_ACTION, action)
             .putExtra(EXTRA_EDITABLE_NAME, editableName)
+            .putExtra(EXTRA_READ_ONLY, false)
+
+        /**
+         * Build a read-only preview intent for a historical design card
+         * (Ticket C): Back only in the chrome; Save to device, Share and Code
+         * stay available and the Activity always returns RESULT_CANCELED.
+         */
+        fun readOnlyIntent(
+            context: Context,
+            gaugeJson: String,
+            name: String,
+        ): Intent = Intent(context, PreviewActivity::class.java)
+            .putExtra(EXTRA_GAUGE_JSON, gaugeJson)
+            .putExtra(EXTRA_EDITABLE_NAME, name)
+            .putExtra(EXTRA_READ_ONLY, true)
     }
+}
+
+private enum class PreviewTab(val label: String) {
+    Rendered("Rendered"),
+    Code("Code"),
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -159,14 +217,28 @@ class PreviewActivity : ComponentActivity() {
 private fun PreviewScreen(
     gaugeJson: String,
     gaugeName: String,
-    confirmLabel: String,
+    confirmLabel: String?,
+    action: String?,
     editableName: String,
+    readOnly: Boolean,
     onCancel: () -> Unit,
     onConfirm: (String) -> Unit,
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val snackbarHostState = remember { SnackbarHostState() }
+    val clipboard = LocalClipboardManager.current
     val fallbackName = editableName.ifBlank { gaugeName }
     var chosenName by remember(editableName) { mutableStateOf(fallbackName) }
     var nameFocused by remember { mutableStateOf(false) }
+    var selectedTab by remember { mutableStateOf(PreviewTab.Rendered) }
+    var codeCollapsed by remember { mutableStateOf(false) }
+    var pendingSave by remember { mutableStateOf<PendingPreviewExport?>(null) }
+    val actions = PreviewActionModel.forGauge(
+        hasDocument = gaugeJson.isNotBlank(),
+        readOnly = readOnly,
+        canSaveToLibrary = confirmLabel != null && action != null,
+    )
     val nameBorder by animateColorAsState(
         targetValue = if (nameFocused) {
             MaterialTheme.colorScheme.primary
@@ -176,30 +248,79 @@ private fun PreviewScreen(
         animationSpec = tween(durationMillis = 180),
         label = "previewNameBorder",
     )
-    val usingFallback = chosenName.trim().isEmpty()
-    val confirmContainer by animateColorAsState(
-        targetValue = if (usingFallback) {
-            MaterialTheme.colorScheme.primaryContainer
-        } else {
-            MaterialTheme.colorScheme.primary
-        },
-        animationSpec = tween(durationMillis = 180),
-        label = "previewConfirmContainer",
-    )
-    val confirmContent by animateColorAsState(
-        targetValue = if (usingFallback) {
-            MaterialTheme.colorScheme.onPrimaryContainer
-        } else {
-            MaterialTheme.colorScheme.onPrimary
-        },
-        animationSpec = tween(durationMillis = 180),
-        label = "previewConfirmContent",
-    )
     val backInteraction = remember { MutableInteractionSource() }
     val confirmInteraction = remember { MutableInteractionSource() }
     val fieldEntrance = remember {
         MutableTransitionState(false).apply { targetState = true }
     }
+
+    fun reportNotice(text: String) {
+        scope.launch { snackbarHostState.showSnackbar(text) }
+    }
+
+    fun exportDocument(): Pair<String, String> {
+        val name = if (readOnly) {
+            AuthoringAccept.effectiveName(fallbackName, fallbackName, "Gauge")
+        } else {
+            AuthoringAccept.effectiveName(chosenName, fallbackName, "Gauge")
+        }
+        val text = if (readOnly) gaugeJson else AuthoringAccept.renameGaugeJson(gaugeJson, name)
+        return name to text
+    }
+
+    val saver = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json"),
+    ) { uri ->
+        val pending = pendingSave
+        pendingSave = null
+        if (uri == null) return@rememberLauncherForActivityResult
+        if (pending == null) {
+            reportNotice("The export was interrupted before it could be written. Save the gauge again.")
+            return@rememberLauncherForActivityResult
+        }
+        scope.launch {
+            val saved = withContext(Dispatchers.IO) {
+                runCatching { writeTextToDocument(context.contentResolver, uri, pending.text) }
+            }
+            saved.onSuccess {
+                Diag.event("export", "saved \"${pending.name}\" to $uri")
+                snackbarHostState.showSnackbar("Saved \"${pending.name}\".")
+            }.onFailure {
+                Diag.event("export", "saving \"${pending.name}\" failed: ${it.message}")
+                snackbarHostState.showSnackbar("The gauge could not be saved: ${it.message}")
+            }
+        }
+    }
+
+    fun saveToDevice() {
+        val (name, text) = exportDocument()
+        pendingSave = PendingPreviewExport(name = name, text = text)
+        runCatching { saver.launch(GaugeFiles.exportFileName(name)) }.onFailure { error ->
+            pendingSave = null
+            reportNotice("There is no file picker to save the gauge: ${error.message}")
+        }
+    }
+
+    fun shareGauge() {
+        val (name, text) = exportDocument()
+        val fileName = GaugeFiles.exportFileName(name)
+        scope.launch {
+            val written = withContext(Dispatchers.IO) {
+                runCatching { writeGaugeShareFile(context, fileName, text) }
+            }
+            written.onSuccess { file ->
+                runCatching { shareExportedFile(context, file, name, "Share gauge") }
+                    .onFailure { error ->
+                        Diag.event("export", "sharing \"$name\" failed: ${error.message}")
+                        snackbarHostState.showSnackbar("The gauge could not be shared: ${error.message}")
+                    }
+            }.onFailure { error ->
+                Diag.event("export", "sharing \"$name\" failed: ${error.message}")
+                snackbarHostState.showSnackbar("The gauge could not be shared: ${error.message}")
+            }
+        }
+    }
+
     BackHandler(enabled = true) { onCancel() }
     Scaffold(
         topBar = {
@@ -227,6 +348,24 @@ private fun PreviewScreen(
                             Icons.AutoMirrored.Filled.ArrowBack,
                             contentDescription = "Back",
                         )
+                    }
+                },
+                actions = {
+                    if (actions.saveToDevice) {
+                        IconButton(onClick = { saveToDevice() }) {
+                            Icon(
+                                painterResource(R.drawable.ic_save),
+                                contentDescription = "Save to device",
+                            )
+                        }
+                    }
+                    if (actions.share) {
+                        IconButton(onClick = { shareGauge() }) {
+                            Icon(
+                                Icons.Filled.Share,
+                                contentDescription = "Share",
+                            )
+                        }
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
@@ -259,20 +398,21 @@ private fun PreviewScreen(
                             .pressScale(backInteraction),
                         interactionSource = backInteraction,
                     ) { Text("Back") }
-                    Button(
-                        onClick = { onConfirm(chosenName.trim().ifEmpty { fallbackName }) },
-                        modifier = Modifier
-                            .weight(1f)
-                            .pressScale(confirmInteraction),
-                        colors = androidx.compose.material3.ButtonDefaults.buttonColors(
-                            containerColor = confirmContainer,
-                            contentColor = confirmContent,
-                        ),
-                        interactionSource = confirmInteraction,
-                    ) { Text(confirmLabel) }
+                    if (actions.saveToLibrary && confirmLabel != null) {
+                        Button(
+                            onClick = {
+                                onConfirm(chosenName.trim().ifEmpty { fallbackName })
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .pressScale(confirmInteraction),
+                            interactionSource = confirmInteraction,
+                        ) { Text(confirmLabel) }
+                    }
                 }
             }
         },
+        snackbarHost = { SnackbarHost(snackbarHostState) },
         containerColor = MaterialTheme.colorScheme.background,
     ) { padding ->
         Column(
@@ -281,47 +421,142 @@ private fun PreviewScreen(
                 .padding(padding)
                 .padding(horizontal = 16.dp, vertical = 8.dp),
         ) {
-            AnimatedVisibility(
-                visibleState = fieldEntrance,
-                enter = fadeIn(tween(durationMillis = 180)) + scaleIn(
-                    initialScale = 0.98f,
-                    animationSpec = tween(
-                        durationMillis = 200,
-                        easing = FastOutSlowInEasing,
+            if (!readOnly) {
+                AnimatedVisibility(
+                    visibleState = fieldEntrance,
+                    enter = fadeIn(tween(durationMillis = 180)) + scaleIn(
+                        initialScale = 0.98f,
+                        animationSpec = tween(
+                            durationMillis = 200,
+                            easing = FastOutSlowInEasing,
+                        ),
                     ),
-                ),
-            ) {
-                OutlinedTextField(
-                    value = chosenName,
-                    onValueChange = { chosenName = it },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .onFocusChanged { nameFocused = it.isFocused },
-                    singleLine = true,
-                    shape = MaterialTheme.shapes.medium,
-                    label = { Text("Name") },
-                    supportingText = {
-                        Text("Leave blank to use \"$fallbackName\".")
-                    },
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = nameBorder,
-                        unfocusedBorderColor = nameBorder,
-                    ),
-                )
+                ) {
+                    OutlinedTextField(
+                        value = chosenName,
+                        onValueChange = { chosenName = it },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .onFocusChanged { nameFocused = it.isFocused },
+                        singleLine = true,
+                        shape = MaterialTheme.shapes.medium,
+                        label = { Text("Name") },
+                        supportingText = {
+                            Text("Leave blank to use \"$fallbackName\".")
+                        },
+                        colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = nameBorder,
+                            unfocusedBorderColor = nameBorder,
+                        ),
+                    )
+                }
+                Spacer(Modifier.height(10.dp))
             }
-            Spacer(Modifier.height(10.dp))
-            Surface(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth(),
-                shape = MaterialTheme.shapes.large,
-                color = MaterialTheme.colorScheme.surfaceContainerLowest,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-            ) {
-                PreviewGaugeSurface(
-                    gaugeJson = gaugeJson,
-                    modifier = Modifier.fillMaxSize(),
+            if (actions.codeTab) {
+                TabRow(
+                    selectedTabIndex = selectedTab.ordinal,
+                    containerColor = MaterialTheme.colorScheme.surface,
+                    contentColor = MaterialTheme.colorScheme.onSurface,
+                ) {
+                    PreviewTab.entries.forEach { tab ->
+                        Tab(
+                            selected = selectedTab == tab,
+                            onClick = { selectedTab = tab },
+                            text = { Text(tab.label) },
+                        )
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+            }
+            if (selectedTab == PreviewTab.Code && actions.codeTab) {
+                PreviewCodePane(
+                    text = gaugeJson,
+                    collapsed = codeCollapsed,
+                    onToggleCollapse = { codeCollapsed = !codeCollapsed },
+                    onCopy = {
+                        clipboard.setText(AnnotatedString(gaugeJson))
+                        reportNotice("Copied JSON.")
+                    },
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
                 )
+            } else {
+                Surface(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    shape = MaterialTheme.shapes.large,
+                    color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                ) {
+                    PreviewGaugeSurface(
+                        gaugeJson = gaugeJson,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * The Code tab's raw JSON viewer: scrollable monospace text with Copy and a
+ * Collapse/Expand toggle (Spec #93 preview actions).
+ */
+@Composable
+private fun PreviewCodePane(
+    text: String,
+    collapsed: Boolean,
+    onToggleCollapse: () -> Unit,
+    onCopy: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        modifier = modifier,
+        shape = MaterialTheme.shapes.large,
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    ) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 12.dp, end = 4.dp, top = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    "Raw JSON",
+                    style = MaterialTheme.typography.labelLarge,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(
+                    onClick = onCopy,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                ) { Text("Copy") }
+                TextButton(
+                    onClick = onToggleCollapse,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                ) { Text(if (collapsed) "Expand" else "Collapse") }
+            }
+            if (!collapsed) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .padding(start = 12.dp, end = 12.dp, bottom = 12.dp),
+                ) {
+                    SelectionContainer {
+                        Text(
+                            text,
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                fontFamily = FontFamily.Monospace,
+                            ),
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
+                }
             }
         }
     }

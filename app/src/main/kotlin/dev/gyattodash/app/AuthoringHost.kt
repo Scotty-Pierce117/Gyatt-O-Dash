@@ -161,6 +161,10 @@ internal fun AuthoringHost(
     onShareSkill: () -> Unit,
     onPasteDashboard: () -> Unit,
     onFullScreen: (Boolean) -> Unit = {},
+    /** A staged dashboard was accepted: refresh the shell's library entries. */
+    onLibraryChanged: () -> Unit = {},
+    /** A staged dashboard was accepted: open the new entry on the Dashboards tab. */
+    onOpenDashboard: (String) -> Unit = {},
 ) {
     val skill = state.skillPrompt
     if (skill == null) {
@@ -249,6 +253,8 @@ internal fun AuthoringHost(
                     onSaveSkill = onSaveSkill,
                     onShareSkill = onShareSkill,
                     onPasteDashboard = onPasteDashboard,
+                    onLibraryChanged = onLibraryChanged,
+                    onOpenDashboard = onOpenDashboard,
                 )
             }
         }

@@ -426,6 +426,25 @@ class DashboardAuthoringStoreTest {
     }
 
     @Test
+    fun `a fresh store sweeps orphaned staged export copies without touching entry exports`() {
+        val store = newStore()
+        val donor = importedDonor(store)
+        val staged = (store.stagePasted(pastedBundle(), donor.id) as StageResult.Ok).staged
+        val stagedExport = store.export(staged.stagedId, "Shared Preview").file
+        val donorExport = store.export(donor.id).file
+        assertTrue(stagedExport.isFile)
+        assertTrue(donorExport.isFile)
+
+        // Crash while the staged preview was alive: store init sweeps the
+        // staging directory, so the temporary staged export copy is orphaned
+        // and swept too; a real entry's export is never an orphan.
+        val restarted = LibraryStore(library)
+        assertFalse("orphaned staged export swept", stagedExport.exists())
+        assertTrue("entry export kept", donorExport.isFile)
+        assertEquals(listOf(donor.id), restarted.entries().map { it.id })
+    }
+
+    @Test
     fun `staged entries never leak into a rebuilt index`() {
         val store = newStore()
         val donor = importedDonor(store)

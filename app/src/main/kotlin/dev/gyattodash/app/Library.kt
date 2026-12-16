@@ -310,10 +310,29 @@ class LibraryStore(
         // Issue #73: a crash during a staged preview leaves a directory under
         // the staging root; a fresh store removes it before anything reads.
         runCatching { documents.sweepStaging() }
+        // Spec #93: Share on a staged preview writes a temporary
+        // exports/<stagedId>.gdash copy. A crash after staging was swept must
+        // not leave that copy behind; anything still staged keeps its export.
+        runCatching { sweepOrphanStagedExports() }
         // Issue #84: a fresh store settles any trash a crash left behind —
         // committed deletions are swept, an interrupted delete is restored so
         // the index and the documents agree again.
         runCatching { recoverTrash() }
+    }
+
+    /**
+     * Removes temporary staged-preview export copies whose staged directory no
+     * longer exists (Spec #93). A live staged preview keeps its copy; accept
+     * and discard clean it themselves.
+     */
+    private fun sweepOrphanStagedExports() {
+        val files = File(root, "exports").listFiles() ?: return
+        for (file in files) {
+            if (!file.isFile || !file.name.endsWith(".gdash")) continue
+            val id = file.name.removeSuffix(".gdash")
+            if (!id.startsWith("staged-")) continue
+            if (!documents.isStaged(id)) file.delete()
+        }
     }
 
     /** Real bundles are hundreds of KB; this is a text file, not a blob store. */
