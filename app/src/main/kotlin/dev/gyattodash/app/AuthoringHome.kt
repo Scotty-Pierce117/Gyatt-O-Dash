@@ -103,6 +103,40 @@ internal fun routeConversationRowAction(
     }
 }
 
+/** One action behind a chat design card's long-press sheet (Spec #93, Ticket C). */
+internal enum class DesignCardAction { SaveToLibrary, SaveToDevice, Share }
+
+internal data class DesignCardMenuItem(
+    val action: DesignCardAction,
+    val label: String,
+)
+
+/**
+ * The design card's long-press sheet: exactly Save to library, Save to device
+ * and Share, in that order. Exporting/sharing is non-destructive and never
+ * leaves the chat; Save to library is the only action that writes the library.
+ */
+internal object DesignCardMenu {
+    val items: List<DesignCardMenuItem> = listOf(
+        DesignCardMenuItem(DesignCardAction.SaveToLibrary, "Save to library"),
+        DesignCardMenuItem(DesignCardAction.SaveToDevice, "Save to device"),
+        DesignCardMenuItem(DesignCardAction.Share, "Share"),
+    )
+}
+
+internal fun routeDesignCardAction(
+    action: DesignCardAction,
+    saveToLibrary: () -> Unit,
+    saveToDevice: () -> Unit,
+    share: () -> Unit,
+) {
+    when (action) {
+        DesignCardAction.SaveToLibrary -> saveToLibrary()
+        DesignCardAction.SaveToDevice -> saveToDevice()
+        DesignCardAction.Share -> share()
+    }
+}
+
 /** The global Author home: New chat, Revise existing… and saved history. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable

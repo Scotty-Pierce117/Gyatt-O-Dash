@@ -351,6 +351,7 @@ internal class AuthoringRunManager(
         val notices = mutableListOf<String>()
         var candidateGauge: PendingGauge? = null
         var candidateDashboard: PendingDashboard? = null
+        var candidateMeta: ConversationCandidate? = null
         var restoreDraft = false
         when (finalResult) {
             is AuthoringChat.SendResult.NotConfigured -> {
@@ -379,6 +380,7 @@ internal class AuthoringRunManager(
                 notices += "Validated \"${finalResult.gaugeName}\". Opening the preview — " +
                     "confirm \"${AuthoringChat.PREVIEW_CONFIRM_LABEL}\" to add it, or Back to cancel."
                 candidateGauge = PendingGauge(finalResult.gaugeJson, suggested)
+                candidateMeta = ConversationCandidate(ConversationTargetKind.GAUGE, suggested)
             }
             is AuthoringChat.SendResult.CandidateDashboard -> {
                 notices += "Validated dashboard \"${finalResult.suggestedName}\". " +
@@ -386,6 +388,10 @@ internal class AuthoringRunManager(
                 candidateDashboard = PendingDashboard(
                     dashboardJson = finalResult.dashboardJson,
                     suggestedName = finalResult.suggestedName,
+                )
+                candidateMeta = ConversationCandidate(
+                    ConversationTargetKind.DASHBOARD,
+                    finalResult.suggestedName,
                 )
             }
             else -> notices += "The provider returned an unexpected result."
@@ -419,6 +425,7 @@ internal class AuthoringRunManager(
                     replyText,
                     thinking = resultThinking,
                     reasoningMeta = reasoningMeta,
+                    candidate = candidateMeta,
                 ) ?: conv
                 for (notice in notices) {
                     conv = conversations.appendMessage(

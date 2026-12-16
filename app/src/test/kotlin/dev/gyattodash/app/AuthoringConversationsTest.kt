@@ -332,6 +332,80 @@ class AuthoringConversationsTest {
     }
 
     @Test
+    fun `old conversations without candidate metadata hydrate working design cards and keep raw json for code view`() {
+        val root = tempRoot()
+        val oldId = "history-card"
+        val oldDir = File(root, oldId).apply { mkdirs() }
+        val oldFile = File(oldDir, "conversation.json")
+        val gaugeReply = "Here is the gauge:\n```json\n$validGaugeJson\n```"
+        val dashboardReply = "Whole dashboard:\n$validDashboardJson"
+        val refusedReply = validGaugeJson.replace("\"schema_version\": 2", "\"schema_version\": 3")
+        val proseReply = "Which channel should the dial use?"
+        val escape: (String) -> String = { text ->
+            text.replace("\n", "\\n").replace("\"", "\\\"")
+        }
+        oldFile.writeText(
+            """
+            {
+              "version": 1,
+              "id": "$oldId",
+              "title": "Old chat",
+              "createdAt": 1,
+              "updatedAt": 2,
+              "target": {"kind": "dashboard"},
+              "messages": [
+                {"id":"m1","role":"assistant","content":"${escape(gaugeReply)}","createdAt":1},
+                {"id":"m2","role":"assistant","content":"${escape(dashboardReply)}","createdAt":2},
+                {"id":"m3","role":"assistant","content":"${escape(refusedReply)}","createdAt":3},
+                {"id":"m4","role":"assistant","content":"${escape(proseReply)}","createdAt":4}
+              ]
+            }
+            """.trimIndent(),
+        )
+        val loaded = present(AuthoringConversations(root).load(oldId))
+        assertEquals(4, loaded.messages.size)
+
+        val gaugeMessage = loaded.messages[0]
+        assertEquals(
+            DesignCard(
+                kind = ConversationTargetKind.GAUGE,
+                name = "Oil Pressure",
+                kindLabel = "Gauge",
+                documentKind = PreviewDocumentKind.GAUGE,
+            ),
+            DesignCardMapper.forMessage(gaugeMessage),
+        )
+        // The raw reply (including JSON) survives for the preview's Code view.
+        assertEquals(gaugeReply, gaugeMessage.content)
+        val gaugeDoc = present(DesignCardDocuments.resolve(gaugeMessage.content, gaugeMessage.candidate))
+        assertEquals(ConversationTargetKind.GAUGE, gaugeDoc.kind)
+        assertEquals("Oil Pressure", gaugeDoc.name)
+        assertTrue(gaugeDoc.json.contains("\"name\": \"  Oil Pressure  \""))
+
+        val dashboardMessage = loaded.messages[1]
+        assertEquals(
+            DesignCard(
+                kind = ConversationTargetKind.DASHBOARD,
+                name = "Track Dash",
+                kindLabel = "Dashboard",
+                documentKind = PreviewDocumentKind.DASHBOARD,
+            ),
+            DesignCardMapper.forMessage(dashboardMessage),
+        )
+        val dashboardDoc = present(
+            DesignCardDocuments.resolve(dashboardMessage.content, dashboardMessage.candidate),
+        )
+        assertEquals(ConversationTargetKind.DASHBOARD, dashboardDoc.kind)
+        assertTrue(dashboardDoc.json.contains("\"format_version\": 2"))
+
+        // Refused and prose replies render no card and keep their full prose.
+        assertNull(DesignCardMapper.forMessage(loaded.messages[2]))
+        assertNull(DesignCardDocuments.resolve(loaded.messages[2].content, loaded.messages[2].candidate))
+        assertNull(DesignCardMapper.forMessage(loaded.messages[3]))
+        assertEquals(proseReply, DesignCardMapper.transcriptProse(loaded.messages[3]))
+    }
+
+    @Test
     fun `name helpers suggest from candidate name or fallback and collapse auto titles`() {
         assertEquals("Track Dash", AuthoringConversations.suggestedName("  Track Dash  ", "fallback"))
         assertEquals("fallback", AuthoringConversations.suggestedName("", "fallback"))

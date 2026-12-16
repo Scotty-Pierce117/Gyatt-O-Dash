@@ -277,6 +277,22 @@ internal fun AuthoringChatScreen(
         ephemeralNotice = text
     }
 
+    val designCards = rememberDesignCardController(
+        context = context,
+        scope = scope,
+        store = store,
+        conversations = conversations,
+        conversationId = { activeId },
+        target = { target },
+        onConversationUpdated = { updated ->
+            conversation = updated
+            target = updated.target
+        },
+        onNotice = { showLocalNotice(it) },
+        onLibraryChanged = onLibraryChanged,
+        onOpenDashboard = onOpenDashboard,
+    )
+
     fun addPreparedPhoto(result: PhotoPrepResult) {
         when (result) {
             is PhotoPrepResult.Ok -> {
@@ -854,11 +870,15 @@ internal fun AuthoringChatScreen(
     }
 
     val activeStaged = staged
-    val fullScreen = active && activeStaged != null
+    val activeReadOnly = designCards.readOnlyStaged
+    val fullScreen = active && (activeStaged != null || activeReadOnly != null)
     val latestFullScreen by rememberUpdatedState(onFullScreen)
     LaunchedEffect(fullScreen) { latestFullScreen(fullScreen) }
     DisposableEffect(Unit) {
-        onDispose { latestFullScreen(false) }
+        onDispose {
+            latestFullScreen(false)
+            designCards.dispose()
+        }
     }
     if (loading) {
         Surface(
@@ -924,6 +944,23 @@ internal fun AuthoringChatScreen(
                 onSaveToDevice = { saveStagedPreview() },
                 onShare = { shareStagedPreview() },
             ),
+        )
+        return
+    }
+    if (activeReadOnly != null) {
+        ReadOnlyStagedDashboardPreview(
+            state = activeReadOnly,
+            store = store,
+            settings = settings,
+            onSettings = onSettings,
+            authoringConfig = authoringConfig,
+            onAuthoringConfig = onAuthoringConfig,
+            message = designCards.readOnlyMessage,
+            messageIsError = designCards.readOnlyMessageIsError,
+            busy = designCards.readOnlyBusy,
+            onSaveToDevice = { designCards.saveReadOnlyStagedToDevice() },
+            onShare = { designCards.shareReadOnlyStaged() },
+            onBack = { designCards.discardReadOnlyStaged() },
         )
         return
     }
@@ -1058,6 +1095,8 @@ internal fun AuthoringChatScreen(
                             onRemovePhoto = { attachment ->
                                 removeStoredPhoto(message, attachment)
                             },
+                            onDesignCardTap = { designCards.tap(message) },
+                            onDesignCardLongPress = { designCards.longPress(message) },
                         )
                     }
                 }
@@ -1405,6 +1444,8 @@ internal fun AuthoringChatScreen(
             )
         }
     }
+
+    DesignCardOverlays(designCards)
 }
 
 private fun targetSubtitle(target: ConversationTarget): String {
@@ -1582,7 +1623,15 @@ private fun ConversationMessageRow(
     conversations: AuthoringConversations,
     conversationId: String,
     onRemovePhoto: (ConversationAttachment) -> Unit,
+    onDesignCardTap: () -> Unit,
+    onDesignCardLongPress: () -> Unit,
 ) {
+    val designCard = remember(message.id, message.content, message.candidate) {
+        DesignCardMapper.forMessage(message)
+    }
+    val assistantProse = remember(message.id, message.content, message.candidate, designCard) {
+        if (designCard != null) DesignCardMapper.transcriptProse(message) else message.content
+    }
     when (message.role) {
         ConversationRole.USER -> UserBubble(
             text = message.content,
@@ -1594,8 +1643,11 @@ private fun ConversationMessageRow(
         )
         ConversationRole.ASSISTANT -> AssistantBubble(
             messageId = message.id,
-            content = message.content,
+            content = assistantProse,
             thinking = message.thinking,
+            designCard = designCard,
+            onDesignCardTap = onDesignCardTap,
+            onDesignCardLongPress = onDesignCardLongPress,
         )
         ConversationRole.NOTICE -> NoticeBubble(message.content)
     }
@@ -1698,6 +1750,9 @@ private fun AssistantBubble(
     messageId: String,
     content: String,
     thinking: String?,
+    designCard: DesignCard? = null,
+    onDesignCardTap: () -> Unit = {},
+    onDesignCardLongPress: () -> Unit = {},
 ) {
     var expanded by rememberSaveable(messageId) { mutableStateOf(false) }
     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Start) {
@@ -1719,10 +1774,18 @@ private fun AssistantBubble(
                         expanded = expanded,
                         onToggle = { expanded = !expanded },
                     )
-                    if (content.isNotBlank()) Spacer(Modifier.height(8.dp))
+                    if (content.isNotBlank() || designCard != null) Spacer(Modifier.height(8.dp))
                 }
                 if (content.isNotBlank()) {
                     MarkdownContent(content)
+                }
+                if (designCard != null) {
+                    if (content.isNotBlank()) Spacer(Modifier.height(8.dp))
+                    AssistantDesignCard(
+                        card = designCard,
+                        onTap = onDesignCardTap,
+                        onLongPress = onDesignCardLongPress,
+                    )
                 }
             }
         }
@@ -2035,7 +2098,7 @@ private fun PendingDashboardCard(
 }
 
 @Composable
-private fun DashboardSourcePickerDialog(
+internal fun DashboardSourcePickerDialog(
     donors: List<LibraryEntry>,
     busy: Boolean,
     message: String?,

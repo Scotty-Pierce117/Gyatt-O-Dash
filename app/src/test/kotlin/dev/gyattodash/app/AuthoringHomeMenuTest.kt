@@ -42,4 +42,38 @@ class AuthoringHomeMenuTest {
         assertEquals(1, renamed)
         assertEquals(1, deleted)
     }
+
+    @Test
+    fun `design card long-press sheet offers exactly save to library save to device and share`() {
+        assertEquals(
+            listOf(
+                DesignCardAction.SaveToLibrary,
+                DesignCardAction.SaveToDevice,
+                DesignCardAction.Share,
+            ),
+            DesignCardMenu.items.map { it.action },
+        )
+        assertEquals(
+            listOf("Save to library", "Save to device", "Share"),
+            DesignCardMenu.items.map { it.label },
+        )
+    }
+
+    @Test
+    fun `design card actions route only to their own callback`() {
+        var library = 0
+        var device = 0
+        var share = 0
+        for (action in DesignCardAction.entries) {
+            routeDesignCardAction(
+                action,
+                saveToLibrary = { library += 1 },
+                saveToDevice = { device += 1 },
+                share = { share += 1 },
+            )
+        }
+        assertEquals(1, library)
+        assertEquals(1, device)
+        assertEquals(1, share)
+    }
 }

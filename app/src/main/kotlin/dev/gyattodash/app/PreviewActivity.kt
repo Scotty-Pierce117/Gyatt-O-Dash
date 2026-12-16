@@ -207,7 +207,7 @@ class PreviewActivity : ComponentActivity() {
     }
 }
 
-private enum class PreviewTab(val label: String) {
+internal enum class PreviewTab(val label: String) {
     Rendered("Rendered"),
     Code("Code"),
 }
@@ -505,7 +505,7 @@ private fun PreviewScreen(
  * Collapse/Expand toggle (Spec #93 preview actions).
  */
 @Composable
-private fun PreviewCodePane(
+internal fun PreviewCodePane(
     text: String,
     collapsed: Boolean,
     onToggleCollapse: () -> Unit,

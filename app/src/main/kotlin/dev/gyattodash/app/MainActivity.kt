@@ -79,12 +79,19 @@ class MainActivity : ComponentActivity() {
     /** A paste request from a standalone AuthoringActivity menu (onNewIntent safe). */
     private val openPasteRequest = mutableStateOf(false)
 
+    /** A dashboard-open request from a standalone AuthoringActivity design card (onNewIntent safe). */
+    private val openEntryRequest = mutableStateOf<String?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableGyattEdgeToEdge()
         if (intent?.getBooleanExtra(EXTRA_OPEN_PASTE, false) == true) {
             openPasteRequest.value = true
             intent.removeExtra(EXTRA_OPEN_PASTE)
+        }
+        intent?.getStringExtra(EXTRA_OPEN_DASHBOARD)?.takeIf { it.isNotBlank() }?.let { id ->
+            openEntryRequest.value = id
+            intent.removeExtra(EXTRA_OPEN_DASHBOARD)
         }
         val store = LibraryStore(this)
         // ADR 0004's one-time upgrade: every frozen <id>.gdash +
@@ -146,6 +153,7 @@ class MainActivity : ComponentActivity() {
                     },
                     authoringState = authoringState,
                     openPasteRequest = openPasteRequest,
+                    openEntryRequest = openEntryRequest,
                 )
             }
         }
@@ -158,16 +166,28 @@ class MainActivity : ComponentActivity() {
             openPasteRequest.value = true
             intent.removeExtra(EXTRA_OPEN_PASTE)
         }
+        intent.getStringExtra(EXTRA_OPEN_DASHBOARD)?.takeIf { it.isNotBlank() }?.let { id ->
+            openEntryRequest.value = id
+            intent.removeExtra(EXTRA_OPEN_DASHBOARD)
+        }
     }
 
     companion object {
         private const val EXTRA_OPEN_PASTE = "dev.gyattodash.app.OPEN_PASTE_DASHBOARD"
+        private const val EXTRA_OPEN_DASHBOARD = "dev.gyattodash.app.OPEN_DASHBOARD"
 
         /** Opens MainActivity directly on the full-screen Paste dashboard JSON flow. */
         fun pasteIntent(context: Context): Intent = Intent(context, MainActivity::class.java).apply {
             addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
             putExtra(EXTRA_OPEN_PASTE, true)
         }
+
+        /** Opens MainActivity on one library dashboard (e.g. saved from a standalone chat card). */
+        fun openDashboardIntent(context: Context, entryId: String): Intent =
+            Intent(context, MainActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                putExtra(EXTRA_OPEN_DASHBOARD, entryId)
+            }
     }
 }
 
@@ -315,6 +335,7 @@ internal fun App(
     onSettings: (Settings) -> Unit,
     authoringState: AuthoringHostState,
     openPasteRequest: MutableState<Boolean> = remember { mutableStateOf(false) },
+    openEntryRequest: MutableState<String?> = remember { mutableStateOf(null) },
 ) {
     var entries by remember { mutableStateOf(store.entries()) }
     // Cold launch lands on the Dashboards tab (issue #46); opening still uses
@@ -417,6 +438,20 @@ internal fun App(
             pasteError = null
             openPasteRequest.value = false
         }
+    }
+    LaunchedEffect(openEntryRequest.value) {
+        val id = openEntryRequest.value ?: return@LaunchedEffect
+        entries = store.entries()
+        if (entries.any { it.id == id }) {
+            staged = null
+            pasteOpen = false
+            selectedTab = AppTab.Dashboards
+            openId = id
+            scope.launch(Dispatchers.IO) { store.markOpened(id) }
+        } else {
+            message = "That dashboard could not be opened."
+        }
+        openEntryRequest.value = null
     }
     // Transient feedback messages are snackbars; CrashLog is untouched.
     LaunchedEffect(message) {

@@ -180,6 +180,11 @@ class AuthoringRunManagerTest {
         assertEquals("Here is your gauge.", conv.messages[1].content)
         assertEquals(ConversationRole.ASSISTANT, conv.messages[1].role)
         assertEquals("plan ", conv.messages[1].thinking)
+        assertEquals(
+            ConversationCandidate(ConversationTargetKind.GAUGE, "Oil Pressure Dial"),
+            conv.messages[1].candidate,
+        )
+        assertTrue(conv.messages[1].candidateChecked)
         assertEquals(ConversationRole.NOTICE, conv.messages[2].role)
         assertTrue(conv.messages[2].content.contains("Validated \"Oil Pressure Dial\""))
         val candidate = completion.candidateGauge!!

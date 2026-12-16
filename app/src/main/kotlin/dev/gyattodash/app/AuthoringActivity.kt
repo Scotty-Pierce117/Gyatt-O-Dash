@@ -189,6 +189,17 @@ class AuthoringActivity : ComponentActivity() {
                             ).show()
                         }
                     },
+                    onOpenDashboard = { entryId ->
+                        runCatching {
+                            startActivity(MainActivity.openDashboardIntent(context, entryId))
+                        }.onFailure {
+                            Toast.makeText(
+                                context,
+                                "There is no dashboard screen to open: ${it.message}",
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                        }
+                    },
                 )
             }
         }

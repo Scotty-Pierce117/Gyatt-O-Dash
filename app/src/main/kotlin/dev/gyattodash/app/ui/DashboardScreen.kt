@@ -131,6 +131,12 @@ data class StagedPreviewUi(
     /** Compact overlay test-signal toggle; filled from DashboardScreen's live state. */
     val testSignalOn: Boolean = false,
     val onToggleTestSignal: (() -> Unit)? = null,
+    /**
+     * A historical design card's read-only preview (Ticket C): Back is
+     * discard, no Accept/Discard buttons or editable name, while Save to
+     * device, Share and the test-signal toggle stay available.
+     */
+    val readOnly: Boolean = false,
 )
 
 @Composable
@@ -2051,7 +2057,11 @@ private fun BoxScope.DashboardStagedPreview(preview: StagedPreviewUi?) {
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        "Preview — not in the library yet",
+                        if (stagedPreview.readOnly) {
+                            "Preview — read-only, not in the library"
+                        } else {
+                            "Preview — not in the library yet"
+                        },
                         style = MaterialTheme.typography.titleSmall,
                         modifier = Modifier.weight(1f),
                     )
@@ -2090,6 +2100,7 @@ private fun BoxScope.DashboardStagedPreview(preview: StagedPreviewUi?) {
                     )
                 }
                 if (
+                    !stagedPreview.readOnly &&
                     stagedPreview.editableName != null &&
                     stagedPreview.onEditableNameChange != null
                 ) {
@@ -2130,22 +2141,24 @@ private fun BoxScope.DashboardStagedPreview(preview: StagedPreviewUi?) {
                         }
                     }
                 }
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-                    horizontalArrangement = Arrangement.End,
-                ) {
-                    OutlinedButton(
-                        enabled = !stagedPreview.busy,
-                        onClick = stagedPreview.onDiscard,
+                if (!stagedPreview.readOnly) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                        horizontalArrangement = Arrangement.End,
                     ) {
-                        Text("Discard")
-                    }
-                    Spacer(Modifier.width(10.dp))
-                    Button(
-                        enabled = !stagedPreview.busy,
-                        onClick = stagedPreview.onAccept,
-                    ) {
-                        Text("Accept")
+                        OutlinedButton(
+                            enabled = !stagedPreview.busy,
+                            onClick = stagedPreview.onDiscard,
+                        ) {
+                            Text("Discard")
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        Button(
+                            enabled = !stagedPreview.busy,
+                            onClick = stagedPreview.onAccept,
+                        ) {
+                            Text("Accept")
+                        }
                     }
                 }
             }
