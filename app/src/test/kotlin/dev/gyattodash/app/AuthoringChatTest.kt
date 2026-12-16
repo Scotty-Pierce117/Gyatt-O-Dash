@@ -210,13 +210,17 @@ class AuthoringChatTest {
     }
 
     @Test
-    fun `a whole-dashboard reply points to Paste dashboard JSON instead of the gauge refusal`() {
+    fun `a valid whole-dashboard reply is accepted as a dashboard candidate while a malformed bundle is refused`() {
         val bundle = """
             {
               "kind": "gdash",
               "format_version": 2,
               "min_reader": 2,
-              "dash": {"schema_version": 2, "name": "Dash", "pages": []},
+              "dash": {
+                "schema_version": 2,
+                "name": "Dash",
+                "pages": [{"id": "main", "name": "Main", "items": []}]
+              },
               "gauges": [],
               "channels": {}
             }
@@ -231,18 +235,18 @@ class AuthoringChatTest {
         val transport = FakeTransport { chatReply(replies.removeFirst()) }
         val chat = AuthoringChat(configuredStore(), skill, transport)
 
-        val first = expect(chat.send("Make a whole dashboard"), AuthoringChat.SendResult.BundleReply::class.java)
-        assertEquals(
-            "That's a whole dashboard - use Paste dashboard JSON in the library.",
-            first.message,
+        val first = expect(
+            chat.send("Make a whole dashboard"),
+            AuthoringChat.SendResult.CandidateDashboard::class.java,
         )
-        assertEquals("That's a whole dashboard - use Paste dashboard JSON in the library.", AuthoringChat.BUNDLE_REPLY_MESSAGE)
-        // The conversation stays open for another turn (gauge or repair).
-        val second = expect(chat.send("What about one gauge?"), AuthoringChat.SendResult.BundleReply::class.java)
-        assertEquals(
-            "That's a whole dashboard - use Paste dashboard JSON in the library.",
-            second.message,
+        assertEquals(bundle, first.dashboardJson)
+        assertEquals("Dash", first.suggestedName)
+        // The conversation stays open for another turn.
+        val second = expect(
+            chat.send("What about one gauge?"),
+            AuthoringChat.SendResult.Refused::class.java,
         )
+        assertTrue(second.message, second.message.contains("kind"))
         val body = Json.parseToJsonElement(transport.requests[1].body).jsonObject
         assertEquals(4, body["messages"]!!.jsonArray.size)
     }
