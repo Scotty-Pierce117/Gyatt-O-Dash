@@ -15,12 +15,20 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -29,6 +37,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.ui.res.painterResource
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -55,9 +64,14 @@ internal fun AuthoringHomeScreen(
     onOpenConversation: (String) -> Unit,
     onReviseDashboard: (LibraryEntry, String) -> Unit,
     onReviseGauge: (GaugeLibrary.Entry) -> Unit,
-    onClose: () -> Unit,
+    /** Standalone Activity back; null when embedded as the AI tab. */
+    onClose: (() -> Unit)?,
+    onSaveSkill: () -> Unit,
+    onShareSkill: () -> Unit,
+    onPasteDashboard: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
+    var menuOpen by remember { mutableStateOf(false) }
     var summaries by remember { mutableStateOf<List<ConversationSummary>>(emptyList()) }
     var message by remember { mutableStateOf<String?>(null) }
     var renameFor by remember { mutableStateOf<ConversationSummary?>(null) }
@@ -117,10 +131,49 @@ internal fun AuthoringHomeScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("AI authoring") },
-                navigationIcon = { TextButton(onClick = onClose) { Text("Back") } },
+                title = {
+                    Text(
+                        "AI authoring",
+                        style = MaterialTheme.typography.titleLarge,
+                    )
+                },
+                navigationIcon = {
+                    if (onClose != null) {
+                        IconButton(onClick = onClose) {
+                            Icon(
+                                Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = "Back",
+                            )
+                        }
+                    }
+                },
+                actions = {
+                    IconButton(onClick = { menuOpen = true }) {
+                        Icon(Icons.Filled.MoreVert, contentDescription = "Authoring actions")
+                    }
+                    DropdownMenu(
+                        expanded = menuOpen,
+                        onDismissRequest = { menuOpen = false },
+                    ) {
+                        AuthoringTabModel.items().forEach { item ->
+                            DropdownMenuItem(
+                                text = { Text(item.label) },
+                                leadingIcon = { AuthoringMenuIcon(item.action) },
+                                onClick = {
+                                    menuOpen = false
+                                    when (item.action) {
+                                        AuthoringMenuAction.SaveSkill -> onSaveSkill()
+                                        AuthoringMenuAction.ShareSkill -> onShareSkill()
+                                        AuthoringMenuAction.PasteDashboard -> onPasteDashboard()
+                                    }
+                                },
+                            )
+                        }
+                    }
+                },
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                    containerColor = MaterialTheme.colorScheme.surface,
+                    titleContentColor = MaterialTheme.colorScheme.onSurface,
                 ),
             )
         },

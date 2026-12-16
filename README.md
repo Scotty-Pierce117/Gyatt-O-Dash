@@ -13,6 +13,13 @@ over a Bluetooth SPP adapter for the cable-free case (see [Connect](#connect)).
 
 ## How it fits together
 
+The app opens on a three-tab Material 3 shell — **Dashboards**, **AI** and
+**Settings** — with a Gmail-style dashboard list (search, row overflow/long-press
+actions, swipe-to-delete with Undo, and a **New dashboard** bottom sheet), an
+embedded AI authoring tab (chat, history, and an overflow for the authoring
+skill / Paste dashboard JSON), and a Settings tab whose **Diagnostics** section
+holds the rolling log, **Share diagnostics** and the last crash report.
+
 ```
 LibreTune (desktop)  ──export──▶  .gdash bundle  ──import──▶  Gyatt-O-Dash (phone)
                                                                       │
@@ -49,7 +56,9 @@ beside it.
 > dashboard, every gauge edit made on the phone, the entire document library.
 >
 > The way out is the app's own headline feature. **Export the dash first** — open
-> it from the library and use the card's *Export* action. The `.gdash` it writes
+> it from the **Dashboards** tab, then use **Save to file** or **Share** in the
+> row's action sheet (long-press the row, tap its ⋯ button, or swipe to delete
+> only after exporting). The `.gdash` it writes
 > carries every phone-side edit, the way a bundle from LibreTune carries every
 > desktop-side one. Keep that file off the phone, uninstall, install the release
 > APK, then *Import a bundle* and pick the file back up. Everything exported

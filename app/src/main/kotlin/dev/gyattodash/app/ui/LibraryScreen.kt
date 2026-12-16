@@ -1,9 +1,11 @@
 package dev.gyattodash.app
 
 import android.graphics.BitmapFactory
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,6 +15,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -22,28 +25,42 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.SwipeToDismissBox
+import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -51,23 +68,37 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import java.io.File
 
-@OptIn(ExperimentalMaterial3Api::class)
+/**
+ * The **Dashboards** tab (Gmail-style home, overhaul phase 1B): a large
+ * "Dashboards" top app bar with an Import overflow, a live search pill, and
+ * compact tonal list rows with thumbnail, name and metadata (signature folded
+ * in). Each row opens on tap, has a trailing overflow (and long-press) action
+ * sheet with Share / Save to file / Duplicate / Rename / Delete, and a full
+ * end-to-start swipe deletes through the durable-trash store with an Undo
+ * snackbar owned by the shell. The FAB in the shell opens the New dashboard
+ * bottom sheet (name + channels source), replacing the old New / Log / Author
+ * top-bar buttons — authoring tools now live in the AI tab.
+ */
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun LibraryScreen(
     entries: List<LibraryEntry>,
     /** Imported entries a new dashboard can clone its channels from. */
     donors: List<LibraryEntry>,
-    message: String?,
+    crashBanner: String?,
+    onDismissCrashBanner: () -> Unit,
     exportError: String?,
     pendingImport: PendingImport?,
     thumbnailFor: (String) -> File?,
-    onDismissMessage: () -> Unit,
+    newDashboardOpen: Boolean,
+    onNewDashboardOpenChange: (Boolean) -> Unit,
     onDismissExportError: () -> Unit,
     onChooseReimport: (ReimportChoice) -> Unit,
     onDismissReimport: () -> Unit,
@@ -77,61 +108,22 @@ fun LibraryScreen(
     onExport: (LibraryEntry) -> Unit,
     onShare: (LibraryEntry) -> Unit,
     onRename: (LibraryEntry, String) -> Unit,
-    onReviseWithAi: (LibraryEntry) -> Unit,
-    onShareLog: () -> Unit,
-    onSettings: () -> Unit,
-    onSaveAuthoringSkill: () -> Unit,
-    onShareAuthoringSkill: () -> Unit,
-    onInAppAuthor: () -> Unit,
-    onPasteDashboard: () -> Unit,
+    onDuplicate: (LibraryEntry) -> Unit,
+    onDelete: (LibraryEntry) -> Unit,
 ) {
-    var newDashboardOpen by remember { mutableStateOf(false) }
-    // The card's action dialog (issue #57): save through the picker (the
-    // primary path), share, or rename — one entry point, so the card keeps its
-    // single row.
+    var query by rememberSaveable { mutableStateOf("") }
+    var importMenuOpen by remember { mutableStateOf(false) }
+    // The row action sheet and rename dialog are modal: swipes are disabled
+    // while any modal is up so a gesture cannot delete behind it.
     var actionsFor by remember { mutableStateOf<LibraryEntry?>(null) }
     var renameFor by remember { mutableStateOf<LibraryEntry?>(null) }
-    // The Author action (issue #69 re-scope): export the self-contained
-    // authoring skill to Files or the share sheet for an external coding
-    // agent, or open the in-app authoring conversation. The old prompt-piece
-    // chooser is gone.
-    var authorOpen by remember { mutableStateOf(false) }
+    val modalOpen = actionsFor != null ||
+        renameFor != null ||
+        newDashboardOpen ||
+        pendingImport != null ||
+        exportError != null
+    val visible = remember(entries, query) { filterDashboards(entries, query) }
 
-    if (authorOpen) {
-        AuthorDialog(
-            onSaveSkill = {
-                authorOpen = false
-                onSaveAuthoringSkill()
-            },
-            onShareSkill = {
-                authorOpen = false
-                onShareAuthoringSkill()
-            },
-            onInAppAuthor = {
-                authorOpen = false
-                onInAppAuthor()
-            },
-            onPasteDashboard = {
-                authorOpen = false
-                onPasteDashboard()
-            },
-            onDismiss = { authorOpen = false },
-        )
-    }
-
-    // ADR 0004: a from-scratch dashboard clones an imported entry's decode
-    // contract. With no imported entry there is nothing to clone, so the
-    // dialog explains the import that has to come first.
-    if (newDashboardOpen) {
-        NewDashboardDialog(
-            donors = donors,
-            onDismiss = { newDashboardOpen = false },
-            onCreate = { name, donorId ->
-                newDashboardOpen = false
-                onCreateDashboard(name, donorId)
-            },
-        )
-    }
     // ADR 0004: a re-import never replaces silently. Nothing is installed
     // until this is answered; dismissing it installs nothing at all.
     if (pendingImport != null) {
@@ -139,38 +131,6 @@ fun LibraryScreen(
             pending = pendingImport,
             onChoose = onChooseReimport,
             onDismiss = onDismissReimport,
-        )
-    }
-    actionsFor?.let { entry ->
-        EntryActionsDialog(
-            entry = entry,
-            onSave = {
-                actionsFor = null
-                onExport(entry)
-            },
-            onShare = {
-                actionsFor = null
-                onShare(entry)
-            },
-            onRename = {
-                actionsFor = null
-                renameFor = entry
-            },
-            onReviseWithAi = {
-                actionsFor = null
-                onReviseWithAi(entry)
-            },
-            onDismiss = { actionsFor = null },
-        )
-    }
-    renameFor?.let { entry ->
-        RenameDialog(
-            entry = entry,
-            onDismiss = { renameFor = null },
-            onRename = { name ->
-                renameFor = null
-                onRename(entry, name)
-            },
         )
     }
     // A failed re-bundle names the gauge and the channel; a banner would be
@@ -190,256 +150,493 @@ fun LibraryScreen(
             tonalElevation = 6.dp,
         )
     }
+    renameFor?.let { entry ->
+        RenameDialog(
+            entry = entry,
+            onDismiss = { renameFor = null },
+            onRename = { name ->
+                renameFor = null
+                onRename(entry, name)
+            },
+        )
+    }
+
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Dashboards") },
+                title = {
+                    Text(
+                        "Dashboards",
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                },
                 actions = {
-                    TextButton(onClick = { newDashboardOpen = true }) { Text("New") }
-                    TextButton(onClick = onShareLog) { Text("Log") }
-                    FilledTonalButton(onClick = onImport) {
-                        Text("Import")
+                    IconButton(onClick = { importMenuOpen = true }) {
+                        Icon(
+                            Icons.Filled.MoreVert,
+                            contentDescription = "Dashboards menu",
+                        )
                     }
-                    // Settings is app-scoped — frame rate, poll rate, appearance
-                    // — so it belongs on the home screen too, not only behind a
-                    // dashboard's chrome bar (issue #46).
-                    IconButton(onClick = onSettings) {
-                        Icon(Icons.Filled.Settings, contentDescription = "Settings")
+                    DropdownMenu(
+                        expanded = importMenuOpen,
+                        onDismissRequest = { importMenuOpen = false },
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("Import .gdash bundle…") },
+                            leadingIcon = {
+                                Icon(
+                                    painterResource(R.drawable.ic_upload),
+                                    contentDescription = null,
+                                )
+                            },
+                            onClick = {
+                                importMenuOpen = false
+                                onImport()
+                            },
+                        )
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                    containerColor = MaterialTheme.colorScheme.surface,
+                    titleContentColor = MaterialTheme.colorScheme.onSurface,
                 ),
             )
         },
     ) { padding ->
-        Column(modifier = Modifier.fillMaxSize().padding(padding)) {
-            if (message != null) {
-                Surface(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 8.dp),
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.secondaryContainer,
-                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                ) {
-                    Row(
-                        modifier = Modifier.padding(start = 14.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            message,
-                            modifier = Modifier.weight(1f),
-                            style = MaterialTheme.typography.bodyMedium,
-                        )
-                        TextButton(onClick = onDismissMessage) { Text("OK") }
-                    }
-                }
-            }
-
-            // The Author entry point is on the library screen, above whatever
-            // is listed, so it is reachable with an empty library too (issue
-            // #69 re-scope). It exports the authoring skill for an external
-            // coding agent or opens the in-app authoring conversation.
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                OutlinedButton(onClick = { authorOpen = true }) { Text("Author") }
-                Spacer(Modifier.width(12.dp))
-                Text(
-                    "Export the authoring skill (a gauge or a whole dashboard), paste a " +
-                        "dashboard JSON, or write a gauge in the app with your own API key.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding),
+        ) {
+            if (crashBanner != null) {
+                CrashBanner(
+                    text = crashBanner,
+                    onDismiss = onDismissCrashBanner,
                 )
             }
 
-            if (entries.isEmpty()) {
-                EmptyState(onImport = onImport)
-            } else {
-                LazyColumn(
-                    contentPadding = PaddingValues(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    items(entries, key = { it.id }) { entry ->
-                        EntryCard(
-                            entry = entry,
-                            thumbnailFor = thumbnailFor,
-                            onOpen = { onOpen(entry) },
-                            onActions = { actionsFor = entry },
-                        )
+            TextField(
+                value = query,
+                onValueChange = { query = it },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                placeholder = { Text("Search dashboards") },
+                leadingIcon = {
+                    Icon(Icons.Filled.Search, contentDescription = null)
+                },
+                trailingIcon = {
+                    if (query.isNotEmpty()) {
+                        IconButton(onClick = { query = "" }) {
+                            Icon(
+                                Icons.Filled.Close,
+                                contentDescription = "Clear search",
+                            )
+                        }
                     }
+                },
+                singleLine = true,
+                shape = RoundedCornerShape(28.dp),
+                colors = TextFieldDefaults.colors(
+                    focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    focusedIndicatorColor = Color.Transparent,
+                    unfocusedIndicatorColor = Color.Transparent,
+                    disabledIndicatorColor = Color.Transparent,
+                ),
+            )
+
+            when {
+                entries.isEmpty() -> EmptyState(onImport = onImport)
+                visible.isEmpty() -> SearchEmptyState(
+                    query = query,
+                    onClear = { query = "" },
+                )
+                else -> LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(bottom = 96.dp),
+                ) {
+                    items(visible, key = { it.id }) { entry ->
+                        Column(modifier = Modifier.animateItem()) {
+                            DashboardRow(
+                                entry = entry,
+                                thumbnailFor = thumbnailFor,
+                                gesturesEnabled = !modalOpen,
+                                onOpen = { onOpen(entry) },
+                                onActions = { actionsFor = entry },
+                                onDelete = onDelete,
+                            )
+                            HorizontalDivider(
+                                modifier = Modifier.padding(horizontal = 16.dp),
+                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    actionsFor?.let { entry ->
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { actionsFor = null },
+            sheetState = sheetState,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 16.dp),
+            ) {
+                Text(
+                    entry.name,
+                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp),
+                    style = MaterialTheme.typography.titleLarge,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                SheetAction(
+                    label = "Share",
+                    onClick = {
+                        actionsFor = null
+                        onShare(entry)
+                    },
+                    icon = {
+                        Icon(Icons.Filled.Share, contentDescription = null)
+                    },
+                )
+                SheetAction(
+                    label = "Save to file",
+                    onClick = {
+                        actionsFor = null
+                        onExport(entry)
+                    },
+                    icon = {
+                        Icon(painterResource(R.drawable.ic_save), contentDescription = null)
+                    },
+                )
+                SheetAction(
+                    label = "Duplicate",
+                    onClick = {
+                        actionsFor = null
+                        onDuplicate(entry)
+                    },
+                    icon = {
+                        Icon(painterResource(R.drawable.ic_content_copy), contentDescription = null)
+                    },
+                )
+                SheetAction(
+                    label = "Rename",
+                    onClick = {
+                        actionsFor = null
+                        renameFor = entry
+                    },
+                    icon = {
+                        Icon(Icons.Filled.Edit, contentDescription = null)
+                    },
+                )
+                SheetAction(
+                    label = "Delete",
+                    onClick = {
+                        actionsFor = null
+                        onDelete(entry)
+                    },
+                    tint = MaterialTheme.colorScheme.error,
+                    icon = {
+                        Icon(
+                            Icons.Filled.Delete,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.error,
+                        )
+                    },
+                )
+            }
+        }
+    }
+
+    if (newDashboardOpen) {
+        NewDashboardSheet(
+            donors = donors,
+            onDismiss = { onNewDashboardOpenChange(false) },
+            onImport = onImport,
+            onCreate = { name, donorId ->
+                onNewDashboardOpenChange(false)
+                onCreateDashboard(name, donorId)
+            },
+        )
+    }
+}
+
+@Composable
+private fun CrashBanner(text: String, onDismiss: () -> Unit) {
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 6.dp),
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.errorContainer,
+        contentColor = MaterialTheme.colorScheme.onErrorContainer,
+    ) {
+        Row(
+            modifier = Modifier.padding(start = 14.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text,
+                modifier = Modifier.weight(1f),
+                style = MaterialTheme.typography.bodySmall,
+            )
+            TextButton(onClick = onDismiss) {
+                Text("Dismiss", color = MaterialTheme.colorScheme.onErrorContainer)
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
+@Composable
+private fun DashboardRow(
+    entry: LibraryEntry,
+    thumbnailFor: (String) -> File?,
+    gesturesEnabled: Boolean,
+    onOpen: () -> Unit,
+    onActions: () -> Unit,
+    onDelete: (LibraryEntry) -> Unit,
+) {
+    val latestDelete by rememberUpdatedState(onDelete)
+    val latestGestures by rememberUpdatedState(gesturesEnabled)
+    val dismissState = rememberSwipeToDismissBoxState(
+        confirmValueChange = { target ->
+            val direction = when (target) {
+                SwipeToDismissBoxValue.StartToEnd -> RowSwipeDirection.StartToEnd
+                SwipeToDismissBoxValue.EndToStart -> RowSwipeDirection.EndToStart
+                else -> RowSwipeDirection.Settled
+            }
+            when (swipeDeleteDecision(direction, latestGestures)) {
+                SwipeDecision.Delete -> {
+                    latestDelete(entry)
+                    true
+                }
+                SwipeDecision.Ignore -> direction == RowSwipeDirection.Settled
+            }
+        },
+    )
+    SwipeToDismissBox(
+        state = dismissState,
+        enableDismissFromStartToEnd = false,
+        enableDismissFromEndToStart = true,
+        gesturesEnabled = gesturesEnabled,
+        backgroundContent = {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(MaterialTheme.colorScheme.errorContainer),
+                contentAlignment = Alignment.CenterEnd,
+            ) {
+                Icon(
+                    Icons.Filled.Delete,
+                    contentDescription = "Delete ${entry.name}",
+                    tint = MaterialTheme.colorScheme.onErrorContainer,
+                    modifier = Modifier.padding(end = 24.dp),
+                )
+            }
+        },
+    ) {
+        Surface(color = MaterialTheme.colorScheme.surface) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .combinedClickable(
+                        onClick = onOpen,
+                        onLongClick = onActions,
+                    )
+                    .padding(start = 16.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Thumbnail(entry.id, entry.name, thumbnailFor)
+                Column(
+                    modifier = Modifier
+                        .padding(start = 14.dp)
+                        .weight(1f),
+                ) {
+                    Text(
+                        entry.name,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Spacer(Modifier.height(3.dp))
+                    Text(
+                        dashboardMeta(entry),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                IconButton(onClick = onActions) {
+                    Icon(
+                        Icons.Filled.MoreVert,
+                        contentDescription = "Actions for ${entry.name}",
+                    )
                 }
             }
         }
     }
 }
 
-/**
- * The **Author** dialog (issue #69 re-scope): export the one self-contained
- * authoring skill to Files (`gyatt-authoring-skill.md` through the system
- * create-document picker) or the share sheet (`ACTION_SEND` text/plain), or
- * enter the in-app authoring conversation. The return route for an external
- * coding agent stays the `.ltgauge` file import or the palette's Paste gauge
- * JSON field.
- */
 @Composable
-private fun AuthorDialog(
-    onSaveSkill: () -> Unit,
-    onShareSkill: () -> Unit,
-    onInAppAuthor: () -> Unit,
-    onPasteDashboard: () -> Unit,
-    onDismiss: () -> Unit,
+private fun SheetAction(
+    label: String,
+    onClick: () -> Unit,
+    tint: Color = MaterialTheme.colorScheme.onSurface,
+    icon: @Composable () -> Unit,
 ) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Author") },
-        text = {
-            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-                Text(
-                    "The authoring skill is one self-contained markdown file for an " +
-                        "external coding agent, with two tasks: one .ltgauge gauge, or one " +
-                        "complete .gdash dashboard bundle. Bring a gauge back as a .ltgauge " +
-                        "file or paste it into the gauge palette; paste a dashboard bundle " +
-                        "here to validate it, pick a channels source and preview it.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Spacer(Modifier.height(8.dp))
-                EntryAction(
-                    title = "Save skill to Files…",
-                    detail = "Save gyatt-authoring-skill.md through the system picker.",
-                    onClick = onSaveSkill,
-                )
-                EntryAction(
-                    title = "Share skill…",
-                    detail = "Send the markdown skill to a coding agent or another app.",
-                    onClick = onShareSkill,
-                )
-                EntryAction(
-                    title = "Paste dashboard JSON…",
-                    detail = "Paste a whole-dashboard .gdash v2 bundle from an LLM, " +
-                        "pick a channels source and preview it read-only before accepting it.",
-                    onClick = onPasteDashboard,
-                )
-                EntryAction(
-                    title = "Write with AI in the app…",
-                    detail = "Open the authoring home: chat with your own provider key, " +
-                        "attach reference photos, and revise gauges or whole dashboards. " +
-                        "Every design is validated and previewed before it can enter your library.",
-                    onClick = onInAppAuthor,
-                )
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) { Text("Close") }
-        },
-        shape = RoundedCornerShape(28.dp),
-        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-        titleContentColor = MaterialTheme.colorScheme.onSurface,
-        textContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-        tonalElevation = 6.dp,
-    )
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 24.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        icon()
+        Spacer(Modifier.width(18.dp))
+        Text(
+            label,
+            style = MaterialTheme.typography.bodyLarge,
+            color = tint,
+        )
+    }
 }
 
 /**
  * ADR 0004's "From-scratch dashes clone a manifest": a phone-authored
- * dashboard takes its channel contract from an imported entry, never from a
- * new export. With no imported entry there is nothing to clone, so the dialog
- * says so and offers only Cancel.
+ * dashboard takes its channel contract from an imported entry. The sheet is
+ * a Material 3 bottom sheet opened by the shell's New dashboard FAB; with no
+ * imported entry it explains why and offers Import instead of a dead Create.
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun NewDashboardDialog(
+private fun NewDashboardSheet(
     donors: List<LibraryEntry>,
     onDismiss: () -> Unit,
+    onImport: () -> Unit,
     onCreate: (name: String, donorId: String) -> Unit,
 ) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var name by remember { mutableStateOf("") }
     var donorId by remember(donors) { mutableStateOf(donors.firstOrNull()?.id) }
-    val canCreate = name.isNotBlank() && donorId != null
+    val cleanName = name.trim()
+    val canCreate = cleanName.isNotEmpty() &&
+        cleanName.length <= MAX_DASHBOARD_NAME_LENGTH &&
+        donorId != null
 
-    AlertDialog(
+    ModalBottomSheet(
         onDismissRequest = onDismiss,
-        title = { Text("New dashboard") },
-        text = {
+        sheetState = sheetState,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .imePadding()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 24.dp)
+                .padding(bottom = 28.dp),
+        ) {
+            Text("New dashboard", style = MaterialTheme.typography.headlineSmall)
+            Spacer(Modifier.height(10.dp))
             if (donors.isEmpty()) {
                 Text(
-                    "A new dashboard needs a channel source. Import a .gdash bundle " +
+                    "A new dashboard needs a channels source. Import a .gdash bundle " +
                         "from LibreTune first — the new dashboard copies its channels " +
                         "(the decode contract) and its catalogue.",
                     style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                Spacer(Modifier.height(16.dp))
+                Button(onClick = onImport) {
+                    Icon(
+                        painterResource(R.drawable.ic_upload),
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text("Import")
+                }
+                Spacer(Modifier.height(4.dp))
+                TextButton(onClick = onDismiss) { Text("Cancel") }
             } else {
-                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-                    OutlinedTextField(
-                        value = name,
-                        onValueChange = { name = it },
-                        modifier = Modifier.fillMaxWidth(),
-                        singleLine = true,
-                        label = { Text("Name") },
-                    )
-                    Spacer(Modifier.height(12.dp))
-                    Text(
-                        "Channels source",
-                        style = MaterialTheme.typography.labelLarge,
-                    )
-                    Text(
-                        "The new dashboard copies this dashboard's channels and catalogue. " +
-                            "Compass and G-meter channels are always available.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    donors.forEach { donor ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { donorId = donor.id }
-                                .padding(vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            RadioButton(
-                                selected = donor.id == donorId,
-                                onClick = { donorId = donor.id },
-                            )
-                            Text(
-                                donor.name,
-                                modifier = Modifier.padding(start = 4.dp),
-                                style = MaterialTheme.typography.bodyLarge,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = {
+                        if (it.length <= MAX_DASHBOARD_NAME_LENGTH) name = it
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    label = { Text("Name") },
+                    supportingText = {
+                        Text("${name.length} / $MAX_DASHBOARD_NAME_LENGTH")
+                    },
+                )
+                Spacer(Modifier.height(12.dp))
+                Text(
+                    "Channels source",
+                    style = MaterialTheme.typography.titleSmall,
+                )
+                Text(
+                    "The new dashboard copies this dashboard's channels and catalogue. " +
+                        "Compass and G-meter channels are always available.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(4.dp))
+                donors.forEach { donor ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { donorId = donor.id }
+                            .padding(vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        RadioButton(
+                            selected = donor.id == donorId,
+                            onClick = { donorId = donor.id },
+                        )
+                        Text(
+                            donor.name,
+                            modifier = Modifier.padding(start = 6.dp),
+                            style = MaterialTheme.typography.bodyLarge,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        "The dashboard starts as one empty page.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
                 }
-            }
-        },
-        confirmButton = {
-            if (donors.isNotEmpty()) {
-                TextButton(
-                    enabled = canCreate,
-                    onClick = { donorId?.let { onCreate(name.trim(), it) } },
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "The dashboard starts as one empty page.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(16.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("Create")
+                    TextButton(onClick = onDismiss) { Text("Cancel") }
+                    Spacer(Modifier.width(8.dp))
+                    Button(
+                        enabled = canCreate,
+                        onClick = { donorId?.let { onCreate(cleanName, it) } },
+                    ) {
+                        Text("Create")
+                    }
                 }
             }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
-        shape = RoundedCornerShape(28.dp),
-        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-        titleContentColor = MaterialTheme.colorScheme.onSurface,
-        textContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-        tonalElevation = 6.dp,
-    )
+        }
+    }
 }
 
 /**
@@ -525,82 +722,6 @@ private fun ReimportOption(
 }
 
 /**
- * The card's actions (issue #57). Export opens this instead of the picker
- * directly, so share and rename live on the same surface the export does
- * without adding buttons to every card: on a phone in a car the card is one
- * row, and the name needs its width more than the actions do.
- *
- * Save to file is first because it is the primary path and stays exactly the
- * flow #56 verified: the system picker names and places the file.
- */
-@Composable
-private fun EntryActionsDialog(
-    entry: LibraryEntry,
-    onSave: () -> Unit,
-    onShare: () -> Unit,
-    onRename: () -> Unit,
-    onReviseWithAi: () -> Unit,
-    onDismiss: () -> Unit,
-) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = {
-            Text(entry.name, maxLines = 2, overflow = TextOverflow.Ellipsis)
-        },
-        text = {
-            Column {
-                EntryAction(
-                    title = "Save to file…",
-                    detail = "Choose where the .gdash goes — Downloads, Drive, anywhere the picker offers.",
-                    onClick = onSave,
-                )
-                EntryAction(
-                    title = "Share…",
-                    detail = "Send the .gdash to another app.",
-                    onClick = onShare,
-                )
-                EntryAction(
-                    title = "Rename…",
-                    detail = "Change the name the library shows and every export carries.",
-                    onClick = onRename,
-                )
-                EntryAction(
-                    title = "Revise with AI…",
-                    detail = "Open the authoring chat with this dashboard's current design; " +
-                        "accepting creates a new library entry.",
-                    onClick = onReviseWithAi,
-                )
-            }
-        },
-        confirmButton = {},
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
-        shape = RoundedCornerShape(28.dp),
-        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-        titleContentColor = MaterialTheme.colorScheme.onSurface,
-        textContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-        tonalElevation = 6.dp,
-    )
-}
-
-/** One tappable row in [EntryActionsDialog], in the re-import dialog's shape. */
-@Composable
-private fun EntryAction(title: String, detail: String, onClick: () -> Unit) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(vertical = 10.dp),
-    ) {
-        Text(title, style = MaterialTheme.typography.bodyLarge)
-        Text(
-            detail,
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-    }
-}
-
-/**
  * The rename dialog (issue #57), pre-filled with the name the library shows.
  * The dash document's name is the source of truth, so this is the name every
  * export carries; Cancel is harmless and a blank field cannot be confirmed.
@@ -665,97 +786,63 @@ private fun RenameDialog(
 @Composable
 private fun EmptyState(onImport: () -> Unit) {
     Column(
-        modifier = Modifier.fillMaxSize().padding(32.dp),
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(32.dp),
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
+        Surface(
+            shape = RoundedCornerShape(24.dp),
+            color = MaterialTheme.colorScheme.primaryContainer,
+            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+        ) {
+            Icon(
+                painterResource(R.drawable.ic_dashboard),
+                contentDescription = null,
+                modifier = Modifier.padding(18.dp).size(36.dp),
+            )
+        }
+        Spacer(Modifier.height(16.dp))
         Text("No dashboards yet", style = MaterialTheme.typography.headlineSmall)
         Spacer(Modifier.height(8.dp))
         Text(
-            "Design the dash in LibreTune, export it as a .gdash bundle, then bring the file here. " +
-                "The viewer only displays — it never writes to the ECU.",
+            "Import a .gdash bundle from LibreTune, or tap New dashboard to start from " +
+                "an imported dashboard's channels source. Dashboards display data and " +
+                "never write to the ECU.",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Spacer(Modifier.height(20.dp))
-        FilledTonalButton(onClick = onImport) { Text("Import a bundle") }
-        Spacer(Modifier.height(12.dp))
-        Text(
-            "A dashboard runs a test signal once you switch it on from the chrome bar.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-    }
-}
-
-@Composable
-private fun EntryCard(
-    entry: LibraryEntry,
-    thumbnailFor: (String) -> File?,
-    onOpen: () -> Unit,
-    onActions: () -> Unit,
-) {
-    Card(
-        onClick = onOpen,
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceContainer,
-        ),
-    ) {
-        Row(
-            modifier = Modifier.padding(12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Thumbnail(entry.id, entry.name, thumbnailFor)
-            Column(modifier = Modifier.padding(start = 14.dp).weight(1f)) {
-                Text(
-                    entry.name,
-                    style = MaterialTheme.typography.titleMedium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    "${countLabel(entry.pages, "page")} · " +
-                        "${countLabel(entry.gauges, "gauge")} · " +
-                        countLabel(entry.instances, "instance"),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                if (entry.signature != null) {
-                    Spacer(Modifier.height(8.dp))
-                    SignatureChip(entry.signature)
-                }
-            }
-            // The entry's documents travel back to LibreTune as a .gdash; the
-            // dialog behind this opens with save as the first, primary option
-            // (issue #57).
-            TextButton(onClick = onActions) { Text("Export") }
+        Button(onClick = onImport) {
+            Icon(
+                painterResource(R.drawable.ic_upload),
+                contentDescription = null,
+                modifier = Modifier.size(18.dp),
+            )
+            Spacer(Modifier.width(8.dp))
+            Text("Import a bundle")
         }
     }
 }
 
-/** The INI the bundle was exported against, shown as neutral metadata. */
 @Composable
-private fun SignatureChip(signature: String) {
-    Surface(
-        shape = RoundedCornerShape(50),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+private fun SearchEmptyState(query: String, onClear: () -> Unit) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(32.dp),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Text(
-            "INI · $signature",
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-            style = MaterialTheme.typography.labelSmall,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
+            "No dashboards match \"${query.trim()}\"",
+            style = MaterialTheme.typography.titleMedium,
         )
+        Spacer(Modifier.height(8.dp))
+        TextButton(onClick = onClear) { Text("Clear search") }
     }
 }
-
-private fun countLabel(count: Int, noun: String): String =
-    "$count $noun${if (count == 1) "" else "s"}"
 
 /**
  * A rendered first page once the surface has cached one, otherwise a
@@ -768,13 +855,13 @@ private fun Thumbnail(id: String, name: String, thumbnailFor: (String) -> File?)
     val bitmap = remember(file, file?.lastModified()) {
         file?.let { runCatching { BitmapFactory.decodeFile(it.path) }.getOrNull() }
     }
-    val shape = RoundedCornerShape(12.dp)
+    val shape = RoundedCornerShape(10.dp)
 
     if (bitmap != null) {
         Image(
             bitmap = bitmap.asImageBitmap(),
             contentDescription = null,
-            modifier = Modifier.size(104.dp, 59.dp).clip(shape),
+            modifier = Modifier.size(88.dp, 50.dp).clip(shape),
         )
         return
     }
@@ -784,14 +871,14 @@ private fun Thumbnail(id: String, name: String, thumbnailFor: (String) -> File?)
     val end = Color.hsv(hue.toFloat(), 0.55f, 0.10f)
     Box(
         modifier = Modifier
-            .size(104.dp, 59.dp)
+            .size(88.dp, 50.dp)
             .clip(shape)
             .background(Brush.linearGradient(listOf(start, end))),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             name.take(2).uppercase(),
-            style = MaterialTheme.typography.titleLarge,
+            style = MaterialTheme.typography.titleMedium,
             fontFamily = FontFamily.Monospace,
             fontWeight = FontWeight.Bold,
             color = Color(0xFFB8FFD0),

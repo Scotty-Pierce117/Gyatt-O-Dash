@@ -18,8 +18,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.ui.res.painterResource
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -480,37 +483,48 @@ private fun EditBubblePanel(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(2.dp),
             ) {
-                BubbleAction("✓", "Done", onClick = onDone, modifier = Modifier.weight(1f))
                 BubbleAction(
-                    "⇩",
-                    if (savedFlash) "Saved" else "Save",
+                    label = "Done",
+                    onClick = onDone,
+                    modifier = Modifier.weight(1f),
+                ) { BubbleIcon(Icons.Filled.Check) }
+                BubbleAction(
+                    label = if (savedFlash) "Saved" else "Save",
                     enabled = dirty && !savedFlash,
                     onClick = onSave,
                     modifier = Modifier.weight(1f),
-                )
-                BubbleAction("↶", "Undo", enabled = canUndo, onClick = onUndo, modifier = Modifier.weight(1f))
-                BubbleAction("↷", "Redo", enabled = canRedo, onClick = onRedo, modifier = Modifier.weight(1f))
+                ) { BubbleIcon(painterResource(R.drawable.ic_save)) }
+                BubbleAction(
+                    label = "Undo",
+                    enabled = canUndo,
+                    onClick = onUndo,
+                    modifier = Modifier.weight(1f),
+                ) { BubbleIcon(painterResource(R.drawable.ic_undo)) }
+                BubbleAction(
+                    label = "Redo",
+                    enabled = canRedo,
+                    onClick = onRedo,
+                    modifier = Modifier.weight(1f),
+                ) { BubbleIcon(painterResource(R.drawable.ic_redo)) }
             }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 BubbleAction(
-                    "▦",
-                    "Grid",
+                    label = "Grid",
                     active = gridOn,
                     onClick = onToggleGrid,
                     modifier = Modifier.weight(1f),
-                )
+                ) { BubbleIcon(painterResource(R.drawable.ic_grid)) }
                 Box(modifier = Modifier.weight(1f)) {
                     BubbleAction(
-                        "⊞",
-                        "Align",
+                        label = "Align",
                         enabled = canAlign,
                         active = alignOpen,
                         onClick = { alignOpen = true },
                         modifier = Modifier.fillMaxWidth(),
-                    )
+                    ) { BubbleIcon(painterResource(R.drawable.ic_align)) }
                     DropdownMenu(
                         expanded = alignOpen && canAlign,
                         onDismissRequest = { alignOpen = false },
@@ -527,46 +541,62 @@ private fun EditBubblePanel(
                     }
                 }
                 BubbleAction(
-                    "◧",
-                    "Background",
+                    label = "Background",
                     onClick = onBackground,
                     modifier = Modifier.weight(1f),
-                )
+                ) { BubbleIcon(painterResource(R.drawable.ic_background)) }
                 BubbleAction(
-                    "↺",
-                    "Reset to baseline",
+                    label = "Reset to baseline",
                     enabled = canReset,
                     onClick = onResetAll,
                     modifier = Modifier.weight(1f),
-                )
+                ) { BubbleIcon(painterResource(R.drawable.ic_reset)) }
             }
             // Adding is the one command that grows the dash rather than
             // changing it, so it gets its own full-width row (issue #65).
             Row(modifier = Modifier.fillMaxWidth()) {
                 BubbleAction(
-                    "+",
-                    "Add gauge",
+                    label = "Add gauge",
                     onClick = onAddGauge,
                     modifier = Modifier.fillMaxWidth(),
-                )
+                ) { BubbleIcon(Icons.Filled.Add) }
             }
         }
     }
 }
 
+/** One 16dp Material icon inside a [BubbleAction]. */
+@Composable
+private fun BubbleIcon(imageVector: androidx.compose.ui.graphics.vector.ImageVector) {
+    Icon(
+        imageVector,
+        contentDescription = null,
+        modifier = Modifier.size(16.dp).clearAndSetSemantics {},
+    )
+}
+
+/** One 16dp curated drawable inside a [BubbleAction]. */
+@Composable
+private fun BubbleIcon(painter: androidx.compose.ui.graphics.painter.Painter) {
+    Icon(
+        painter,
+        contentDescription = null,
+        modifier = Modifier.size(16.dp).clearAndSetSemantics {},
+    )
+}
+
 /**
- * One labelled icon in the panel: a glyph over the word it stands for. The
- * glyphs are text because the core icon set carries no grid, align, save or
- * reset; the label is what a screen reader and a glance both read.
+ * One labelled icon in the panel: a Material icon over the word it stands for;
+ * the label is what a screen reader and a glance both read.
  */
 @Composable
 private fun BubbleAction(
-    glyph: String,
     label: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     active: Boolean = false,
+    icon: @Composable () -> Unit,
 ) {
     val colours = MaterialTheme.colorScheme
     Surface(
@@ -586,14 +616,8 @@ private fun BubbleAction(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center,
         ) {
-            // The glyph is decoration; the label below already names the action.
-            Text(
-                glyph,
-                fontSize = 15.sp,
-                lineHeight = 15.sp,
-                maxLines = 1,
-                modifier = Modifier.clearAndSetSemantics {},
-            )
+            // The icon is decoration; the label below already names the action.
+            icon()
             Text(
                 label,
                 style = MaterialTheme.typography.labelSmall,

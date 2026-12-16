@@ -1,5 +1,6 @@
 package dev.gyattodash.app
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -8,6 +9,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
@@ -87,6 +89,8 @@ fun PasteDashboardScreen(
 
     val shownError = localError ?: error
 
+    BackHandler(enabled = true) { onBack() }
+
     Scaffold(
         topBar = {
             TopAppBar(
@@ -102,6 +106,7 @@ fun PasteDashboardScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
+                .imePadding()
                 .padding(horizontal = 14.dp, vertical = 8.dp),
         ) {
             Text(

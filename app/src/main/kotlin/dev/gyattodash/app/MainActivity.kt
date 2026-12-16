@@ -1,30 +1,73 @@
 package dev.gyattodash.app
 
-import android.os.Bundle
+import android.content.Context
 import android.content.Intent
+import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
-import androidx.core.content.FileProvider
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.unit.dp
+import androidx.core.content.FileProvider
 import dev.gyattodash.decoder.Exports
+import dev.gyattodash.decoder.LlmProviderConfig
+import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
+
+    /** A paste request from a standalone AuthoringActivity menu (onNewIntent safe). */
+    private val openPasteRequest = mutableStateOf(false)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enableGyattEdgeToEdge()
+        if (intent?.getBooleanExtra(EXTRA_OPEN_PASTE, false) == true) {
+            openPasteRequest.value = true
+            intent.removeExtra(EXTRA_OPEN_PASTE)
+        }
         val store = LibraryStore(this)
         // ADR 0004's one-time upgrade: every frozen <id>.gdash +
         // <id>.overrides.json pair thaws into documents with its patches
@@ -53,6 +96,14 @@ class MainActivity : ComponentActivity() {
         }
         val settingsStore = SettingsStore(this)
         val authoringConfigStore = EncryptedAuthoringConfigStore(this)
+        // The embedded AI tab shares its persisted conversation store, skill
+        // and config with the standalone AuthoringActivity wrapper.
+        val authoringState = AuthoringHostState(
+            skillPrompt = AuthoringPack.read(this),
+            store = store,
+            conversations = AuthoringConversations(File(filesDir, "authoring_conversations")),
+            configStore = authoringConfigStore,
+        )
         setContent {
             var settings by remember { mutableStateOf(settingsStore.load()) }
             var authoringConfig by remember { mutableStateOf(authoringConfigStore.load()) }
@@ -72,35 +123,75 @@ class MainActivity : ComponentActivity() {
                         // place keeps the stored order identical to the taps.
                         settingsStore.save(next)
                     },
+                    authoringState = authoringState,
+                    openPasteRequest = openPasteRequest,
                 )
             }
         }
     }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.getBooleanExtra(EXTRA_OPEN_PASTE, false)) {
+            openPasteRequest.value = true
+            intent.removeExtra(EXTRA_OPEN_PASTE)
+        }
+    }
+
+    companion object {
+        private const val EXTRA_OPEN_PASTE = "dev.gyattodash.app.OPEN_PASTE_DASHBOARD"
+
+        /** Opens MainActivity directly on the full-screen Paste dashboard JSON flow. */
+        fun pasteIntent(context: Context): Intent = Intent(context, MainActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            putExtra(EXTRA_OPEN_PASTE, true)
+        }
+    }
 }
 
+/**
+ * One row of the bottom navigation shell. Inactive tabs stay composed in a
+ * zero-size box so AI chat streaming and home search state survive tab
+ * switches; focus is dropped when a tab hides.
+ */
 @Composable
-fun App(
+private fun TabSlot(active: Boolean, content: @Composable () -> Unit) {
+    val focusManager = LocalFocusManager.current
+    LaunchedEffect(active) {
+        if (!active) focusManager.clearFocus()
+    }
+    Box(modifier = if (active) Modifier.fillMaxSize() else Modifier.size(0.dp)) {
+        content()
+    }
+}
+
+private fun crashBannerText(report: String): String =
+    "The last run crashed:\n" + report.lineSequence().take(6).joinToString("\n")
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun App(
     store: LibraryStore,
     settings: Settings,
-    authoringConfig: dev.gyattodash.decoder.LlmProviderConfig,
-    onAuthoringConfig: (dev.gyattodash.decoder.LlmProviderConfig) -> Unit,
+    authoringConfig: LlmProviderConfig,
+    onAuthoringConfig: (LlmProviderConfig) -> Unit,
     activity: ComponentActivity,
     onSettings: (Settings) -> Unit,
+    authoringState: AuthoringHostState,
+    openPasteRequest: MutableState<Boolean> = remember { mutableStateOf(false) },
 ) {
     var entries by remember { mutableStateOf(store.entries()) }
-    // Cold launch lands on the library (issue #46). The index still records the
-    // last-used dashboard — `markOpened` below and `LibraryStore.lastUsed()`
-    // keep that mark for a future resume affordance — but remembering is not
-    // resuming: nothing auto-opens, and opening a dash stays one tap.
+    // Cold launch lands on the Dashboards tab (issue #46); opening still uses
+    // the library state switch below rather than a navigation library.
     var openId by rememberSaveable { mutableStateOf<String?>(null) }
-    // Settings is app-scoped, so the library can open the same surface the
-    // dashboard chrome does, with Back returning here. A recreation keeps the
-    // overlay exactly where it was: settings is part of the session, and a
-    // headlight day/night switch used to dump the user back on the library
-    // with the overlay gone.
-    var settingsOpen by rememberSaveable { mutableStateOf(false) }
+    var selectedTab by rememberSaveable { mutableStateOf(AppTab.Dashboards) }
+    var aiVisited by rememberSaveable { mutableStateOf(false) }
+    var newDashboardOpen by rememberSaveable { mutableStateOf(false) }
+    var authoringFullScreen by remember { mutableStateOf(false) }
     val context = LocalContext.current
-    // A failed export names the gauge and the channel; it is not a banner.
+    val snackbarHostState = remember { SnackbarHostState() }
+    // A failed export names the gauge and the channel; it is not a snackbar.
     var exportError by remember { mutableStateOf<String?>(null) }
     // The export text waits here for the system's create-document picker: the
     // user names the file and chooses the destination (issue #56). A dismissed
@@ -111,29 +202,69 @@ fun App(
     var pendingImport by remember { mutableStateOf<PendingImport?>(null) }
     // Whole-dashboard authoring (issue #73): the full-screen paste editor, its
     // kept text/error, and the staged preview waiting for Accept or Discard.
-    var pasteOpen by remember { mutableStateOf(false) }
+    var pasteOpen by rememberSaveable { mutableStateOf(false) }
     var pasteText by remember { mutableStateOf("") }
     var pasteError by remember { mutableStateOf<String?>(null) }
     var pasteBusy by remember { mutableStateOf(false) }
     var staged by remember { mutableStateOf<StagedDashboard?>(null) }
     var previewBusy by remember { mutableStateOf(false) }
     var previewMessage by remember { mutableStateOf<String?>(null) }
-    // A crash in the car has no adb: show the previous one until dismissed.
-    var message by remember {
-        mutableStateOf(
-            CrashLog.read(context)?.let { report ->
-                "The last run crashed:\n" + report.lineSequence().take(6).joinToString("\n")
-            },
-        )
+    // A crash in the car has no adb: home shows the previous report until
+    // dismissed, and its dismiss clears CrashLog. Ordinary messages never
+    // touch CrashLog (overhaul phase 1A note); they are snackbars below.
+    var crashBanner by remember {
+        mutableStateOf(CrashLog.read(context)?.let(::crashBannerText))
     }
+    var message by remember { mutableStateOf<String?>(null) }
+    var pendingUndo by remember { mutableStateOf<PendingUndo?>(null) }
+    var crashLogEpoch by remember { mutableStateOf(0) }
     val scope = rememberCoroutineScope()
 
-    // The authoring window writes new gauges/dashboards; refreshing on return
-    // makes accepted designs visible in the library immediately.
-    val authoringLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.StartActivityForResult(),
-    ) {
-        entries = store.entries()
+    LaunchedEffect(selectedTab) {
+        if (selectedTab == AppTab.AI) aiVisited = true
+    }
+    // Re-read the crash report when returning to the home tab so a crash log
+    // cleared from Settings → Diagnostics does not leave a stale banner.
+    LaunchedEffect(selectedTab, openId, pasteOpen, staged?.stagedId) {
+        if (selectedTab == AppTab.Dashboards && openId == null && !pasteOpen && staged == null) {
+            crashBanner = CrashLog.read(context)?.let(::crashBannerText)
+        }
+    }
+    LaunchedEffect(openPasteRequest.value) {
+        if (openPasteRequest.value) {
+            pasteOpen = true
+            pasteError = null
+            openPasteRequest.value = false
+        }
+    }
+    // Transient feedback messages are snackbars; CrashLog is untouched.
+    LaunchedEffect(message) {
+        val text = message ?: return@LaunchedEffect
+        snackbarHostState.showSnackbar(text)
+        if (message == text) message = null
+    }
+    // Delete Undo: a newer delete cancels/replaces the previous snackbar and
+    // owns its token; the older token stays safely in the durable trash and
+    // is swept at next store init (phase 1A semantics).
+    LaunchedEffect(pendingUndo) {
+        val undo = pendingUndo ?: return@LaunchedEffect
+        val result = snackbarHostState.showSnackbar(
+            message = "Deleted \"${undo.name}\"",
+            actionLabel = "Undo",
+            withDismissAction = true,
+            duration = SnackbarDuration.Long,
+        )
+        if (result == SnackbarResult.ActionPerformed) {
+            scope.launch {
+                val restored = withContext(Dispatchers.IO) { store.restoreDeleted(undo.token) }
+                entries = store.entries()
+                message = when (restored) {
+                    is RestoreResult.Ok -> "Restored \"${restored.entry.name}\"."
+                    is RestoreResult.Failed -> restored.message
+                }
+            }
+        }
+        if (pendingUndo == undo) pendingUndo = null
     }
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -221,6 +352,41 @@ fun App(
         }
     }
 
+    val onSaveAuthoringSkill: () -> Unit = {
+        val text = AuthoringPack.read(context)
+        if (text == null) {
+            message = "The authoring skill could not be read."
+        } else {
+            pendingSkillText = text
+            runCatching { skillSaver.launch(AuthoringPack.SUGGESTED_NAME) }
+                .onFailure {
+                    pendingSkillText = null
+                    message = "There is no file picker to save the skill: ${it.message}"
+                }
+        }
+    }
+    val onShareAuthoringSkill: () -> Unit = {
+        val text = AuthoringPack.read(context)
+        if (text == null) {
+            message = "The authoring skill could not be read."
+        } else {
+            runCatching {
+                val send = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_SUBJECT, AuthoringPack.SHARE_SUBJECT)
+                    putExtra(Intent.EXTRA_TEXT, text)
+                }
+                context.startActivity(Intent.createChooser(send, "Share authoring skill"))
+            }.onFailure {
+                message = "Could not open the share sheet: ${it.message}"
+            }
+        }
+    }
+    val onPasteDashboard: () -> Unit = {
+        pasteOpen = true
+        pasteError = null
+    }
+
     val resolveReimport: (PendingImport, ReimportChoice) -> Unit = { pending, choice ->
         pendingImport = null
         scope.launch {
@@ -235,6 +401,30 @@ fun App(
                     }
                 is ImportResult.Failed -> result.message
                 is ImportResult.NeedsDecision -> "The import could not be completed."
+            }
+        }
+    }
+
+    val duplicateEntry: (LibraryEntry) -> Unit = { entry ->
+        scope.launch {
+            val result = withContext(Dispatchers.IO) { store.duplicate(entry.id) }
+            entries = store.entries()
+            message = when (result) {
+                is DuplicateResult.Ok -> "Duplicated as \"${result.entry.name}\"."
+                is DuplicateResult.Failed -> result.message
+            }
+        }
+    }
+    val deleteEntry: (LibraryEntry) -> Unit = { entry ->
+        scope.launch {
+            val result = withContext(Dispatchers.IO) { store.deleteForUndo(entry.id) }
+            entries = store.entries()
+            when (result) {
+                is DeleteResult.Ok -> pendingUndo = latestPendingUndo(
+                    pendingUndo,
+                    PendingUndo(token = result.token, entryId = entry.id, name = entry.name),
+                )
+                is DeleteResult.Failed -> message = result.message
             }
         }
     }
@@ -264,6 +454,7 @@ fun App(
                         pasteOpen = false
                         pasteText = ""
                         pasteError = null
+                        selectedTab = AppTab.Dashboards
                         openId = result.entry.id
                         scope.launch(Dispatchers.IO) { store.markOpened(result.entry.id) }
                     }
@@ -285,311 +476,364 @@ fun App(
         }
     }
 
-    if (activeStaged != null) {
-        // The staged entry opens read-only on the dashboard screen, without an
-        // index row; Accept indexes it and stays on the dashboard, Discard
-        // deletes the staged files and returns to the paste screen.
-        val opened = remember(activeStaged.stagedId) { store.open(activeStaged.stagedId) }
-        DashboardScreen(
-            entry = activeStaged.entry,
-            bundle = (opened as? OpenResult.Ready)?.bundle,
-            bundleJson = (opened as? OpenResult.Ready)?.bundleJson,
-            openError = (opened as? OpenResult.Unreadable)?.message,
-            store = store,
-            settings = settings,
-            onSettings = onSettings,
-            authoringConfig = authoringConfig,
-            onAuthoringConfig = onAuthoringConfig,
-            onBack = discardStaged,
-            preview = StagedPreviewUi(
-                warnings = activeStaged.warnings,
-                busy = previewBusy,
-                message = previewMessage,
-                onAccept = acceptStaged,
-                onDiscard = discardStaged,
-            ),
-        )
-    } else if (pasteOpen) {
-        PasteDashboardScreen(
-            text = pasteText,
-            onTextChange = { pasteText = it },
-            sources = donors,
-            error = pasteError,
-            busy = pasteBusy,
-            onError = { pasteError = it },
-            onStage = { text, donorId ->
-                pasteBusy = true
-                pasteError = null
-                scope.launch {
-                    val result = withContext(Dispatchers.IO) {
-                        store.stagePasted(text, donorId)
-                    }
-                    pasteBusy = false
-                    when (result) {
-                        is StageResult.Ok -> {
-                            previewMessage = null
-                            pasteError = null
-                            staged = result.staged
-                        }
-                        is StageResult.Refused -> pasteError = result.message
-                    }
-                }
-            },
-            onImport = {
-                picker.launch(
-                    arrayOf("application/json", "application/octet-stream", "text/plain", "*/*"),
-                )
-            },
-            onBack = {
-                pasteOpen = false
-                pasteError = null
-            },
-        )
-    } else if (open == null) {
-        LibraryScreen(
-            entries = entries,
-            donors = donors,
-            message = message,
-            exportError = exportError,
-            pendingImport = pendingImport,
-            thumbnailFor = { id -> store.thumbnail(id) },
-            onDismissMessage = {
-                message = null
-                CrashLog.clear(context)
-            },
-            onDismissExportError = { exportError = null },
-            onChooseReimport = { choice ->
-                pendingImport?.let { resolveReimport(it, choice) }
-            },
-            onDismissReimport = { pendingImport = null },
-            onImport = { picker.launch(arrayOf("application/json", "application/octet-stream", "text/plain", "*/*")) },
-            onCreateDashboard = { name, donorId ->
-                scope.launch {
-                    val result = withContext(Dispatchers.IO) { store.create(name, donorId) }
-                    entries = store.entries()
-                    message = when (result) {
-                        is CreateResult.Ok -> "Created \"${result.entry.name}\"."
-                        is CreateResult.Failed -> result.message
-                    }
-                }
-            },
-            onOpen = { entry ->
-                openId = entry.id
-                scope.launch(Dispatchers.IO) { store.markOpened(entry.id) }
-            },
-            onExport = { entry ->
-                scope.launch {
-                    // The re-bundle is the phone's documents against the
-                    // Baseline (ADR 0004). The text is produced first, so a
-                    // failure is reported here rather than after the picker
-                    // has asked where to put a file that cannot exist.
-                    val exported = withContext(Dispatchers.IO) {
-                        runCatching { store.exportText(entry.id) }
-                    }
-                    exported.onSuccess { outcome ->
-                        pendingExport = PendingExport(
-                            name = entry.name,
-                            text = outcome.text,
-                            unresolved = outcome.unresolved,
+    val externalFullScreen = activeStaged != null || pasteOpen || open != null
+    val showBar = bottomBarVisible(
+        openDashboard = open != null,
+        pasteOpen = pasteOpen,
+        stagedPreview = activeStaged != null,
+        authoringFullScreen = authoringFullScreen,
+    )
+
+    // System Back on a top-level tab returns to Dashboards before leaving the
+    // app; a chat's own BackHandler (composed later) wins while it is active.
+    BackHandler(enabled = selectedTab != AppTab.Dashboards && !externalFullScreen && !authoringFullScreen) {
+        tabBackTarget(selectedTab)?.let { selectedTab = it }
+    }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        Scaffold(
+            modifier = Modifier.fillMaxSize(),
+            contentWindowInsets = WindowInsets(0, 0, 0, 0),
+            bottomBar = {
+                if (showBar) {
+                    NavigationBar {
+                        NavigationBarItem(
+                            selected = selectedTab == AppTab.Dashboards,
+                            onClick = { selectedTab = AppTab.Dashboards },
+                            icon = {
+                                Icon(
+                                    painterResource(R.drawable.ic_dashboard),
+                                    contentDescription = null,
+                                )
+                            },
+                            label = { Text(AppTab.Dashboards.label) },
                         )
-                        // The suggested name is the dashboard id, exactly as
-                        // the app named the intermediate file; the picker's
-                        // field is editable, so this is a default, not a limit.
-                        runCatching { exportSaver.launch("${entry.id}.gdash") }
-                            .onFailure {
-                                pendingExport = null
-                                exportError =
-                                    "There is no file picker to save the export: ${it.message}"
-                            }
-                    }.onFailure {
-                        exportError = it.message ?: "The export failed."
+                        NavigationBarItem(
+                            selected = selectedTab == AppTab.AI,
+                            onClick = { selectedTab = AppTab.AI },
+                            icon = {
+                                Icon(
+                                    painterResource(R.drawable.ic_auto_awesome),
+                                    contentDescription = null,
+                                )
+                            },
+                            label = { Text(AppTab.AI.label) },
+                        )
+                        NavigationBarItem(
+                            selected = selectedTab == AppTab.Settings,
+                            onClick = { selectedTab = AppTab.Settings },
+                            icon = {
+                                Icon(
+                                    Icons.Filled.Settings,
+                                    contentDescription = null,
+                                )
+                            },
+                            label = { Text(AppTab.Settings.label) },
+                        )
                     }
                 }
             },
-            onShare = { entry ->
-                scope.launch {
-                    // Issue #57: Share reuses the store's own export file —
-                    // `dashboards/exports/<id>.gdash`, which the FileProvider's
-                    // root already exposes — so the save path is untouched and
-                    // never writes a copy the user did not choose.
-                    val shared = withContext(Dispatchers.IO) {
-                        runCatching { store.export(entry.id) }
-                    }
-                    shared.onSuccess { outcome ->
-                        runCatching {
-                            val uri = FileProvider.getUriForFile(
-                                context,
-                                "${context.packageName}.files",
-                                outcome.file,
-                            )
-                            val send = Intent(Intent.ACTION_SEND).apply {
-                                type = "application/json"
-                                putExtra(Intent.EXTRA_STREAM, uri)
-                                putExtra(Intent.EXTRA_SUBJECT, entry.name)
-                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                            }
-                            context.startActivity(Intent.createChooser(send, "Share dashboard"))
-                        }.onFailure {
-                            Diag.event("export", "sharing \"${entry.name}\" failed: ${it.message}")
-                            exportError = "The export could not be shared: ${it.message}"
-                        }
-                        // #55's rule is about the export, not the route: the
-                        // file exists, so what it could not resolve is named.
-                        unresolvedMessage(entry.name, outcome.unresolved)?.let { message = it }
-                    }.onFailure {
-                        exportError = it.message ?: "The export failed."
-                    }
+            floatingActionButton = {
+                AnimatedVisibility(
+                    visible = showBar &&
+                        !authoringFullScreen &&
+                        selectedTab == AppTab.Dashboards,
+                    enter = fadeIn() + scaleIn(initialScale = 0.85f),
+                    exit = fadeOut() + scaleOut(targetScale = 0.85f),
+                ) {
+                    ExtendedFloatingActionButton(
+                        onClick = { newDashboardOpen = true },
+                        icon = { Icon(Icons.Filled.Add, contentDescription = null) },
+                        text = { Text("New dashboard") },
+                    )
                 }
             },
-            onRename = { entry, name ->
-                scope.launch {
-                    val result = withContext(Dispatchers.IO) { store.rename(entry.id, name) }
-                    // The library sorts by name, so a rename is also a re-order:
-                    // re-read rather than patching the list in place.
-                    entries = store.entries()
-                    message = when (result) {
-                        is RenameResult.Ok -> "Renamed to \"${result.entry.name}\"."
-                        is RenameResult.Failed -> result.message
-                    }
-                }
-            },
-            onReviseWithAi = { entry ->
-                scope.launch {
-                    val opened = withContext(Dispatchers.IO) {
-                        runCatching { store.open(entry.id) }.getOrNull()
-                    }
-                    when (opened) {
-                        is OpenResult.Ready -> runCatching {
-                            authoringLauncher.launch(
-                                AuthoringActivity.intent(
-                                    context = context,
-                                    targetKind = ConversationTargetKind.DASHBOARD,
-                                    entryId = entry.id,
-                                    entryName = entry.name,
-                                    currentDesignJson = opened.bundleJson,
+            snackbarHost = { SnackbarHost(snackbarHostState) },
+        ) { padding ->
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(padding)
+                    .consumeWindowInsets(padding),
+            ) {
+                TabSlot(
+                    active = !externalFullScreen &&
+                        !authoringFullScreen &&
+                        selectedTab == AppTab.Dashboards,
+                ) {
+                    LibraryScreen(
+                        entries = entries,
+                        donors = donors,
+                        crashBanner = crashBanner,
+                        onDismissCrashBanner = {
+                            crashBanner = null
+                            CrashLog.clear(context)
+                            crashLogEpoch += 1
+                        },
+                        exportError = exportError,
+                        pendingImport = pendingImport,
+                        thumbnailFor = { id -> store.thumbnail(id) },
+                        newDashboardOpen = newDashboardOpen,
+                        onNewDashboardOpenChange = { newDashboardOpen = it },
+                        onDismissExportError = { exportError = null },
+                        onChooseReimport = { choice ->
+                            pendingImport?.let { resolveReimport(it, choice) }
+                        },
+                        onDismissReimport = { pendingImport = null },
+                        onImport = {
+                            picker.launch(
+                                arrayOf(
+                                    "application/json",
+                                    "application/octet-stream",
+                                    "text/plain",
+                                    "*/*",
                                 ),
                             )
-                        }.onFailure {
-                            message = "There is no authoring window to open: ${it.message}"
-                        }
-                        is OpenResult.Unreadable -> message = opened.message
-                        null -> message = "This dashboard could not be read."
-                    }
+                        },
+                        onCreateDashboard = { name, donorId ->
+                            scope.launch {
+                                val result = withContext(Dispatchers.IO) {
+                                    store.create(name, donorId)
+                                }
+                                entries = store.entries()
+                                message = when (result) {
+                                    is CreateResult.Ok -> "Created \"${result.entry.name}\"."
+                                    is CreateResult.Failed -> result.message
+                                }
+                            }
+                        },
+                        onOpen = { entry ->
+                            openId = entry.id
+                            selectedTab = AppTab.Dashboards
+                            scope.launch(Dispatchers.IO) { store.markOpened(entry.id) }
+                        },
+                        onExport = { entry ->
+                            scope.launch {
+                                // The re-bundle is the phone's documents against
+                                // the Baseline (ADR 0004). The text is produced
+                                // first, so a failure is reported here rather than
+                                // after the picker has asked where to put a file
+                                // that cannot exist.
+                                val exported = withContext(Dispatchers.IO) {
+                                    runCatching { store.exportText(entry.id) }
+                                }
+                                exported.onSuccess { outcome ->
+                                    pendingExport = PendingExport(
+                                        name = entry.name,
+                                        text = outcome.text,
+                                        unresolved = outcome.unresolved,
+                                    )
+                                    runCatching { exportSaver.launch("${entry.id}.gdash") }
+                                        .onFailure {
+                                            pendingExport = null
+                                            exportError =
+                                                "There is no file picker to save the export: ${it.message}"
+                                        }
+                                }.onFailure {
+                                    exportError = it.message ?: "The export failed."
+                                }
+                            }
+                        },
+                        onShare = { entry ->
+                            scope.launch {
+                                // Issue #57: Share reuses the store's own export
+                                // file — `dashboards/exports/<id>.gdash`, which the
+                                // FileProvider's root already exposes — so the save
+                                // path is untouched and never writes a copy the user
+                                // did not choose.
+                                val shared = withContext(Dispatchers.IO) {
+                                    runCatching { store.export(entry.id) }
+                                }
+                                shared.onSuccess { outcome ->
+                                    runCatching {
+                                        val uri = FileProvider.getUriForFile(
+                                            context,
+                                            "${context.packageName}.files",
+                                            outcome.file,
+                                        )
+                                        val send = Intent(Intent.ACTION_SEND).apply {
+                                            type = "application/json"
+                                            putExtra(Intent.EXTRA_STREAM, uri)
+                                            putExtra(Intent.EXTRA_SUBJECT, entry.name)
+                                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                        }
+                                        context.startActivity(
+                                            Intent.createChooser(send, "Share dashboard"),
+                                        )
+                                    }.onFailure {
+                                        Diag.event(
+                                            "export",
+                                            "sharing \"${entry.name}\" failed: ${it.message}",
+                                        )
+                                        exportError =
+                                            "The export could not be shared: ${it.message}"
+                                    }
+                                    // #55's rule is about the export, not the route: the
+                                    // file exists, so what it could not resolve is named.
+                                    unresolvedMessage(entry.name, outcome.unresolved)?.let {
+                                        message = it
+                                    }
+                                }.onFailure {
+                                    exportError = it.message ?: "The export failed."
+                                }
+                            }
+                        },
+                        onRename = { entry, name ->
+                            scope.launch {
+                                val result = withContext(Dispatchers.IO) {
+                                    store.rename(entry.id, name)
+                                }
+                                // The library sorts by name, so a rename is also a
+                                // re-order: re-read rather than patching the list.
+                                entries = store.entries()
+                                message = when (result) {
+                                    is RenameResult.Ok -> "Renamed to \"${result.entry.name}\"."
+                                    is RenameResult.Failed -> result.message
+                                }
+                            }
+                        },
+                        onDuplicate = duplicateEntry,
+                        onDelete = deleteEntry,
+                    )
                 }
-            },
-            onShareLog = {
-                val file = Diag.file(context)
-                if (!file.isFile || file.length() == 0L) {
-                    message = NO_DIAGNOSTICS_MESSAGE
-                } else {
-                    runCatching {
-                        val uri = FileProvider.getUriForFile(
-                            context,
-                            "${context.packageName}.files",
-                            file,
+                if (aiVisited) {
+                    TabSlot(active = !externalFullScreen && selectedTab == AppTab.AI) {
+                        AuthoringHost(
+                            state = authoringState,
+                            settings = settings,
+                            onSettings = onSettings,
+                            authoringConfig = authoringConfig,
+                            onAuthoringConfig = onAuthoringConfig,
+                            active = selectedTab == AppTab.AI && !externalFullScreen,
+                            onClose = null,
+                            onSaveSkill = onSaveAuthoringSkill,
+                            onShareSkill = onShareAuthoringSkill,
+                            onPasteDashboard = onPasteDashboard,
+                            onFullScreen = { authoringFullScreen = it },
                         )
-                        val send = Intent(Intent.ACTION_SEND).apply {
-                            type = "text/plain"
-                            putExtra(Intent.EXTRA_STREAM, uri)
-                            putExtra(Intent.EXTRA_SUBJECT, "Gyatt-O-Dash diagnostics")
-                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                        }
-                        context.startActivity(Intent.createChooser(send, "Send diagnostics"))
-                    }.onFailure { message = "Could not share the log: ${it.message}" }
-                }
-            },
-            onSettings = { settingsOpen = true },
-            onSaveAuthoringSkill = {
-                val text = AuthoringPack.read(context)
-                if (text == null) {
-                    message = "The authoring skill could not be read."
-                } else {
-                    pendingSkillText = text
-                    runCatching { skillSaver.launch(AuthoringPack.SUGGESTED_NAME) }
-                        .onFailure {
-                            pendingSkillText = null
-                            message = "There is no file picker to save the skill: ${it.message}"
-                        }
-                }
-            },
-            onShareAuthoringSkill = {
-                val text = AuthoringPack.read(context)
-                if (text == null) {
-                    message = "The authoring skill could not be read."
-                } else {
-                    runCatching {
-                        val send = Intent(Intent.ACTION_SEND).apply {
-                            type = "text/plain"
-                            putExtra(Intent.EXTRA_SUBJECT, AuthoringPack.SHARE_SUBJECT)
-                            putExtra(Intent.EXTRA_TEXT, text)
-                        }
-                        context.startActivity(Intent.createChooser(send, "Share authoring skill"))
-                    }.onFailure {
-                        message = "Could not open the share sheet: ${it.message}"
                     }
                 }
-            },
-            onInAppAuthor = {
-                runCatching { authoringLauncher.launch(AuthoringActivity.intent(context)) }
-                    .onFailure {
-                        message = "There is no authoring window to open: ${it.message}"
-                    }
-            },
-            onPasteDashboard = {
-                pasteOpen = true
-                pasteError = null
-            },
-        )
-        if (settingsOpen) {
-            // The library's Settings entry (issue #46): the same app-scoped
-            // surface the dashboard chrome opens. Drawn over the library, so a
-            // Back — the bar's or the system's — returns to it untouched.
-            BackHandler(enabled = true) { settingsOpen = false }
-            SettingsScreen(
-                frameRateFps = settings.frameRateFps,
-                pollHz = settings.pollHz,
-                dynamicColor = settings.dynamicColor,
+                TabSlot(
+                    active = !externalFullScreen &&
+                        !authoringFullScreen &&
+                        selectedTab == AppTab.Settings,
+                ) {
+                    SettingsScreen(
+                        frameRateFps = settings.frameRateFps,
+                        pollHz = settings.pollHz,
+                        dynamicColor = settings.dynamicColor,
+                        authoringConfig = authoringConfig,
+                        onFrameRate = { onSettings(settings.copy(frameRateFps = it)) },
+                        onPollHz = { onSettings(settings.copy(pollHz = it)) },
+                        onDynamicColor = { onSettings(settings.copy(dynamicColor = it)) },
+                        onAuthoringConfig = onAuthoringConfig,
+                        onBack = null,
+                        onCrashLogCleared = {
+                            crashBanner = null
+                            crashLogEpoch += 1
+                        },
+                        refreshToken = crashLogEpoch,
+                    )
+                }
+            }
+        }
+
+        if (activeStaged != null) {
+            // The staged entry opens read-only on the dashboard screen, without
+            // an index row; Accept indexes it and stays on the dashboard,
+            // Discard deletes the staged files and returns to the paste screen.
+            val opened = remember(activeStaged.stagedId) { store.open(activeStaged.stagedId) }
+            DashboardScreen(
+                entry = activeStaged.entry,
+                bundle = (opened as? OpenResult.Ready)?.bundle,
+                bundleJson = (opened as? OpenResult.Ready)?.bundleJson,
+                openError = (opened as? OpenResult.Unreadable)?.message,
+                store = store,
+                settings = settings,
+                onSettings = onSettings,
                 authoringConfig = authoringConfig,
-                onFrameRate = { onSettings(settings.copy(frameRateFps = it)) },
-                onPollHz = { onSettings(settings.copy(pollHz = it)) },
-                onDynamicColor = { onSettings(settings.copy(dynamicColor = it)) },
                 onAuthoringConfig = onAuthoringConfig,
-                onShareDiagnostics = {
-                    shareDiagnostics(context) { message = NO_DIAGNOSTICS_MESSAGE }
+                onBack = discardStaged,
+                preview = StagedPreviewUi(
+                    warnings = activeStaged.warnings,
+                    busy = previewBusy,
+                    message = previewMessage,
+                    onAccept = acceptStaged,
+                    onDiscard = discardStaged,
+                ),
+            )
+        } else if (pasteOpen) {
+            PasteDashboardScreen(
+                text = pasteText,
+                onTextChange = { pasteText = it },
+                sources = donors,
+                error = pasteError,
+                busy = pasteBusy,
+                onError = { pasteError = it },
+                onStage = { text, donorId ->
+                    pasteBusy = true
+                    pasteError = null
+                    scope.launch {
+                        val result = withContext(Dispatchers.IO) {
+                            store.stagePasted(text, donorId)
+                        }
+                        pasteBusy = false
+                        when (result) {
+                            is StageResult.Ok -> {
+                                previewMessage = null
+                                pasteError = null
+                                staged = result.staged
+                            }
+                            is StageResult.Refused -> pasteError = result.message
+                        }
+                    }
                 },
-                onBack = { settingsOpen = false },
+                onImport = {
+                    picker.launch(
+                        arrayOf("application/json", "application/octet-stream", "text/plain", "*/*"),
+                    )
+                },
+                onBack = {
+                    pasteOpen = false
+                    pasteError = null
+                },
+            )
+        } else if (open != null) {
+            // Opening is a store decision, not a composition one: an unreadable
+            // document comes back with its reason and the screen says so.
+            val opened = remember(open.id) { store.open(open.id) }
+            DashboardScreen(
+                entry = open,
+                bundle = (opened as? OpenResult.Ready)?.bundle,
+                bundleJson = (opened as? OpenResult.Ready)?.bundleJson,
+                openError = (opened as? OpenResult.Unreadable)?.message,
+                store = store,
+                settings = settings,
+                onSettings = onSettings,
+                authoringConfig = authoringConfig,
+                onAuthoringConfig = onAuthoringConfig,
+                onBack = {
+                    openId = null
+                    selectedTab = AppTab.Dashboards
+                    // The surface may have cached a thumbnail while it was open.
+                    entries = store.entries()
+                },
+                onOrientation = { orientation ->
+                    entries = entries.map {
+                        if (it.id == open.id) it.copy(orientation = orientation) else it
+                    }
+                    scope.launch(Dispatchers.IO) { store.setOrientation(open.id, orientation) }
+                },
+                onAspect = { aspect ->
+                    // The frame aspect is phone-side entry metadata like the two
+                    // above: the documents and the Baseline do not know it.
+                    entries = entries.map {
+                        if (it.id == open.id) it.copy(aspect = aspect) else it
+                    }
+                    scope.launch(Dispatchers.IO) { store.setAspect(open.id, aspect) }
+                },
             )
         }
-    } else {
-        // Opening is a store decision, not a composition one: an unreadable
-        // document comes back with its reason and the screen says so.
-        val opened = remember(open.id) { store.open(open.id) }
-        DashboardScreen(
-            entry = open,
-            bundle = (opened as? OpenResult.Ready)?.bundle,
-            bundleJson = (opened as? OpenResult.Ready)?.bundleJson,
-            openError = (opened as? OpenResult.Unreadable)?.message,
-            store = store,
-            settings = settings,
-            onSettings = onSettings,
-            authoringConfig = authoringConfig,
-            onAuthoringConfig = onAuthoringConfig,
-            onBack = {
-                openId = null
-                // The surface may have cached a thumbnail while it was open.
-                entries = store.entries()
-            },
-            onOrientation = { orientation ->
-                entries = entries.map { if (it.id == open.id) it.copy(orientation = orientation) else it }
-                scope.launch(Dispatchers.IO) { store.setOrientation(open.id, orientation) }
-            },
-            onAspect = { aspect ->
-                // The frame aspect is phone-side entry metadata like the two
-                // above: the documents and the Baseline do not know it.
-                entries = entries.map { if (it.id == open.id) it.copy(aspect = aspect) else it }
-                scope.launch(Dispatchers.IO) { store.setAspect(open.id, aspect) }
-            },
-        )
     }
 
     // Orientation is a property of the dashboard being viewed, not of the app.

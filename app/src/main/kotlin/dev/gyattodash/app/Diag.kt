@@ -1,7 +1,9 @@
 package dev.gyattodash.app
 
 import android.content.Context
+import android.content.Intent
 import android.os.Build
+import androidx.core.content.FileProvider
 import java.io.BufferedWriter
 import java.io.File
 import java.time.Instant
@@ -72,4 +74,38 @@ object Diag {
     private fun versionName(context: Context): String = runCatching {
         context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "?"
     }.getOrDefault("?")
+}
+
+/** The one wording for "nothing has been logged yet". */
+internal const val NO_DIAGNOSTICS_MESSAGE = "No diagnostics yet — connect once, then share."
+
+/**
+ * Shares the rolling diagnostics log (issue #57, consolidated into the
+ * Settings → Diagnostics hub in overhaul phase 1B) through the same
+ * FileProvider contract the dashboard's LinkFailureDialog uses.
+ *
+ * [onEmpty] runs when there is nothing to share: the caller owns the feedback,
+ * because each route has its own surface.
+ */
+internal fun shareDiagnostics(context: Context, onEmpty: () -> Unit = {}) {
+    val file = Diag.file(context)
+    if (!file.isFile || file.length() == 0L) {
+        Diag.event("diag", "share requested with no log yet")
+        onEmpty()
+        return
+    }
+    runCatching {
+        val uri = FileProvider.getUriForFile(
+            context,
+            "${context.packageName}.files",
+            file,
+        )
+        val send = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_STREAM, uri)
+            putExtra(Intent.EXTRA_SUBJECT, "Gyatt-O-Dash diagnostics")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        context.startActivity(Intent.createChooser(send, "Send diagnostics"))
+    }
 }

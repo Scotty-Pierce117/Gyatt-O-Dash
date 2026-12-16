@@ -1498,9 +1498,6 @@ fun DashboardScreen(
                 onPollHz = { onSettings(settings.copy(pollHz = it)) },
                 onDynamicColor = { onSettings(settings.copy(dynamicColor = it)) },
                 onAuthoringConfig = onAuthoringConfig,
-                onShareDiagnostics = {
-                    shareDiagnostics(context) { error = NO_DIAGNOSTICS_MESSAGE }
-                },
                 onBack = { session = session.copy(settingsOpen = false) },
             )
         }
@@ -1907,13 +1904,6 @@ private fun sameUnits(a: String?, b: String?): Boolean {
     return left == right
 }
 
-/**
- * The one wording for "nothing has been logged yet". Both routes surface it —
- * the library in its message strip, the dashboard in its error strip — so a
- * fresh install never meets a dead button.
- */
-internal const val NO_DIAGNOSTICS_MESSAGE = "No diagnostics yet — connect once, then share."
-
 /** Save's answer when there is no buffered edit session behind the button. */
 internal const val NO_EDIT_SESSION_TO_SAVE = "No edit session is open to save."
 
@@ -1948,36 +1938,6 @@ internal fun discardGaugeTexts(
     },
 )
 
-/**
- * Shares the rolling diagnostics log through the same FileProvider contract the
- * library screen uses. Both settings surfaces offer it, so it lives here.
- *
- * [onEmpty] runs when there is nothing to share: the caller owns the feedback,
- * because each route has its own strip.
- */
-internal fun shareDiagnostics(context: Context, onEmpty: () -> Unit = {}) {
-    val file = Diag.file(context)
-    if (!file.isFile || file.length() == 0L) {
-        Diag.event("diag", "share requested with no log yet")
-        onEmpty()
-        return
-    }
-    runCatching {
-        val uri = FileProvider.getUriForFile(
-            context,
-            "${context.packageName}.files",
-            file,
-        )
-        val send = Intent(Intent.ACTION_SEND).apply {
-            type = "text/plain"
-            putExtra(Intent.EXTRA_STREAM, uri)
-            putExtra(Intent.EXTRA_SUBJECT, "Gyatt-O-Dash diagnostics")
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        }
-        context.startActivity(Intent.createChooser(send, "Send diagnostics"))
-    }
-}
-
 /** Hides the system bars and keeps the screen on — only while a dash is open. */
 @Composable
 private fun DashboardWindowEffects(onSafeInsetTop: (Float) -> Unit = {}) {
@@ -1993,6 +1953,9 @@ private fun DashboardWindowEffects(onSafeInsetTop: (Float) -> Unit = {}) {
             val decor = window.decorView
             WindowCompat.setDecorFitsSystemWindows(window, false)
             val controller = WindowInsetsControllerCompat(window, decor)
+            // Kept from the pre-edge-to-edge dashboard effect: the bars stay
+            // hidden with transient swipe-in while a dash is open. Returning
+            // leaves them visible through controller.show below.
             controller.hide(WindowInsetsCompat.Type.systemBars())
             controller.systemBarsBehavior =
                 WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
@@ -2013,7 +1976,9 @@ private fun DashboardWindowEffects(onSafeInsetTop: (Float) -> Unit = {}) {
                 latestSafeInset.value(0f)
                 window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 controller.show(WindowInsetsCompat.Type.systemBars())
-                WindowCompat.setDecorFitsSystemWindows(window, true)
+                // Edge-to-edge is app-wide (enableGyattEdgeToEdge in every
+                // Activity): never restore decor-fits=true here, or returning
+                // from a dashboard undoes the shell's inset handling.
             }
         }
     }
