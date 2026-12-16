@@ -12,19 +12,36 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.AssistChip
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -33,18 +50,31 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import dev.gyattodash.app.transport.LinkState
 
 /**
- * The swipe-down chrome: a tonal M3 surface that survives, and hides itself,
- * exactly as the legacy bar did. The controls wrap rather than clip, so a
- * portrait dash keeps every action reachable.
+ * The swipe-down chrome (issue #87): a slim Google-style Material 3 pill
+ * surface carrying Back, the dashboard title, the live connection pill, the
+ * Edit layout button and the More overflow button. Everything secondary lives
+ * in the More [ModalBottomSheet], so the revealed chrome is one compact bar
+ * plus the page dots instead of wrapped rows of chips.
+ *
+ * The revealed surface keeps the gesture contract untouched: a swipe down in
+ * the WebView's zone reveals it, the host hides it after four seconds and Back
+ * dismisses it before the dashboard. The More sheet is a deliberate open
+ * surface: the host pauses the four-second auto-hide while it is up (see
+ * DashboardScreen) so chrome never disappears under an open sheet.
  */
-@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun ChromeBar(
     name: String,
@@ -65,6 +95,11 @@ internal fun ChromeBar(
     connectReady: Boolean,
     pageCount: Int,
     currentPage: Int,
+    /** Whether the More sheet is open; owned by DashboardState for Back. */
+    moreOpen: Boolean,
+    /** The Android gesture/status zone in DP, so the bar clears the cutout. */
+    topInset: Dp,
+    onMoreOpenChange: (Boolean) -> Unit,
     onBack: () -> Unit,
     onOrientation: () -> Unit,
     onAspect: () -> Unit,
@@ -77,85 +112,88 @@ internal fun ChromeBar(
     onPage: (Int) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val status = linkLabel(linkState, expectedSignature, testSignalOn)
+    val (statusContainer, statusContent, statusDot) = statusColours(linkState)
+
     Surface(
-        modifier = modifier.fillMaxWidth(),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f),
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 8.dp)
+            .padding(top = topInset + 8.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.96f),
         contentColor = MaterialTheme.colorScheme.onSurface,
-        tonalElevation = 3.dp,
-        shape = RoundedCornerShape(bottomStart = 24.dp, bottomEnd = 24.dp),
+        tonalElevation = 4.dp,
+        shadowElevation = 6.dp,
+        shape = MaterialTheme.shapes.extraLarge,
     ) {
-        Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                TextButton(onClick = onBack) { Text("Back") }
+        Column(modifier = Modifier.padding(start = 4.dp, end = 4.dp, top = 4.dp, bottom = 4.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(onClick = onBack) {
+                    Icon(
+                        Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = "Back",
+                    )
+                }
                 Text(
                     name,
-                    modifier = Modifier.weight(1f),
-                    style = MaterialTheme.typography.titleSmall,
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(horizontal = 4.dp),
+                    style = MaterialTheme.typography.titleMedium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                TextButton(
-                    enabled = connectionButtonEnabled(running = running, connectReady = connectReady),
-                    onClick = onConnect,
-                ) {
-                    Text(if (running) "Disconnect" else "Connect")
-                }
-                // The Bluetooth entry sits beside Connect, where the cable's
-                // affordance lives: it picks a bonded SPP adapter, and once one
-                // is chosen it becomes the way back to the cable. The label
-                // follows the stored transport, not the optional adapter name.
-                TextButton(enabled = supervisorReady, onClick = onBluetooth) {
-                    Text(transportToggleLabel(bluetoothActive))
-                }
-            }
-
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
-            ) {
-                AssistChip(
-                    onClick = onOrientation,
-                    label = { Text(orientationLabel(orientation)) },
-                )
-                AssistChip(
-                    onClick = onAspect,
-                    label = { Text(aspectSummary(aspect, baselineAspect)) },
-                )
-                FilterChip(
-                    selected = testSignalOn,
-                    enabled = linkState !is LinkState.Live,
-                    onClick = onToggleTestSignal,
-                    label = { Text("Test signal") },
-                )
-                OutlinedButton(
+                FilledTonalButton(
                     onClick = onEdit,
-                    shape = RoundedCornerShape(50),
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                    modifier = Modifier.heightIn(min = 40.dp),
                 ) {
-                    Text("Edit layout")
+                    Icon(
+                        Icons.Filled.Edit,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text("Edit layout", maxLines = 1)
                 }
-                OutlinedButton(
-                    onClick = onSettings,
-                    shape = RoundedCornerShape(50),
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
-                ) {
-                    Text("Settings")
+                IconButton(onClick = { onMoreOpenChange(true) }) {
+                    Icon(
+                        Icons.Filled.MoreVert,
+                        contentDescription = "Dashboard options",
+                    )
                 }
             }
 
-            Spacer(Modifier.height(4.dp))
-            Text(
-                linkLabel(linkState, expectedSignature, testSignalOn),
-                modifier = Modifier.padding(horizontal = 6.dp),
-                style = MaterialTheme.typography.labelSmall,
-                color = when (linkState) {
-                    is LinkState.Failed -> MaterialTheme.colorScheme.error
-                    is LinkState.Reconnecting -> MaterialTheme.colorScheme.tertiary
-                    else -> MaterialTheme.colorScheme.onSurfaceVariant
-                },
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 2.dp)
+                    .semantics { contentDescription = status },
+                shape = RoundedCornerShape(50),
+                color = statusContainer,
+                contentColor = statusContent,
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(statusDot),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        status,
+                        style = MaterialTheme.typography.labelSmall,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
 
             if (pageCount > 1) {
                 PageIndicator(
@@ -165,6 +203,298 @@ internal fun ChromeBar(
                 )
             }
         }
+    }
+
+    if (moreOpen) {
+        ModalBottomSheet(
+            onDismissRequest = { onMoreOpenChange(false) },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        ) {
+            MoreSheetContent(
+                name = name,
+                orientation = orientation,
+                aspect = aspect,
+                baselineAspect = baselineAspect,
+                testSignalOn = testSignalOn,
+                linkState = linkState,
+                supervisorReady = supervisorReady,
+                running = running,
+                bluetoothActive = bluetoothActive,
+                connectReady = connectReady,
+                onDismiss = { onMoreOpenChange(false) },
+                onOrientation = onOrientation,
+                onAspect = onAspect,
+                onToggleTestSignal = onToggleTestSignal,
+                onSettings = onSettings,
+                onConnect = onConnect,
+                onBluetooth = onBluetooth,
+            )
+        }
+    }
+}
+
+/**
+ * The More sheet's secondary controls: Connect / Disconnect, transport,
+ * orientation cycle, test-signal switch, frame aspect and Settings. Navigating
+ * rows close the sheet first so the dialog/picker/aspect dialog they open sits
+ * directly over the dashboard, not over a stale sheet.
+ */
+@Composable
+private fun MoreSheetContent(
+    name: String,
+    orientation: String,
+    aspect: Double?,
+    baselineAspect: Double,
+    testSignalOn: Boolean,
+    linkState: LinkState,
+    supervisorReady: Boolean,
+    running: Boolean,
+    bluetoothActive: Boolean,
+    connectReady: Boolean,
+    onDismiss: () -> Unit,
+    onOrientation: () -> Unit,
+    onAspect: () -> Unit,
+    onToggleTestSignal: () -> Unit,
+    onSettings: () -> Unit,
+    onConnect: () -> Unit,
+    onBluetooth: () -> Unit,
+) {
+    val connectEnabled = connectionButtonEnabled(running = running, connectReady = connectReady)
+    val testSignalEnabled = testSignalToggleEnabled(linkState)
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp)
+            .padding(bottom = 28.dp),
+    ) {
+        Text("Dashboard options", style = MaterialTheme.typography.titleLarge)
+        Spacer(Modifier.height(2.dp))
+        Text(
+            name,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+
+        MoreSectionLabel("Connection")
+        MoreActionRow(
+            title = if (running) "Disconnect" else "Connect",
+            supporting = when {
+                !connectEnabled ->
+                    "No transport attached — plug in the USB-OTG cable or choose Bluetooth."
+                running -> "Stop the live link."
+                else -> "Start decoding from the attached transport."
+            },
+            enabled = connectEnabled,
+            icon = {
+                Icon(
+                    if (running) Icons.Filled.Close else Icons.Filled.PlayArrow,
+                    contentDescription = null,
+                )
+            },
+            onClick = {
+                onDismiss()
+                onConnect()
+            },
+        )
+        MoreActionRow(
+            title = transportToggleLabel(bluetoothActive),
+            supporting = when {
+                !supervisorReady ->
+                    "Load a dashboard with a bundle to choose a transport."
+                bluetoothActive -> "Bluetooth is selected · tap to use the USB cable."
+                else -> "USB cable is selected · tap to choose Bluetooth."
+            },
+            enabled = supervisorReady,
+            icon = {
+                Icon(
+                    painterResource(
+                        if (bluetoothActive) R.drawable.ic_usb else R.drawable.ic_bluetooth,
+                    ),
+                    contentDescription = null,
+                )
+            },
+            onClick = {
+                onDismiss()
+                onBluetooth()
+            },
+        )
+
+        MoreSectionLabel("Display")
+        MoreActionRow(
+            title = "Orientation",
+            supporting = "Current: ${orientationLabel(orientation)} · tap to cycle.",
+            icon = {
+                Icon(painterResource(R.drawable.ic_rotate_screen), contentDescription = null)
+            },
+            onClick = {
+                onDismiss()
+                onOrientation()
+            },
+        )
+        MoreSwitchRow(
+            title = "Test signal",
+            supporting = when {
+                !testSignalEnabled -> "Unavailable while the ECU link is live."
+                testSignalOn -> "Sweep on — gauges move without an ECU."
+                else -> "Sweep off — gauges park at their minimum."
+            },
+            checked = testSignalOn,
+            enabled = testSignalEnabled,
+            icon = { Icon(Icons.Filled.PlayArrow, contentDescription = null) },
+            onCheckedChange = { onToggleTestSignal() },
+        )
+        MoreActionRow(
+            title = "Frame aspect",
+            supporting = "${aspectSummary(aspect, baselineAspect)} · tap to change the page frame.",
+            icon = {
+                Icon(painterResource(R.drawable.ic_aspect), contentDescription = null)
+            },
+            onClick = {
+                onDismiss()
+                onAspect()
+            },
+        )
+
+        MoreSectionLabel("App")
+        MoreActionRow(
+            title = "Settings",
+            supporting = "Frame rate, poll rate, appearance and diagnostics.",
+            icon = { Icon(Icons.Filled.Settings, contentDescription = null) },
+            onClick = {
+                onDismiss()
+                onSettings()
+            },
+        )
+    }
+}
+
+@Composable
+private fun MoreSectionLabel(text: String) {
+    Text(
+        text,
+        modifier = Modifier.padding(start = 12.dp, top = 16.dp, bottom = 4.dp),
+        style = MaterialTheme.typography.labelMedium,
+        color = MaterialTheme.colorScheme.primary,
+    )
+}
+
+@Composable
+private fun MoreActionRow(
+    title: String,
+    supporting: String,
+    icon: @Composable () -> Unit,
+    onClick: () -> Unit,
+    enabled: Boolean = true,
+) {
+    val colours = MaterialTheme.colorScheme
+    val content = if (enabled) colours.onSurface else colours.onSurface.copy(alpha = 0.38f)
+    Surface(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = Modifier.fillMaxWidth(),
+        color = Color.Transparent,
+        contentColor = content,
+        shape = MaterialTheme.shapes.medium,
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 56.dp)
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(modifier = Modifier.size(24.dp), contentAlignment = Alignment.Center) {
+                icon()
+            }
+            Spacer(Modifier.width(16.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(title, style = MaterialTheme.typography.bodyLarge)
+                Text(
+                    supporting,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (enabled) {
+                        colours.onSurfaceVariant
+                    } else {
+                        colours.onSurfaceVariant.copy(alpha = 0.6f)
+                    },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun MoreSwitchRow(
+    title: String,
+    supporting: String,
+    checked: Boolean,
+    enabled: Boolean,
+    icon: @Composable () -> Unit,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    val colours = MaterialTheme.colorScheme
+    val content = if (enabled) colours.onSurface else colours.onSurface.copy(alpha = 0.38f)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 56.dp)
+            .toggleable(
+                value = checked,
+                enabled = enabled,
+                role = Role.Switch,
+                onValueChange = { onCheckedChange(it) },
+            )
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(modifier = Modifier.size(24.dp), contentAlignment = Alignment.Center) {
+            icon()
+        }
+        Spacer(Modifier.width(16.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.bodyLarge, color = content)
+            Text(
+                supporting,
+                style = MaterialTheme.typography.bodySmall,
+                color = if (enabled) {
+                    colours.onSurfaceVariant
+                } else {
+                    colours.onSurfaceVariant.copy(alpha = 0.6f)
+                },
+            )
+        }
+        Spacer(Modifier.width(12.dp))
+        Switch(checked = checked, onCheckedChange = null, enabled = enabled)
+    }
+}
+
+@Composable
+private fun statusColours(state: LinkState): Triple<Color, Color, Color> {
+    val colours = MaterialTheme.colorScheme
+    return when (state) {
+        is LinkState.Failed -> Triple(
+            colours.errorContainer,
+            colours.onErrorContainer,
+            colours.error,
+        )
+        is LinkState.Connecting, is LinkState.Reconnecting -> Triple(
+            colours.tertiaryContainer,
+            colours.onTertiaryContainer,
+            colours.tertiary,
+        )
+        is LinkState.Live -> Triple(
+            colours.secondaryContainer,
+            colours.onSecondaryContainer,
+            colours.primary,
+        )
+        LinkState.Idle -> Triple(
+            colours.surfaceContainerHighest,
+            colours.onSurfaceVariant,
+            colours.outline,
+        )
     }
 }
 
@@ -248,7 +578,8 @@ internal fun FrameAspectDialog(
 }
 
 /**
- * Tappable M3 pills; the current page is wider, so it reads at a glance.
+ * Tappable M3 dots/pills; the current page is wider, so it reads at a glance.
+ * The 32 dp touch boxes and "Page N" semantics stay as they were.
  */
 @Composable
 private fun PageIndicator(pageCount: Int, currentPage: Int, onPage: (Int) -> Unit) {
@@ -263,7 +594,10 @@ private fun PageIndicator(pageCount: Int, currentPage: Int, onPage: (Int) -> Uni
                 modifier = Modifier
                     .size(width = 32.dp, height = 32.dp)
                     .clickable { onPage(index) }
-                    .semantics { contentDescription = "Page ${index + 1}" },
+                    .semantics {
+                        contentDescription = "Page ${index + 1}"
+                        selected = active
+                    },
                 contentAlignment = Alignment.Center,
             ) {
                 Box(
@@ -330,6 +664,10 @@ internal fun connectionButtonEnabled(running: Boolean, connectReady: Boolean): B
 /** The transport toggle names the route back: USB cable when on Bluetooth. */
 internal fun transportToggleLabel(bluetoothActive: Boolean): String =
     if (bluetoothActive) "USB cable" else "Bluetooth"
+
+/** Test signal cannot overlay live ECU data; the More-sheet toggle disables while Live. */
+internal fun testSignalToggleEnabled(linkState: LinkState): Boolean =
+    linkState !is LinkState.Live
 
 internal fun nextOrientation(current: String): String = when (current) {
     "landscape" -> "portrait"

@@ -73,21 +73,15 @@ internal fun TransientGaugeEditor(
         onApplyThresholds = { thresholds, jitter, fade ->
             apply(draft.withThresholds(thresholds, jitter, fade))
         },
-        // Groups and placement-level state colours belong to a placed
-        // instance; the transient editor suppresses the group section.
-        onCreateGroup = { _, _, _, _, _ -> },
-        onJoinGroup = {},
-        onLeaveGroup = {},
-        onEditGroup = {},
+        // Groups and the placement-level palette belong to a placed instance;
+        // the transient editor's section model omits them, so no no-op
+        // callbacks are wired here.
         onStateColour = { token, colour -> apply(draft.withStateColour(token, colour)) },
         onApplyTypography = { typography -> apply(draft.withTypography(typography)) },
         onApplyLabelTypography = { label -> apply(draft.withLabelTypography(label)) },
         onSetPictogramImage = { state, image ->
             apply(draft.withPictogramImage(state, image?.toJson()))
         },
-        paletteOrigin = null,
-        onSaveToPalette = { _, _ -> },
-        onReset = {},
     )
 
     if (pickerOpen) {

@@ -8,9 +8,11 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -24,6 +26,8 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.ui.res.painterResource
 import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -47,8 +51,10 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -61,8 +67,8 @@ import kotlin.math.roundToInt
  *
  * `x = 0` is the left edge and `x = 1` the right one; `y = 0` the top and
  * `y = 1` the bottom, each measured between the handle's own margins. A
- * fraction rather than a pixel pair is what lets a recreation — or a rotation
- * — bring the bubble back to the same place, which is why this is the shape
+ * fraction rather than a pixel pair is what lets a recreation â€” or a rotation
+ * â€” bring the bubble back to the same place, which is why this is the shape
  * the session saves.
  */
 internal data class BubbleSpot(val x: Float, val y: Float) {
@@ -168,11 +174,14 @@ private val BUBBLE_EDGE_MARGIN = 8.dp
 /** The air between the handle and the panel it opens. */
 private val BUBBLE_GAP = 10.dp
 
-/** Every panel row is four buttons wide, the whole panel a little wider. */
-private val BUBBLE_PANEL_WIDTH = 280.dp
+/** Preferred panel width; narrow phones shrink it to the room beside the handle. */
+private val BUBBLE_PANEL_WIDTH = 300.dp
 
 /** The panel's height before it has ever been measured; used for one hidden frame. */
-private val BUBBLE_PANEL_ESTIMATE = 140.dp
+private val BUBBLE_PANEL_ESTIMATE = 320.dp
+
+/** The panel never collapses narrower than this while adapting to a tiny surface. */
+private val BUBBLE_PANEL_MIN_WIDTH = 180.dp
 
 /** How long the release takes to glide to the nearest edge. */
 private const val BUBBLE_GLIDE_MS = 180
@@ -184,8 +193,8 @@ private const val BUBBLE_GLIDE_MS = 180
  * Collapsed it is one circular button; a drag anywhere on it moves it, and on
  * release it glides to the nearest screen edge ([magnetTarget]) and reports
  * where it landed as a [BubbleSpot] the session saves. Expanded it shows the
- * panel — Done, Save, Undo, Redo, Grid, Align, Background, Reset to baseline
- * and Add gauge — with the "Editing <name>" hint in its header. The panel is anchored beside the handle, flipping to whichever
+ * panel â€” Done, Save, Undo, Redo, Grid, Align, Background, Reset to baseline
+ * and Add gauge â€” with the "Editing <name>" hint in its header. The panel is anchored beside the handle, flipping to whichever
  * side has room.
  *
  * The layer is additive: only the handle and the open panel take pointer input,
@@ -287,10 +296,16 @@ internal fun EditBubble(
 
             if (expanded) {
                 val measured = panelSize.width > 0 && panelSize.height > 0
+                val availableForPanel = (
+                    width - 2f * marginPx - 2f * radiusPx - gapPx
+                    ).coerceAtLeast(with(density) { BUBBLE_PANEL_MIN_WIDTH.toPx() })
                 val panelWidth = if (measured) {
                     panelSize.width.toFloat()
                 } else {
-                    with(density) { BUBBLE_PANEL_WIDTH.toPx() }
+                    minOf(
+                        with(density) { BUBBLE_PANEL_WIDTH.toPx() },
+                        availableForPanel,
+                    )
                 }
                 val panelHeight = if (measured) {
                     panelSize.height.toFloat()
@@ -316,6 +331,7 @@ internal fun EditBubble(
                         // invisible until the panel has measured itself.
                         .graphicsLayer { alpha = if (measured) 1f else 0f }
                         .onSizeChanged { panelSize = it },
+                    panelWidth = with(density) { panelWidth.toDp() },
                     gaugeName = gaugeName,
                     note = note,
                     canReset = canReset,
@@ -394,8 +410,12 @@ internal fun EditBubble(
                 Surface(
                     modifier = Modifier.fillMaxSize(),
                     shape = CircleShape,
-                    color = if (expanded) colour.secondary else colour.primary,
-                    contentColor = if (expanded) colour.onSecondary else colour.onPrimary,
+                    color = if (expanded) colour.secondaryContainer else colour.primary,
+                    contentColor = if (expanded) {
+                        colour.onSecondaryContainer
+                    } else {
+                        colour.onPrimary
+                    },
                     shadowElevation = 6.dp,
                 ) {
                     Box(contentAlignment = Alignment.Center) {
@@ -415,12 +435,13 @@ internal fun EditBubble(
  * The panel the bubble opens (issue #63): the "Editing <name>" header, then
  * two four-button rows (Done / Save / Undo / Redo, and Grid / Align /
  * Background / Reset to baseline), with Add gauge on its own full-width row.
- * The actions are the ones the static bar carried — moving their home did not
+ * The actions are the ones the static bar carried â€” moving their home did not
  * change what they do, including the unsaved-changes warning behind Done.
  */
 @Composable
 private fun EditBubblePanel(
     modifier: Modifier,
+    panelWidth: Dp,
     gaugeName: String?,
     note: String?,
     canReset: Boolean,
@@ -452,20 +473,26 @@ private fun EditBubblePanel(
     }
 
     Surface(
-        modifier = modifier,
-        shape = RoundedCornerShape(18.dp),
+        modifier = modifier.width(panelWidth),
+        shape = MaterialTheme.shapes.extraLarge,
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
         tonalElevation = 6.dp,
         shadowElevation = 8.dp,
     ) {
         Column(
-            modifier = Modifier.width(BUBBLE_PANEL_WIDTH).padding(8.dp),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp),
         ) {
-            Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp)) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp, vertical = 2.dp),
+            ) {
                 Text(
                     gaugeName?.let { "Editing $it" } ?: "Edit layout",
-                    style = MaterialTheme.typography.titleSmall,
+                    style = MaterialTheme.typography.titleMedium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -474,26 +501,36 @@ private fun EditBubblePanel(
                         message,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
+
+            // Primary edit actions: finish or commit the session.
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
             ) {
                 BubbleAction(
                     label = "Done",
                     onClick = onDone,
+                    tone = BubbleTone.Primary,
                     modifier = Modifier.weight(1f),
                 ) { BubbleIcon(Icons.Filled.Check) }
                 BubbleAction(
                     label = if (savedFlash) "Saved" else "Save",
                     enabled = dirty && !savedFlash,
                     onClick = onSave,
+                    tone = BubbleTone.Tonal,
                     modifier = Modifier.weight(1f),
                 ) { BubbleIcon(painterResource(R.drawable.ic_save)) }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
                 BubbleAction(
                     label = "Undo",
                     enabled = canUndo,
@@ -507,9 +544,11 @@ private fun EditBubblePanel(
                     modifier = Modifier.weight(1f),
                 ) { BubbleIcon(painterResource(R.drawable.ic_redo)) }
             }
+
+            // View and placement tools.
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
             ) {
                 BubbleAction(
                     label = "Grid",
@@ -529,17 +568,23 @@ private fun EditBubblePanel(
                         expanded = alignOpen && canAlign,
                         onDismissRequest = { alignOpen = false },
                     ) {
-                        // Two compact rows: across the frame, then down it.
-                        Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                            AlignCommand.entries.filter { it.horizontal }
-                                .forEach { AlignItem(it, pick) }
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                            AlignCommand.entries.filterNot { it.horizontal }
-                                .forEach { AlignItem(it, pick) }
-                        }
+                        AlignCommand.entries.filter { it.horizontal }
+                            .forEach { command ->
+                                BubbleAlignItem(command, pick)
+                            }
+                        HorizontalDivider()
+                        AlignCommand.entries.filterNot { it.horizontal }
+                            .forEach { command ->
+                                BubbleAlignItem(command, pick)
+                            }
                     }
                 }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
                 BubbleAction(
                     label = "Background",
                     onClick = onBackground,
@@ -552,42 +597,54 @@ private fun EditBubblePanel(
                     modifier = Modifier.weight(1f),
                 ) { BubbleIcon(painterResource(R.drawable.ic_reset)) }
             }
+
             // Adding is the one command that grows the dash rather than
             // changing it, so it gets its own full-width row (issue #65).
-            Row(modifier = Modifier.fillMaxWidth()) {
-                BubbleAction(
-                    label = "Add gauge",
-                    onClick = onAddGauge,
-                    modifier = Modifier.fillMaxWidth(),
-                ) { BubbleIcon(Icons.Filled.Add) }
-            }
+            BubbleAction(
+                label = "Add gauge",
+                onClick = onAddGauge,
+                tone = BubbleTone.Tonal,
+                modifier = Modifier.fillMaxWidth(),
+            ) { BubbleIcon(Icons.Filled.Add) }
         }
     }
 }
 
-/** One 16dp Material icon inside a [BubbleAction]. */
+@Composable
+private fun BubbleAlignItem(command: AlignCommand, pick: (AlignCommand) -> Unit) {
+    DropdownMenuItem(
+        text = { Text(command.label) },
+        onClick = { pick(command) },
+        modifier = Modifier.heightIn(min = 48.dp),
+    )
+}
+
+/** One 18dp Material icon inside a [BubbleAction]. */
 @Composable
 private fun BubbleIcon(imageVector: androidx.compose.ui.graphics.vector.ImageVector) {
     Icon(
         imageVector,
         contentDescription = null,
-        modifier = Modifier.size(16.dp).clearAndSetSemantics {},
+        modifier = Modifier.size(18.dp).clearAndSetSemantics {},
     )
 }
 
-/** One 16dp curated drawable inside a [BubbleAction]. */
+/** One 18dp curated drawable inside a [BubbleAction]. */
 @Composable
 private fun BubbleIcon(painter: androidx.compose.ui.graphics.painter.Painter) {
     Icon(
         painter,
         contentDescription = null,
-        modifier = Modifier.size(16.dp).clearAndSetSemantics {},
+        modifier = Modifier.size(18.dp).clearAndSetSemantics {},
     )
 }
 
+private enum class BubbleTone { Neutral, Primary, Tonal }
+
 /**
- * One labelled icon in the panel: a Material icon over the word it stands for;
- * the label is what a screen reader and a glance both read.
+ * One labelled icon in the panel: an icon beside the word it stands for so a
+ * narrow phone gets readable labels instead of four cramped columns. 48 dp
+ * minimum height keeps it a thumb target; the label is the accessibility name.
  */
 @Composable
 private fun BubbleAction(
@@ -596,34 +653,52 @@ private fun BubbleAction(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     active: Boolean = false,
+    tone: BubbleTone = BubbleTone.Neutral,
     icon: @Composable () -> Unit,
 ) {
     val colours = MaterialTheme.colorScheme
+    val container = when {
+        active -> colours.secondaryContainer
+        !enabled -> Color.Transparent
+        tone == BubbleTone.Primary -> colours.primary
+        tone == BubbleTone.Tonal -> colours.secondaryContainer
+        else -> colours.surfaceContainerHighest.copy(alpha = 0.55f)
+    }
+    val content = when {
+        !enabled -> colours.onSurface.copy(alpha = 0.38f)
+        active -> colours.onSecondaryContainer
+        tone == BubbleTone.Primary -> colours.onPrimary
+        tone == BubbleTone.Tonal -> colours.onSecondaryContainer
+        else -> colours.onSurface
+    }
     Surface(
         onClick = onClick,
-        modifier = modifier.height(48.dp),
+        modifier = modifier
+            .heightIn(min = 48.dp)
+            .semantics {
+                contentDescription = label
+                if (active) selected = true
+            },
         enabled = enabled,
-        shape = RoundedCornerShape(10.dp),
-        color = if (active) colours.secondaryContainer else Color.Transparent,
-        contentColor = when {
-            !enabled -> colours.onSurface.copy(alpha = 0.38f)
-            active -> colours.onSecondaryContainer
-            else -> colours.onSurface
-        },
+        shape = MaterialTheme.shapes.large,
+        color = container,
+        contentColor = content,
     ) {
-        Column(
-            modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center,
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            // The icon is decoration; the label below already names the action.
+            // The icon is decoration; the label beside it names the action.
             icon()
+            Spacer(Modifier.width(6.dp))
             Text(
                 label,
-                style = MaterialTheme.typography.labelSmall,
-                maxLines = 1,
-                softWrap = false,
+                style = MaterialTheme.typography.labelMedium,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
             )
         }
     }

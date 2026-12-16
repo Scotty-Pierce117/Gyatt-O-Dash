@@ -1,0 +1,72 @@
+package dev.gyattodash.app
+
+/**
+ * One authored surface of the gauge editor (issue #87), in display order.
+ * The enum also carries the jump-chip / section-heading wording so the sheet
+ * and its navigation cannot drift apart.
+ */
+internal enum class GaugeEditorSection(val title: String) {
+    Binding("Binding"),
+    GaugeResponse("Gauge response"),
+    Thresholds("Thresholds"),
+    Group("Group"),
+    StateColours("State colours"),
+    Typography("Typography"),
+    LabelTypography("Label typography"),
+    PictogramArt("Pictogram art"),
+    Palette("Palette"),
+}
+
+/**
+ * The ordered sections and view-only flags for one gauge-editor opening.
+ * Pure so the renderer/factory/transient/group-member rule set is testable off
+ * the device.
+ */
+internal data class GaugeEditorLayout(
+    val sections: List<GaugeEditorSection>,
+    /** A group owns the thresholds; the sheet shows the member a read-only view. */
+    val thresholdsReadOnly: Boolean,
+    /** Show the factory read-only banner (first edit forks a copy). */
+    val showFactoryNotice: Boolean,
+)
+
+/**
+ * Which sections the gauge editor shows for a gauge variant, preserving the
+ * existing renderer-family rules:
+ *
+ * - `label` binds nothing and has no thresholds, group, colours or art; only
+ *   its own text/typography (and palette save when allowed).
+ * - `digital-readout` adds value typography; `pictogram` adds its per-state
+ *   art. Other renderers stay to binding, response, thresholds, group, state
+ *   colours and palette.
+ * - A transient pre-place copy hides Group and Palette (nothing is stored in
+ *   the dashboard yet) and never shows the factory banner.
+ * - A factory gauge hides Palette/Reset because its copy forks on first edit.
+ */
+internal object GaugeEditorSections {
+    fun forGauge(
+        gauge: GaugeInfo,
+        readOnly: Boolean = false,
+        transient: Boolean = false,
+        groupMember: Boolean = false,
+    ): GaugeEditorLayout {
+        val sections = buildList {
+            if (!gauge.isLabel) {
+                add(GaugeEditorSection.Binding)
+                add(GaugeEditorSection.GaugeResponse)
+                add(GaugeEditorSection.Thresholds)
+                if (!transient) add(GaugeEditorSection.Group)
+                add(GaugeEditorSection.StateColours)
+            }
+            if (gauge.isReadout) add(GaugeEditorSection.Typography)
+            if (gauge.isLabel) add(GaugeEditorSection.LabelTypography)
+            if (gauge.isPictogram) add(GaugeEditorSection.PictogramArt)
+            if (!readOnly && !transient) add(GaugeEditorSection.Palette)
+        }
+        return GaugeEditorLayout(
+            sections = sections,
+            thresholdsReadOnly = groupMember,
+            showFactoryNotice = readOnly && !transient,
+        )
+    }
+}

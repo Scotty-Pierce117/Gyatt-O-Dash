@@ -53,12 +53,15 @@ A single instrument bound to one **channel** and drawn by one **renderer**.
 _Avoid_: widget, element, control
 
 **Gauge editor**:
-The sheet that authors one **instance**'s gauge: its binding (channel, display
-range, units), its motion preset, its thresholds and **group** membership, its
-state colours, and — for the readout family — its typography (font family,
-weight, italic, tracking, size, alignment, digits and inline units). Held open
-by a long press on the **instance**'s body in edit mode; a long press on a corner
-handle still cycles the **aspect mode**, and a tap only selects.
+The full-height Material 3 sheet that authors one **instance**'s gauge: its
+binding (channel, display range, units), its motion preset, its thresholds and
+**group** membership, its state colours, its typography (readout or label
+family), its pictogram art where applicable, and its palette copy when
+allowed. Its top jump chips move between the ordered sections without dropping
+in-progress fields, and every section that applies to the renderer stays on one
+scroll. Held open by a long press on the **instance**'s body in edit mode; a
+long press on a corner handle still cycles the **aspect mode**, and a tap only
+selects.
 _Avoid_: properties sheet, attribute sheet, inspector
 
 **Instance**:
@@ -209,6 +212,14 @@ _Avoid_: log button, debug menu
 **Edit bubble**:
 The floating, draggable handle that carries the edit surface's controls — tap to expand into a compact panel, tap again (or touch a gauge, or Back) to collapse. Released, it glides to the nearest screen edge and remembers where you left it for the session. The panel's **Add gauge** action opens the **palette window**.
 _Avoid_: toolbar, FAB, menu
+
+**More sheet**:
+The revealed dashboard chrome's overflow **ModalBottomSheet**, holding the
+secondary controls: Connect / Disconnect, transport (Bluetooth / USB cable),
+orientation cycle, test signal, frame aspect and Settings. It pauses chrome
+auto-hide while open, does not cover the edit surface, and Back closes the
+sheet before the revealed chrome or the dashboard.
+_Avoid_: overflow menu, options menu, settings sheet
 
 **Palette window**:
 The add-gauge surface: a dedicated Activity, not a sheet. A landscape split — the gauge catalogue on the left (**factory gauges** in their seven renderer-family sections, **saved gauges**, and **type starters**), a live preview pane on the right rendering the selected gauge on the **test signal**'s sweep, with **Edit** and Place under it. All sections start collapsed and remember their expansion per session. Tapping a row previews in the pane; **Edit** opens the **gauge editor** on a transient copy of the previewed gauge — the edits apply to the copy being placed only (the library entry is untouched, nothing forks into Your gauges, and a pre-edited factory placement no longer matches the factory document, so later edits touch it directly); back in the pane, the preview sweeps the edited document. **Place** lands the (possibly edited) gauge (frame centre, grid-snapped, selected, one undo step, toast) and the window stays open for the next add; Back is the only exit. Long-press acts on a saved entry (duplicate, rename, delete, export) and offers **Revise with AI…** on both saved and factory rows, which opens **in-app authoring** with that gauge document as the current design — accepting a revision always creates a new Your gauges entry and never modifies a factory gauge. The **+** in the upper-left corner of the catalogue column opens a small popup with **Import .ltgauge** / **Paste gauge JSON** — the import paths live there, not as rows in the list.

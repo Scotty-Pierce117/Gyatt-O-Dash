@@ -26,6 +26,9 @@ internal enum class DashboardBack {
     /** Leave the edit surface; the live dash comes back. */
     LeaveEdit,
 
+    /** Close the chrome's More sheet; the revealed chrome stays for the next Back. */
+    DismissMore,
+
     /** Hide the chrome bar a swipe revealed; the dash stays open. */
     DismissChrome,
 
@@ -58,12 +61,14 @@ internal fun dashboardBack(
     chromeVisible: Boolean,
     warningOpen: Boolean = false,
     bubbleExpanded: Boolean = false,
+    moreOpen: Boolean = false,
 ): DashboardBack? = when {
     settingsOpen -> DashboardBack.CloseSettings
     warningOpen -> DashboardBack.DismissWarning
     editMode && editSheetOpen -> null
     editMode && bubbleExpanded -> DashboardBack.CollapseBubble
     editMode -> DashboardBack.LeaveEdit
+    moreOpen -> DashboardBack.DismissMore
     chromeVisible -> DashboardBack.DismissChrome
     else -> DashboardBack.CloseDashboard
 }

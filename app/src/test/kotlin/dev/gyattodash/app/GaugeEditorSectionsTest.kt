@@ -1,0 +1,134 @@
+package dev.gyattodash.app
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * The gauge editor's section model (issue #87): which authored surfaces exist,
+ * in what order, for each renderer family, factory copy, transient copy and
+ * group member. The Compose sheet renders from this list; the styling itself
+ * is device-verified.
+ */
+class GaugeEditorSectionsTest {
+
+    private fun gauge(renderer: String?) = GaugeInfo(
+        id = "g",
+        name = "Gauge",
+        channel = "rpm",
+        units = "rpm",
+        motionPreset = "smooth",
+        rendererId = renderer,
+    )
+
+    private val analog = gauge("dial")
+    private val readout = gauge("digital-readout")
+    private val label = gauge("label")
+    private val pictogram = gauge("pictogram")
+
+    @Test
+    fun `an analog gauge has binding response thresholds group colours and palette`() {
+        val layout = GaugeEditorSections.forGauge(analog)
+        assertEquals(
+            listOf(
+                GaugeEditorSection.Binding,
+                GaugeEditorSection.GaugeResponse,
+                GaugeEditorSection.Thresholds,
+                GaugeEditorSection.Group,
+                GaugeEditorSection.StateColours,
+                GaugeEditorSection.Palette,
+            ),
+            layout.sections,
+        )
+        assertFalse(layout.thresholdsReadOnly)
+        assertFalse(layout.showFactoryNotice)
+    }
+
+    @Test
+    fun `a digital readout adds typography before the palette`() {
+        val sections = GaugeEditorSections.forGauge(readout).sections
+        assertTrue(GaugeEditorSection.Typography in sections)
+        assertFalse(GaugeEditorSection.LabelTypography in sections)
+        assertFalse(GaugeEditorSection.PictogramArt in sections)
+        assertTrue(sections.indexOf(GaugeEditorSection.Typography) < sections.indexOf(GaugeEditorSection.Palette))
+        assertEquals(sections.size, sections.distinct().size)
+    }
+
+    @Test
+    fun `a label shows only its own typography and the palette`() {
+        val sections = GaugeEditorSections.forGauge(label).sections
+        assertEquals(
+            listOf(
+                GaugeEditorSection.LabelTypography,
+                GaugeEditorSection.Palette,
+            ),
+            sections,
+        )
+    }
+
+    @Test
+    fun `a pictogram adds its art section before the palette`() {
+        val sections = GaugeEditorSections.forGauge(pictogram).sections
+        assertTrue(GaugeEditorSection.PictogramArt in sections)
+        assertFalse(GaugeEditorSection.Typography in sections)
+        assertFalse(GaugeEditorSection.LabelTypography in sections)
+        assertTrue(sections.indexOf(GaugeEditorSection.PictogramArt) < sections.indexOf(GaugeEditorSection.Palette))
+    }
+
+    @Test
+    fun `a group member keeps the group and thresholds but thresholds are read only`() {
+        val member = GaugeEditorSections.forGauge(analog, groupMember = true)
+        assertTrue(GaugeEditorSection.Thresholds in member.sections)
+        assertTrue(GaugeEditorSection.Group in member.sections)
+        assertTrue(member.thresholdsReadOnly)
+        assertFalse(GaugeEditorSections.forGauge(analog).thresholdsReadOnly)
+    }
+
+    @Test
+    fun `a transient copy hides group and palette and keeps the renderer sections`() {
+        val analogSections = GaugeEditorSections.forGauge(analog, transient = true).sections
+        assertFalse(GaugeEditorSection.Group in analogSections)
+        assertFalse(GaugeEditorSection.Palette in analogSections)
+        assertEquals(
+            listOf(
+                GaugeEditorSection.Binding,
+                GaugeEditorSection.GaugeResponse,
+                GaugeEditorSection.Thresholds,
+                GaugeEditorSection.StateColours,
+            ),
+            analogSections,
+        )
+
+        val readoutSections = GaugeEditorSections.forGauge(readout, transient = true).sections
+        assertTrue(GaugeEditorSection.Typography in readoutSections)
+        assertFalse(GaugeEditorSection.Group in readoutSections)
+        assertFalse(GaugeEditorSection.Palette in readoutSections)
+
+        val labelSections = GaugeEditorSections.forGauge(label, transient = true).sections
+        assertEquals(listOf(GaugeEditorSection.LabelTypography), labelSections)
+    }
+
+    @Test
+    fun `a factory gauge shows the fork notice and hides the palette save and reset`() {
+        val factory = GaugeEditorSections.forGauge(readout, readOnly = true)
+        assertTrue(factory.showFactoryNotice)
+        assertFalse(GaugeEditorSection.Palette in factory.sections)
+        assertTrue(GaugeEditorSection.Typography in factory.sections)
+        assertTrue(GaugeEditorSection.Binding in factory.sections)
+
+        val transientFactory = GaugeEditorSections.forGauge(readout, readOnly = true, transient = true)
+        assertFalse(
+            "transient mode owns its own status line instead of the factory notice",
+            transientFactory.showFactoryNotice,
+        )
+        assertFalse(GaugeEditorSection.Palette in transientFactory.sections)
+    }
+
+    @Test
+    fun `every section has a unique non-blank human label`() {
+        val titles = GaugeEditorSection.entries.map { it.title }
+        assertTrue(titles.all { it.isNotBlank() })
+        assertEquals(titles.size, titles.distinct().size)
+    }
+}

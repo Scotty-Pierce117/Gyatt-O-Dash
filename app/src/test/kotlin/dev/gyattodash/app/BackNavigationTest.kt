@@ -239,6 +239,58 @@ class BackNavigationTest {
     }
 
     @Test
+    fun `a More sheet takes back before the chrome and the dashboard`() {
+        // Issue #87: the chrome's More ModalBottomSheet is a top layer over the
+        // revealed bar. Back closes the sheet first; the chrome stays up until
+        // its own Back or auto-hide, and the dashboard stays open after that.
+        assertEquals(
+            DashboardBack.DismissMore,
+            dashboardBack(
+                editMode = false,
+                editSheetOpen = false,
+                settingsOpen = false,
+                chromeVisible = true,
+                moreOpen = true,
+            ),
+        )
+        assertEquals(
+            "closing the sheet leaves the revealed chrome to the next Back",
+            DashboardBack.DismissChrome,
+            dashboardBack(
+                editMode = false,
+                editSheetOpen = false,
+                settingsOpen = false,
+                chromeVisible = true,
+                moreOpen = false,
+            ),
+        )
+    }
+
+    @Test
+    fun `settings and edit layers still outrank the More sheet`() {
+        assertEquals(
+            DashboardBack.CloseSettings,
+            dashboardBack(
+                editMode = false,
+                editSheetOpen = false,
+                settingsOpen = true,
+                chromeVisible = true,
+                moreOpen = true,
+            ),
+        )
+        assertEquals(
+            DashboardBack.LeaveEdit,
+            dashboardBack(
+                editMode = true,
+                editSheetOpen = false,
+                settingsOpen = false,
+                chromeVisible = false,
+                moreOpen = true,
+            ),
+        )
+    }
+
+    @Test
     fun `every state without a sheet answers with a route`() {
         for (editMode in listOf(false, true)) {
             for (settingsOpen in listOf(false, true)) {

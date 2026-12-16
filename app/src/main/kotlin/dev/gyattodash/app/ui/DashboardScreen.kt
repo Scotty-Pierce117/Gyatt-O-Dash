@@ -558,8 +558,11 @@ fun DashboardScreen(
 
     // The bar is not on screen while driving: a swipe down reveals it, and it
     // puts itself away again so a stray touch cannot leave chrome on the dash.
-    LaunchedEffect(chromeVisible) {
-        if (chromeVisible) {
+    // The More sheet is a deliberate open surface (issue #87): the auto-hide
+    // timer pauses while it is up and restarts when the sheet closes, so the
+    // sheet is never yanked out from under the driver by the chrome timer.
+    LaunchedEffect(chromeVisible, moreOpen) {
+        if (chromeVisible && !moreOpen) {
             delay(4_000)
             chromeVisible = false
         }
@@ -588,6 +591,7 @@ fun DashboardScreen(
             chromeVisible = chromeVisible,
             warningOpen = unsavedWarning,
             bubbleExpanded = bubbleExpanded,
+            moreOpen = moreOpen,
         )
         BackHandler(enabled = back == DashboardBack.CloseSettings) {
             session = session.copy(settingsOpen = false)
@@ -603,6 +607,11 @@ fun DashboardScreen(
         }
         BackHandler(enabled = back == DashboardBack.LeaveEdit) {
             requestExitEdit()
+        }
+        BackHandler(enabled = back == DashboardBack.DismissMore) {
+            // Back closes the More sheet first; the revealed chrome stays up
+            // for its own Back or its auto-hide timer (issue #87).
+            moreOpen = false
         }
         BackHandler(enabled = back == DashboardBack.DismissChrome) {
             chromeVisible = false
@@ -627,7 +636,12 @@ fun DashboardScreen(
             safeInsetTop = safeInsetTop,
             onLoaded = { surfaceReady = true },
             onError = { error = it },
-            onShowChrome = { if (!previewMode) chromeVisible = true },
+            onShowChrome = {
+                if (!previewMode) {
+                    moreOpen = false
+                    chromeVisible = true
+                }
+            },
             onViewReady = { webViewRef.value = it },
             onInstances = { json ->
                 if (editMode && !manipulating) {
@@ -728,6 +742,9 @@ fun DashboardScreen(
                 usbAttached = usbAttached,
                 pageCount = pageCount,
                 currentPage = currentPage,
+                moreOpen = moreOpen,
+                topInset = safeInsetTop.dp,
+                onMoreOpenChange = { moreOpen = it },
                 onBack = { leaveDashboard() },
                 onOrientation = { onOrientation(nextOrientation(entry.orientation)) },
                 onAspect = { aspectOpen = true },
@@ -1068,6 +1085,8 @@ private class DashboardState(
     val webViewRef = mutableStateOf<WebView?>(null)
     var captured by mutableStateOf(capturedInitial)
     var chromeVisible by mutableStateOf(false)
+    // The chrome's More sheet (issue #87); transient like the revealed chrome.
+    var moreOpen by mutableStateOf(false)
     // The top system inset in CSS pixels (issue #67): the region Android owns
     // for its transient bars; a swipe starting there never opens app chrome.
     var safeInsetTop by mutableStateOf(0f)
@@ -1425,6 +1444,7 @@ private class DashboardState(
             return
         }
         chromeVisible = false
+        moreOpen = false
         dirty = false
         canUndo = false
         canRedo = false
@@ -1845,6 +1865,9 @@ private fun BoxScope.DashboardChromeHost(
     usbAttached: Boolean,
     pageCount: Int,
     currentPage: Int,
+    moreOpen: Boolean,
+    topInset: androidx.compose.ui.unit.Dp,
+    onMoreOpenChange: (Boolean) -> Unit,
     onBack: () -> Unit,
     onOrientation: () -> Unit,
     onAspect: () -> Unit,
@@ -1872,6 +1895,9 @@ private fun BoxScope.DashboardChromeHost(
             usbAttached,
         pageCount = pageCount,
         currentPage = currentPage,
+        moreOpen = moreOpen,
+        topInset = topInset,
+        onMoreOpenChange = onMoreOpenChange,
         onBack = onBack,
         onOrientation = onOrientation,
         onAspect = onAspect,

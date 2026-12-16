@@ -21,20 +21,29 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -52,6 +61,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.exifinterface.media.ExifInterface
 import dev.gyattodash.decoder.Backgrounds
@@ -135,10 +148,13 @@ private val BACKGROUND_PALETTE = listOf(
 )
 
 /**
- * The Background sheet (issue #41): colours for the current page plus an
- * imported image, written through the dash document on Apply. Imported bytes
- * go through [Backgrounds] (budgets + SVG safety) before they can reach the
- * document; a JPEG is transcoded to PNG because v2's ImageKind has no JPEG.
+ * The Background sheet (issue #41, restyled #87): colours for the current page
+ * plus an imported image, written through the dash document on Apply. Imported
+ * bytes go through [Backgrounds] (budgets + SVG safety) before they can reach
+ * the document; a JPEG is transcoded to PNG because v2's ImageKind has no JPEG.
+ *
+ * A full-height Material 3 sheet with a fixed header/close, sectioned scroll
+ * body (Colour, Image, preview and pick actions) and a fixed Cancel/Apply bar.
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -172,166 +188,205 @@ internal fun PageBackgroundSheet(
         }
     }
 
+    val previewData = pending?.data
+        ?: if (!removeImage && draft.hasImage) draft.imageData else null
+    val previewKind = when {
+        previewData == null -> null
+        pending != null -> pending?.kind ?: "png"
+        else -> draft.imageKind
+    }
+    // Decode off the main thread: a stored background may be megabytes, and an
+    // SVG has no bitmap preview at all.
+    val previewBitmap by produceState<Bitmap?>(null, previewData, previewKind) {
+        value = if (previewData == null || previewKind == "svg") {
+            null
+        } else {
+            withContext(Dispatchers.Default) {
+                runCatching {
+                    val bytes = Base64.getDecoder().decode(previewData)
+                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                }.getOrNull()
+            }
+        }
+    }
+
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 28.dp),
+                .fillMaxHeight(0.90f)
+                .imePadding(),
         ) {
-            Text("Page background", style = MaterialTheme.typography.headlineSmall)
-            Spacer(Modifier.height(4.dp))
-            Text(
-                draft.pageName,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-
-            Spacer(Modifier.height(16.dp))
-            Text("Colour", style = MaterialTheme.typography.titleMedium)
-            Spacer(Modifier.height(8.dp))
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                FilterChip(
-                    selected = colorText.isBlank(),
-                    onClick = { colorText = ""; colorError = null },
-                    label = { Text("None") },
-                )
-                BACKGROUND_PALETTE.forEach { hex ->
-                    ColorSwatch(
-                        hex = hex,
-                        selected = colorText.equals(hex, ignoreCase = true),
-                        onClick = { colorText = hex; colorError = null },
-                    )
-                }
-            }
-            Spacer(Modifier.height(8.dp))
-            OutlinedTextField(
-                value = colorText,
-                onValueChange = { colorText = it; colorError = null },
-                modifier = Modifier.fillMaxWidth(),
-                singleLine = true,
-                label = { Text("Hex colour") },
-                placeholder = { Text("#rrggbb") },
-                isError = colorError != null,
-            )
-            colorError?.let {
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    it,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error,
-                )
-            }
-
-            Spacer(Modifier.height(20.dp))
-            HorizontalDivider()
-            Spacer(Modifier.height(16.dp))
-            Text("Image", style = MaterialTheme.typography.titleMedium)
-            Spacer(Modifier.height(4.dp))
-            Text(
-                "PNG, JPEG, GIF, HEIC, WEBP or SVG. Photos are stored as PNG; " +
-                    "large photos are downscaled to ~2048 px. " +
-                    "Warns above 256 KiB, refused above 2 MiB.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Spacer(Modifier.height(8.dp))
-
-            val previewData = pending?.data
-                ?: if (!removeImage && draft.hasImage) draft.imageData else null
-            val previewKind = when {
-                previewData == null -> null
-                pending != null -> pending?.kind ?: "png"
-                else -> draft.imageKind
-            }
-            // Decode off the main thread: a stored background may be megabytes,
-            // and an SVG has no bitmap preview at all.
-            val previewBitmap by produceState<Bitmap?>(null, previewData, previewKind) {
-                value = if (previewData == null || previewKind == "svg") {
-                    null
-                } else {
-                    withContext(Dispatchers.Default) {
-                        runCatching {
-                            val bytes = Base64.getDecoder().decode(previewData)
-                            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-                        }.getOrNull()
-                    }
-                }
-            }
-            Box(
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(150.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(MaterialTheme.colorScheme.surfaceVariant),
-                contentAlignment = Alignment.Center,
+                    .padding(start = 20.dp, end = 8.dp, top = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                val bitmap = previewBitmap
-                if (bitmap != null) {
-                    Image(
-                        bitmap = bitmap.asImageBitmap(),
-                        contentDescription = "Page background preview",
-                        modifier = Modifier.fillMaxWidth().height(150.dp),
-                        contentScale = ContentScale.Crop,
-                    )
-                } else {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Page background", style = MaterialTheme.typography.headlineSmall)
+                    Spacer(Modifier.height(2.dp))
                     Text(
-                        if (previewData != null && previewKind == "svg") {
-                            "SVG background"
-                        } else {
-                            "No background image"
-                        },
+                        draft.pageName,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-            }
-
-            Spacer(Modifier.height(8.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                TextButton(onClick = {
-                    picker.launch(arrayOf("image/*", "image/svg+xml"))
-                }) {
-                    Text("Choose image…")
+                IconButton(onClick = onDismiss) {
+                    Icon(
+                        Icons.Filled.Close,
+                        contentDescription = "Close page background",
+                    )
                 }
-                Spacer(Modifier.weight(1f))
-                TextButton(
-                    enabled = pending != null || draft.hasImage,
-                    onClick = {
-                        pending = null
-                        removeImage = true
-                        notice = null
-                        error = null
-                    },
+            }
+            HorizontalDivider()
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp)
+                    .padding(top = 16.dp, bottom = 16.dp),
+            ) {
+                Text("Colour", style = MaterialTheme.typography.titleMedium)
+                Spacer(Modifier.height(8.dp))
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Text("Remove image")
+                    FilterChip(
+                        selected = colorText.isBlank(),
+                        onClick = { colorText = ""; colorError = null },
+                        label = { Text("None") },
+                    )
+                    BACKGROUND_PALETTE.forEach { hex ->
+                        ColorSwatch(
+                            hex = hex,
+                            selected = colorText.equals(hex, ignoreCase = true),
+                            onClick = { colorText = hex; colorError = null },
+                        )
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = colorText,
+                    onValueChange = { colorText = it; colorError = null },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    label = { Text("Hex colour") },
+                    placeholder = { Text("#rrggbb") },
+                    isError = colorError != null,
+                )
+                colorError?.let {
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        it,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+
+                Spacer(Modifier.height(20.dp))
+                HorizontalDivider()
+                Spacer(Modifier.height(16.dp))
+                Text("Image", style = MaterialTheme.typography.titleMedium)
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "PNG, JPEG, GIF, HEIC, WEBP or SVG. Photos are stored as PNG; " +
+                        "large photos are downscaled to ~2048 px. " +
+                        "Warns above 256 KiB, refused above 2 MiB.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(8.dp))
+
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(150.dp),
+                    shape = MaterialTheme.shapes.large,
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        val bitmap = previewBitmap
+                        if (bitmap != null) {
+                            Image(
+                                bitmap = bitmap.asImageBitmap(),
+                                contentDescription = "Page background preview",
+                                modifier = Modifier.fillMaxWidth().height(150.dp),
+                                contentScale = ContentScale.Crop,
+                            )
+                        } else {
+                            Text(
+                                if (previewData != null && previewKind == "svg") {
+                                    "SVG background"
+                                } else {
+                                    "No background image"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(8.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = {
+                        picker.launch(arrayOf("image/*", "image/svg+xml"))
+                    }) {
+                        Icon(
+                            painterResource(R.drawable.ic_upload),
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text("Choose image…")
+                    }
+                    Spacer(Modifier.weight(1f))
+                    TextButton(
+                        enabled = pending != null || draft.hasImage,
+                        onClick = {
+                            pending = null
+                            removeImage = true
+                            notice = null
+                            error = null
+                        },
+                    ) {
+                        Icon(
+                            Icons.Filled.Delete,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text("Remove image")
+                    }
+                }
+
+                notice?.let {
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        it,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.tertiary,
+                    )
+                }
+                error?.let {
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        it,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
                 }
             }
 
-            notice?.let {
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    it,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.tertiary,
-                )
-            }
-            error?.let {
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    it,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error,
-                )
-            }
-
-            Spacer(Modifier.height(20.dp))
+            HorizontalDivider()
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
                 horizontalArrangement = Arrangement.End,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -344,6 +399,12 @@ internal fun PageBackgroundSheet(
                             onApply(check.color, pending, removeImage && pending == null)
                     }
                 }) {
+                    Icon(
+                        Icons.Filled.Check,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(Modifier.width(6.dp))
                     Text("Apply")
                 }
             }
@@ -360,12 +421,23 @@ private fun ColorSwatch(hex: String, selected: Boolean, onClick: () -> Unit) {
     }
     Box(
         modifier = Modifier
-            .size(38.dp)
+            .size(48.dp)
+            .semantics {
+                contentDescription = "Colour $hex"
+                this.selected = selected
+            }
             .clip(CircleShape)
-            .background(colorOf(hex), CircleShape)
-            .then(border)
             .clickable(onClick = onClick),
-    )
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(38.dp)
+                .clip(CircleShape)
+                .background(colorOf(hex), CircleShape)
+                .then(border),
+        )
+    }
 }
 
 private fun colorOf(hex: String): Color = try {
