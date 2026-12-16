@@ -10,15 +10,30 @@ import android.webkit.WebViewClient
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutLinearInEasing
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -40,7 +55,6 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -74,6 +88,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
@@ -382,29 +397,49 @@ internal fun PaletteWindowScreen(
             // the list's space.
             Box(modifier = Modifier.fillMaxWidth()) {
                 val addColours = MaterialTheme.colorScheme
+                val addContainer by animateColorAsState(
+                    targetValue = if (addOpen) {
+                        addColours.primaryContainer
+                    } else {
+                        addColours.surfaceContainerHigh
+                    },
+                    animationSpec = tween(durationMillis = 180),
+                    label = "paletteAddContainer",
+                )
+                val addContent by animateColorAsState(
+                    targetValue = if (addOpen) {
+                        addColours.onPrimaryContainer
+                    } else {
+                        addColours.onSurface
+                    },
+                    animationSpec = tween(durationMillis = 180),
+                    label = "paletteAddContent",
+                )
+                val addRotation by animateFloatAsState(
+                    targetValue = if (addOpen) 45f else 0f,
+                    animationSpec = tween(
+                        durationMillis = 180,
+                        easing = FastOutSlowInEasing,
+                    ),
+                    label = "paletteAddRotation",
+                )
                 Surface(
                     onClick = { addOpen = true },
                     modifier = Modifier
                         .size(44.dp)
                         .semantics { contentDescription = "Import or paste a gauge" },
                     shape = RoundedCornerShape(14.dp),
-                    color = if (addOpen) {
-                        addColours.primaryContainer
-                    } else {
-                        addColours.surfaceContainerHigh
-                    },
-                    contentColor = if (addOpen) {
-                        addColours.onPrimaryContainer
-                    } else {
-                        addColours.onSurface
-                    },
+                    color = addContainer,
+                    contentColor = addContent,
                     border = BorderStroke(1.dp, addColours.outlineVariant),
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
                             Icons.Filled.Add,
                             contentDescription = null,
-                            modifier = Modifier.size(22.dp),
+                            modifier = Modifier
+                                .size(22.dp)
+                                .graphicsLayer { rotationZ = addRotation },
                         )
                     }
                 }
@@ -456,38 +491,25 @@ internal fun PaletteWindowScreen(
                     }
                 }
             }
-            message?.let {
-                Spacer(Modifier.height(6.dp))
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = MaterialTheme.shapes.medium,
-                    color = if (messageIsError) {
-                        MaterialTheme.colorScheme.errorContainer
-                    } else {
-                        MaterialTheme.colorScheme.secondaryContainer
-                    },
-                    contentColor = if (messageIsError) {
-                        MaterialTheme.colorScheme.onErrorContainer
-                    } else {
-                        MaterialTheme.colorScheme.onSecondaryContainer
-                    },
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(
-                            if (messageIsError) Icons.Filled.Info else Icons.Filled.Check,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp),
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            it,
-                            style = MaterialTheme.typography.bodySmall,
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
+            var lastMessage by remember { mutableStateOf<String?>(null) }
+            var lastMessageIsError by remember { mutableStateOf(false) }
+            if (message != null) {
+                lastMessage = message
+                lastMessageIsError = messageIsError
+            }
+            AnimatedVisibility(
+                visible = message != null,
+                enter = fadeIn(tween(durationMillis = 180)) + expandVertically(
+                    animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+                    expandFrom = Alignment.Top,
+                ),
+                exit = fadeOut(tween(durationMillis = 120)) + shrinkVertically(
+                    animationSpec = tween(durationMillis = 180, easing = FastOutLinearInEasing),
+                    shrinkTowards = Alignment.Top,
+                ),
+            ) {
+                lastMessage?.let { text ->
+                    PaletteMessageBanner(text = text, isError = lastMessageIsError)
                 }
             }
             Spacer(Modifier.height(6.dp))
@@ -516,7 +538,7 @@ internal fun PaletteWindowScreen(
                             },
                             onClick = { toggle(key) },
                         )
-                        if (expanded) {
+                        PaletteSectionContent(expanded = expanded) {
                             for (entry in section.entries) {
                                 PaletteRow(
                                     title = entry.name,
@@ -546,7 +568,7 @@ internal fun PaletteWindowScreen(
                     },
                     onClick = { toggle(yourKey) },
                 )
-                if (yourExpanded) {
+                PaletteSectionContent(expanded = yourExpanded) {
                     if (userEntries.isEmpty()) {
                         Text(
                             "No saved gauges yet. Tune one and use Save to palette in its editor, " +
@@ -583,7 +605,7 @@ internal fun PaletteWindowScreen(
                     },
                     onClick = { toggle(startKey) },
                 )
-                if (startExpanded) {
+                PaletteSectionContent(expanded = startExpanded) {
                     Text(
                         "A blank gauge from the curated renderers, with its family defaults.",
                         style = MaterialTheme.typography.bodySmall,
@@ -668,19 +690,34 @@ internal fun PaletteWindowScreen(
                             }
                         }
                     } else {
-                        Text(
-                            preview.title,
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            "Test-signal preview — sweeps through the gauge's range.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                        // Only the title/subtitle crossfade on a selection
+                        // change; the preview WebView below stays one opaque
+                        // mount and reloads through PreviewPageLoader.
+                        AnimatedContent(
+                            targetState = preview,
+                            modifier = Modifier.fillMaxWidth(),
+                            transitionSpec = {
+                                fadeIn(tween(durationMillis = 180)) togetherWith
+                                    fadeOut(tween(durationMillis = 120))
+                            },
+                            label = "palettePreviewHeader",
+                        ) { shown ->
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                Text(
+                                    shown.title,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Spacer(Modifier.height(2.dp))
+                                Text(
+                                    "Test-signal preview — sweeps through the gauge's range.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
                         Spacer(Modifier.height(8.dp))
                         Surface(
                             modifier = Modifier
@@ -698,6 +735,45 @@ internal fun PaletteWindowScreen(
                     }
                 }
             }
+            val editEnabled = preview != null && !placing
+            val editInteraction = remember { MutableInteractionSource() }
+            val placeInteraction = remember { MutableInteractionSource() }
+            val editContainer by animateColorAsState(
+                targetValue = if (editEnabled) {
+                    MaterialTheme.colorScheme.secondaryContainer
+                } else {
+                    MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f)
+                },
+                animationSpec = tween(durationMillis = 180),
+                label = "paletteEditContainer",
+            )
+            val editContent by animateColorAsState(
+                targetValue = if (editEnabled) {
+                    MaterialTheme.colorScheme.onSecondaryContainer
+                } else {
+                    MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+                },
+                animationSpec = tween(durationMillis = 180),
+                label = "paletteEditContent",
+            )
+            val placeContainer by animateColorAsState(
+                targetValue = if (editEnabled) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f)
+                },
+                animationSpec = tween(durationMillis = 180),
+                label = "palettePlaceContainer",
+            )
+            val placeContent by animateColorAsState(
+                targetValue = if (editEnabled) {
+                    MaterialTheme.colorScheme.onPrimary
+                } else {
+                    MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+                },
+                animationSpec = tween(durationMillis = 180),
+                label = "palettePlaceContent",
+            )
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -706,8 +782,17 @@ internal fun PaletteWindowScreen(
             ) {
                 FilledTonalButton(
                     onClick = { openTransientEditor() },
-                    enabled = preview != null && !placing,
-                    modifier = Modifier.weight(1f),
+                    enabled = editEnabled,
+                    modifier = Modifier
+                        .weight(1f)
+                        .pressScale(editInteraction, enabled = editEnabled),
+                    colors = ButtonDefaults.filledTonalButtonColors(
+                        containerColor = editContainer,
+                        contentColor = editContent,
+                        disabledContainerColor = editContainer,
+                        disabledContentColor = editContent,
+                    ),
+                    interactionSource = editInteraction,
                 ) {
                     Icon(
                         Icons.Filled.Edit,
@@ -722,8 +807,17 @@ internal fun PaletteWindowScreen(
                         val selected = selection.preview ?: return@Button
                         place(selected)
                     },
-                    enabled = preview != null && !placing,
-                    modifier = Modifier.weight(1f),
+                    enabled = editEnabled,
+                    modifier = Modifier
+                        .weight(1f)
+                        .pressScale(placeInteraction, enabled = editEnabled),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = placeContainer,
+                        contentColor = placeContent,
+                        disabledContainerColor = placeContainer,
+                        disabledContentColor = placeContent,
+                    ),
+                    interactionSource = placeInteraction,
                 ) {
                     Icon(
                         Icons.Filled.Add,
@@ -731,7 +825,16 @@ internal fun PaletteWindowScreen(
                         modifier = Modifier.size(18.dp),
                     )
                     Spacer(Modifier.width(6.dp))
-                    Text(if (placing) "Placing…" else "Place")
+                    AnimatedContent(
+                        targetState = placing,
+                        transitionSpec = {
+                            fadeIn(tween(durationMillis = 160)) togetherWith
+                                fadeOut(tween(durationMillis = 100))
+                        },
+                        label = "palettePlaceLabel",
+                    ) { isPlacing ->
+                        Text(if (isPlacing) "Placing…" else "Place")
+                    }
                 }
             }
         }
@@ -868,6 +971,81 @@ internal fun PaletteWindowScreen(
     }
 }
 
+/**
+ * A success/refusal banner that expands in and shrinks out; colours animate
+ * when a newer message flips between success and error while still visible.
+ */
+@Composable
+private fun PaletteMessageBanner(text: String, isError: Boolean) {
+    val container by animateColorAsState(
+        targetValue = if (isError) {
+            MaterialTheme.colorScheme.errorContainer
+        } else {
+            MaterialTheme.colorScheme.secondaryContainer
+        },
+        animationSpec = tween(durationMillis = 180),
+        label = "paletteMessageContainer",
+    )
+    val content by animateColorAsState(
+        targetValue = if (isError) {
+            MaterialTheme.colorScheme.onErrorContainer
+        } else {
+            MaterialTheme.colorScheme.onSecondaryContainer
+        },
+        animationSpec = tween(durationMillis = 180),
+        label = "paletteMessageContent",
+    )
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 6.dp),
+        shape = MaterialTheme.shapes.medium,
+        color = container,
+        contentColor = content,
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                if (isError) Icons.Filled.Info else Icons.Filled.Check,
+                contentDescription = null,
+                modifier = Modifier.size(16.dp),
+            )
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text,
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.weight(1f),
+            )
+        }
+    }
+}
+
+/** Expands/collapses one catalogue section without disposing the scroll column. */
+@Composable
+private fun PaletteSectionContent(
+    expanded: Boolean,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    AnimatedVisibility(
+        visible = expanded,
+        enter = fadeIn(tween(durationMillis = 180)) + expandVertically(
+            animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+            expandFrom = Alignment.Top,
+        ),
+        exit = fadeOut(tween(durationMillis = 120)) + shrinkVertically(
+            animationSpec = tween(durationMillis = 180, easing = FastOutLinearInEasing),
+            shrinkTowards = Alignment.Top,
+        ),
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            content = content,
+        )
+    }
+}
+
 /** One collapsible section header: a tappable card with an icon, count pill and chevron. */
 @Composable
 private fun PaletteSectionHeader(
@@ -877,6 +1055,29 @@ private fun PaletteSectionHeader(
     icon: @Composable () -> Unit,
     onClick: () -> Unit,
 ) {
+    val iconContainer by animateColorAsState(
+        targetValue = if (expanded) {
+            MaterialTheme.colorScheme.primaryContainer
+        } else {
+            MaterialTheme.colorScheme.surfaceContainerHighest
+        },
+        animationSpec = tween(durationMillis = 180),
+        label = "paletteSectionIconContainer",
+    )
+    val iconContent by animateColorAsState(
+        targetValue = if (expanded) {
+            MaterialTheme.colorScheme.onPrimaryContainer
+        } else {
+            MaterialTheme.colorScheme.onSurfaceVariant
+        },
+        animationSpec = tween(durationMillis = 180),
+        label = "paletteSectionIconContent",
+    )
+    val chevronRotation by animateFloatAsState(
+        targetValue = if (expanded) 90f else 0f,
+        animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
+        label = "paletteSectionChevron",
+    )
     Surface(
         onClick = onClick,
         modifier = Modifier
@@ -896,16 +1097,8 @@ private fun PaletteSectionHeader(
             Surface(
                 modifier = Modifier.size(28.dp),
                 shape = MaterialTheme.shapes.medium,
-                color = if (expanded) {
-                    MaterialTheme.colorScheme.primaryContainer
-                } else {
-                    MaterialTheme.colorScheme.surfaceContainerHighest
-                },
-                contentColor = if (expanded) {
-                    MaterialTheme.colorScheme.onPrimaryContainer
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                },
+                color = iconContainer,
+                contentColor = iconContent,
             ) {
                 Box(contentAlignment = Alignment.Center) { icon() }
             }
@@ -934,13 +1127,11 @@ private fun PaletteSectionHeader(
                 Spacer(Modifier.width(4.dp))
             }
             Icon(
-                if (expanded) {
-                    Icons.Filled.KeyboardArrowDown
-                } else {
-                    Icons.AutoMirrored.Filled.KeyboardArrowRight
-                },
+                Icons.AutoMirrored.Filled.KeyboardArrowRight,
                 contentDescription = null,
-                modifier = Modifier.size(20.dp),
+                modifier = Modifier
+                    .size(20.dp)
+                    .graphicsLayer { rotationZ = chevronRotation },
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
@@ -957,21 +1148,47 @@ private fun PaletteRow(
     onClick: () -> Unit,
     onLongClick: (() -> Unit)? = null,
 ) {
-    val container = if (selected) {
-        MaterialTheme.colorScheme.secondaryContainer
-    } else {
-        MaterialTheme.colorScheme.surfaceContainerLow
-    }
-    val contentColor = if (selected) {
-        MaterialTheme.colorScheme.onSecondaryContainer
-    } else {
-        MaterialTheme.colorScheme.onSurface
-    }
-    val detailColor = if (selected) {
-        MaterialTheme.colorScheme.onSecondaryContainer
-    } else {
-        MaterialTheme.colorScheme.onSurfaceVariant
-    }
+    val container by animateColorAsState(
+        targetValue = if (selected) {
+            MaterialTheme.colorScheme.secondaryContainer
+        } else {
+            MaterialTheme.colorScheme.surfaceContainerLow
+        },
+        animationSpec = tween(durationMillis = 180),
+        label = "paletteRowContainer",
+    )
+    val contentColor by animateColorAsState(
+        targetValue = if (selected) {
+            MaterialTheme.colorScheme.onSecondaryContainer
+        } else {
+            MaterialTheme.colorScheme.onSurface
+        },
+        animationSpec = tween(durationMillis = 180),
+        label = "paletteRowContent",
+    )
+    val detailColor by animateColorAsState(
+        targetValue = if (selected) {
+            MaterialTheme.colorScheme.onSecondaryContainer
+        } else {
+            MaterialTheme.colorScheme.onSurfaceVariant
+        },
+        animationSpec = tween(durationMillis = 180),
+        label = "paletteRowDetail",
+    )
+    val borderColor by animateColorAsState(
+        targetValue = if (selected) {
+            MaterialTheme.colorScheme.primary
+        } else {
+            Color.Transparent
+        },
+        animationSpec = tween(durationMillis = 180),
+        label = "paletteRowBorder",
+    )
+    val borderWidth by animateDpAsState(
+        targetValue = if (selected) 1.dp else 0.dp,
+        animationSpec = tween(durationMillis = 180),
+        label = "paletteRowBorderWidth",
+    )
     val shape = MaterialTheme.shapes.medium
     Row(
         modifier = Modifier
@@ -980,8 +1197,8 @@ private fun PaletteRow(
             .clip(shape)
             .background(container)
             .border(
-                width = if (selected) 1.dp else 0.dp,
-                color = if (selected) MaterialTheme.colorScheme.primary else Color.Transparent,
+                width = borderWidth,
+                color = borderColor,
                 shape = shape,
             )
             .combinedClickable(onClick = onClick, onLongClick = onLongClick)
@@ -1004,14 +1221,20 @@ private fun PaletteRow(
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        if (selected) {
-            Spacer(Modifier.width(4.dp))
-            Icon(
-                Icons.Filled.Check,
-                contentDescription = "Selected",
-                modifier = Modifier.size(18.dp),
-                tint = MaterialTheme.colorScheme.onSecondaryContainer,
-            )
+        AnimatedVisibility(
+            visible = selected,
+            enter = fadeIn(tween(durationMillis = 160)),
+            exit = fadeOut(tween(durationMillis = 100)),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Spacer(Modifier.width(4.dp))
+                Icon(
+                    Icons.Filled.Check,
+                    contentDescription = "Selected",
+                    modifier = Modifier.size(18.dp),
+                    tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                )
+            }
         }
         if (onLongClick != null) {
             IconButton(

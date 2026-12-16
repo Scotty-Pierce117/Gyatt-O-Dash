@@ -10,6 +10,25 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutLinearInEasing
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.MutableTransitionState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -37,7 +56,6 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.AlertDialog
@@ -69,6 +87,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -77,7 +96,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
@@ -172,6 +193,7 @@ internal fun AuthoringChatScreen(
     }
 
     var input by remember { mutableStateOf("") }
+    var composerFocused by remember { mutableStateOf(false) }
     var pendingPhotos by remember { mutableStateOf<List<PreparedPhoto>>(emptyList()) }
     var attachMenuOpen by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
@@ -930,84 +952,156 @@ internal fun AuthoringChatScreen(
             ) {
                 if (showWelcome) {
                     item(key = "welcome") {
-                        NoticeBubble(
-                            "Describe the gauge or dashboard you want. Attach reference photos, " +
-                                "or start from an existing design. Every reply is validated and " +
-                                "previewed before it can enter your library.",
-                        )
+                        Box(
+                            modifier = Modifier.animateItem(
+                                fadeInSpec = tween(durationMillis = 200),
+                                placementSpec = spring(
+                                    dampingRatio = Spring.DampingRatioNoBouncy,
+                                    stiffness = Spring.StiffnessMediumLow,
+                                ),
+                                fadeOutSpec = tween(durationMillis = 140),
+                            ),
+                        ) {
+                            NoticeBubble(
+                                "Describe the gauge or dashboard you want. Attach reference photos, " +
+                                    "or start from an existing design. Every reply is validated and " +
+                                    "previewed before it can enter your library.",
+                            )
+                        }
                     }
                 }
                 items(messages, key = { it.id }) { message ->
-                    ConversationMessageRow(
-                        message = message,
-                        conversations = conversations,
-                        conversationId = activeId ?: "",
-                        onRemovePhoto = { attachment ->
-                            removeStoredPhoto(message, attachment)
-                        },
-                    )
+                    Box(
+                        modifier = Modifier.animateItem(
+                            fadeInSpec = tween(durationMillis = 180),
+                            placementSpec = spring(
+                                dampingRatio = Spring.DampingRatioNoBouncy,
+                                stiffness = Spring.StiffnessMediumLow,
+                            ),
+                            fadeOutSpec = tween(durationMillis = 150),
+                        ),
+                    ) {
+                        ConversationMessageRow(
+                            message = message,
+                            conversations = conversations,
+                            conversationId = activeId ?: "",
+                            onRemovePhoto = { attachment ->
+                                removeStoredPhoto(message, attachment)
+                            },
+                        )
+                    }
                 }
                 if (streamingUserText != null) {
                     item(key = "streaming-user") {
-                        UserBubble(
-                            text = streamingUserText ?: "",
-                            photos = streamingUserPhotos,
-                            conversations = null,
-                            conversationId = null,
-                            onRemovePhoto = null,
-                        )
+                        Box(
+                            modifier = Modifier.animateItem(
+                                fadeInSpec = tween(durationMillis = 200),
+                                placementSpec = null,
+                                fadeOutSpec = tween(durationMillis = 120),
+                            ),
+                        ) {
+                            UserBubble(
+                                text = streamingUserText ?: "",
+                                photos = streamingUserPhotos,
+                                conversations = null,
+                                conversationId = null,
+                                onRemovePhoto = null,
+                            )
+                        }
                     }
                 }
                 if (busy) {
                     item(key = "streaming-assistant") {
-                        StreamingAssistantBubble(
-                            text = streamingText,
-                            thinking = streamingThinking,
-                            elapsedSeconds = thinkingSeconds,
-                        )
+                        Box(
+                            modifier = Modifier.animateItem(
+                                fadeInSpec = tween(durationMillis = 200),
+                                // Streaming grows the bubble every token: fade the
+                                // arrival/removal but never animate placement against
+                                // the token stream.
+                                placementSpec = null,
+                                fadeOutSpec = tween(durationMillis = 120),
+                            ),
+                        ) {
+                            StreamingAssistantBubble(
+                                text = streamingText,
+                                thinking = streamingThinking,
+                                elapsedSeconds = thinkingSeconds,
+                            )
+                        }
                     }
                 }
                 pendingDashboard?.let { candidate ->
                     item(key = "pending-dashboard") {
-                        PendingDashboardCard(
-                            candidate = candidate,
-                            busy = sourceBusy,
-                            onPreview = { openSourcePicker(candidate) },
-                            onDismiss = { pendingDashboard = null },
-                        )
+                        Box(
+                            modifier = Modifier.animateItem(
+                                fadeInSpec = tween(durationMillis = 200),
+                                placementSpec = spring(
+                                    dampingRatio = Spring.DampingRatioNoBouncy,
+                                    stiffness = Spring.StiffnessMediumLow,
+                                ),
+                                fadeOutSpec = tween(durationMillis = 150),
+                            ),
+                        ) {
+                            RevealOnMount {
+                                PendingDashboardCard(
+                                    candidate = candidate,
+                                    busy = sourceBusy,
+                                    onPreview = { openSourcePicker(candidate) },
+                                    onDismiss = { pendingDashboard = null },
+                                )
+                            }
+                        }
                     }
                 }
                 ephemeralNotice?.let { notice ->
                     item(key = "ephemeral-notice") {
-                        NoticeBubble(notice)
+                        Box(
+                            modifier = Modifier.animateItem(
+                                fadeInSpec = tween(durationMillis = 200),
+                                placementSpec = spring(
+                                    dampingRatio = Spring.DampingRatioNoBouncy,
+                                    stiffness = Spring.StiffnessMediumLow,
+                                ),
+                                fadeOutSpec = tween(durationMillis = 120),
+                            ),
+                        ) {
+                            RevealOnMount {
+                                NoticeBubble(notice)
+                            }
+                        }
                     }
                 }
             }
 
-            if (pendingPhotos.isNotEmpty()) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 12.dp, vertical = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    for (photo in pendingPhotos) {
-                        PendingPhotoChip(
-                            photo = photo,
-                            enabled = !busy,
-                            onRemove = { pendingPhotos = pendingPhotos - photo },
-                        )
-                    }
-                }
-            }
+            PendingPhotoStrip(
+                photos = pendingPhotos,
+                enabled = !busy,
+                onRemove = { photo -> pendingPhotos = pendingPhotos - photo },
+            )
+            val composerContainer by animateColorAsState(
+                targetValue = if (composerFocused) {
+                    MaterialTheme.colorScheme.surfaceContainerHighest
+                } else {
+                    MaterialTheme.colorScheme.surfaceContainerHigh
+                },
+                animationSpec = tween(durationMillis = 180),
+                label = "composerContainer",
+            )
+            val attachTint by animateColorAsState(
+                targetValue = if (busy) {
+                    MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+                animationSpec = tween(durationMillis = 180),
+                label = "attachTint",
+            )
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 12.dp, vertical = 8.dp),
                 shape = RoundedCornerShape(28.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                color = composerContainer,
                 tonalElevation = 2.dp,
             ) {
                 Row(
@@ -1022,6 +1116,7 @@ internal fun AuthoringChatScreen(
                         Icon(
                             painterResource(R.drawable.ic_attach_file),
                             contentDescription = "Attach photo",
+                            tint = attachTint,
                         )
                     }
                     TextField(
@@ -1029,7 +1124,8 @@ internal fun AuthoringChatScreen(
                         onValueChange = { input = it },
                         modifier = Modifier
                             .weight(1f)
-                            .padding(vertical = 4.dp),
+                            .padding(vertical = 4.dp)
+                            .onFocusChanged { composerFocused = it.isFocused },
                         maxLines = 6,
                         placeholder = { Text("Describe a gauge or dashboard…") },
                         shape = RoundedCornerShape(24.dp),
@@ -1042,36 +1138,56 @@ internal fun AuthoringChatScreen(
                             disabledIndicatorColor = Color.Transparent,
                         ),
                     )
-                    if (busy) {
-                        FilledTonalButton(
-                            onClick = { stopStreaming() },
-                            colors = ButtonDefaults.filledTonalButtonColors(
-                                containerColor = MaterialTheme.colorScheme.errorContainer,
-                                contentColor = MaterialTheme.colorScheme.onErrorContainer,
-                            ),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                        ) {
-                            Icon(
-                                painterResource(R.drawable.ic_stop),
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp),
-                            )
-                            Spacer(Modifier.width(4.dp))
-                            Text("Stop")
-                        }
-                    } else {
-                        Button(
-                            onClick = { send() },
-                            enabled = input.isNotBlank(),
-                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                        ) {
-                            Icon(
-                                Icons.AutoMirrored.Filled.Send,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp),
-                            )
-                            Spacer(Modifier.width(4.dp))
-                            Text("Send")
+                    AnimatedContent(
+                        targetState = busy,
+                        transitionSpec = {
+                            (fadeIn(tween(durationMillis = 180)) + scaleIn(
+                                initialScale = 0.9f,
+                                animationSpec = tween(
+                                    durationMillis = 200,
+                                    easing = FastOutSlowInEasing,
+                                ),
+                            )) togetherWith (fadeOut(tween(durationMillis = 120)) + scaleOut(
+                                targetScale = 0.9f,
+                                animationSpec = tween(
+                                    durationMillis = 140,
+                                    easing = FastOutLinearInEasing,
+                                ),
+                            ))
+                        },
+                        label = "composerAction",
+                    ) { streaming ->
+                        if (streaming) {
+                            FilledTonalButton(
+                                onClick = { stopStreaming() },
+                                colors = ButtonDefaults.filledTonalButtonColors(
+                                    containerColor = MaterialTheme.colorScheme.errorContainer,
+                                    contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                                ),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                            ) {
+                                Icon(
+                                    painterResource(R.drawable.ic_stop),
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Text("Stop")
+                            }
+                        } else {
+                            Button(
+                                onClick = { send() },
+                                enabled = input.isNotBlank(),
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                            ) {
+                                Icon(
+                                    Icons.AutoMirrored.Filled.Send,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Text("Send")
+                            }
                         }
                     }
                 }
@@ -1206,6 +1322,35 @@ private fun targetSubtitle(target: ConversationTarget): String {
     return if (name != null) "$label · $name" else label
 }
 
+/**
+ * Expands and fades content as it first enters composition. Used for transient
+ * chat cards that appear as a LazyColumn item (the item's own animateItem still
+ * handles its list placement/exit); initial visible=true alone would snap in.
+ */
+@Composable
+private fun RevealOnMount(
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+) {
+    val visibleState = remember {
+        MutableTransitionState(false).apply { targetState = true }
+    }
+    AnimatedVisibility(
+        visibleState = visibleState,
+        modifier = modifier,
+        enter = fadeIn(tween(durationMillis = 180)) + expandVertically(
+            animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+            expandFrom = Alignment.Top,
+        ),
+        exit = fadeOut(tween(durationMillis = 120)) + shrinkVertically(
+            animationSpec = tween(durationMillis = 160, easing = FastOutLinearInEasing),
+            shrinkTowards = Alignment.Top,
+        ),
+    ) {
+        content()
+    }
+}
+
 @Composable
 private fun AttachmentAction(
     title: String,
@@ -1222,6 +1367,108 @@ private fun AttachmentAction(
         icon()
         Spacer(Modifier.width(16.dp))
         Text(title, style = MaterialTheme.typography.bodyLarge)
+    }
+}
+
+private data class PendingPhotoSlot(val id: Int, val photo: PreparedPhoto)
+
+/**
+ * The pending-attachment strip: chips expand in as they arrive, shrink/fade
+ * out on removal, and the strip follows the composer without shifting the
+ * editor. Removed chips stay in the display list only for the exit duration;
+ * pendingPhotos remains the single source of truth for sending.
+ */
+@Composable
+private fun PendingPhotoStrip(
+    photos: List<PreparedPhoto>,
+    enabled: Boolean,
+    onRemove: (PreparedPhoto) -> Unit,
+) {
+    val identity = remember {
+        object {
+            val ids = java.util.IdentityHashMap<PreparedPhoto, Int>()
+            var next = 0
+        }
+    }
+    fun idOf(photo: PreparedPhoto): Int =
+        identity.ids.getOrPut(photo) { identity.next++ }
+    val slots = photos.map { PendingPhotoSlot(idOf(it), it) }
+    val currentIds = slots.map { it.id }.toSet()
+    var displayed by remember { mutableStateOf(slots) }
+    LaunchedEffect(currentIds) {
+        val displayedIds = displayed.map { it.id }.toSet()
+        val added = slots.filter { it.id !in displayedIds }
+        if (added.isNotEmpty()) displayed = displayed + added
+        val removed = displayed.filter { it.id !in currentIds }
+        if (removed.isNotEmpty()) {
+            delay(220)
+            displayed = displayed.filter { it.id in currentIds }
+        }
+    }
+    AnimatedVisibility(
+        visible = displayed.isNotEmpty(),
+        enter = fadeIn(tween(durationMillis = 180)) + expandVertically(
+            animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+        ),
+        exit = fadeOut(tween(durationMillis = 120)) + shrinkVertically(
+            animationSpec = tween(durationMillis = 180, easing = FastOutLinearInEasing),
+        ),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 12.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            for (slot in displayed) {
+                key(slot.id) {
+                    AnimatedPendingPhotoChip(
+                        slot = slot,
+                        active = slot.id in currentIds,
+                        enabled = enabled,
+                        onRemove = onRemove,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AnimatedPendingPhotoChip(
+    slot: PendingPhotoSlot,
+    active: Boolean,
+    enabled: Boolean,
+    onRemove: (PreparedPhoto) -> Unit,
+) {
+    val visibleState = remember { MutableTransitionState(false) }
+    LaunchedEffect(active) { visibleState.targetState = active }
+    AnimatedVisibility(
+        visibleState = visibleState,
+        enter = fadeIn(tween(durationMillis = 160)) + expandHorizontally(
+            animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
+        ) + expandVertically(
+            animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
+        ) + scaleIn(
+            initialScale = 0.9f,
+            animationSpec = tween(durationMillis = 200),
+        ),
+        exit = fadeOut(tween(durationMillis = 100)) + shrinkHorizontally(
+            animationSpec = tween(durationMillis = 160, easing = FastOutLinearInEasing),
+        ) + shrinkVertically(
+            animationSpec = tween(durationMillis = 160, easing = FastOutLinearInEasing),
+        ) + scaleOut(
+            targetScale = 0.9f,
+            animationSpec = tween(durationMillis = 140),
+        ),
+    ) {
+        PendingPhotoChip(
+            photo = slot.photo,
+            enabled = enabled && active,
+            onRemove = { onRemove(slot.photo) },
+        )
     }
 }
 
@@ -1446,18 +1693,48 @@ private fun StreamingAssistantBubble(
                         onToggle = { expanded = !expanded },
                     )
                     if (text.isNotBlank()) Spacer(Modifier.height(8.dp))
-                } else if (text.isBlank()) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            if (elapsedSeconds > 0) "Thinking… ${elapsedSeconds}s" else "Thinking…",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                } else {
+                    AnimatedVisibility(
+                        visible = text.isBlank(),
+                        enter = fadeIn(tween(durationMillis = 180)) + expandVertically(
+                            animationSpec = tween(durationMillis = 180),
+                        ),
+                        exit = fadeOut(tween(durationMillis = 100)) + shrinkVertically(
+                            animationSpec = tween(durationMillis = 140),
+                        ),
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            AnimatedContent(
+                                targetState = elapsedSeconds,
+                                transitionSpec = {
+                                    fadeIn(tween(durationMillis = 160)) togetherWith
+                                        fadeOut(tween(durationMillis = 100))
+                                },
+                                label = "thinkingElapsed",
+                            ) { seconds ->
+                                Text(
+                                    if (seconds > 0) {
+                                        "Thinking… ${seconds}s"
+                                    } else {
+                                        "Thinking…"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
                     }
                 }
-                if (text.isNotBlank()) {
+                AnimatedVisibility(
+                    visible = text.isNotBlank(),
+                    enter = fadeIn(tween(durationMillis = 180)),
+                    exit = fadeOut(tween(durationMillis = 120)),
+                ) {
                     if (text.length > STREAM_LONG_TEXT_LIMIT) {
                         Surface(
                             shape = MaterialTheme.shapes.medium,
@@ -1495,6 +1772,11 @@ private fun ThinkingSection(
     expanded: Boolean,
     onToggle: () -> Unit,
 ) {
+    val chevronRotation by animateFloatAsState(
+        targetValue = if (expanded) 90f else 0f,
+        animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
+        label = "thinkingChevron",
+    )
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = MaterialTheme.shapes.medium,
@@ -1523,17 +1805,25 @@ private fun ThinkingSection(
                     modifier = Modifier.weight(1f),
                 )
                 Icon(
-                    if (expanded) {
-                        Icons.Filled.KeyboardArrowDown
-                    } else {
-                        Icons.AutoMirrored.Filled.KeyboardArrowRight
-                    },
+                    Icons.AutoMirrored.Filled.KeyboardArrowRight,
                     contentDescription = if (expanded) "Hide thinking" else "Show thinking",
-                    modifier = Modifier.size(20.dp),
+                    modifier = Modifier
+                        .size(20.dp)
+                        .graphicsLayer { rotationZ = chevronRotation },
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            if (expanded) {
+            AnimatedVisibility(
+                visible = expanded,
+                enter = fadeIn(tween(durationMillis = 160)) + expandVertically(
+                    animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
+                    expandFrom = Alignment.Top,
+                ),
+                exit = fadeOut(tween(durationMillis = 100)) + shrinkVertically(
+                    animationSpec = tween(durationMillis = 160, easing = FastOutLinearInEasing),
+                    shrinkTowards = Alignment.Top,
+                ),
+            ) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1647,20 +1937,24 @@ private fun DashboardSourcePickerDialog(
             Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
                 when (choice) {
                     is DashboardPasteUi.SourceChoice.None -> {
-                        Surface(
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = MaterialTheme.shapes.medium,
-                            color = MaterialTheme.colorScheme.errorContainer,
-                            contentColor = MaterialTheme.colorScheme.onErrorContainer,
-                        ) {
-                            Text(
-                                PastedDashboards.NO_SOURCE_MESSAGE,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                                style = MaterialTheme.typography.bodySmall,
-                            )
+                        RevealOnMount {
+                            Column {
+                                Surface(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = MaterialTheme.shapes.medium,
+                                    color = MaterialTheme.colorScheme.errorContainer,
+                                    contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                                ) {
+                                    Text(
+                                        PastedDashboards.NO_SOURCE_MESSAGE,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                        style = MaterialTheme.typography.bodySmall,
+                                    )
+                                }
+                                Spacer(Modifier.height(8.dp))
+                                Button(onClick = onImport, enabled = !busy) { Text("Import") }
+                            }
                         }
-                        Spacer(Modifier.height(8.dp))
-                        Button(onClick = onImport, enabled = !busy) { Text("Import") }
                     }
                     is DashboardPasteUi.SourceChoice.Single -> {
                         SourceRow(choice.entry, selected = true, onClick = {})
@@ -1685,23 +1979,43 @@ private fun DashboardSourcePickerDialog(
                         ) { Text(if (busy) "Staging…" else "Preview") }
                     }
                 }
-                if (choice is DashboardPasteUi.SourceChoice.None && busy) {
-                    Spacer(Modifier.height(6.dp))
-                    Text("Importing…", style = MaterialTheme.typography.bodySmall)
+                AnimatedVisibility(
+                    visible = choice is DashboardPasteUi.SourceChoice.None && busy,
+                    enter = fadeIn(tween(durationMillis = 160)),
+                    exit = fadeOut(tween(durationMillis = 100)),
+                ) {
+                    Text(
+                        "Importing…",
+                        modifier = Modifier.padding(top = 6.dp),
+                        style = MaterialTheme.typography.bodySmall,
+                    )
                 }
-                message?.let {
-                    Spacer(Modifier.height(8.dp))
-                    Surface(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = MaterialTheme.shapes.medium,
-                        color = MaterialTheme.colorScheme.errorContainer,
-                        contentColor = MaterialTheme.colorScheme.onErrorContainer,
-                    ) {
-                        Text(
-                            it,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                            style = MaterialTheme.typography.bodySmall,
-                        )
+                var lastMessage by remember { mutableStateOf<String?>(null) }
+                if (message != null) lastMessage = message
+                AnimatedVisibility(
+                    visible = message != null,
+                    enter = fadeIn(tween(durationMillis = 160)) + expandVertically(
+                        animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
+                    ),
+                    exit = fadeOut(tween(durationMillis = 100)) + shrinkVertically(
+                        animationSpec = tween(durationMillis = 160, easing = FastOutLinearInEasing),
+                    ),
+                ) {
+                    lastMessage?.let { text ->
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 8.dp),
+                            shape = MaterialTheme.shapes.medium,
+                            color = MaterialTheme.colorScheme.errorContainer,
+                            contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                        ) {
+                            Text(
+                                text,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
                     }
                 }
             }

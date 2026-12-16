@@ -1,5 +1,15 @@
 package dev.gyattodash.app
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.FastOutLinearInEasing
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.Icon
@@ -9,6 +19,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.painterResource
 import dev.gyattodash.decoder.HttpTransport
 import dev.gyattodash.decoder.LlmProviderConfig
@@ -93,6 +104,18 @@ internal fun AuthoringMenuIcon(action: AuthoringMenuAction) {
     }
 }
 
+/**
+ * Shared-axis travel for the home ↔ chat route change: +1 moves forward into
+ * a chat (from the right), -1 returns to the Author home (from the left), 0
+ * leaves the route in place. Pure so the direction is reasoned about off the
+ * phone and tested beside the other authoring logic.
+ */
+internal fun authoringRouteDirection(from: AuthoringRoute, to: AuthoringRoute): Int = when {
+    from is AuthoringRoute.Home && to is AuthoringRoute.Chat -> 1
+    from is AuthoringRoute.Chat && to is AuthoringRoute.Home -> -1
+    else -> 0
+}
+
 /** Builds the initial route for a launch (standalone wrapper's intent extras). */
 internal fun authoringInitialRoute(launch: AuthoringLaunch): AuthoringRoute =
     if (launch.openChat) {
@@ -129,61 +152,81 @@ internal fun AuthoringHost(
         AuthoringSkillMissing(onClose)
         return
     }
-    when (val current = state.route) {
-        AuthoringRoute.Home -> {
-            LaunchedEffect(Unit) { onFullScreen(false) }
-            AuthoringHomeScreen(
-                store = state.store,
-                conversations = state.conversations,
-                onNewChat = { state.openNewChat() },
-                onOpenConversation = { id -> state.openConversation(id) },
-                onReviseDashboard = { entry, designJson ->
-                    state.openNewChat(
-                        ConversationTarget(
-                            kind = ConversationTargetKind.DASHBOARD,
-                            linkedEntryId = entry.id,
-                            linkedName = entry.name,
-                            currentDesignJson = designJson,
-                        ),
-                    )
-                },
-                onReviseGauge = { entry ->
-                    state.openNewChat(
-                        ConversationTarget(
-                            kind = ConversationTargetKind.GAUGE,
-                            linkedEntryId = entry.id,
-                            linkedName = entry.name,
-                            currentDesignJson = entry.document.toString(),
-                        ),
-                    )
-                },
-                onClose = onClose,
-                onSaveSkill = onSaveSkill,
-                onShareSkill = onShareSkill,
-                onPasteDashboard = onPasteDashboard,
-            )
-        }
+    AnimatedContent(
+        targetState = state.route,
+        modifier = Modifier.fillMaxSize(),
+        transitionSpec = {
+            val direction = authoringRouteDirection(initialState, targetState)
+            val enter = slideInHorizontally(
+                animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing),
+                initialOffsetX = { width -> direction * width / 6 },
+            ) + fadeIn(tween(durationMillis = 200, delayMillis = 40))
+            val exit = slideOutHorizontally(
+                animationSpec = tween(durationMillis = 190, easing = FastOutLinearInEasing),
+                targetOffsetX = { width -> -direction * width / 8 },
+            ) + fadeOut(tween(durationMillis = 120))
+            enter togetherWith exit
+        },
+        label = "authoringRoute",
+    ) { route ->
+        when (route) {
+            AuthoringRoute.Home -> {
+                LaunchedEffect(Unit) { onFullScreen(false) }
+                AuthoringHomeScreen(
+                    store = state.store,
+                    conversations = state.conversations,
+                    onNewChat = { state.openNewChat() },
+                    onOpenConversation = { id -> state.openConversation(id) },
+                    onReviseDashboard = { entry, designJson ->
+                        state.openNewChat(
+                            ConversationTarget(
+                                kind = ConversationTargetKind.DASHBOARD,
+                                linkedEntryId = entry.id,
+                                linkedName = entry.name,
+                                currentDesignJson = designJson,
+                            ),
+                        )
+                    },
+                    onReviseGauge = { entry ->
+                        state.openNewChat(
+                            ConversationTarget(
+                                kind = ConversationTargetKind.GAUGE,
+                                linkedEntryId = entry.id,
+                                linkedName = entry.name,
+                                currentDesignJson = entry.document.toString(),
+                            ),
+                        )
+                    },
+                    onClose = onClose,
+                    onSaveSkill = onSaveSkill,
+                    onShareSkill = onShareSkill,
+                    onPasteDashboard = onPasteDashboard,
+                )
+            }
 
-        is AuthoringRoute.Chat -> key(current.token) {
-            AuthoringChatScreen(
-                skillPrompt = skill,
-                transport = state.transport,
-                store = state.store,
-                conversations = state.conversations,
-                configStore = state.configStore,
-                conversationId = current.conversationId,
-                initialTarget = current.initialTarget,
-                settings = settings,
-                onSettings = onSettings,
-                authoringConfig = authoringConfig,
-                onAuthoringConfig = onAuthoringConfig,
-                onBack = { state.backToHome() },
-                active = active,
-                onFullScreen = onFullScreen,
-                onSaveSkill = onSaveSkill,
-                onShareSkill = onShareSkill,
-                onPasteDashboard = onPasteDashboard,
-            )
+            is AuthoringRoute.Chat -> key(route.token) {
+                AuthoringChatScreen(
+                    skillPrompt = skill,
+                    transport = state.transport,
+                    store = state.store,
+                    conversations = state.conversations,
+                    configStore = state.configStore,
+                    conversationId = route.conversationId,
+                    initialTarget = route.initialTarget,
+                    settings = settings,
+                    onSettings = onSettings,
+                    authoringConfig = authoringConfig,
+                    onAuthoringConfig = onAuthoringConfig,
+                    onBack = { state.backToHome() },
+                    // An exiting chat must not keep swallowing Back while the
+                    // home route is already entering.
+                    active = active && state.route is AuthoringRoute.Chat,
+                    onFullScreen = onFullScreen,
+                    onSaveSkill = onSaveSkill,
+                    onShareSkill = onShareSkill,
+                    onPasteDashboard = onPasteDashboard,
+                )
+            }
         }
     }
 }

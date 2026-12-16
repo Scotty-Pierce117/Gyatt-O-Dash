@@ -7,7 +7,15 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.MutableTransitionState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.scaleIn
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -26,6 +34,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -38,6 +47,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -148,6 +158,40 @@ private fun PreviewScreen(
 ) {
     val fallbackName = editableName.ifBlank { gaugeName }
     var chosenName by remember(editableName) { mutableStateOf(fallbackName) }
+    var nameFocused by remember { mutableStateOf(false) }
+    val nameBorder by animateColorAsState(
+        targetValue = if (nameFocused) {
+            MaterialTheme.colorScheme.primary
+        } else {
+            MaterialTheme.colorScheme.outline
+        },
+        animationSpec = tween(durationMillis = 180),
+        label = "previewNameBorder",
+    )
+    val usingFallback = chosenName.trim().isEmpty()
+    val confirmContainer by animateColorAsState(
+        targetValue = if (usingFallback) {
+            MaterialTheme.colorScheme.primaryContainer
+        } else {
+            MaterialTheme.colorScheme.primary
+        },
+        animationSpec = tween(durationMillis = 180),
+        label = "previewConfirmContainer",
+    )
+    val confirmContent by animateColorAsState(
+        targetValue = if (usingFallback) {
+            MaterialTheme.colorScheme.onPrimaryContainer
+        } else {
+            MaterialTheme.colorScheme.onPrimary
+        },
+        animationSpec = tween(durationMillis = 180),
+        label = "previewConfirmContent",
+    )
+    val backInteraction = remember { MutableInteractionSource() }
+    val confirmInteraction = remember { MutableInteractionSource() }
+    val fieldEntrance = remember {
+        MutableTransitionState(false).apply { targetState = true }
+    }
     BackHandler(enabled = true) { onCancel() }
     Scaffold(
         topBar = {
@@ -198,11 +242,21 @@ private fun PreviewScreen(
                 ) {
                     FilledTonalButton(
                         onClick = onCancel,
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier
+                            .weight(1f)
+                            .pressScale(backInteraction),
+                        interactionSource = backInteraction,
                     ) { Text("Back") }
                     Button(
                         onClick = { onConfirm(chosenName.trim().ifEmpty { fallbackName }) },
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier
+                            .weight(1f)
+                            .pressScale(confirmInteraction),
+                        colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+                            containerColor = confirmContainer,
+                            contentColor = confirmContent,
+                        ),
+                        interactionSource = confirmInteraction,
                     ) { Text(confirmLabel) }
                 }
             }
@@ -215,17 +269,34 @@ private fun PreviewScreen(
                 .padding(padding)
                 .padding(horizontal = 16.dp, vertical = 8.dp),
         ) {
-            OutlinedTextField(
-                value = chosenName,
-                onValueChange = { chosenName = it },
-                modifier = Modifier.fillMaxWidth(),
-                singleLine = true,
-                shape = MaterialTheme.shapes.medium,
-                label = { Text("Name") },
-                supportingText = {
-                    Text("Leave blank to use \"$fallbackName\".")
-                },
-            )
+            AnimatedVisibility(
+                visibleState = fieldEntrance,
+                enter = fadeIn(tween(durationMillis = 180)) + scaleIn(
+                    initialScale = 0.98f,
+                    animationSpec = tween(
+                        durationMillis = 200,
+                        easing = FastOutSlowInEasing,
+                    ),
+                ),
+            ) {
+                OutlinedTextField(
+                    value = chosenName,
+                    onValueChange = { chosenName = it },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .onFocusChanged { nameFocused = it.isFocused },
+                    singleLine = true,
+                    shape = MaterialTheme.shapes.medium,
+                    label = { Text("Name") },
+                    supportingText = {
+                        Text("Leave blank to use \"$fallbackName\".")
+                    },
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = nameBorder,
+                        unfocusedBorderColor = nameBorder,
+                    ),
+                )
+            }
             Spacer(Modifier.height(10.dp))
             Surface(
                 modifier = Modifier

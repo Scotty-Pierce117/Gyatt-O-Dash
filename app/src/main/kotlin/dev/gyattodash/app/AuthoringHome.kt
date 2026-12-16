@@ -1,5 +1,17 @@
 package dev.gyattodash.app
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.FastOutLinearInEasing
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -230,10 +242,14 @@ internal fun AuthoringHomeScreen(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Spacer(Modifier.height(12.dp))
+            val newChatInteraction = remember { MutableInteractionSource() }
+            val reviseInteraction = remember { MutableInteractionSource() }
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Button(
                     onClick = onNewChat,
+                    modifier = Modifier.pressScale(newChatInteraction),
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                    interactionSource = newChatInteraction,
                 ) {
                     Icon(
                         Icons.Filled.Add,
@@ -245,7 +261,9 @@ internal fun AuthoringHomeScreen(
                 }
                 FilledTonalButton(
                     onClick = { openRevisePicker() },
+                    modifier = Modifier.pressScale(reviseInteraction),
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                    interactionSource = reviseInteraction,
                 ) {
                     Icon(
                         Icons.Filled.Edit,
@@ -256,25 +274,38 @@ internal fun AuthoringHomeScreen(
                     Text("Revise existing…")
                 }
             }
-            message?.let {
-                Spacer(Modifier.height(10.dp))
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = MaterialTheme.shapes.medium,
-                    color = MaterialTheme.colorScheme.errorContainer,
-                    contentColor = MaterialTheme.colorScheme.onErrorContainer,
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+            var lastMessage by remember { mutableStateOf<String?>(null) }
+            if (message != null) lastMessage = message
+            AnimatedVisibility(
+                visible = message != null,
+                enter = fadeIn(tween(durationMillis = 180)) + expandVertically(
+                    animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+                ),
+                exit = fadeOut(tween(durationMillis = 120)) + shrinkVertically(
+                    animationSpec = tween(durationMillis = 180, easing = FastOutLinearInEasing),
+                ),
+            ) {
+                lastMessage?.let { text ->
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 10.dp),
+                        shape = MaterialTheme.shapes.medium,
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        contentColor = MaterialTheme.colorScheme.onErrorContainer,
                     ) {
-                        Icon(
-                            Icons.Filled.Info,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Text(it, style = MaterialTheme.typography.bodySmall)
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                Icons.Filled.Info,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(text, style = MaterialTheme.typography.bodySmall)
+                        }
                     }
                 }
             }
@@ -285,51 +316,66 @@ internal fun AuthoringHomeScreen(
                 fontWeight = FontWeight.SemiBold,
             )
             Spacer(Modifier.height(6.dp))
-            if (summaries.isEmpty()) {
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = MaterialTheme.shapes.large,
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 20.dp, vertical = 24.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
+            Crossfade(
+                targetState = summaries.isEmpty(),
+                modifier = Modifier.fillMaxSize(),
+                animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
+                label = "authoringHistoryState",
+            ) { empty ->
+                if (empty) {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = MaterialTheme.shapes.large,
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
                     ) {
-                        Icon(
-                            painterResource(R.drawable.ic_history),
-                            contentDescription = null,
-                            modifier = Modifier.size(28.dp),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Spacer(Modifier.height(8.dp))
-                        Text(
-                            "No conversations yet",
-                            style = MaterialTheme.typography.titleSmall,
-                        )
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            "Start a new chat or revise an existing gauge or dashboard.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            textAlign = TextAlign.Center,
-                        )
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 20.dp, vertical = 24.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Icon(
+                                painterResource(R.drawable.ic_history),
+                                contentDescription = null,
+                                modifier = Modifier.size(28.dp),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                "No conversations yet",
+                                style = MaterialTheme.typography.titleSmall,
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                "Start a new chat or revise an existing gauge or dashboard.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center,
+                            )
+                        }
                     }
-                }
-            } else {
-                LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(bottom = 16.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    items(summaries, key = { it.id }) { summary ->
-                        ConversationHistoryCard(
-                            summary = summary,
-                            onOpen = { onOpenConversation(summary.id) },
-                            onRename = { renameFor = summary },
-                            onDelete = { deleteFor = summary },
-                        )
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(bottom = 16.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        items(summaries, key = { it.id }) { summary ->
+                            ConversationHistoryCard(
+                                summary = summary,
+                                modifier = Modifier.animateItem(
+                                    fadeInSpec = tween(durationMillis = 180),
+                                    placementSpec = spring(
+                                        dampingRatio = Spring.DampingRatioNoBouncy,
+                                        stiffness = Spring.StiffnessMediumLow,
+                                    ),
+                                    fadeOutSpec = tween(durationMillis = 150),
+                                ),
+                                onOpen = { onOpenConversation(summary.id) },
+                                onRename = { renameFor = summary },
+                                onDelete = { deleteFor = summary },
+                            )
+                        }
                     }
                 }
             }
@@ -463,6 +509,7 @@ internal fun AuthoringHomeScreen(
 @Composable
 private fun ConversationHistoryCard(
     summary: ConversationSummary,
+    modifier: Modifier = Modifier,
     onOpen: () -> Unit,
     onRename: () -> Unit,
     onDelete: () -> Unit,
@@ -470,7 +517,7 @@ private fun ConversationHistoryCard(
     var rowMenuOpen by remember(summary.id) { mutableStateOf(false) }
     Card(
         onClick = onOpen,
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth(),
         shape = MaterialTheme.shapes.large,
         colors = CardDefaults.cardColors(
             containerColor = MaterialTheme.colorScheme.surfaceContainerLow,

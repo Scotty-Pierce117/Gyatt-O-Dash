@@ -3,6 +3,22 @@ package dev.gyattodash.app
 import android.content.Context
 import android.os.Build
 import android.view.WindowManager
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.FastOutLinearInEasing
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -271,14 +287,31 @@ internal fun SettingsScreen(
                             )
                         }
                     }
-                    if (currentProvider == LlmProviders.PROVIDER_COMPATIBLE) {
-                        Spacer(Modifier.height(8.dp))
+                    AnimatedVisibility(
+                        visible = currentProvider == LlmProviders.PROVIDER_COMPATIBLE,
+                        enter = fadeIn(tween(durationMillis = 180)) + expandVertically(
+                            animationSpec = tween(
+                                durationMillis = 220,
+                                easing = FastOutSlowInEasing,
+                            ),
+                            expandFrom = Alignment.Top,
+                        ),
+                        exit = fadeOut(tween(durationMillis = 120)) + shrinkVertically(
+                            animationSpec = tween(
+                                durationMillis = 180,
+                                easing = FastOutLinearInEasing,
+                            ),
+                            shrinkTowards = Alignment.Top,
+                        ),
+                    ) {
                         OutlinedTextField(
                             value = authoringConfig.baseUrl,
                             onValueChange = {
                                 onAuthoringConfig(authoringConfig.copy(baseUrl = it))
                             },
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 8.dp),
                             singleLine = true,
                             shape = MaterialTheme.shapes.medium,
                             label = { Text("Base URL") },
@@ -295,6 +328,15 @@ internal fun SettingsScreen(
                         currentProvider,
                         fetchedModels,
                     )
+                    val modelArrowTint by animateColorAsState(
+                        targetValue = if (modelOptions.isNotEmpty()) {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        } else {
+                            MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+                        },
+                        animationSpec = tween(durationMillis = 180),
+                        label = "modelArrowTint",
+                    )
                     Box(modifier = Modifier.fillMaxWidth()) {
                         OutlinedTextField(
                             value = authoringConfig.model,
@@ -307,14 +349,26 @@ internal fun SettingsScreen(
                             label = { Text("Model") },
                             supportingText = { Text(modelHint(currentProvider)) },
                             trailingIcon = {
-                                IconButton(
-                                    onClick = { modelMenuOpen = true },
-                                    enabled = modelOptions.isNotEmpty(),
+                                androidx.compose.animation.AnimatedVisibility(
+                                    visible = modelOptions.isNotEmpty(),
+                                    enter = fadeIn(tween(durationMillis = 160)) +
+                                        expandHorizontally(
+                                            animationSpec = tween(durationMillis = 180),
+                                        ),
+                                    exit = fadeOut(tween(durationMillis = 100)) +
+                                        shrinkHorizontally(
+                                            animationSpec = tween(durationMillis = 140),
+                                        ),
                                 ) {
-                                    Icon(
-                                        Icons.Filled.ArrowDropDown,
-                                        contentDescription = "Choose from loaded models",
-                                    )
+                                    IconButton(
+                                        onClick = { modelMenuOpen = true },
+                                    ) {
+                                        Icon(
+                                            Icons.Filled.ArrowDropDown,
+                                            contentDescription = "Choose from loaded models",
+                                            tint = modelArrowTint,
+                                        )
+                                    }
                                 }
                             },
                         )
@@ -345,8 +399,11 @@ internal fun SettingsScreen(
                         }
                     }
                     Spacer(Modifier.height(8.dp))
+                    val fetchInteraction = remember { MutableInteractionSource() }
                     OutlinedButton(
                         enabled = !fetching,
+                        modifier = Modifier.pressScale(fetchInteraction, enabled = !fetching),
+                        interactionSource = fetchInteraction,
                         onClick = {
                             fetching = true
                             fetchMessage = null
@@ -384,21 +441,33 @@ internal fun SettingsScreen(
                             }
                         },
                     ) {
-                        if (fetching) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(16.dp),
-                                strokeWidth = 2.dp,
-                            )
-                            Spacer(Modifier.width(8.dp))
-                        } else {
-                            Icon(
-                                Icons.Filled.Refresh,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Spacer(Modifier.width(8.dp))
+                        AnimatedContent(
+                            targetState = fetching,
+                            transitionSpec = {
+                                fadeIn(tween(durationMillis = 180)) togetherWith
+                                    fadeOut(tween(durationMillis = 100))
+                            },
+                            label = "fetchModelsButton",
+                        ) { isFetching ->
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                if (isFetching) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(16.dp),
+                                        strokeWidth = 2.dp,
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("Fetching…")
+                                } else {
+                                    Icon(
+                                        Icons.Filled.Refresh,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("Fetch models")
+                                }
+                            }
                         }
-                        Text(if (fetching) "Fetching…" else "Fetch models")
                     }
                     Spacer(Modifier.height(4.dp))
                     Text(
@@ -406,38 +475,31 @@ internal fun SettingsScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    fetchMessage?.let {
-                        Spacer(Modifier.height(6.dp))
-                        Surface(
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = MaterialTheme.shapes.medium,
-                            color = if (fetchError) {
-                                MaterialTheme.colorScheme.errorContainer
-                            } else {
-                                MaterialTheme.colorScheme.surfaceContainerHigh
-                            },
-                            contentColor = if (fetchError) {
-                                MaterialTheme.colorScheme.onErrorContainer
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            },
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Icon(
-                                    if (fetchError) Icons.Filled.Info else Icons.Filled.Check,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                                Spacer(Modifier.width(8.dp))
-                                Text(
-                                    it,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    modifier = Modifier.weight(1f),
-                                )
-                            }
+                    var lastFetchMessage by remember(currentProvider) {
+                        mutableStateOf<String?>(null)
+                    }
+                    var lastFetchError by remember(currentProvider) { mutableStateOf(false) }
+                    if (fetchMessage != null) {
+                        lastFetchMessage = fetchMessage
+                        lastFetchError = fetchError
+                    }
+                    AnimatedVisibility(
+                        visible = fetchMessage != null,
+                        enter = fadeIn(tween(durationMillis = 160)) + expandVertically(
+                            animationSpec = tween(
+                                durationMillis = 200,
+                                easing = FastOutSlowInEasing,
+                            ),
+                        ),
+                        exit = fadeOut(tween(durationMillis = 100)) + shrinkVertically(
+                            animationSpec = tween(
+                                durationMillis = 160,
+                                easing = FastOutLinearInEasing,
+                            ),
+                        ),
+                    ) {
+                        lastFetchMessage?.let { message ->
+                            FetchMessageCard(text = message, isError = lastFetchError)
                         }
                     }
                     Spacer(Modifier.height(8.dp))
@@ -574,12 +636,21 @@ internal fun SettingsScreen(
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                             Spacer(Modifier.width(8.dp))
-                            Text(
-                                summary.text,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            Crossfade(
+                                targetState = summary.text,
                                 modifier = Modifier.weight(1f),
-                            )
+                                animationSpec = tween(
+                                    durationMillis = 180,
+                                    easing = FastOutSlowInEasing,
+                                ),
+                                label = "diagnosticsSummaryText",
+                            ) { summaryText ->
+                                Text(
+                                    summaryText,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
                         }
                     }
                     Spacer(Modifier.height(10.dp))
@@ -619,26 +690,52 @@ internal fun SettingsScreen(
                             Text("Clear crash log")
                         }
                     }
-                    diagMessage?.let {
-                        Spacer(Modifier.height(8.dp))
-                        Surface(
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = MaterialTheme.shapes.medium,
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        ) {
-                            Text(
-                                it,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                    var lastDiagMessage by remember { mutableStateOf<String?>(null) }
+                    if (diagMessage != null) lastDiagMessage = diagMessage
+                    AnimatedVisibility(
+                        visible = diagMessage != null,
+                        enter = fadeIn(tween(durationMillis = 160)) + expandVertically(
+                            animationSpec = tween(
+                                durationMillis = 200,
+                                easing = FastOutSlowInEasing,
+                            ),
+                        ),
+                        exit = fadeOut(tween(durationMillis = 100)) + shrinkVertically(
+                            animationSpec = tween(
+                                durationMillis = 160,
+                                easing = FastOutLinearInEasing,
+                            ),
+                        ),
+                    ) {
+                        lastDiagMessage?.let { message ->
+                            Surface(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 8.dp),
+                                shape = MaterialTheme.shapes.medium,
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            ) {
+                                Text(
+                                    message,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
                         }
                     }
                     Spacer(Modifier.height(12.dp))
                     Text("Last crash report", style = MaterialTheme.typography.titleSmall)
                     Spacer(Modifier.height(6.dp))
                     Surface(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .animateContentSize(
+                                animationSpec = tween(
+                                    durationMillis = 220,
+                                    easing = FastOutSlowInEasing,
+                                ),
+                            ),
                         shape = MaterialTheme.shapes.medium,
                         color = MaterialTheme.colorScheme.surfaceContainerHigh,
                     ) {
@@ -649,12 +746,22 @@ internal fun SettingsScreen(
                                 .verticalScroll(rememberScrollState())
                                 .padding(12.dp),
                         ) {
-                            Text(
-                                crashText ?: "No crash has been recorded.",
-                                style = MaterialTheme.typography.bodySmall,
-                                fontFamily = FontFamily.Monospace,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                            Crossfade(
+                                targetState = crashText,
+                                modifier = Modifier.fillMaxWidth(),
+                                animationSpec = tween(
+                                    durationMillis = 200,
+                                    easing = FastOutSlowInEasing,
+                                ),
+                                label = "crashViewerText",
+                            ) { report ->
+                                Text(
+                                    report ?: "No crash has been recorded.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
                         }
                     }
                 }
@@ -695,6 +802,57 @@ private fun modelHint(provider: String): String = when (provider) {
     LlmProviders.PROVIDER_GOOGLE -> "Pick a model or type any Gemini id"
     LlmProviders.PROVIDER_COMPATIBLE -> "Type the endpoint's model id, e.g. deepseek-chat or llama3.1"
     else -> ""
+}
+
+/**
+ * The fetch-models result card: expands/fades in and out, and animates its
+ * colours if a newer result flips success ↔ error while it stays visible.
+ */
+@Composable
+private fun FetchMessageCard(text: String, isError: Boolean) {
+    val container by animateColorAsState(
+        targetValue = if (isError) {
+            MaterialTheme.colorScheme.errorContainer
+        } else {
+            MaterialTheme.colorScheme.surfaceContainerHigh
+        },
+        animationSpec = tween(durationMillis = 180),
+        label = "fetchMessageContainer",
+    )
+    val content by animateColorAsState(
+        targetValue = if (isError) {
+            MaterialTheme.colorScheme.onErrorContainer
+        } else {
+            MaterialTheme.colorScheme.onSurfaceVariant
+        },
+        animationSpec = tween(durationMillis = 180),
+        label = "fetchMessageContent",
+    )
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 6.dp),
+        shape = MaterialTheme.shapes.medium,
+        color = container,
+        contentColor = content,
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                if (isError) Icons.Filled.Info else Icons.Filled.Check,
+                contentDescription = null,
+                modifier = Modifier.size(16.dp),
+            )
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text,
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.weight(1f),
+            )
+        }
+    }
 }
 
 @Composable
