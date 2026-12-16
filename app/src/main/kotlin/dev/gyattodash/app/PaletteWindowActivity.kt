@@ -25,8 +25,9 @@ class PaletteWindowActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val store = LibraryStore(applicationContext)
+        val dynamicColor = SettingsStore(applicationContext).load().dynamicColor
         setContent {
-            GyattTheme(dynamicColor = false) {
+            GyattTheme(dynamicColor = dynamicColor) {
                 PaletteWindowScreen(
                     store = store,
                     expansion = PaletteWindowSession.expansion,

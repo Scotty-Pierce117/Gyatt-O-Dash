@@ -10,9 +10,10 @@ import android.webkit.WebViewClient
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -36,6 +37,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.MenuDefaults
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -52,7 +54,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -124,8 +126,8 @@ internal fun routePaletteAddOption(
  *   top-bar chrome and no Done button.
  * - Long-press row actions (duplicate, rename, delete, export) live here with
  *   the same behaviour they had in the old sheet. Import and Paste gauge JSON
- *   sit behind a compact **+** at the top of the catalogue column (issue #72),
- *   keeping the list itself for gauges.
+ *   sit behind a compact **+** in the upper-left corner of the catalogue
+ *   column (issues #72, #74), keeping the list itself for gauges.
  */
 @Composable
 internal fun PaletteWindowScreen(
@@ -314,12 +316,16 @@ internal fun PaletteWindowScreen(
     val userEntries = remember(entries) { entries.filterNot { it.readOnly } }
     val factorySections = remember(factoryEntries) { GaugeFamilies.sections(factoryEntries) }
 
-    Row(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
-            .safeDrawingPadding(),
+    Surface(
+        modifier = Modifier.fillMaxSize(),
+        color = MaterialTheme.colorScheme.background,
+        contentColor = MaterialTheme.colorScheme.onBackground,
     ) {
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .safeDrawingPadding(),
+        ) {
         // -- left: the catalogue (~40%) -------------------------------------
         Column(
             modifier = Modifier
@@ -327,80 +333,77 @@ internal fun PaletteWindowScreen(
                 .fillMaxHeight()
                 .padding(start = 12.dp, top = 8.dp, bottom = 8.dp, end = 8.dp),
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.Top,
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        "Add gauge",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                    Text(
-                        "Tap a gauge to preview it on the test signal, then Place adds it at " +
-                            "the frame's centre.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                // The catalogue's compact + (issue #72): Import and Paste live
-                // in a small anchored popup instead of eating the list's space.
-                Box {
-                    val addColours = MaterialTheme.colorScheme
-                    Surface(
-                        onClick = { addOpen = true },
-                        modifier = Modifier
-                            .size(40.dp)
-                            .semantics { contentDescription = "Import or paste a gauge" },
-                        shape = RoundedCornerShape(10.dp),
-                        color = if (addOpen) {
-                            addColours.secondaryContainer
-                        } else {
-                            Color.Transparent
-                        },
-                        contentColor = if (addOpen) {
-                            addColours.onSecondaryContainer
-                        } else {
-                            addColours.onSurface
-                        },
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Text(
-                                "+",
-                                fontSize = 22.sp,
-                                lineHeight = 22.sp,
-                                maxLines = 1,
-                                modifier = Modifier.clearAndSetSemantics {},
-                            )
-                        }
+            // The catalogue's compact + (issues #72, #74): upper-left corner,
+            // Import and Paste live in a small anchored popup instead of eating
+            // the list's space.
+            Box(modifier = Modifier.fillMaxWidth()) {
+                val addColours = MaterialTheme.colorScheme
+                Surface(
+                    onClick = { addOpen = true },
+                    modifier = Modifier
+                        .size(40.dp)
+                        .semantics { contentDescription = "Import or paste a gauge" },
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (addOpen) {
+                        addColours.primaryContainer
+                    } else {
+                        addColours.surfaceContainerHigh
+                    },
+                    contentColor = if (addOpen) {
+                        addColours.onPrimaryContainer
+                    } else {
+                        addColours.onSurface
+                    },
+                    border = BorderStroke(1.dp, addColours.outlineVariant),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Text(
+                            "+",
+                            fontSize = 22.sp,
+                            lineHeight = 22.sp,
+                            maxLines = 1,
+                            color = if (addOpen) {
+                                addColours.onPrimaryContainer
+                            } else {
+                                addColours.onSurface
+                            },
+                            modifier = Modifier.clearAndSetSemantics {},
+                        )
                     }
-                    DropdownMenu(
-                        expanded = addOpen,
-                        onDismissRequest = { addOpen = false },
-                    ) {
-                        PaletteAddOption.entries.forEach { option ->
-                            DropdownMenuItem(
-                                text = { Text(option.label) },
-                                onClick = {
-                                    addOpen = false
-                                    routePaletteAddOption(
-                                        option,
-                                        importFile = {
-                                            importer.launch(
-                                                arrayOf(
-                                                    "application/json",
-                                                    "application/octet-stream",
-                                                    "text/plain",
-                                                    "*/*",
-                                                ),
-                                            )
-                                        },
-                                        pasteJson = { pasteOpen = true },
-                                    )
-                                },
-                            )
-                        }
+                }
+                DropdownMenu(
+                    expanded = addOpen,
+                    onDismissRequest = { addOpen = false },
+                ) {
+                    PaletteAddOption.entries.forEach { option ->
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    option.label,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                            },
+                            colors = MenuDefaults.itemColors(
+                                textColor = MaterialTheme.colorScheme.onSurface,
+                            ),
+                            onClick = {
+                                addOpen = false
+                                routePaletteAddOption(
+                                    option,
+                                    importFile = {
+                                        importer.launch(
+                                            arrayOf(
+                                                "application/json",
+                                                "application/octet-stream",
+                                                "text/plain",
+                                                "*/*",
+                                            ),
+                                        )
+                                    },
+                                    pasteJson = { pasteOpen = true },
+                                )
+                            },
+                        )
                     }
                 }
             }
@@ -425,17 +428,6 @@ internal fun PaletteWindowScreen(
             ) {
                 if (factorySections.isNotEmpty()) {
                     Spacer(Modifier.height(6.dp))
-                    Text(
-                        "Factory gauges",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Text(
-                        "Tuned and ready to use, grouped by family. Your first edit saves a " +
-                            "copy to Your gauges; long-press to Duplicate or Export.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
                     for (section in factorySections) {
                         val key = PaletteSection.Factory(section.family)
                         val expanded = key.key in expandedKeys
@@ -604,6 +596,7 @@ internal fun PaletteWindowScreen(
                 }
             }
         }
+        }
     }
 
     // -- the transient pre-place editor (issue #72) ---------------------------
@@ -745,7 +738,7 @@ internal fun PaletteWindowScreen(
     }
 }
 
-/** One collapsible section header: tap to expand or collapse. */
+/** One collapsible section header: a tappable card with a chevron badge and count pill. */
 @Composable
 private fun PaletteSectionHeader(
     title: String,
@@ -753,27 +746,73 @@ private fun PaletteSectionHeader(
     expanded: Boolean,
     onClick: () -> Unit,
 ) {
-    Row(
+    Surface(
+        onClick = onClick,
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
+            .padding(vertical = 3.dp),
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        tonalElevation = 2.dp,
     ) {
-        Text(
-            if (expanded) "▾" else "▸",
-            style = MaterialTheme.typography.titleSmall,
-            color = MaterialTheme.colorScheme.primary,
-        )
-        Spacer(Modifier.width(6.dp))
-        Text(
-            if (count != null) "$title · $count" else title,
-            modifier = Modifier.weight(1f),
-            style = MaterialTheme.typography.titleSmall,
-            color = MaterialTheme.colorScheme.primary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Surface(
+                modifier = Modifier.size(26.dp),
+                shape = RoundedCornerShape(8.dp),
+                color = if (expanded) {
+                    MaterialTheme.colorScheme.primaryContainer
+                } else {
+                    MaterialTheme.colorScheme.surfaceContainerHighest
+                },
+                contentColor = if (expanded) {
+                    MaterialTheme.colorScheme.onPrimaryContainer
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Text(
+                        if (expanded) "▾" else "▸",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = if (expanded) {
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                    )
+                }
+            }
+            Spacer(Modifier.width(10.dp))
+            Text(
+                title,
+                modifier = Modifier.weight(1f),
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (count != null) {
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                ) {
+                    Text(
+                        count.toString(),
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -788,26 +827,55 @@ private fun PaletteRow(
     onLongClick: (() -> Unit)? = null,
     trailing: (@Composable () -> Unit)? = null,
 ) {
-    val background = if (selected) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent
+    val container = if (selected) {
+        MaterialTheme.colorScheme.secondaryContainer
+    } else {
+        MaterialTheme.colorScheme.surfaceContainerLow
+    }
+    val contentColor = if (selected) {
+        MaterialTheme.colorScheme.onSecondaryContainer
+    } else {
+        MaterialTheme.colorScheme.onSurface
+    }
+    val detailColor = if (selected) {
+        MaterialTheme.colorScheme.onSecondaryContainer
+    } else {
+        MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    val shape = RoundedCornerShape(10.dp)
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .background(background, RoundedCornerShape(8.dp))
+            .padding(vertical = 2.dp)
+            .clip(shape)
+            .background(container)
+            .border(
+                BorderStroke(
+                    1.dp,
+                    if (selected) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.outlineVariant
+                    },
+                ),
+                shape,
+            )
             .combinedClickable(onClick = onClick, onLongClick = onLongClick)
-            .padding(horizontal = 6.dp, vertical = 10.dp),
+            .padding(horizontal = 10.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 title,
                 style = MaterialTheme.typography.bodyLarge,
+                color = contentColor,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
                 detail,
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = detailColor,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )

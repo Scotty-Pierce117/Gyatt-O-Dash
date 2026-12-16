@@ -6,8 +6,8 @@ import org.junit.Test
 /**
  * The palette catalogue's + popup (issue #72): it offers exactly the two
  * catalogue entry paths and each routes only to its own flow. The Compose
- * wiring around it (the compact + at the top of the catalogue column, the
- * anchored popup) is review-verified.
+ * wiring around it (the compact + in the upper-left corner of the catalogue
+ * column, the anchored popup) is review-verified.
  */
 class PaletteAddMenuTest {
 
