@@ -116,9 +116,9 @@ internal fun routePaletteAddOption(
  *   passed in, so reopening the window in the session keeps it and a fresh
  *   app start resets it.
  * - Tapping a row selects that row's document for the preview pane; the pane
- *   shows an empty-state hint until then. The pane mounts the same
- *   `preview.html` / `preview.js` mount as PreviewActivity, reloading it when
- *   a different row is selected so the gauge sweeps on the test signal.
+ *   shows an empty-state hint until then. The pane uses the shared
+ *   [PreviewGaugeSurface] mount (`preview.html` / `preview.js`), reloading it
+ *   when a different row is selected so the gauge sweeps on the test signal.
  * - Place calls [PalettePlacement], which runs DashboardScreen's existing
  *   add-through-session path (one undo step, frame centre, grid-snapped,
  *   selected, host pushed). A toast confirms the placement and the window
@@ -501,9 +501,6 @@ internal fun PaletteWindowScreen(
                             selected = selection.preview?.key == "entry:${entry.id}",
                             onClick = { selectEntry(entry) },
                             onLongClick = { actionsFor = entry },
-                            trailing = {
-                                TextButton(onClick = { exportGauge(entry) }) { Text("Export") }
-                            },
                         )
                     }
                 }
@@ -591,9 +588,10 @@ internal fun PaletteWindowScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                    PalettePreviewSurface(
+                    PreviewGaugeSurface(
                         gaugeJson = preview.document.toString(),
                         modifier = Modifier.fillMaxSize(),
+                        reloadOnChange = true,
                     )
                 }
             }
@@ -848,7 +846,7 @@ private fun PaletteSectionHeader(
     }
 }
 
-/** One tappable palette row; a saved gauge adds a long-press and a trailing action. */
+/** One tappable palette row; a saved gauge row opens actions on long-press. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun PaletteRow(
@@ -857,7 +855,6 @@ private fun PaletteRow(
     selected: Boolean,
     onClick: () -> Unit,
     onLongClick: (() -> Unit)? = null,
-    trailing: (@Composable () -> Unit)? = null,
 ) {
     val container = if (selected) {
         MaterialTheme.colorScheme.secondaryContainer
@@ -912,7 +909,6 @@ private fun PaletteRow(
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        trailing?.invoke()
     }
 }
 
@@ -1051,90 +1047,6 @@ internal fun GaugeNameDialog(
             TextButton(onClick = onDismiss) { Text("Cancel") }
         },
     )
-}
-
-/**
- * The palette window's preview pane: the same `preview.html` / `preview.js`
- * mount and intercepted `/preview-gauge.ltgauge` wiring as [PreviewActivity],
- * reloaded when a different row is selected so the newly selected gauge
- * sweeps on the synthetic test signal.
- */
-@SuppressLint("SetJavaScriptEnabled")
-@Composable
-private fun PalettePreviewSurface(gaugeJson: String, modifier: Modifier) {
-    val latestGauge = rememberUpdatedState(gaugeJson)
-    val webViewRef = remember { mutableStateOf<WebView?>(null) }
-    val loaderRef = remember { mutableStateOf<PreviewPageLoader?>(null) }
-    var loadedGauge by remember { mutableStateOf(gaugeJson) }
-
-    AndroidView(
-        modifier = modifier,
-        factory = { context ->
-            val assetLoader = WebViewAssetLoader.Builder()
-                .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(context))
-                .build()
-
-            WebView(context).apply {
-                setBackgroundColor(AndroidColor.BLACK)
-                settings.javaScriptEnabled = true
-                settings.domStorageEnabled = true
-                settings.allowFileAccess = false
-                settings.allowContentAccess = false
-                settings.mediaPlaybackRequiresUserGesture = false
-                isVerticalScrollBarEnabled = false
-                isHorizontalScrollBarEnabled = false
-                overScrollMode = WebView.OVER_SCROLL_NEVER
-
-                addJavascriptInterface(PreviewBridge(this), "PreviewBridge")
-
-                webViewClient = object : WebViewClient() {
-                    override fun shouldInterceptRequest(
-                        view: WebView,
-                        request: WebResourceRequest,
-                    ): WebResourceResponse? {
-                        if (request.url.path?.endsWith("/preview-gauge.ltgauge") == true) {
-                            return WebResourceResponse(
-                                "application/json",
-                                "utf-8",
-                                ByteArrayInputStream(
-                                    latestGauge.value.toByteArray(Charsets.UTF_8),
-                                ),
-                            )
-                        }
-                        return assetLoader.shouldInterceptRequest(request.url)
-                    }
-                }
-
-                // The load is gated on attach + a non-zero measured layout
-                // (PreviewPageLoader): a WebView created on the row tap can be
-                // laid out at 0x0 if loadUrl runs inside this factory (#71).
-                webViewRef.value = this
-                loaderRef.value = PreviewPageLoader(this).also { it.start() }
-            }
-        },
-    )
-
-    // A different row tapped while the pane stays open: reload the same mount
-    // so preview.js fetches the newly selected /preview-gauge.ltgauge. Before
-    // the first load the deferred gate already serves the latest document.
-    LaunchedEffect(gaugeJson) {
-        if (gaugeJson == loadedGauge) return@LaunchedEffect
-        loadedGauge = gaugeJson
-        loaderRef.value?.reload()
-    }
-
-    DisposableEffect(Unit) {
-        onDispose {
-            loaderRef.value?.dispose()
-            loaderRef.value = null
-            webViewRef.value?.let { view ->
-                (view.parent as? ViewGroup)?.removeView(view)
-                view.removeAllViews()
-                view.destroy()
-            }
-            webViewRef.value = null
-        }
-    }
 }
 
 /**

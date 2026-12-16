@@ -301,9 +301,6 @@ fun App(
             authoringConfig = authoringConfig,
             onAuthoringConfig = onAuthoringConfig,
             onBack = discardStaged,
-            onOrientation = {},
-            onScale = {},
-            onAspect = {},
             preview = StagedPreviewUi(
                 warnings = activeStaged.warnings,
                 busy = previewBusy,
@@ -585,10 +582,6 @@ fun App(
             onOrientation = { orientation ->
                 entries = entries.map { if (it.id == open.id) it.copy(orientation = orientation) else it }
                 scope.launch(Dispatchers.IO) { store.setOrientation(open.id, orientation) }
-            },
-            onScale = { scale ->
-                entries = entries.map { if (it.id == open.id) it.copy(scale = scale) else it }
-                scope.launch(Dispatchers.IO) { store.setScale(open.id, scale) }
             },
             onAspect = { aspect ->
                 // The frame aspect is phone-side entry metadata like the two

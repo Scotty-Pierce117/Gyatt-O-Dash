@@ -594,6 +594,10 @@ class ThresholdEditorTest {
             "#ff00ff",
             style["palette"]!!.jsonObject["crit"]!!.jsonPrimitive.content,
         )
+
+        // Reset to default: null removes the override.
+        written(store.setGaugeStateColour(id, tach, "crit", null))
+        assertNull(store.gaugeFacts(id, tach)?.palette?.get("crit"))
     }
 
     @Test

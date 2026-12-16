@@ -21,16 +21,18 @@ The frame is the contract; the items are placed in it.
 - **Nothing is derived from the items.** An instance is placed by its own
   `layout` rect. Its neighbours never affect it; moving or resizing one gauge
   cannot move another.
-- **The frame is mapped to the window, not the other way round.** The
-  per-dashboard `scale` keeps its names and meaning: `fill` stretches the
-  frame to the window (independent x/y, so a different aspect distorts);
-  `fit` scales it uniformly and centres it, leaving letterbox bars.
+- **The frame is mapped to the window, not the other way round.** The frame
+  is always **fit** (amended, issue #84): it scales uniformly to the largest
+  rectangle that fits and is centred, leaving letterbox bars when the window
+  aspect differs, and filling naturally when they match. The earlier
+  per-dashboard `fill`/`fit` switch is retired; existing index `scale` keys
+  are ignored.
 - **Editing is WYSIWYG.** The edit surface uses the same mapping as the
-  viewer, so a `fit` dashboard is edited inside its visible frame. Rect
+  viewer, so the page is edited inside its visible frame. Rect
   coordinates stay normalized and inside `0..1`; the editor clamps.
 - **Edges clip.** Content outside the frame is clipped by the page, never
   allowed to enlarge it.
-- **`anchor` is deferred.** With `fit` the page scales uniformly, so anchor is
+- **`anchor` is deferred.** The page scales uniformly, so anchor is
   moot; per-instance edge anchoring belongs with the stretch/crop modes
   ([#39](https://github.com/Scotty-Pierce117/Gyatt-O-Dash/issues/39)).
 - **Storage is unchanged in this iteration.** The frame is not a new `.gdash`
@@ -40,9 +42,9 @@ The frame is the contract; the items are placed in it.
   model field when the desktop effort starts.
 - **The phone may override the frame** ([#39](https://github.com/Scotty-Pierce117/Gyatt-O-Dash/issues/39),
   [#58](https://github.com/Scotty-Pierce117/Gyatt-O-Dash/issues/58)). An entry
-  carries a nullable **frame aspect** beside its orientation and scale:
+  carries a nullable **frame aspect** beside its orientation:
   `match` is the derivation above, a number replaces it for this phone. It is
-  entry metadata like the other two — the documents and the Baseline do not
+  entry metadata like orientation — the documents and the Baseline do not
   know it, resetting to "match Baseline" hands the frame back to the
   derivation, and it does **not** travel in an export (the Baseline's own
   `viewport.aspect` still does). One pinned aspect feeds
@@ -66,7 +68,7 @@ The frame is the contract; the items are placed in it.
   No document migration is needed; bundles without an aspect fall back as
   above.
 - **A full-page shell spans the frame**, not the device: a `19.5:9` shell is
-  letterboxed in `fit` and stretched in `fill`.
+  letterboxed for most windows and centred in the always-fit mapping.
 - **The viewport hint gains a runtime job.** It is still not a device clamp —
   the app always maps the whole frame — but `docs/spec/bundle-v2.md` and
   `docs/spec/devices.md` now say it defines the page frame.
@@ -76,6 +78,6 @@ The frame is the contract; the items are placed in it.
 - **Page background (#41) has a defined area to cover:** the frame, clipped.
 - **The frame aspect is a phone-side setting, not a document field.** An
   override is lost with the index that stores it (a rebuilt index falls back
-  to the derivation, like the orientation and scale it sits beside), and a
+  to the derivation, like the orientation it sits beside), and a
   desktop re-export of the same dashboard does not carry it. The honest
   answer is the model field, which arrives with the desktop effort.

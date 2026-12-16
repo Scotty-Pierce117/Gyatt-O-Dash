@@ -238,7 +238,7 @@ private fun PastedDashboard.pagesLabel(): String =
     if (gauges.size == 1) "1 gauge" else "${gauges.size} gauges"
 
 @Composable
-private fun SourceRow(
+internal fun SourceRow(
     entry: LibraryEntry,
     selected: Boolean,
     onClick: () -> Unit,

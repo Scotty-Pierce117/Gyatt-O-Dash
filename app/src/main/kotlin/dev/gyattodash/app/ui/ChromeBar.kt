@@ -49,23 +49,24 @@ import dev.gyattodash.app.transport.LinkState
 internal fun ChromeBar(
     name: String,
     orientation: String,
-    scale: String,
-    /** The entry's frame-aspect override; null is "match Baseline". */
+    /** The entry's frame-aspect override; null is "match baseline". */
     aspect: Double?,
-    /** What "match Baseline" resolves to on this entry, for the label. */
+    /** What "match baseline" resolves to on this entry, for the label. */
     baselineAspect: Double,
     testSignalOn: Boolean,
     linkState: LinkState,
     expectedSignature: String?,
+    /** A bundle is loaded, so the chrome's transport actions exist. */
     supervisorReady: Boolean,
     running: Boolean,
-    /** The chosen SPP adapter's name; null means the USB cable. */
-    bluetoothName: String?,
+    /** The saved transport is Bluetooth (regardless of whether it has a name). */
+    bluetoothActive: Boolean,
+    /** A transport is attached (USB cable or saved adapter) or the link is live. */
+    connectReady: Boolean,
     pageCount: Int,
     currentPage: Int,
     onBack: () -> Unit,
     onOrientation: () -> Unit,
-    onScale: (String) -> Unit,
     onAspect: () -> Unit,
     onToggleTestSignal: () -> Unit,
     onEdit: () -> Unit,
@@ -93,14 +94,18 @@ internal fun ChromeBar(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                TextButton(enabled = supervisorReady, onClick = onConnect) {
+                TextButton(
+                    enabled = connectionButtonEnabled(running = running, connectReady = connectReady),
+                    onClick = onConnect,
+                ) {
                     Text(if (running) "Disconnect" else "Connect")
                 }
                 // The Bluetooth entry sits beside Connect, where the cable's
                 // affordance lives: it picks a bonded SPP adapter, and once one
-                // is chosen it becomes the way back to the cable.
+                // is chosen it becomes the way back to the cable. The label
+                // follows the stored transport, not the optional adapter name.
                 TextButton(enabled = supervisorReady, onClick = onBluetooth) {
-                    Text(if (bluetoothName == null) "Bluetooth" else "USB cable")
+                    Text(transportToggleLabel(bluetoothActive))
                 }
             }
 
@@ -111,16 +116,6 @@ internal fun ChromeBar(
                 AssistChip(
                     onClick = onOrientation,
                     label = { Text(orientationLabel(orientation)) },
-                )
-                FilterChip(
-                    selected = scale == "fill",
-                    onClick = { onScale("fill") },
-                    label = { Text("Fill") },
-                )
-                FilterChip(
-                    selected = scale == "fit",
-                    onClick = { onScale("fit") },
-                    label = { Text("Fit") },
                 )
                 AssistChip(
                     onClick = onAspect,
@@ -178,9 +173,9 @@ internal fun ChromeBar(
  * preset list and a custom ratio.
  *
  * Every choice applies at once and closes the dialog — the surface this sits
- * on (`fill`/`fit`, orientation) works the same way. Applying re-maps the page
+ * on (orientation) works the same way. Applying re-maps the page
  * frame, and the host re-lays the dash, its letterbox and its backgrounds from
- * the pinned aspect; "Match Baseline" hands the frame back to the bundle's own
+ * the pinned aspect; "Match baseline" hands the frame back to the bundle's own
  * derivation (ADR 0005).
  */
 @OptIn(ExperimentalLayoutApi::class)
@@ -327,6 +322,14 @@ internal fun orientationLabel(current: String): String = when (current) {
     "portrait" -> "Portrait"
     else -> "Sensor"
 }
+
+/** Connect is meaningful only once a transport is attached or the link runs. */
+internal fun connectionButtonEnabled(running: Boolean, connectReady: Boolean): Boolean =
+    running || connectReady
+
+/** The transport toggle names the route back: USB cable when on Bluetooth. */
+internal fun transportToggleLabel(bluetoothActive: Boolean): String =
+    if (bluetoothActive) "USB cable" else "Bluetooth"
 
 internal fun nextOrientation(current: String): String = when (current) {
     "landscape" -> "portrait"

@@ -455,7 +455,9 @@ internal fun SettingsScreen(
                         style = MaterialTheme.typography.titleMedium,
                     )
                     Text(
-                        "A viewer for dashboard clusters exported from LibreTune.",
+                        "A peer editor and viewer for LibreTune dashboard clusters: import a " +
+                            ".gdash bundle, tune gauges and dashboards on the phone, and export " +
+                            "it back — or author new ones with AI.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

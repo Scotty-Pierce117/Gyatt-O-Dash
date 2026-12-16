@@ -118,12 +118,11 @@ class DashboardAuthoringStoreTest {
         assertTrue("unexpected warnings: ${staged.warnings}", staged.warnings.isEmpty())
 
         val accepted = store.acceptStaged(staged)
-        assertTrue("expected accepted, got $accepted", accepted is AcceptResult.Ok)
+        assertTrue(accepted is AcceptResult.Ok)
         val entry = (accepted as AcceptResult.Ok).entry
         assertEquals("pasted-cruiser", entry.id)
         assertEquals("Pasted Cruiser", entry.name)
         assertEquals("portrait", entry.orientation)
-        assertEquals("fill", entry.scale)
         assertEquals(donor.signature, entry.signature)
         assertFalse(store.hasBaseline(entry.id))
         assertFalse(library.resolve(".staging/${staged.stagedId}").exists())

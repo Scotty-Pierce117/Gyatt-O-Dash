@@ -355,7 +355,7 @@ class EditSession internal constructor(
     }
 
     /**
-     * "Reset all": the Baseline's whole document set replaces the buffer's.
+     * "Reset to baseline": the Baseline's whole document set replaces the buffer's.
      * Gauges the Baseline does not carry are tombstoned; Save deletes their
      * files. Returns false when the entry has no Baseline to reset to.
      */

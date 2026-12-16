@@ -15,6 +15,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -137,7 +138,6 @@ class LibraryStoreTest {
         val store = newStore()
         val first = store.importText(fixtureText()) as ImportResult.Ok
         store.setOrientation(first.entry.id, "portrait")
-        store.setScale(first.entry.id, "fit")
         store.patchDash(
             first.entry.id,
             """{"pages":{"page-main":{"fixture-tach":{"channel":"fuelTankLevel"}}}}""",
@@ -154,7 +154,6 @@ class LibraryStoreTest {
         assertTrue("a known id is an update, not an addition", resolved.replaced)
         assertEquals(1, store.entries().size)
         assertEquals("portrait", store.entry(first.entry.id)!!.orientation)
-        assertEquals("fit", store.entry(first.entry.id)!!.scale)
         assertTrue("the edit stands under the default", store.dashJson(first.entry.id)!!.contains("fuelTankLevel"))
         assertNotNull(store.load(resolved.entry))
     }
@@ -197,7 +196,6 @@ class LibraryStoreTest {
         val store = newStore()
         val first = store.importText(fixtureText()) as ImportResult.Ok
         store.setOrientation(first.entry.id, "portrait")
-        store.setScale(first.entry.id, "fit")
         store.patchDash(
             first.entry.id,
             """{"pages":{"page-main":{"fixture-tach":{"channel":"fuelTankLevel"}}}}""",
@@ -210,7 +208,6 @@ class LibraryStoreTest {
         assertTrue(resolved.replaced)
         assertEquals(1, store.entries().size)
         assertEquals("portrait", store.entry(first.entry.id)!!.orientation)
-        assertEquals("fit", store.entry(first.entry.id)!!.scale)
         // The edit is the thing adoption discards.
         assertFalse(store.dashJson(first.entry.id)!!.contains("fuelTankLevel"))
         assertTrue(store.dashJson(first.entry.id)!!.contains("Re-exported Fixture"))
@@ -225,7 +222,6 @@ class LibraryStoreTest {
         val store = newStore()
         val first = store.importText(fixtureText()) as ImportResult.Ok
         store.setOrientation(first.entry.id, "portrait")
-        store.setScale(first.entry.id, "fit")
         store.patchDash(
             first.entry.id,
             """{"pages":{"page-main":{"fixture-tach":{"channel":"fuelTankLevel"}}}}""",
@@ -239,12 +235,10 @@ class LibraryStoreTest {
         assertEquals(2, store.entries().size)
         // The original keeps its edits and its phone-owned settings.
         assertEquals("portrait", store.entry(first.entry.id)!!.orientation)
-        assertEquals("fit", store.entry(first.entry.id)!!.scale)
         assertTrue(store.dashJson(first.entry.id)!!.contains("fuelTankLevel"))
         // The new entry stands on the new bundle, with no inherited settings.
         assertTrue(store.dashJson(resolved.entry.id)!!.contains("Re-exported Fixture"))
         assertEquals("landscape", store.entry(resolved.entry.id)!!.orientation)
-        assertEquals("fill", store.entry(resolved.entry.id)!!.scale)
         assertNotNull(store.load(store.entry(first.entry.id)!!))
         assertNotNull(store.load(store.entry(resolved.entry.id)!!))
     }
@@ -458,7 +452,6 @@ class LibraryStoreTest {
         val store = newStore()
         val entry = (store.importText(fixtureText()) as ImportResult.Ok).entry
         store.setOrientation(entry.id, "portrait")
-        store.setScale(entry.id, "fit")
         store.setAspect(entry.id, 1.0)
         store.markOpened(entry.id)
         // A torn write, or the disk's last gasp: the index is gone, the
@@ -474,10 +467,8 @@ class LibraryStoreTest {
         assertEquals(7, recovered.gauges)
         assertEquals(7, recovered.instances)
         // The phone-owned settings are the acceptable loss: orientation comes
-        // back from the bundle's hint, and scale and the frame aspect from
-        // their defaults.
+        // back from the bundle's hint, and the frame aspect from its default.
         assertEquals("landscape", recovered.orientation)
-        assertEquals("fill", recovered.scale)
         assertNull(recovered.aspect)
         // The rebuilt index was written back, so the library is whole again.
         assertTrue(library.resolve("index.json").readText().contains("\"format-fixture\""))
@@ -728,7 +719,6 @@ class LibraryStoreTest {
         assertEquals(entry.gauges, renamed.gauges)
         assertEquals(entry.instances, renamed.instances)
         assertEquals(entry.orientation, renamed.orientation)
-        assertEquals(entry.scale, renamed.scale)
         assertEquals(entry.signature, renamed.signature)
         assertEquals(entry.importedAt, renamed.importedAt)
 
@@ -861,11 +851,11 @@ class LibraryStoreTest {
             },
             Runnable {
                 start.await()
-                repeat(iterations) { store.setScale(entry.id, "fit") }
+                repeat(iterations) { store.setAspect(entry.id, 1.5) }
             },
             Runnable {
                 start.await()
-                repeat(iterations) { store.setAspect(entry.id, 1.5) }
+                repeat(iterations) { store.setAspect(second.id, 2.0) }
             },
             Runnable {
                 start.await()
@@ -873,7 +863,7 @@ class LibraryStoreTest {
             },
             Runnable {
                 start.await()
-                repeat(iterations) { store.setScale(second.id, "fit") }
+                repeat(iterations) { store.setOrientation(second.id, "portrait") }
             },
         )
         tasks.forEach { pool.submit(it) }
@@ -884,10 +874,10 @@ class LibraryStoreTest {
         val reread = LibraryStore(library)
         val first = reread.entry(entry.id)!!
         assertEquals("portrait", first.orientation)
-        assertEquals("fit", first.scale)
         assertEquals(1.5, first.aspect!!, 1e-9)
         assertEquals(second.id, reread.lastUsed()?.id)
-        assertEquals("fit", reread.entry(second.id)!!.scale)
+        assertEquals(2.0, reread.entry(second.id)!!.aspect!!, 1e-9)
+        assertEquals("portrait", reread.entry(second.id)!!.orientation)
         assertEquals("Second", reread.entry(second.id)!!.name)
     }
 
@@ -915,6 +905,327 @@ class LibraryStoreTest {
             baseline["pages"].toString(),
             dash["pages"].toString(),
         )
+    }
+
+    // -- always fit / index compatibility (issue #84) ---------------------------
+
+    @Test
+    fun `an old index carrying a scale key still loads and new entries omit it`() {
+        val store = newStore()
+        val entry = (store.importText(fixtureText()) as ImportResult.Ok).entry
+        val index = library.resolve("index.json")
+        val before = index.readText()
+        assertFalse(before.contains("\"scale\""))
+
+        // The pre-overhaul index wrote the retired Fill/Fit switch per entry.
+        val legacy = before.replaceFirst(
+            "\"orientation\": \"landscape\"",
+            "\"orientation\": \"landscape\",\n            \"scale\": \"fit\"",
+        )
+        assertTrue("the index format changed; update this fixture", legacy != before)
+        index.writeText(legacy)
+
+        val reread = LibraryStore(library)
+        val loaded = reread.entry(entry.id)
+        assertNotNull(loaded)
+        assertEquals(entry.name, loaded!!.name)
+        assertEquals("landscape", loaded.orientation)
+        assertNotNull(reread.load(loaded))
+    }
+
+    // -- duplicate (issue #84) --------------------------------------------------
+
+    @Test
+    fun `duplicate copies live documents and the re-identified baseline independently`() {
+        val store = newStore()
+        val source = (store.importText(fixtureText()) as ImportResult.Ok).entry
+        store.setOrientation(source.id, "portrait")
+        store.setAspect(source.id, 1.5)
+
+        val result = store.duplicate(source.id)
+        assertTrue("expected a copy, got $result", result is DuplicateResult.Ok)
+        val copy = (result as DuplicateResult.Ok).entry
+
+        assertEquals(2, store.entries().size)
+        assertNotEquals(source.id, copy.id)
+        assertEquals("Format Fixture copy", copy.name)
+        assertEquals("portrait", copy.orientation)
+        assertEquals(1.5, copy.aspect!!, 1e-9)
+        assertEquals(7, copy.gauges)
+
+        val sourceDash = Json.parseToJsonElement(
+            library.resolve("${source.id}/dash.json").readText(),
+        ).jsonObject
+        val copyDash = Json.parseToJsonElement(
+            library.resolve("${copy.id}/dash.json").readText(),
+        ).jsonObject
+        assertEquals("Format Fixture", sourceDash["name"]!!.jsonPrimitive.content)
+        assertEquals("Format Fixture copy", copyDash["name"]!!.jsonPrimitive.content)
+        assertEquals("everything else in the dash is copied", sourceDash - "name", copyDash - "name")
+
+        // Gauge documents are byte-for-byte copies, in the new entry's folder.
+        val sourceGauges = library.resolve("${source.id}/gauges").listFiles()!!.sortedBy { it.name }
+        val copyGauges = library.resolve("${copy.id}/gauges").listFiles()!!.sortedBy { it.name }
+        assertEquals(sourceGauges.map { it.name }, copyGauges.map { it.name })
+        sourceGauges.zip(copyGauges).forEach { (from, to) ->
+            assertTrue("gauge ${from.name}", from.readBytes().contentEquals(to.readBytes()))
+        }
+
+        // The Baseline lands under the new id and its dashboard_id maps to it;
+        // the source Baseline stays byte-untouched.
+        val sourceBaseline = Json.parseToJsonElement(
+            library.resolve("${source.id}.baseline.gdash").readText(),
+        ).jsonObject
+        val copyBaseline = Json.parseToJsonElement(
+            library.resolve("${copy.id}.baseline.gdash").readText(),
+        ).jsonObject
+        assertEquals(source.id, sourceBaseline["dashboard_id"]!!.jsonPrimitive.content)
+        assertEquals(copy.id, copyBaseline["dashboard_id"]!!.jsonPrimitive.content)
+        assertEquals(
+            "the Baseline is copied with only its identity remapped",
+            sourceBaseline - "dashboard_id",
+            copyBaseline - "dashboard_id",
+        )
+        assertEquals(copy.id, Bundle.parse(store.exportText(copy.id).text).dashboardId)
+
+        // Editing one entry never reaches the other.
+        store.patchDash(
+            source.id,
+            """{"pages":{"page-main":{"fixture-tach":{"channel":"fuelTankLevel"}}}}""",
+        )
+        assertTrue(store.dashJson(source.id)!!.contains("fuelTankLevel"))
+        assertFalse(store.dashJson(copy.id)!!.contains("fuelTankLevel"))
+        store.patchDash(
+            copy.id,
+            """{"pages":{"page-main":{"fixture-tach":{"channel":"preview"}}}}""",
+        )
+        assertFalse(store.dashJson(source.id)!!.contains("\"preview\""))
+        assertTrue(store.dashJson(copy.id)!!.contains("\"preview\""))
+
+        // Reset on the copy works against its own Baseline and keeps its name.
+        assertTrue(store.resetToBaseline(copy.id))
+        val reset = Json.parseToJsonElement(store.dashJson(copy.id)!!).jsonObject
+        assertEquals("Format Fixture copy", reset["name"]!!.jsonPrimitive.content)
+        assertFalse(store.dashJson(copy.id)!!.contains("\"preview\""))
+    }
+
+    @Test
+    fun `duplicate of an authored entry clones channels and manifest with no baseline`() {
+        val store = newStore()
+        val donor = (store.importText(fixtureText()) as ImportResult.Ok).entry
+        val created = (store.create("Phone Dash", donor.id) as CreateResult.Ok).entry
+
+        val result = store.duplicate(created.id)
+        assertTrue("expected a copy, got $result", result is DuplicateResult.Ok)
+        val copy = (result as DuplicateResult.Ok).entry
+
+        assertNotEquals(created.id, copy.id)
+        assertEquals("Phone Dash copy", copy.name)
+        assertEquals(1, copy.pages)
+        assertEquals(0, copy.gauges)
+        assertFalse(store.hasBaseline(copy.id))
+        assertFalse(library.resolve("${copy.id}.baseline.gdash").exists())
+        assertTrue(
+            library.resolve("${copy.id}/channels.json").readBytes()
+                .contentEquals(library.resolve("${created.id}/channels.json").readBytes()),
+        )
+        assertTrue(
+            library.resolve("${copy.id}/manifest.json").readBytes()
+                .contentEquals(library.resolve("${created.id}/manifest.json").readBytes()),
+        )
+        assertEquals(0, library.resolve("${copy.id}/gauges").listFiles()!!.size)
+        assertNotNull(store.load(copy))
+        assertEquals(copy.id, Bundle.parse(store.exportText(copy.id).text).dashboardId)
+
+        // Independent entries: renaming the copy leaves the source name alone.
+        assertTrue(store.rename(copy.id, "Weekend Dash") is RenameResult.Ok)
+        assertEquals("Phone Dash", store.entry(created.id)!!.name)
+        assertEquals("Weekend Dash", store.entry(copy.id)!!.name)
+    }
+
+    @Test
+    fun `duplicate collision naming and name cap are safe`() {
+        val store = newStore()
+        val source = (store.importText(fixtureText()) as ImportResult.Ok).entry
+
+        val first = (store.duplicate(source.id) as DuplicateResult.Ok).entry
+        val second = (store.duplicate(source.id) as DuplicateResult.Ok).entry
+        assertEquals("Format Fixture copy", first.name)
+        assertEquals("Format Fixture copy 2", second.name)
+        assertNotEquals(first.id, second.id)
+        assertEquals(3, store.entries().size)
+
+        // A maximum-length name stays inside the cap when copied.
+        val longName = "n".repeat(MAX_DASHBOARD_NAME_LENGTH)
+        assertTrue(store.rename(source.id, longName) is RenameResult.Ok)
+        val longCopy = (store.duplicate(source.id) as DuplicateResult.Ok).entry
+        assertTrue(longCopy.name.length <= MAX_DASHBOARD_NAME_LENGTH)
+        assertTrue(longCopy.name.endsWith(" copy"))
+        assertTrue(longCopy.name.trim().isNotEmpty())
+    }
+
+    @Test
+    fun `duplicating a missing dashboard fails by name`() {
+        val store = newStore()
+        val refused = store.duplicate("not-here")
+        assertTrue(refused is DuplicateResult.Failed)
+        assertTrue((refused as DuplicateResult.Failed).message.contains("not in the library"))
+    }
+
+    // -- delete with undo (issue #84) -------------------------------------------
+
+    @Test
+    fun `delete moves every live file to trash and restore returns the same entry and bytes`() {
+        val store = newStore()
+        val source = (store.importText(fixtureText()) as ImportResult.Ok).entry
+        store.setOrientation(source.id, "portrait")
+        store.setAspect(source.id, 1.5)
+        store.markOpened(source.id)
+        val dashBefore = library.resolve("${source.id}/dash.json").readBytes()
+        val baselineBefore = library.resolve("${source.id}.baseline.gdash").readBytes()
+        val gaugesBefore = library.resolve("${source.id}/gauges").listFiles()!!
+            .associate { it.name to it.readBytes() }
+        val thumb = store.thumbFile(source.id)
+        thumb.parentFile!!.mkdirs()
+        thumb.writeBytes("thumb-bytes".toByteArray())
+        val export = store.export(source.id).file
+        assertTrue(export.isFile)
+
+        val deleted = store.deleteForUndo(source.id)
+        assertTrue("expected deleted, got $deleted", deleted is DeleteResult.Ok)
+        val token = (deleted as DeleteResult.Ok).token
+
+        assertEquals(0, store.entries().size)
+        assertNull(store.entry(source.id))
+        assertNull(store.lastUsed())
+        assertFalse(library.resolve(source.id).exists())
+        assertFalse(library.resolve("${source.id}.baseline.gdash").exists())
+        assertFalse(library.resolve("${source.id}.gdash").exists())
+        assertFalse(library.resolve("${source.id}.overrides.json").exists())
+        assertFalse(thumb.exists())
+        assertFalse(export.exists())
+        assertFalse(library.resolve("index.json").readText().contains("\"${source.id}\""))
+        assertTrue(library.resolve(".trash/$token").isDirectory)
+
+        val restoredResult = store.restoreDeleted(token)
+        assertTrue("expected restored, got $restoredResult", restoredResult is RestoreResult.Ok)
+        val restored = (restoredResult as RestoreResult.Ok).entry
+        assertEquals(source.id, restored.id)
+        assertEquals(source.name, restored.name)
+        assertEquals("portrait", restored.orientation)
+        assertEquals(1.5, restored.aspect!!, 1e-9)
+        assertEquals(source.importedAt, restored.importedAt)
+        assertEquals(listOf(source.id), store.entries().map { it.id })
+        assertEquals(source.id, store.lastUsed()?.id)
+        assertTrue(dashBefore.contentEquals(library.resolve("${source.id}/dash.json").readBytes()))
+        assertTrue(
+            baselineBefore.contentEquals(
+                library.resolve("${source.id}.baseline.gdash").readBytes(),
+            ),
+        )
+        val gaugesAfter = library.resolve("${source.id}/gauges").listFiles()!!
+            .associate { it.name to it.readBytes() }
+        assertEquals(gaugesBefore.keys, gaugesAfter.keys)
+        gaugesBefore.forEach { (name, bytes) ->
+            assertTrue(name, bytes.contentEquals(gaugesAfter[name]))
+        }
+        assertTrue(thumb.readBytes().contentEquals("thumb-bytes".toByteArray()))
+        assertNotNull(store.load(restored))
+        assertFalse(library.resolve(".trash/$token").exists())
+
+        // An already restored or unknown token fails cleanly.
+        assertTrue(store.restoreDeleted(token) is RestoreResult.Failed)
+        assertTrue(store.restoreDeleted("not-a-token") is RestoreResult.Failed)
+        assertTrue(store.restoreDeleted("../escape") is RestoreResult.Failed)
+    }
+
+    @Test
+    fun `delete and restore of an authored entry keeps its cloned channels and manifest`() {
+        val store = newStore()
+        val donor = (store.importText(fixtureText()) as ImportResult.Ok).entry
+        val created = (store.create("Phone Dash", donor.id) as CreateResult.Ok).entry
+        val channelsBefore = library.resolve("${created.id}/channels.json").readBytes()
+        val manifestBefore = library.resolve("${created.id}/manifest.json").readBytes()
+
+        val token = (store.deleteForUndo(created.id) as DeleteResult.Ok).token
+        assertFalse(library.resolve(created.id).exists())
+        assertEquals(1, store.entries().size)
+
+        val restored = store.restoreDeleted(token)
+        assertTrue("expected restored, got $restored", restored is RestoreResult.Ok)
+        assertEquals(created.id, (restored as RestoreResult.Ok).entry.id)
+        assertTrue(
+            channelsBefore.contentEquals(library.resolve("${created.id}/channels.json").readBytes()),
+        )
+        assertTrue(
+            manifestBefore.contentEquals(library.resolve("${created.id}/manifest.json").readBytes()),
+        )
+        assertNotNull(store.load(restored.entry))
+        assertEquals(2, store.entries().size)
+    }
+
+    @Test
+    fun `restore refuses to overwrite a new dashboard with the same id`() {
+        val store = newStore()
+        val source = (store.importText(fixtureText()) as ImportResult.Ok).entry
+        val token = (store.deleteForUndo(source.id) as DeleteResult.Ok).token
+
+        // Deleting removes the documents, so the same bundle imports freshly.
+        val reimported = store.importText(fixtureText())
+        assertTrue(reimported is ImportResult.Ok)
+        val newDash = library.resolve("${source.id}/dash.json").readBytes()
+
+        val refused = store.restoreDeleted(token)
+        assertTrue("expected refusal, got $refused", refused is RestoreResult.Failed)
+        assertTrue((refused as RestoreResult.Failed).message.contains("already"))
+        assertTrue(
+            "the newer dashboard's document must not be overwritten",
+            newDash.contentEquals(library.resolve("${source.id}/dash.json").readBytes()),
+        )
+        assertEquals(1, store.entries().size)
+        assertTrue("the deleted copy stays recoverable in trash", library.resolve(".trash/$token").isDirectory)
+    }
+
+    @Test
+    fun `stale trash from a committed delete is swept on store init`() {
+        val store = newStore()
+        val entry = (store.importText(fixtureText()) as ImportResult.Ok).entry
+        val token = (store.deleteForUndo(entry.id) as DeleteResult.Ok).token
+        assertTrue(library.resolve(".trash/$token").isDirectory)
+
+        val reopened = LibraryStore(library)
+        assertEquals(0, reopened.entries().size)
+        assertFalse(library.resolve(".trash/$token").exists())
+        assertTrue(reopened.restoreDeleted(token) is RestoreResult.Failed)
+    }
+
+    @Test
+    fun `an interrupted delete is restored from trash on store init`() {
+        val store = newStore()
+        val entry = (store.importText(fixtureText()) as ImportResult.Ok).entry
+        val indexBefore = library.resolve("index.json").readText()
+        val dashBefore = library.resolve("${entry.id}/dash.json").readBytes()
+
+        val token = (store.deleteForUndo(entry.id) as DeleteResult.Ok).token
+        // Simulate a crash after the files moved but before the index write
+        // landed: the index still lists the entry while its files are trashed.
+        library.resolve("index.json").writeText(indexBefore)
+
+        val reopened = LibraryStore(library)
+        assertEquals(listOf(entry.id), reopened.entries().map { it.id })
+        assertTrue(library.resolve("${entry.id}/dash.json").isFile)
+        assertTrue(library.resolve("${entry.id}.baseline.gdash").isFile)
+        assertTrue(dashBefore.contentEquals(library.resolve("${entry.id}/dash.json").readBytes()))
+        assertFalse(library.resolve(".trash/$token").exists())
+        assertNotNull(reopened.load(reopened.entry(entry.id)!!))
+    }
+
+    @Test
+    fun `deleting a missing dashboard fails by name`() {
+        val store = newStore()
+        val refused = store.deleteForUndo("not-here")
+        assertTrue(refused is DeleteResult.Failed)
+        assertTrue((refused as DeleteResult.Failed).message.contains("not in the library"))
     }
 
     /**

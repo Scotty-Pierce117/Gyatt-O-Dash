@@ -110,6 +110,8 @@ internal fun AuthoringChatScreen(
             transport = UrlConnectionTransport(),
         )
     }
+    // Production chat streams every turn through AuthoringChat.sendStreaming;
+    // the legacy synchronous send() exists only for the engine tests.
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
 
     var loading by remember { mutableStateOf(conversationId != null) }
@@ -613,7 +615,6 @@ internal fun AuthoringChatScreen(
                 is AuthoringChat.SendResult.Refused -> notices +=
                     "The design was refused: ${finalResult.message}\n" +
                     "The conversation is still open — ask the model to fix it and send again."
-                is AuthoringChat.SendResult.BundleReply -> notices += finalResult.message
                 is AuthoringChat.SendResult.Candidate -> {
                     val fallbackName = targetSnapshot.linkedName ?: existingTitle
                     val suggested = AuthoringConversations.suggestedName(
@@ -773,9 +774,6 @@ internal fun AuthoringChatScreen(
             authoringConfig = authoringConfig,
             onAuthoringConfig = onAuthoringConfig,
             onBack = { discardStagedPreview() },
-            onOrientation = {},
-            onScale = {},
-            onAspect = {},
             preview = StagedPreviewUi(
                 warnings = activeStaged.warnings,
                 busy = stagedBusy,
@@ -1015,7 +1013,6 @@ internal fun AuthoringChatScreen(
 private fun replyTextOf(result: AuthoringChat.SendResult): String? = when (result) {
     is AuthoringChat.SendResult.NoJson -> result.reply
     is AuthoringChat.SendResult.Refused -> result.reply
-    is AuthoringChat.SendResult.BundleReply -> result.reply
     is AuthoringChat.SendResult.Candidate -> result.reply
     is AuthoringChat.SendResult.CandidateDashboard -> result.reply
     else -> null
@@ -1390,45 +1387,7 @@ private fun DashboardSourcePickerDialog(
             }
         },
         confirmButton = {
-            if (choice is DashboardPasteUi.SourceChoice.None) {
-                TextButton(onClick = onDismiss, enabled = !busy) { Text("Cancel") }
-            } else {
-                TextButton(onClick = onDismiss, enabled = !busy) { Text("Cancel") }
-            }
+            TextButton(onClick = onDismiss, enabled = !busy) { Text("Cancel") }
         },
     )
-}
-
-@Composable
-private fun SourceRow(
-    entry: LibraryEntry,
-    selected: Boolean,
-    onClick: () -> Unit,
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        RadioButton(selected = selected, onClick = onClick)
-        Column(modifier = Modifier.padding(start = 4.dp)) {
-            Text(
-                entry.name,
-                style = MaterialTheme.typography.bodyLarge,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (entry.signature != null) {
-                Text(
-                    "INI · ${entry.signature}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-        }
-    }
 }

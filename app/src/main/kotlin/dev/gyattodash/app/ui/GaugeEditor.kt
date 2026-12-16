@@ -191,7 +191,11 @@ internal fun GaugeEditorSheet(
     onJoinGroup: (String) -> Unit,
     onLeaveGroup: () -> Unit,
     onEditGroup: () -> Unit,
-    onStateColour: (token: String, colour: String) -> Unit,
+    /**
+     * One state colour write; `null` removes the override so the default
+     * state look (or the group fallback) applies again.
+     */
+    onStateColour: (token: String, colour: String?) -> Unit,
     onApplyTypography: (GaugeEdits.Typography) -> Unit,
     onApplyLabelTypography: (GaugeEdits.LabelTypography) -> Unit,
     /** One pictogram state's art; null removes the state's image (fallback). */
@@ -210,8 +214,9 @@ internal fun GaugeEditorSheet(
     var maxText by remember(facts) { mutableStateOf(numberText(facts?.max)) }
     var unitsText by remember(facts) { mutableStateOf(facts?.units.orEmpty()) }
     var localError by remember(facts) { mutableStateOf<String?>(null) }
-    // Save to palette: choose overwrite-or-new when the gauge came from an
-    // entry (issue #65); otherwise the name dialog is the whole flow.
+    // Save to palette: choose Replace / Save as new / Cancel when the gauge
+    // came from an entry (issue #65); otherwise the name dialog is the whole
+    // flow.
     var paletteChoice by remember { mutableStateOf(false) }
     var paletteNameOpen by remember { mutableStateOf(false) }
 
@@ -515,8 +520,8 @@ internal fun GaugeEditorSheet(
         }
     }
 
-    // Save to palette: a gauge saved from a library entry offers its entry or
-    // a new one; every other gauge goes straight to the name dialog.
+    // Save to palette: a gauge saved from a library entry offers Replace, Save
+    // as new or Cancel; every other gauge goes straight to the name dialog.
     if (paletteChoice) {
         val origin = paletteOrigin
         AlertDialog(
@@ -529,20 +534,21 @@ internal fun GaugeEditorSheet(
                 )
             },
             confirmButton = {
-                TextButton(
-                    onClick = {
-                        paletteChoice = false
-                        onSaveToPalette(origin?.name.orEmpty(), origin?.id)
-                    },
-                ) { Text("Replace") }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = {
-                        paletteChoice = false
-                        paletteNameOpen = true
-                    },
-                ) { Text("Save as new") }
+                Row(horizontalArrangement = Arrangement.End) {
+                    TextButton(onClick = { paletteChoice = false }) { Text("Cancel") }
+                    TextButton(
+                        onClick = {
+                            paletteChoice = false
+                            paletteNameOpen = true
+                        },
+                    ) { Text("Save as new") }
+                    TextButton(
+                        onClick = {
+                            paletteChoice = false
+                            onSaveToPalette(origin?.name.orEmpty(), origin?.id)
+                        },
+                    ) { Text("Replace") }
+                }
             },
         )
     }
@@ -1215,7 +1221,7 @@ private fun GroupSection(
 private fun StateColoursSection(
     group: GroupEdits.Section?,
     palette: Map<String, String>,
-    onStateColour: (String, String) -> Unit,
+    onStateColour: (String, String?) -> Unit,
 ) {
     Text("State colours", style = MaterialTheme.typography.titleMedium)
     Spacer(Modifier.height(4.dp))
@@ -1256,9 +1262,9 @@ private fun StateColoursSection(
             token = token,
             initial = current,
             onDismiss = { picking = null },
-            onPick = {
+            onPick = { colour ->
                 picking = null
-                onStateColour(token, it)
+                onStateColour(token, colour)
             },
         )
     }
@@ -1314,7 +1320,7 @@ private fun ColourPickerDialog(
     token: String,
     initial: String,
     onDismiss: () -> Unit,
-    onPick: (String) -> Unit,
+    onPick: (String?) -> Unit,
 ) {
     var hex by remember { mutableStateOf(initial) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -1357,6 +1363,10 @@ private fun ColourPickerDialog(
                     label = { Text("Colour") },
                     supportingText = { error?.let { message -> Text(message) } },
                 )
+                TextButton(
+                    onClick = { onPick(null) },
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("Reset to default") }
             }
         },
         confirmButton = {
@@ -1941,27 +1951,6 @@ private fun <T> TypographyChoice(
                 label = { Text(name) },
             )
         }
-    }
-}
-
-@Composable
-private fun ReadOnlyFact(label: String, value: String) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 5.dp),
-    ) {
-        Text(
-            label,
-            modifier = Modifier.weight(1f),
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Text(
-            value,
-            modifier = Modifier.weight(1.4f),
-            style = MaterialTheme.typography.bodyMedium,
-        )
     }
 }
 

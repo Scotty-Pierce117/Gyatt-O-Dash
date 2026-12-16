@@ -14,9 +14,9 @@ import dev.gyattodash.decoder.PaletteExpansion
  * Place on the right (~60%). Back is the only exit: no top-bar chrome and no
  * Done button.
  *
- * The window's own preview pane reuses the same `preview.html` / `preview.js`
- * mount as [PreviewActivity], which remains untouched as the in-app
- * authoring accept step. Placement goes through [PalettePlacement] to the
+ * The window's own preview pane shares the `preview.html` / `preview.js`
+ * WebView mount ([PreviewGaugeSurface]) with the in-app authoring accept
+ * window ([PreviewActivity]). Placement goes through [PalettePlacement] to the
  * dashboard's existing add-through-session path, and the window stays open
  * with its expansion state intact for the next add.
  */

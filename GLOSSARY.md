@@ -16,14 +16,15 @@ _Avoid_: tab, section, view
 
 **Page frame**:
 The fixed normalized `0..1` canvas a **page** is laid out in, at the dashboard's
-design aspect (`viewport.aspect`). The app maps the whole frame to the window;
+design aspect (`viewport.aspect`). The app maps the whole frame to the window,
+always scaled uniformly to fit and centred (letterboxed when the aspect differs);
 an **instance** is placed in the frame, never in a box derived from its
 neighbours.
 _Avoid_: content box, bounding box, viewport
 
 **Frame aspect**:
 The **page frame**'s width/height. A dashboard records it in its bundle; on the
-phone it can be overridden per entry — like **orientation** and **scale**, it
+phone it can be overridden per entry — like **orientation**, it
 is entry metadata, and "match Baseline" returns to the recorded value.
 _Avoid_: screen ratio, window shape
 
@@ -187,7 +188,7 @@ The add-gauge surface: a dedicated Activity, not a sheet. A landscape split — 
 _Avoid_: widget drawer, toolbox, gallery, palette sheet, add-gauge dialog
 
 **Preview window**:
-The dedicated Activity that renders one **gauge** on the **test signal**'s sweep before committing it — the accept step for **in-app authoring**, whose confirm is labelled "Add to library"; Back cancels. When launched from **in-app authoring** it shows an editable name field prefilled with the suggested/default name and returns the confirmed name; the palette's Place flow passes no name extra and behaves unchanged. Not a dialog. The **palette window** has its own embedded preview pane; this Activity is the list-less preview.
+The dedicated Activity that renders one **gauge** on the **test signal**'s sweep before committing it — the accept step for **in-app authoring**, whose confirm is labelled "Add to library"; Back cancels. It shows an editable name field prefilled with the suggested/default name and returns the confirmed name. Not a dialog. The **palette window** has its own embedded preview pane; this Activity is the list-less preview.
 _Avoid_: popup, preview dialog
 
 **Factory gauge**:

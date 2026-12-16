@@ -1103,6 +1103,232 @@ class DocumentStore(private val root: File) {
         return name
     }
 
+    // -- duplicate and trash (issue #84) ----------------------------------------
+
+    /** A fresh collision-free entry id derived from [name]. */
+    fun freshIdForName(name: String): String = firstFree(Manifests.slug(name))
+
+    /**
+     * Duplicates entry [id]'s live documents under the fresh [newId] with the
+     * dash document named [newName]. Imported entries keep their Baseline
+     * (rewritten so its `dashboard_id` is [newId]); from-scratch entries keep
+     * their cloned `channels.json` and `manifest.json`. The source entry is
+     * only read; a failure after writing removes the partial copy.
+     */
+    fun duplicate(id: String, newId: String, newName: String): DashboardSummary {
+        if (!FILE_ID_PATTERN.matches(newId)) {
+            throw DocumentException("The copied dashboard's id is not a safe document name.")
+        }
+        if (newId == id || isIdTaken(newId)) {
+            throw DocumentException("That dashboard id is already in use.")
+        }
+        val dash = readDash(id) ?: throw DocumentException(
+            "This dashboard has no documents to duplicate. Re-import it to repair it.",
+        )
+        val gauges = gaugeDocumentsChecked(id)
+        val baselineText = baselineFile(id).takeIf { it.isFile }?.readText()
+        val channelsText = channelsFile(id).takeIf { it.isFile }?.readText()
+        val manifestText = manifestFile(id).takeIf { it.isFile }?.readText()
+        val rewrittenBaseline = baselineText?.let { text ->
+            val root = parseObjectOrNull(text) ?: throw DocumentException(
+                "This dashboard's Baseline could not be read, so it was not duplicated.",
+            )
+            val next = JsonObject(root + ("dashboard_id" to JsonPrimitive(newId))).toString()
+            try {
+                Bundle.parse(next)
+            } catch (e: BundleException) {
+                throw DocumentException(
+                    "This dashboard's Baseline could not be duplicated: ${e.message}",
+                )
+            }
+            next
+        }
+        val renamedDash = JsonObject(dash + ("name" to JsonPrimitive(newName)))
+        return try {
+            // Even an empty authored dashboard needs its `gauges/` directory
+            // so the entry reads as live.
+            entryDir(newId).mkdirs()
+            gaugeDir(newId).mkdirs()
+            writeDocuments(newId, renamedDash, gauges)
+            rewrittenBaseline?.let { writeAtomically(baselineFile(newId), it) }
+            channelsText?.let { writeAtomically(channelsFile(newId), it) }
+            manifestText?.let { writeAtomically(manifestFile(newId), it) }
+            val summary = summary(newId) ?: throw DocumentException(
+                "The duplicated dashboard's documents could not be read back.",
+            )
+            composeBundle(newId)
+            summary
+        } catch (e: Exception) {
+            runCatching { entryDir(newId).deleteRecursively() }
+            runCatching { baselineFile(newId).delete() }
+            if (e is DocumentException) throw e
+            throw DocumentException(
+                "The dashboard could not be duplicated: ${e.message ?: "storage failed"}",
+            )
+        }
+    }
+
+    /** The durable trash root under the library root (never an entry id). */
+    fun trashRoot(): File = File(root, TRASH_DIR)
+
+    /** One trashed entry's directory; [token] is validated by callers. */
+    fun trashEntryDir(token: String): File = File(trashRoot(), token)
+
+    /** A fresh opaque trash token. */
+    fun newTrashToken(): String = UUID.randomUUID().toString().replace("-", "")
+
+    /** One quarantined entry's recoverable facts. */
+    data class Quarantined(
+        val token: String,
+        val id: String,
+        val metadata: String,
+    )
+
+    private fun validToken(token: String): Boolean = TRASH_TOKEN_PATTERN.matches(token)
+
+    /**
+     * Moves entry [id]'s live files into `trash/<token>/`: the entry
+     * directory, Baseline, legacy pair and sidecar, with [metadata] saved
+     * before any file moves so a crash can be recovered. A failure rolls the
+     * moved files back and removes the token; the source is never lost.
+     */
+    fun quarantineEntry(id: String, metadata: String, token: String): String {
+        if (!FILE_ID_PATTERN.matches(id)) {
+            throw DocumentException("That dashboard id is not a safe document name.")
+        }
+        if (!validToken(token)) {
+            throw DocumentException("That trash token is not valid.")
+        }
+        if (!isLive(id) && !hasBaseline(id)) {
+            throw DocumentException("This dashboard has no files to delete.")
+        }
+        val dir = trashEntryDir(token)
+        if (dir.exists()) {
+            throw DocumentException("That trash token is already in use.")
+        }
+        if (!dir.mkdirs()) {
+            throw IOException("could not create the trash directory")
+        }
+        val moves = listOf(
+            entryDir(id) to File(dir, "entry"),
+            baselineFile(id) to File(dir, "baseline.gdash"),
+            legacyBundleFile(id) to File(dir, "legacy.gdash"),
+            sidecarFile(id) to File(dir, "sidecar.json"),
+        )
+        val moved = ArrayList<Pair<File, File>>()
+        try {
+            writeAtomically(File(dir, "id.txt"), id)
+            writeAtomically(File(dir, "metadata.json"), metadata)
+            for ((source, target) in moves) {
+                if (!source.exists()) continue
+                moveFile(source, target)
+                moved += target to source
+            }
+        } catch (e: Exception) {
+            for ((trashed, original) in moved.asReversed()) {
+                runCatching { moveFile(trashed, original) }
+            }
+            runCatching { dir.deleteRecursively() }
+            throw e
+        }
+        return token
+    }
+
+    /** The quarantined record for [token], or null when it names no valid trash. */
+    fun readQuarantined(token: String): Quarantined? {
+        if (!validToken(token)) return null
+        val dir = trashEntryDir(token)
+        if (!dir.isDirectory) return null
+        val idFile = File(dir, "id.txt")
+        if (!idFile.isFile) return null
+        val id = runCatching { idFile.readText().trim() }.getOrNull() ?: return null
+        if (!FILE_ID_PATTERN.matches(id)) return null
+        val metadataFile = File(dir, "metadata.json")
+        val metadata = if (metadataFile.isFile) {
+            runCatching { metadataFile.readText() }.getOrNull() ?: ""
+        } else {
+            ""
+        }
+        return Quarantined(token, id, metadata)
+    }
+
+    /** Every valid trash token, sorted for deterministic recovery. */
+    fun listQuarantined(): List<Quarantined> =
+        trashRoot().listFiles { file -> file.isDirectory }
+            ?.sortedBy { it.name }
+            ?.mapNotNull { readQuarantined(it.name) }
+            ?: emptyList()
+
+    /**
+     * Moves a trashed entry's files back to their live paths and removes the
+     * token directory. Refuses (without touching anything) when the live id
+     * already has files, so a restore can never overwrite a newer dashboard.
+     */
+    fun restoreQuarantined(token: String): Quarantined {
+        val quarantined = readQuarantined(token)
+            ?: throw DocumentException("That deleted dashboard could not be found.")
+        val id = quarantined.id
+        if (entryDir(id).exists() || baselineFile(id).exists() || legacyBundleFile(id).exists()) {
+            throw DocumentException(
+                "A dashboard with that id is already in the library; " +
+                    "the deleted copy was left in the trash.",
+            )
+        }
+        val dir = trashEntryDir(token)
+        val moves = listOf(
+            File(dir, "entry") to entryDir(id),
+            File(dir, "baseline.gdash") to baselineFile(id),
+            File(dir, "legacy.gdash") to legacyBundleFile(id),
+            File(dir, "sidecar.json") to sidecarFile(id),
+        )
+        val moved = ArrayList<Pair<File, File>>()
+        try {
+            for ((source, target) in moves) {
+                if (!source.exists()) continue
+                moveFile(source, target)
+                moved += target to source
+            }
+        } catch (e: Exception) {
+            for ((live, trashed) in moved.asReversed()) {
+                runCatching { moveFile(live, trashed) }
+            }
+            throw e
+        }
+        dir.deleteRecursively()
+        return quarantined
+    }
+
+    /** Deletes one trash token and everything inside it. */
+    fun purgeQuarantined(token: String): Boolean {
+        if (!validToken(token)) return false
+        val dir = trashEntryDir(token)
+        val existed = dir.exists()
+        if (existed) dir.deleteRecursively()
+        return existed
+    }
+
+    private fun moveFile(source: File, target: File) {
+        val parent = target.parentFile
+        if (parent != null && !parent.isDirectory && !parent.mkdirs()) {
+            throw IOException("could not create $parent")
+        }
+        if (target.exists() && !target.deleteRecursively()) {
+            throw IOException("could not replace ${target.name}")
+        }
+        if (source.renameTo(target)) return
+        if (source.isDirectory) {
+            source.copyRecursively(target, overwrite = true)
+            if (!source.deleteRecursively()) {
+                throw IOException("could not remove ${source.name}")
+            }
+        } else {
+            source.copyTo(target, overwrite = true)
+            if (!source.delete()) {
+                throw IOException("could not remove ${source.name}")
+            }
+        }
+    }
+
     // -- the gauge editor (issue #60) --------------------------------------------
 
     /**
@@ -1485,7 +1711,7 @@ class DocumentStore(private val root: File) {
         return next.toString()
     }
 
-    /** "Reset all": the whole dash document (and its gauges) from the Baseline. */
+    /** "Reset to baseline": the whole dash document (and its gauges) from the Baseline. */
     fun resetToBaseline(id: String): Boolean {
         sessions[id]?.let { return it.resetAll() }
         val baselineDoc = baselineDocument(id) ?: return false
@@ -1871,6 +2097,8 @@ class DocumentStore(private val root: File) {
 
         private const val STAGING_DIR = ".staging"
         private const val STAGED_PREFIX = "staged-"
+        private const val TRASH_DIR = ".trash"
+        private val TRASH_TOKEN_PATTERN = Regex("^[A-Za-z0-9_-]{1,64}$")
 
         private fun JsonObject.items(): List<kotlinx.serialization.json.JsonElement> =
             (this["items"] as? JsonArray) ?: emptyList()

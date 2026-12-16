@@ -725,9 +725,7 @@ private fun EntryCard(
                 )
                 if (entry.signature != null) {
                     Spacer(Modifier.height(8.dp))
-                    // The library holds the recorded signature only; the
-                    // warning tone is reserved for a real live comparison.
-                    SignatureChip(entry.signature, warning = false)
+                    SignatureChip(entry.signature)
                 }
             }
             // The entry's documents travel back to LibreTune as a .gdash; the
@@ -738,23 +736,13 @@ private fun EntryCard(
     }
 }
 
-/** The INI the bundle was exported against, neutral until a comparison disagrees. */
+/** The INI the bundle was exported against, shown as neutral metadata. */
 @Composable
-private fun SignatureChip(signature: String, warning: Boolean) {
-    val container = if (warning) {
-        MaterialTheme.colorScheme.tertiaryContainer
-    } else {
-        MaterialTheme.colorScheme.surfaceContainerHigh
-    }
-    val content = if (warning) {
-        MaterialTheme.colorScheme.onTertiaryContainer
-    } else {
-        MaterialTheme.colorScheme.onSurfaceVariant
-    }
+private fun SignatureChip(signature: String) {
     Surface(
         shape = RoundedCornerShape(50),
-        color = container,
-        contentColor = content,
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
     ) {
         Text(
             "INI · $signature",

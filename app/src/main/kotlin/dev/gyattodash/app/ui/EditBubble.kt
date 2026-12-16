@@ -181,9 +181,9 @@ private const val BUBBLE_GLIDE_MS = 180
  * Collapsed it is one circular button; a drag anywhere on it moves it, and on
  * release it glides to the nearest screen edge ([magnetTarget]) and reports
  * where it landed as a [BubbleSpot] the session saves. Expanded it shows the
- * panel — Done, Save, Undo, Redo, Grid, Align, Background, Reset all — with the
- * "Editing <name>" hint in its header. The panel is anchored beside the handle,
- * flipping to whichever side has room.
+ * panel — Done, Save, Undo, Redo, Grid, Align, Background, Reset to baseline
+ * and Add gauge — with the "Editing <name>" hint in its header. The panel is anchored beside the handle, flipping to whichever
+ * side has room.
  *
  * The layer is additive: only the handle and the open panel take pointer input,
  * so a touch anywhere else still reaches the gauges beneath. Collapsing on a
@@ -409,10 +409,11 @@ internal fun EditBubble(
 }
 
 /**
- * The panel the bubble opens (issue #63): the "Editing <name>" header, then the
- * seven bar commands and Background in two labelled-icon rows. The actions are
- * the ones the static bar carried — moving their home did not change what they
- * do, including the unsaved-changes warning behind Done.
+ * The panel the bubble opens (issue #63): the "Editing <name>" header, then
+ * two four-button rows (Done / Save / Undo / Redo, and Grid / Align /
+ * Background / Reset to baseline), with Add gauge on its own full-width row.
+ * The actions are the ones the static bar carried — moving their home did not
+ * change what they do, including the unsaved-changes warning behind Done.
  */
 @Composable
 private fun EditBubblePanel(
@@ -533,7 +534,7 @@ private fun EditBubblePanel(
                 )
                 BubbleAction(
                     "↺",
-                    "Reset all",
+                    "Reset to baseline",
                     enabled = canReset,
                     onClick = onResetAll,
                     modifier = Modifier.weight(1f),

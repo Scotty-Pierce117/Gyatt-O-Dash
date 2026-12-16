@@ -176,7 +176,7 @@ const STAGE_HEIGHT = 300;
  * A tiny layout model: percentages are relative to the parent, so a gauge
  * inside the page frame reports the same screen rect a browser would. The
  * stage is the root, 400x300 (4:3 — a deliberate mismatch with the fixture's
- * 19.5:9 frame, so `fit` must letterbox).
+ * 19.5:9 frame, so the always-fit mapping must letterbox).
  */
 function rectOf(node) {
   if (!node.parentElement) {
@@ -2388,16 +2388,23 @@ async function verifyGestureZones(bundle) {
   return { inset: 40, blocked: 10, boundary: 40, canvas: 60 };
 }
 
-// --- the fixed page canvas (ADR 0005) ----------------------------------------
+// --- the fixed page canvas (ADR 0005, amended #84) --------------------------
 
 /**
- * The page is a fixed frame, not the union of its item rects: `fill` stretches
- * the dashboard's design aspect to the stage, `fit` letterboxes it, and one
+ * The page is a fixed frame, not the union of its item rects: the frame is
+ * always fit uniformly and letterboxed when the stage aspect differs (the
+ * retired Fill/Fit`scale` switch and its host API are gone), and one
  * instance's geometry never moves another's. The harness stage is 4:3 while
- * the fixture is 19.5:9, so both mappings are exercised on a real mismatch.
+ * the fixture is 19.5:9, so the fit mapping is exercised on a real mismatch.
  */
 async function verifyCanvas(bundle) {
   const harness = await loadHost(bundle);
+  if ('setScale' in harness.host) {
+    throw new Error('host.js still exposes setScale; the Fill/Fit scale mode is retired');
+  }
+  if (typeof harness.host.frame().scale !== 'undefined') {
+    throw new Error('frame() still reports a scale mode');
+  }
   const aspect =
     bundle.viewport?.aspect ?? (bundle.orientation === 'portrait' ? 9 / 19.5 : 19.5 / 9);
   const original = JSON.parse(JSON.stringify(bundle.dash));
@@ -2421,8 +2428,8 @@ async function verifyCanvas(bundle) {
 
   const full = { x: 0, y: 0, w: 1, h: 1 };
 
-  // fit: a full-page instance is exactly the centred, aspect-correct frame.
-  harness.host.setScale('fit');
+  // Always fit: a full-page instance is exactly the centred, aspect-correct
+  // frame, leaving letterbox bars on the 4:3 stage.
   push(withLayout(first.gauge_ref, full));
   const fit = rectFor(first.gauge_ref);
   const frameW = Math.min(1, (STAGE_HEIGHT * aspect) / STAGE_WIDTH);
@@ -2432,31 +2439,19 @@ async function verifyCanvas(bundle) {
   near(fit.x, (1 - frameW) / 2, 'fit frame x');
   near(fit.y, (1 - frameH) / 2, 'fit frame y');
 
-  // fill: the same document covers the whole stage.
-  harness.host.setScale('fill');
-  const filled = rectFor(first.gauge_ref);
-  near(filled.x, 0, 'fill x');
-  near(filled.y, 0, 'fill y');
-  near(filled.w, 1, 'fill width');
-  near(filled.h, 1, 'fill height');
-
-  // Neither mapping may derive the page from its items: resizing one gauge
-  // leaves every neighbour's screen rect untouched.
-  for (const mode of ['fill', 'fit']) {
-    harness.host.setScale(mode);
-    push(original);
-    const otherBefore = rectFor(second.gauge_ref);
-    push(withLayout(first.gauge_ref, { x: 0.31, y: 0.32, w: 0.4, h: 0.41 }));
-    const otherAfter = rectFor(second.gauge_ref);
-    for (const key of ['x', 'y', 'w', 'h']) {
-      near(otherAfter[key], otherBefore[key], `${mode}: a neighbour's ${key} moved`);
-    }
+  // The page never derives from its items: resizing one gauge leaves every
+  // neighbour's screen rect untouched.
+  push(original);
+  const otherBefore = rectFor(second.gauge_ref);
+  push(withLayout(first.gauge_ref, { x: 0.31, y: 0.32, w: 0.4, h: 0.41 }));
+  const otherAfter = rectFor(second.gauge_ref);
+  for (const key of ['x', 'y', 'w', 'h']) {
+    near(otherAfter[key], otherBefore[key], `a neighbour's ${key} moved`);
   }
 
   // An instance outside 0..1 clips at the frame: its box may extend past the
   // edge (the layout is the document's), but the page never grows and the
   // visible part stops at the frame.
-  harness.host.setScale('fit');
   push(original);
   const frameBefore = harness.host.frame();
   push(withLayout(first.gauge_ref, { x: 0.9, y: 0.2, w: 0.4, h: 0.3 }));
@@ -2486,10 +2481,9 @@ async function verifyCanvas(bundle) {
   near(harness.host.frame().aspect, 1, 'a second rebuild dropped the pinned aspect');
 
   // …and it is the frame, not just a number: the per-dashboard aspect override
-  // (issues #39, #58) re-maps the page. In `fit` a full-page instance must
-  // letterbox at the pushed shape — a 1:1 frame on this 4:3 stage leaves side
-  // bars — which is what makes the setting mean something.
-  harness.host.setScale('fit');
+  // (issues #39, #58) re-maps the page. The always-fit mapping letterboxes a
+  // full-page instance at the pushed shape — a 1:1 frame on this 4:3 stage
+  // leaves side bars — which is what makes the setting mean something.
   push(withLayout(first.gauge_ref, full));
   const square = rectFor(first.gauge_ref);
   const squareW = Math.min(1, (STAGE_HEIGHT * 1) / STAGE_WIDTH);
@@ -2774,7 +2768,7 @@ console.log(`ok: ${rendered} gauges rendered from ${bundlePath.split(/[\\/]/).po
 console.log(`    engine ${(readFileSync(enginePath).length / 1024).toFixed(0)} KB, ` +
   `${bundle.channels?.entries?.length ?? 0} channels, ` +
   `${painterGauges} custom painter(s) ran`);
-console.log(`    canvas: ${canvas.aspect.toFixed(4)} frame, fit ` +
+console.log(`    canvas: ${canvas.aspect.toFixed(4)} frame, always fit ` +
   `${canvas.frameW.toFixed(3)}x${canvas.frameH.toFixed(3)} of the stage, ` +
   `neighbours independent, off-frame clips`);
 console.log(`    background: ${background.asset} painted lazily in ${background.page}, ` +

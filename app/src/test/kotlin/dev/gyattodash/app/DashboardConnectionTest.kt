@@ -7,7 +7,6 @@ import dev.gyattodash.app.transport.Ms3
 import dev.gyattodash.app.transport.SerialLink
 import dev.gyattodash.app.transport.Slices
 import dev.gyattodash.app.transport.Spp
-import dev.gyattodash.app.transport.lossBannerVisible
 import dev.gyattodash.app.transport.lossDialogVisible
 import dev.gyattodash.decoder.Bundle
 import java.io.File
@@ -200,7 +199,6 @@ class DashboardConnectionTest {
         assertTrue("a retry opens a fresh socket", links.size >= 2)
         assertTrue("the retry's link is opened", links[1].opened)
         assertTrue("the dead socket is closed", links.first().closed)
-        assertTrue(lossBannerVisible(reconnecting))
         assertFalse(lossDialogVisible(reconnecting))
     }
 
@@ -229,7 +227,6 @@ class DashboardConnectionTest {
             failed.message.contains("Bluetooth link dropped"),
         )
         assertTrue(lossDialogVisible(failed))
-        assertFalse(lossBannerVisible(failed))
     }
 
     @Test
@@ -262,9 +259,9 @@ class DashboardConnectionTest {
         supervisor.close()
 
         // A link that was Live is not declared dead while the puck reboots:
-        // the banner keeps counting instead of the failure dialog appearing.
+        // the chrome line keeps counting instead of the failure dialog appearing.
         assertFalse("a live link must not hard-fail on reopen", current is LinkState.Failed)
-        assertTrue(lossBannerVisible(retry as LinkState.Reconnecting))
+        assertTrue(retry is LinkState.Reconnecting)
     }
 
     private fun assertArrayEqualsBytes(expected: ByteArray, actual: ByteArray) {

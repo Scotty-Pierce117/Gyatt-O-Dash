@@ -39,13 +39,11 @@ data class LibraryEntry(
     val instances: Int = 0,
     /** `landscape` | `portrait` | `sensor`; starts as the bundle's hint. */
     val orientation: String = "sensor",
-    /** `fill` stretches the dash to the screen, `fit` letterboxes it. */
-    val scale: String = "fill",
     /**
      * The phone's page-frame aspect override, width/height (issues #39, #58):
      * `null` is "match Baseline" — the aspect derived from the entry's
      * Baseline or cloned manifest (ADR 0005). Phone-side metadata like
-     * [orientation] and [scale]; it never travels in an export.
+     * [orientation]; it never travels in an export.
      */
     val aspect: Double? = null,
     val signature: String? = null,
@@ -144,6 +142,41 @@ sealed interface RenameResult {
 }
 
 /**
+ * Duplicating a library entry: the independent copy just indexed, or why
+ * nothing was written.
+ */
+sealed interface DuplicateResult {
+    data class Ok(val entry: LibraryEntry) : DuplicateResult
+
+    data class Failed(val message: String) : DuplicateResult
+}
+
+/**
+ * Moving one dashboard into the durable trash for Undo: the token that names
+ * it until restored or swept, or why nothing moved.
+ */
+sealed interface DeleteResult {
+    data class Ok(val token: String) : DeleteResult
+
+    data class Failed(val message: String) : DeleteResult
+}
+
+/** Restoring a trashed dashboard: the entry put back, or why not. */
+sealed interface RestoreResult {
+    data class Ok(val entry: LibraryEntry) : RestoreResult
+
+    data class Failed(val message: String) : RestoreResult
+}
+
+/** What a trashed entry's metadata file carries (issue #84). */
+@Serializable
+private data class TrashMetadata(
+    val entry: LibraryEntry,
+    /** Whether the index's `lastUsed` mark pointed at this entry when deleted. */
+    val wasLastUsed: Boolean = false,
+)
+
+/**
  * The first-edit fork of a factory-placed gauge (issue #68 re-scope): the
  * palette entry just saved to Your gauges, the fresh gauge document id the
  * placement now uses, and the buffered session state, or the refusal.
@@ -212,7 +245,7 @@ sealed interface OpenResult {
  * own: [importText] answers [ImportResult.NeedsDecision] and [resolve] applies
  * the chosen [ReimportChoice] — swap only the Baseline (default), adopt the
  * new bundle over the documents, or keep both as separate entries. Whichever
- * is chosen, the phone's own settings (orientation, scale, frame aspect) survive
+ * is chosen, the phone's own settings (orientation, frame aspect) survive
  * on the original entry.
  *
  * Takes a directory rather than a `Context` so the rules below are testable on
@@ -237,12 +270,6 @@ class LibraryStore(
     private val documents = DocumentStore(root)
     private val stagingDocuments = DocumentStore(documents.stagingRoot())
 
-    init {
-        // Issue #73: a crash during a staged preview leaves a directory under
-        // the staging root; a fresh store removes it before anything reads.
-        runCatching { documents.sweepStaging() }
-    }
-
     /** Staged previews live in their own DocumentStore, invisible to the index. */
     private fun documentsFor(id: String): DocumentStore =
         if (documents.isStaged(id)) stagingDocuments else documents
@@ -252,11 +279,11 @@ class LibraryStore(
 
     /**
      * One lock around every index read-modify-write. Index writers arrive from
-     * concurrent `Dispatchers.IO` calls (`setOrientation`, `setScale`,
-     * `setAspect`, `markOpened`, `rename`, import/resolve/create); without it
-     * two writers read the same snapshot and the later write drops the other's
-     * update. The monitor is reentrant, so `readIndex()` may heal a corrupt
-     * index under the same lock.
+     * concurrent `Dispatchers.IO` calls (`setOrientation`, `setAspect`,
+     * `markOpened`, `rename`, import/resolve/create, duplicate/delete/restore);
+     * without it two writers read the same snapshot and the later write drops
+     * the other's update. The monitor is reentrant, so `readIndex()` may heal a
+     * corrupt index under the same lock.
      */
     private val indexLock = Any()
 
@@ -265,6 +292,16 @@ class LibraryStore(
     private val json = Json {
         ignoreUnknownKeys = true
         prettyPrint = true
+    }
+
+    init {
+        // Issue #73: a crash during a staged preview leaves a directory under
+        // the staging root; a fresh store removes it before anything reads.
+        runCatching { documents.sweepStaging() }
+        // Issue #84: a fresh store settles any trash a crash left behind —
+        // committed deletions are swept, an interrupted delete is restored so
+        // the index and the documents agree again.
+        runCatching { recoverTrash() }
     }
 
     /** Real bundles are hundreds of KB; this is a text file, not a blob store. */
@@ -372,7 +409,6 @@ class LibraryStore(
                 // it; sensor when the donor carried none. The user owns it from
                 // the first open.
                 orientation = created.orientation,
-                scale = "fill",
                 signature = created.signature,
             )
             synchronized(indexLock) {
@@ -420,7 +456,6 @@ class LibraryStore(
                 gauges = staged.summary.gauges,
                 instances = staged.summary.instances,
                 orientation = staged.orientation,
-                scale = "fill",
                 signature = staged.signature,
             )
             StageResult.Ok(StagedDashboard(stagedId, entry, donorId, warnings))
@@ -436,8 +471,8 @@ class LibraryStore(
     /**
      * Indexes a staged dashboard as a new phone-authored entry: name from
      * `dash.name`, collision-free id from its slug, orientation/viewport from
-     * the pasted bundle (donor fallback), signature from the donor, scale
-     * `fill`, and no Baseline. The staged files move under the entry's own
+     * the pasted bundle (donor fallback), signature from the donor, and no
+     * Baseline. The staged files move under the entry's own
      * directory and staging is cleaned up. A non-blank [nameOverride] (the
      * authoring Accept screen's name field) renames the accepted dash document
      * and its slug; blank keeps the dashboard's own name (#76).
@@ -459,7 +494,6 @@ class LibraryStore(
                 gauges = accepted.summary.gauges,
                 instances = accepted.summary.instances,
                 orientation = accepted.orientation,
-                scale = "fill",
                 signature = accepted.signature,
             )
             synchronized(indexLock) {
@@ -544,19 +578,6 @@ class LibraryStore(
         }
     }
 
-    fun setScale(id: String, scale: String) {
-        synchronized(indexLock) {
-            val index = readIndex()
-            writeIndex(
-                index.copy(
-                    entries = index.entries.map {
-                        if (it.id == id) it.copy(scale = scale) else it
-                    },
-                ),
-            )
-        }
-    }
-
     /**
      * Renames an entry (issue #57). The dash document's own `name` is the
      * source of truth — it is what an export carries back to LibreTune and
@@ -616,6 +637,263 @@ class LibraryStore(
                     "library index could not be updated: ${e.message ?: "storage failed"}. " +
                     "Reopen the app to rebuild the list.",
             )
+        }
+    }
+
+    // -- duplicate, delete-with-undo (issue #84) --------------------------------
+
+    /**
+     * Duplicates [id] into an independent entry named `"<Name> copy"`,
+     * collision-suffixed inside the 64-character name cap when that name is
+     * already taken. The copy gets its own fresh entry id, a rewritten dash
+     * name, byte-copied gauge documents, and either a Baseline whose
+     * `dashboard_id` is re-mapped to the new id (imported entries) or the
+     * cloned `channels.json`/`manifest.json` (from-scratch entries). Nothing
+     * links the two entries; edits and resets land in their own files.
+     */
+    fun duplicate(id: String): DuplicateResult = synchronized(indexLock) {
+        val index = readIndex()
+        val source = index.entries.firstOrNull { it.id == id }
+            ?: return DuplicateResult.Failed("That dashboard is not in the library any more.")
+        val name = duplicateName(source.name) { candidate ->
+            index.entries.any { it.name.equals(candidate, ignoreCase = true) }
+        }
+        val newId = documents.freshIdForName(name)
+        val summary = try {
+            documents.duplicate(id, newId, name)
+        } catch (e: DocumentException) {
+            return DuplicateResult.Failed(e.message ?: "The dashboard could not be duplicated.")
+        } catch (e: Exception) {
+            return DuplicateResult.Failed(
+                "The dashboard could not be duplicated: ${e.message ?: "storage failed"}",
+            )
+        }
+        val copy = source.copy(
+            id = newId,
+            name = summary.name,
+            importedAt = Instant.now().toString(),
+            pages = summary.pages,
+            gauges = summary.gauges,
+            instances = summary.instances,
+        )
+        return try {
+            writeIndex(index.copy(entries = index.entries + copy))
+            DuplicateResult.Ok(copy)
+        } catch (e: Exception) {
+            // The copy has no index row; remove its files so no orphan is left.
+            runCatching { documents.entryDir(newId).deleteRecursively() }
+            runCatching { documents.baselineFile(newId).delete() }
+            DuplicateResult.Failed(
+                "The dashboard could not be duplicated: ${e.message ?: "storage failed"}",
+            )
+        }
+    }
+
+    /**
+     * Moves [id]'s live files (entry directory, Baseline, legacy pair,
+     * thumbnail; the cached export is removed) into the durable trash under
+     * the library root and removes the entry from the index atomically. Returns
+     * the trash token [restoreDeleted] takes. If the index write fails the
+     * files are moved back; if the process dies mid-delete, the next store's
+     * init restores the files because the index still lists the id.
+     */
+    fun deleteForUndo(id: String): DeleteResult = synchronized(indexLock) {
+        val index = readIndex()
+        val entry = index.entries.firstOrNull { it.id == id }
+            ?: return DeleteResult.Failed("That dashboard is not in the library any more.")
+        if (!documents.isLive(id) && !documents.hasBaseline(id)) {
+            return DeleteResult.Failed("This dashboard has no files to delete.")
+        }
+        val wasLastUsed = index.lastUsed == id
+        val metadata = json.encodeToString(
+            TrashMetadata.serializer(),
+            TrashMetadata(entry, wasLastUsed),
+        )
+        val token = documents.newTrashToken()
+        try {
+            // Uncommitted edits are dropped with the entry; the documents
+            // moved to the trash are the committed ones.
+            documents.discardSession(id)
+            documents.quarantineEntry(id, metadata, token)
+            movePath(thumbFile(id), trashThumbFile(token))
+        } catch (e: Exception) {
+            runCatching { movePath(trashThumbFile(token), thumbFile(id)) }
+            runCatching { documents.restoreQuarantined(token) }
+            runCatching { documents.purgeQuarantined(token) }
+            return DeleteResult.Failed(
+                "The dashboard could not be deleted: ${e.message ?: "storage failed"}",
+            )
+        }
+        return try {
+            writeIndex(
+                index.copy(
+                    entries = index.entries.filterNot { it.id == id },
+                    lastUsed = if (wasLastUsed) null else index.lastUsed,
+                ),
+            )
+            runCatching { exportFile(id).delete() }
+            DeleteResult.Ok(token)
+        } catch (e: Exception) {
+            val rolledBack = runCatching {
+                documents.restoreQuarantined(token)
+                movePath(trashThumbFile(token), thumbFile(id))
+            }.isSuccess
+            val suffix = if (rolledBack) {
+                ""
+            } else {
+                " Its files remain in the trash."
+            }
+            DeleteResult.Failed(
+                "The dashboard could not be deleted: ${e.message ?: "storage failed"}.$suffix",
+            )
+        }
+    }
+
+    /**
+     * Puts a dashboard from the trash back into the library, files and index
+     * exactly as deleted (same id, name, phone settings, documents, Baseline
+     * and thumbnail). Unknown, malformed or already-restored tokens fail
+     * cleanly. If a dashboard with that id exists again the restore refuses
+     * without overwriting it, leaving the trashed copy intact.
+     */
+    fun restoreDeleted(token: String): RestoreResult = synchronized(indexLock) {
+        val quarantined = documents.readQuarantined(token)
+            ?: return RestoreResult.Failed("That deleted dashboard could not be found.")
+        val metadata = try {
+            json.decodeFromString(TrashMetadata.serializer(), quarantined.metadata)
+        } catch (e: Exception) {
+            return RestoreResult.Failed(
+                "That deleted dashboard's details could not be read; its files stay in the trash.",
+            )
+        }
+        val entry = metadata.entry
+        val index = readIndex()
+        if (
+            index.entries.any { it.id == entry.id } ||
+            documents.isLive(entry.id) ||
+            documents.hasBaseline(entry.id)
+        ) {
+            return RestoreResult.Failed(
+                "A dashboard with that id is already in the library; " +
+                    "the deleted copy was left in the trash.",
+            )
+        }
+        try {
+            // Move the thumbnail out before the token directory is removed by
+            // a successful restore; put it back if the restore fails.
+            val trashedThumb = trashThumbFile(token)
+            if (trashedThumb.isFile) movePath(trashedThumb, thumbFile(entry.id))
+            documents.restoreQuarantined(token)
+        } catch (e: Exception) {
+            runCatching {
+                if (!documents.isLive(entry.id) && !documents.hasBaseline(entry.id)) {
+                    if (thumbFile(entry.id).isFile) {
+                        movePath(thumbFile(entry.id), trashThumbFile(token))
+                    }
+                    documents.quarantineEntry(entry.id, quarantined.metadata, token)
+                }
+            }
+            return RestoreResult.Failed(
+                "The dashboard could not be restored: ${e.message ?: "storage failed"}",
+            )
+        }
+        return try {
+            writeIndex(
+                index.copy(
+                    entries = index.entries + entry,
+                    lastUsed = if (metadata.wasLastUsed) entry.id else index.lastUsed,
+                ),
+            )
+            RestoreResult.Ok(entry)
+        } catch (e: Exception) {
+            runCatching {
+                if (!documents.isLive(entry.id) && !documents.hasBaseline(entry.id)) {
+                    documents.quarantineEntry(entry.id, quarantined.metadata, token)
+                    movePath(thumbFile(entry.id), trashThumbFile(token))
+                }
+            }
+            RestoreResult.Failed(
+                "The dashboard could not be restored: ${e.message ?: "storage failed"}",
+            )
+        }
+    }
+
+    /** `"<Name> copy"`, then `"<Name> copy 2"`, … within the name cap. */
+    private fun duplicateName(source: String, taken: (String) -> Boolean): String {
+        val trimmed = source.trim().ifEmpty { "Dashboard" }
+        fun candidate(tail: String): String {
+            val room = (MAX_DASHBOARD_NAME_LENGTH - tail.length).coerceAtLeast(1)
+            val stem = trimmed.take(room).trimEnd().ifEmpty { "Dashboard" }
+            return stem + tail
+        }
+        val first = candidate(" copy")
+        if (!taken(first)) return first
+        var n = 2
+        while (true) {
+            val next = candidate(" copy $n")
+            if (!taken(next)) return next
+            n += 1
+        }
+    }
+
+    private fun trashThumbFile(token: String): File =
+        File(documents.trashEntryDir(token), "thumb.png")
+
+    /**
+     * Settles stale trash on store init. A token whose live entry exists again
+     * is stale and swept; a token whose id is still listed by a parseable
+     * index (crash before the index write) is restored so the index and its
+     * documents agree; a token the index no longer lists (a committed delete
+     * from a previous process) is swept because no Undo token outlives the
+     * process. An unreadable or missing index restores conservatively.
+     */
+    private fun recoverTrash() {
+        synchronized(indexLock) {
+            val tokens = documents.listQuarantined()
+            val known = tokens.mapTo(HashSet()) { it.token }
+            // Empty/malformed trash directories were never past the metadata
+            // write, so no entry files moved into them; drop them.
+            documents.trashRoot().listFiles()
+                ?.filter { it.isDirectory && it.name !in known }
+                ?.forEach { runCatching { it.deleteRecursively() } }
+            if (tokens.isEmpty()) return
+            val rawIds = rawIndexIds()
+            for (q in tokens) {
+                val id = q.id
+                val live = documents.isLive(id) || documents.hasBaseline(id)
+                if (live) {
+                    runCatching { documents.purgeQuarantined(q.token) }
+                    continue
+                }
+                val interrupted = rawIds == null || id in rawIds
+                if (interrupted) {
+                    runCatching {
+                        val trashedThumb = trashThumbFile(q.token)
+                        if (trashedThumb.isFile) movePath(trashedThumb, thumbFile(id))
+                        try {
+                            documents.restoreQuarantined(q.token)
+                        } catch (e: Exception) {
+                            if (thumbFile(id).isFile) {
+                                runCatching { movePath(thumbFile(id), trashThumbFile(q.token)) }
+                            }
+                            throw e
+                        }
+                    }
+                } else {
+                    runCatching { documents.purgeQuarantined(q.token) }
+                }
+            }
+        }
+    }
+
+    /** The ids a parseable raw index lists, null when absent or unreadable. */
+    private fun rawIndexIds(): Set<String>? {
+        if (!indexFile.isFile) return null
+        return try {
+            val index = json.decodeFromString<LibraryIndex>(indexFile.readText())
+            index.entries.mapTo(HashSet()) { it.id }
+        } catch (e: Exception) {
+            null
         }
     }
 
@@ -691,7 +969,7 @@ class LibraryStore(
     fun resetInstance(id: String, pageId: String, gaugeRef: String): String? =
         documents.resetInstance(id, pageId, gaugeRef)
 
-    /** "Reset all": the whole dash document (and its gauges) from the Baseline. */
+    /** "Reset to baseline": the whole dash document (and its gauges) from the Baseline. */
     fun resetToBaseline(id: String): Boolean = documents.resetToBaseline(id)
 
     /**
@@ -1160,7 +1438,7 @@ class LibraryStore(
     /**
      * Applies the answer to a [PendingImport]. The file work is
      * [DocumentStore]'s; this keeps the index and the phone's own settings —
-     * orientation, scale, frame aspect — on the original entry, whichever
+     * orientation, frame aspect — on the original entry, whichever
      * answer was given.
      */
     fun resolve(pending: PendingImport, choice: ReimportChoice): ImportResult {
@@ -1199,7 +1477,7 @@ class LibraryStore(
                 ReimportChoice.KeepBoth -> {
                     val installed = documents.reimportKeepBoth(pending.id, pending.text)
                     // A separate entry is new, so it takes the bundle's hint
-                    // and the default scale rather than the original's settings.
+                    // rather than the original's settings.
                     val entry = LibraryEntry(
                         id = installed.id,
                         name = installed.summary.name,
@@ -1226,7 +1504,7 @@ class LibraryStore(
 
     /**
      * The index entry an install produces. The bundle supplies the name,
-     * counts and signature; the phone owns orientation, scale and the frame
+     * counts and signature; the phone owns orientation and the frame
      * aspect, so they survive a re-import of an entry the library already knew.
      */
     private fun entryFor(
@@ -1243,7 +1521,6 @@ class LibraryStore(
         gauges = summary.gauges,
         instances = summary.instances,
         orientation = previous?.orientation ?: orientationHint,
-        scale = previous?.scale ?: "fill",
         aspect = previous?.aspect,
         signature = signature,
     )
@@ -1288,9 +1565,9 @@ class LibraryStore(
      * becomes an entry, with its facts taken from the documents and, when
      * those cannot be read, from the Baseline's bundle.
      *
-     * The phone-owned settings that only the index knew — orientation, scale,
+     * The phone-owned settings that only the index knew — orientation,
      * the frame-aspect override, last used — fall back to the bundle's hint,
-     * `fill`, "match" and none. That is an acceptable loss next to losing the
+     * "match" and none. That is an acceptable loss next to losing the
      * dashboards themselves, and the first settings write records them again.
      */
     private fun rebuiltIndex(): LibraryIndex {
@@ -1329,9 +1606,8 @@ class LibraryStore(
             gauges = summary.gauges,
             instances = summary.instances,
             orientation = facts?.orientation ?: "sensor",
-            // `fill` is the import default; the per-entry choices — scale and
-            // the frame-aspect override — are the loss this rebuild accepts.
-            scale = "fill",
+            // The frame-aspect override is the phone-side loss this rebuild
+            // accepts.
             signature = facts?.signature,
         )
     }
@@ -1343,6 +1619,34 @@ class LibraryStore(
                 indexFile,
                 json.encodeToString(LibraryIndex.serializer(), index),
             )
+        }
+    }
+}
+
+/**
+ * Moves a file or directory between two paths under the library root for the
+ * trash transaction, preferring the atomic rename and falling back to a copy
+ * followed by removing the source only once the copy landed.
+ */
+private fun movePath(source: File, target: File) {
+    if (!source.exists()) return
+    val parent = target.parentFile
+    if (parent != null && !parent.isDirectory && !parent.mkdirs()) {
+        throw IOException("could not create $parent")
+    }
+    if (target.exists() && !target.deleteRecursively()) {
+        throw IOException("could not replace ${target.name}")
+    }
+    if (source.renameTo(target)) return
+    if (source.isDirectory) {
+        source.copyRecursively(target, overwrite = true)
+        if (!source.deleteRecursively()) {
+            throw IOException("could not remove ${source.name}")
+        }
+    } else {
+        source.copyTo(target, overwrite = true)
+        if (!source.delete()) {
+            throw IOException("could not remove ${source.name}")
         }
     }
 }

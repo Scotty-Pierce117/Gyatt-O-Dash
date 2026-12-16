@@ -1,8 +1,26 @@
 package dev.gyattodash.app
 
+import android.annotation.SuppressLint
+import android.graphics.Color as AndroidColor
 import android.view.View
+import android.view.ViewGroup
 import android.webkit.JavascriptInterface
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebView
+import android.webkit.WebViewClient
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.webkit.WebViewAssetLoader
+import java.io.ByteArrayInputStream
 
 internal const val PREVIEW_URL = "https://appassets.androidplatform.net/assets/preview.html"
 
@@ -82,5 +100,96 @@ internal class PreviewPageLoader(private val view: WebView) {
         pending = false
         view.removeOnLayoutChangeListener(layoutListener)
         view.removeOnAttachStateChangeListener(attachListener)
+    }
+}
+
+/**
+ * The one preview-gauge WebView mount shared by the **preview window** and the
+ * palette window's right pane. It intercepts `/preview-gauge.ltgauge` from
+ * [gaugeJson] and defers the load through [PreviewPageLoader] until the view
+ * is attached and measured. [reloadOnChange] reloads when the caller swaps the
+ * selected gauge; the preview Activity holds one gauge for its lifetime.
+ */
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+internal fun PreviewGaugeSurface(
+    gaugeJson: String,
+    modifier: Modifier,
+    reloadOnChange: Boolean = false,
+) {
+    val latestGauge = rememberUpdatedState(gaugeJson)
+    val webViewRef = remember { mutableStateOf<WebView?>(null) }
+    val loaderRef = remember { mutableStateOf<PreviewPageLoader?>(null) }
+    var loadedGauge by remember { mutableStateOf(gaugeJson) }
+
+    AndroidView(
+        modifier = modifier,
+        factory = { context ->
+            val assetLoader = WebViewAssetLoader.Builder()
+                .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(context))
+                .build()
+
+            WebView(context).apply {
+                setBackgroundColor(AndroidColor.BLACK)
+                settings.javaScriptEnabled = true
+                settings.domStorageEnabled = true
+                settings.allowFileAccess = false
+                settings.allowContentAccess = false
+                settings.mediaPlaybackRequiresUserGesture = false
+                isVerticalScrollBarEnabled = false
+                isHorizontalScrollBarEnabled = false
+                overScrollMode = WebView.OVER_SCROLL_NEVER
+
+                addJavascriptInterface(PreviewBridge(this), "PreviewBridge")
+
+                webViewClient = object : WebViewClient() {
+                    override fun shouldInterceptRequest(
+                        view: WebView,
+                        request: WebResourceRequest,
+                    ): WebResourceResponse? {
+                        if (request.url.path?.endsWith("/preview-gauge.ltgauge") == true) {
+                            return WebResourceResponse(
+                                "application/json",
+                                "utf-8",
+                                ByteArrayInputStream(
+                                    latestGauge.value.toByteArray(Charsets.UTF_8),
+                                ),
+                            )
+                        }
+                        return assetLoader.shouldInterceptRequest(request.url)
+                    }
+                }
+
+                // The load is gated on attach + a non-zero measured layout
+                // (PreviewPageLoader): a WebView created on a row tap can be
+                // laid out at 0x0 if loadUrl runs inside this factory (#71).
+                webViewRef.value = this
+                loaderRef.value = PreviewPageLoader(this).also { it.start() }
+            }
+        },
+    )
+
+    if (reloadOnChange) {
+        // A different row tapped while the pane stays open: reload the same
+        // mount so preview.js fetches the newly selected document. Before the
+        // first load the deferred gate already serves the latest document.
+        LaunchedEffect(gaugeJson) {
+            if (gaugeJson == loadedGauge) return@LaunchedEffect
+            loadedGauge = gaugeJson
+            loaderRef.value?.reload()
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            loaderRef.value?.dispose()
+            loaderRef.value = null
+            webViewRef.value?.let { view ->
+                (view.parent as? ViewGroup)?.removeView(view)
+                view.removeAllViews()
+                view.destroy()
+            }
+            webViewRef.value = null
+        }
     }
 }

@@ -16,7 +16,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 
 /**
- * The bottom strips (sensor hint, reconnecting, error) in one M3 surface.
+ * The bottom strips (sensor hint, error) in one M3 surface. The link's own
+ * status lives once in the chrome link line; loss dialogs are separate.
  *
  * Which strip exists, and when, is decided by the callers from link state
  * alone; this only draws the treatment.
@@ -46,22 +47,31 @@ internal fun StatusStrip(
     }
 }
 
-/** The hard-failure dialog, styled with the same M3 container as the remap confirm. */
+/**
+ * The hard-failure dialog, styled with the same M3 container as the remap
+ * confirm. Retry and Share diagnostics stay, and Close (or dismissing the
+ * dialog) lets the driver return to the dash; the chrome's link line still
+ * names the failure.
+ */
 @Composable
 internal fun LinkFailureDialog(
     message: String,
     onRetry: () -> Unit,
     onShareDiagnostics: () -> Unit,
+    onDismiss: () -> Unit = {},
 ) {
     AlertDialog(
-        onDismissRequest = { },
+        onDismissRequest = onDismiss,
         title = { Text("Link failed") },
         text = { Text(message) },
         confirmButton = {
-            TextButton(onClick = onRetry) { Text("Retry") }
+            Row {
+                TextButton(onClick = onShareDiagnostics) { Text("Share diagnostics") }
+                TextButton(onClick = onRetry) { Text("Retry") }
+            }
         },
         dismissButton = {
-            TextButton(onClick = onShareDiagnostics) { Text("Share diagnostics") }
+            TextButton(onClick = onDismiss) { Text("Close") }
         },
         shape = RoundedCornerShape(28.dp),
         containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,

@@ -28,12 +28,12 @@ import dev.gyattodash.decoder.StreamCancellation
  * skill prompt and the HTTP transport — are injected, so app unit tests run it
  * against a fake store and a fake transport.
  *
- * ## Legacy vs streaming API
- * - [send] preserves the original synchronous Chat Completions path used by
- *   the current `AuthoringActivity`; valid dashboard bundles now return
- *   [SendResult.CandidateDashboard] instead of the retired [SendResult.BundleReply]
- *   (the old subtype/constant remain for source compatibility).
- * - [sendStreaming] is the API for the #76 chat UI: it streams
+ * ## Synchronous test API vs streaming UI API
+ * - [send] is the original synchronous Chat Completions path, kept as the
+ *   pure engine tests' helper; production chat uses [sendStreaming]. Both
+ *   validate replies through the same paste readers, so valid dashboard
+ *   bundles return [SendResult.CandidateDashboard].
+ * - [sendStreaming] is the API for the chat UI: it streams
  *   [LlmStreamEvent.ThinkingDelta]/[LlmStreamEvent.TextDelta], accepts image
  *   attachments, an optional current-design context, and a
  *   [StreamCancellation] Stop handle. A user+assistant turn is committed to
@@ -78,12 +78,6 @@ class AuthoringChat(
             val thinking: String? = null,
             val reasoningMeta: String? = null,
         ) : SendResult
-
-        /**
-         * Retired legacy notice (issue #73); kept only so old callers/tests
-         * still compile. Valid dashboard bundles now return [CandidateDashboard].
-         */
-        data class BundleReply(val reply: String, val message: String) : SendResult
 
         /** A validated gauge document ready for the preview window. */
         data class Candidate(
@@ -144,10 +138,11 @@ class AuthoringChat(
     }
 
     /**
-     * Legacy synchronous send. A provider reply (even a refused or non-JSON
+     * Synchronous engine test API. A provider reply (even a refused or non-JSON
      * one) becomes part of the history so the user can ask for a repair in the
      * same conversation; a transport/auth failure does not, so retrying sends
-     * the same turn without duplicating context.
+     * the same turn without duplicating context. The chat UI uses
+     * [sendStreaming].
      */
     fun send(userText: String): SendResult {
         val config = configStore.load()
@@ -372,9 +367,5 @@ class AuthoringChat(
 
         /** The preview window's confirm label for in-app authoring. */
         const val PREVIEW_CONFIRM_LABEL = "Add to library"
-
-        /** Retired whole-dashboard reply notice (issue #73); kept for compatibility. */
-        const val BUNDLE_REPLY_MESSAGE =
-            "That's a whole dashboard - use Paste dashboard JSON in the library."
     }
 }

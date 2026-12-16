@@ -991,6 +991,72 @@ class DocumentsTest {
         }
     }
 
+    // -- duplicate and trash primitives (issue #84) -----------------------------
+
+    @Test
+    fun `duplicate writes the dash under a new name and re-maps the baseline id`() {
+        val store = newStore()
+        val fixture = bundle()
+        store.thaw(fixture, fixtureFile().readBytes(), null)
+        val newId = store.freshIdForName("Copy of Format Fixture")
+        assertEquals("copy-of-format-fixture", newId)
+
+        val summary = store.duplicate(fixture.dashboardId, newId, "Copy of Format Fixture")
+
+        assertEquals("Copy of Format Fixture", summary.name)
+        assertEquals("Copy of Format Fixture", store.dashDocument(newId)!!["name"]!!.jsonPrimitive.content)
+        assertEquals(7, store.gaugeDocumentsChecked(newId).size)
+        val baseline = Json.parseToJsonElement(store.baselineFile(newId).readText()).jsonObject
+        assertEquals(newId, baseline["dashboard_id"]!!.jsonPrimitive.content)
+        assertEquals(
+            fixture.dashboardId,
+            Json.parseToJsonElement(store.baselineFile(fixture.dashboardId).readText())
+                .jsonObject["dashboard_id"]!!.jsonPrimitive.content,
+        )
+        assertEquals(newId, Bundle.parse(store.composeBundle(newId)!!).dashboardId)
+        // The source documents are untouched.
+        assertEquals(
+            "Format Fixture",
+            store.dashDocument(fixture.dashboardId)!!["name"]!!.jsonPrimitive.content,
+        )
+    }
+
+    @Test
+    fun `quarantine moves live files and restore puts them back until purged`() {
+        val store = newStore()
+        val fixture = bundle()
+        val id = fixture.dashboardId
+        store.thaw(fixture, fixtureFile().readBytes(), null)
+        val dash = store.dashFile(id).readBytes()
+        val baseline = store.baselineFile(id).readBytes()
+        val token = store.newTrashToken()
+
+        store.quarantineEntry(id, "{\"note\":\"test\"}", token)
+        assertFalse(store.dashFile(id).exists())
+        assertFalse(store.baselineFile(id).exists())
+        assertFalse(store.isLive(id))
+        val q = store.readQuarantined(token)!!
+        assertEquals(id, q.id)
+        assertEquals("{\"note\":\"test\"}", q.metadata)
+
+        val restored = store.restoreQuarantined(token)
+        assertEquals(id, restored.id)
+        assertTrue(dash.contentEquals(store.dashFile(id).readBytes()))
+        assertTrue(baseline.contentEquals(store.baselineFile(id).readBytes()))
+        assertNull(store.readQuarantined(token))
+
+        // Unknown, malformed and already-gone tokens read as absent.
+        assertNull(store.readQuarantined("missing"))
+        assertNull(store.readQuarantined("../escape"))
+        assertFalse(store.purgeQuarantined("missing"))
+
+        // Purging removes a quarantined entry for good.
+        val second = store.newTrashToken()
+        store.quarantineEntry(id, "{}", second)
+        assertTrue(store.purgeQuarantined(second))
+        assertFalse(store.isLive(id))
+    }
+
     // -- helpers ----------------------------------------------------------------
 
     private fun String.gaugeId(): String =

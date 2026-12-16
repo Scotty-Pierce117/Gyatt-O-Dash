@@ -31,9 +31,6 @@ fun nextBackoffMs(attempt: Int): Long {
     return (BACKOFF_START_MS shl index).coerceAtMost(BACKOFF_CAP_MS)
 }
 
-/** A reconnect banner is shown only while the supervisor is retrying. */
-fun lossBannerVisible(state: LinkState): Boolean = state is LinkState.Reconnecting
-
 /** The failure dialog is shown only for a hard failure. */
 fun lossDialogVisible(state: LinkState): Boolean = state is LinkState.Failed
 
@@ -53,8 +50,9 @@ fun lossDialogVisible(state: LinkState): Boolean = state is LinkState.Failed
  * Once a link has been Live it has earned patience: a later attempt that cannot
  * even open (a Bluetooth puck rebooting through a key cycle, or briefly out of
  * range) is another [LinkState.Reconnecting] step rather than a hard failure.
- * The banner is the loss surface then; the failure dialog stays reserved for a
- * link that has never worked, where its diagnosis is the useful thing.
+ * The chrome's link line is the loss surface then; the failure dialog stays
+ * reserved for a link that has never worked, where its diagnosis is the
+ * useful thing.
  */
 class LinkSupervisor(
     /**
@@ -84,6 +82,9 @@ class LinkSupervisor(
     private var attached = false
 
     val isRunning: Boolean get() = loop?.isActive == true
+
+    /** Whether a transport is attached; [retry] is a no-op without one. */
+    val isAttached: Boolean get() = attached
 
     /** The ECU link is available (a cable is plugged, or an adapter is chosen): start the retry loop. */
     fun onAttached() {

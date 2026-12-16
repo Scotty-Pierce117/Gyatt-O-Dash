@@ -58,7 +58,6 @@ import dev.gyattodash.app.transport.SppSerialLink
 import dev.gyattodash.app.transport.UsbSerialLink
 import dev.gyattodash.app.transport.bluetoothPermissionSatisfied
 import dev.gyattodash.app.transport.isBluetoothAddress
-import dev.gyattodash.app.transport.lossBannerVisible
 import dev.gyattodash.app.transport.lossDialogVisible
 import dev.gyattodash.app.transport.normaliseBluetoothAddress
 import dev.gyattodash.app.ui.GaugeSurface
@@ -118,10 +117,9 @@ fun DashboardScreen(
     authoringConfig: dev.gyattodash.decoder.LlmProviderConfig,
     onAuthoringConfig: (dev.gyattodash.decoder.LlmProviderConfig) -> Unit,
     onBack: () -> Unit,
-    onOrientation: (String) -> Unit,
-    onScale: (String) -> Unit,
-    /** The entry's frame-aspect override; null is "match Baseline" (issue #58). */
-    onAspect: (Double?) -> Unit,
+    /** Orientation and frame-aspect changes; unreachable in a staged preview. */
+    onOrientation: (String) -> Unit = {},
+    onAspect: (Double?) -> Unit = {},
     /** Non-null while a pasted dashboard is staged for a read-only preview. */
     preview: StagedPreviewUi? = null,
 ) {
@@ -137,6 +135,12 @@ fun DashboardScreen(
     var safeInsetTop by remember { mutableStateOf(0f) }
     val idleState = remember { MutableStateFlow<LinkState>(LinkState.Idle) }
     var serviceStarted by remember { mutableStateOf(false) }
+    // Whether a USB serial adapter is plugged in right now; the Connect button
+    // is only meaningful with a transport attached (USB or a saved adapter).
+    var usbAttached by remember { mutableStateOf(false) }
+    // A failure dialog the user closed stays closed until the link moves or a
+    // retry asks again; the failure itself is still named in the chrome line.
+    var dismissedFailure by remember(entry.id) { mutableStateOf<LinkState.Failed?>(null) }
     // A recreate is not a cold start: the toggle the user flipped comes back.
     // TEST_SIGNAL_DEFAULT still governs a fresh launch (see TestSignalMode.kt).
     var testSignalOn by rememberSaveable(entry.id) { mutableStateOf(TEST_SIGNAL_DEFAULT) }
@@ -968,6 +972,9 @@ fun DashboardScreen(
         }
     }
     val linkState by (supervisor?.state ?: idleState).collectAsState()
+    LaunchedEffect(linkState) {
+        if (linkState !is LinkState.Failed) dismissedFailure = null
+    }
 
     DisposableEffect(supervisor) {
         onDispose { supervisor?.close() }
@@ -1092,9 +1099,11 @@ fun DashboardScreen(
     LaunchedEffect(supervisor, btAddress, btPermissionHeld) {
         val current = supervisor ?: return@LaunchedEffect
         if (btAddress != null) {
+            usbAttached = false
             if (btPermissionHeld) current.onAttached() else btRationaleOpen = true
         } else {
             val attached = runCatching { UsbSerialLink(context).attached() }.getOrDefault(emptyList())
+            usbAttached = attached.isNotEmpty()
             if (attached.isNotEmpty()) {
                 current.onAttached()
             }
@@ -1110,8 +1119,16 @@ fun DashboardScreen(
             val receiver = object : BroadcastReceiver() {
                 override fun onReceive(receiverContext: Context, intent: Intent) {
                     when (intent.action) {
-                        UsbManager.ACTION_USB_DEVICE_ATTACHED -> supervisor.onAttached()
-                        UsbManager.ACTION_USB_DEVICE_DETACHED -> supervisor.onDetached()
+                        UsbManager.ACTION_USB_DEVICE_ATTACHED -> {
+                            usbAttached = true
+                            supervisor.onAttached()
+                        }
+                        UsbManager.ACTION_USB_DEVICE_DETACHED -> {
+                            supervisor.onDetached()
+                            usbAttached = runCatching {
+                                UsbSerialLink(context).attached().isNotEmpty()
+                            }.getOrDefault(false)
+                        }
                     }
                 }
             }
@@ -1196,7 +1213,6 @@ fun DashboardScreen(
             GaugeSurface(
                 modifier = Modifier.fillMaxSize(),
                 bundleJson = bundleJson,
-                scaleMode = entry.scale,
                 frameAspect = frameAspect,
                 testSignalOn = testSignalOn,
                 onLoaded = {
@@ -1280,9 +1296,9 @@ fun DashboardScreen(
                     onBackground = { openBackground() },
                     onAddGauge = { openPaletteWindow() },
                     onResetAll = {
-                        // "Reset all" is now "Reset to Baseline": the whole
-                        // document set restored **in the buffer**, so it is an
-                        // ordinary undoable action until Save (issue #62).
+                        // "Reset to baseline": the whole document set restored
+                        // **in the buffer**, so it is an ordinary undoable
+                        // action until Save (issue #62).
                         if (store.resetToBaseline(entry.id)) {
                             pending = Overrides.EMPTY
                             applySession(
@@ -1305,7 +1321,6 @@ fun DashboardScreen(
                 modifier = Modifier.align(Alignment.TopCenter),
                 name = entry.name,
                 orientation = entry.orientation,
-                scale = entry.scale,
                 aspect = entry.aspect,
                 baselineAspect = baselineAspect,
                 testSignalOn = testSignalOn,
@@ -1313,12 +1328,14 @@ fun DashboardScreen(
                 expectedSignature = bundle?.iniSignature,
                 supervisorReady = supervisor != null,
                 running = supervisor?.isRunning == true,
-                bluetoothName = btName,
+                bluetoothActive = btAddress != null,
+                connectReady = supervisor?.isRunning == true ||
+                    btAddress != null ||
+                    usbAttached,
                 pageCount = pageCount,
                 currentPage = currentPage,
                 onBack = { leaveDashboard() },
                 onOrientation = { onOrientation(nextOrientation(entry.orientation)) },
-                onScale = { onScale(it) },
                 onAspect = { aspectOpen = true },
                 onToggleTestSignal = { testSignalOn = !testSignalOn },
                 onEdit = { enterEdit() },
@@ -1328,9 +1345,17 @@ fun DashboardScreen(
                         supervisor.stop()
                     } else if (btAddress != null && !btPermissionHeld) {
                         btRationaleOpen = true
-                    } else {
+                    } else if (supervisor?.isAttached == true) {
                         error = null
-                        supervisor?.retry()
+                        supervisor.retry()
+                    } else {
+                        // A disabled button should make this unreachable, but a
+                        // state lag must still say why nothing happened.
+                        error = if (btAddress != null) {
+                            "Bluetooth is not ready yet — check Nearby devices access."
+                        } else {
+                            "Plug in the USB-OTG cable, or choose a Bluetooth adapter."
+                        }
                     }
                 },
                 onBluetooth = {
@@ -1380,14 +1405,6 @@ fun DashboardScreen(
                     text = hint,
                     container = MaterialTheme.colorScheme.surfaceContainerHigh,
                     content = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            if (lossBannerVisible(linkState)) {
-                val attempt = (linkState as LinkState.Reconnecting).attempt
-                StatusStrip(
-                    text = "Reconnecting… (try $attempt)",
-                    container = MaterialTheme.colorScheme.tertiaryContainer,
-                    content = MaterialTheme.colorScheme.onTertiaryContainer,
                 )
             }
             error?.let { message ->
@@ -1533,13 +1550,19 @@ fun DashboardScreen(
 
         if (lossDialogVisible(linkState)) {
             val failure = linkState as LinkState.Failed
-            LinkFailureDialog(
-                message = failure.message,
-                onRetry = { supervisor?.retry() },
-                onShareDiagnostics = {
-                    shareDiagnostics(context) { error = NO_DIAGNOSTICS_MESSAGE }
-                },
-            )
+            if (failure != dismissedFailure) {
+                LinkFailureDialog(
+                    message = failure.message,
+                    onRetry = {
+                        dismissedFailure = null
+                        supervisor?.retry()
+                    },
+                    onShareDiagnostics = {
+                        shareDiagnostics(context) { error = NO_DIAGNOSTICS_MESSAGE }
+                    },
+                    onDismiss = { dismissedFailure = failure },
+                )
+            }
         }
 
         // The sheets are drawn only over an instance the rebuilt surface has
@@ -1598,9 +1621,9 @@ fun DashboardScreen(
                             session = session.copy(editorOpen = false, groupEditorOpen = false)
                         },
                         onPickChannel = {
-                            if (editableGaugeId(sheetGauge.id, sheetInstance.pageId) != null) {
-                                session = session.copy(pickerOpen = true)
-                            }
+                            // Opening the picker is not an edit: fork a factory
+                            // gauge only when a channel is actually chosen.
+                            session = session.copy(pickerOpen = true)
                         },
                         onPreset = { id ->
                             editableGaugeId(sheetGauge.id, sheetInstance.pageId)?.let { gaugeId ->
@@ -1753,7 +1776,8 @@ fun DashboardScreen(
                             // The Baseline's instance is restored into the
                             // buffer. The gauge document's own facts (its range
                             // and units) are not a placement and are left alone —
-                            // "Reset all" in the edit bubble restores the whole set.
+                            // "Reset to baseline" in the edit bubble restores the
+                            // whole set.
                             store.resetInstance(
                                 entry.id,
                                 sheetInstance.pageId,
@@ -1787,10 +1811,13 @@ fun DashboardScreen(
                                     "switch anyway?",
                             )
                         } else {
-                            patch(sheetInstance.pageId, sheetInstance.gaugeRef, persist = true) {
-                                it.copy(channel = target.name)
+                            val gaugeId = editableGaugeId(sheetGauge.id, sheetInstance.pageId)
+                            if (gaugeId != null) {
+                                patch(sheetInstance.pageId, gaugeId, persist = true) {
+                                    it.copy(channel = target.name)
+                                }
+                                session = session.copy(pickerOpen = false)
                             }
-                            session = session.copy(pickerOpen = false)
                         }
                     },
                 )
@@ -1827,9 +1854,12 @@ fun DashboardScreen(
             RemapWarningDialog(
                 pending = pending,
                 onConfirm = { target ->
-                    if (sheetInstance != null) {
-                        patch(sheetInstance.pageId, sheetInstance.gaugeRef, persist = true) {
-                            it.copy(channel = target.name)
+                    if (sheetInstance != null && sheetGauge != null) {
+                        val gaugeId = editableGaugeId(sheetGauge.id, sheetInstance.pageId)
+                        if (gaugeId != null) {
+                            patch(sheetInstance.pageId, gaugeId, persist = true) {
+                                it.copy(channel = target.name)
+                            }
                         }
                     }
                     session = session.copy(pickerOpen = false)

@@ -40,7 +40,6 @@ import java.io.File
 fun GaugeSurface(
     modifier: Modifier,
     bundleJson: String,
-    scaleMode: String,
     /** The entry's page-frame aspect (ADR 0005); the host lays the page out at it. */
     frameAspect: Double,
     testSignalOn: Boolean,
@@ -67,7 +66,6 @@ fun GaugeSurface(
     val latestLoaded = rememberUpdatedState(onLoaded)
     val latestError = rememberUpdatedState(onError)
     val latestShowChrome = rememberUpdatedState(onShowChrome)
-    val latestScale = rememberUpdatedState(scaleMode)
     val latestAspect = rememberUpdatedState(frameAspect)
     val latestTestSignal = rememberUpdatedState(testSignalOn)
     val latestDash = rememberUpdatedState(dashJson)
@@ -77,15 +75,6 @@ fun GaugeSurface(
     val latestFrame = rememberUpdatedState(onFrame)
     val latestSafeInsetTop = rememberUpdatedState(safeInsetTop)
     val webViewRef = remember { mutableStateOf<WebView?>(null) }
-
-    // The page owns the geometry, so scale is applied there, on change and again
-    // once the page is live (a change before `loaded` would be lost).
-    LaunchedEffect(scaleMode) {
-        webViewRef.value?.evaluateJavascript(
-            "window.GyattHost && GyattHost.setScale('$scaleMode')",
-            null,
-        )
-    }
 
     // The frame aspect is parsed once, in Kotlin, and pushed: the viewer and
     // the edit overlay then share one mapping (ADR 0005).
@@ -180,10 +169,6 @@ fun GaugeSurface(
                                 webViewRef.value?.setDash(latestDash.value)
                                 webViewRef.value?.evaluateJavascript(
                                     "window.GyattHost && GyattHost.setEditMode(${latestEditMode.value})",
-                                    null,
-                                )
-                                webViewRef.value?.evaluateJavascript(
-                                    "window.GyattHost && GyattHost.setScale('${latestScale.value}')",
                                     null,
                                 )
                                 webViewRef.value?.evaluateJavascript(

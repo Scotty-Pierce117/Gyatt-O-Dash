@@ -56,7 +56,6 @@
     deviceValues: {},         // lowercased channel name -> number (phone sensors)
     mode: 'test',
     testSignal: false,        // user toggle; off at start, ignored while Live
-    scale: 'fill',            // 'fill' stretches the frame, 'fit' letterboxes it
     aspect: DEFAULT_ASPECT,   // the page frame's width / height (ADR 0005)
     aspectPinned: false,      // Kotlin pushed the entry's decoded frame aspect
     editMode: false,
@@ -456,17 +455,15 @@
   // --- layout ---------------------------------------------------------------
 
   /**
-   * The page's design frame mapped onto the stage.
-   *
-   * `fill` stretches the frame to the whole stage (x and y scale
-   * independently, so the design aspect may distort); `fit` scales it
-   * uniformly to the largest rectangle that fits and centres it, leaving
-   * letterbox bars. Nothing here depends on the items.
+   * The page's design frame mapped onto the stage, always fit (ADR 0005 as
+   * amended): the frame scales uniformly to the largest rectangle that fits
+   * and is centred, leaving letterbox bars when the stage aspect differs. When
+   * they match, the frame fills the stage naturally. Nothing here depends on
+   * the items.
    */
   function pageFrame(stageW, stageH) {
     var width = stageW > 0 ? stageW : 1;
     var height = stageH > 0 ? stageH : 1;
-    if (state.scale !== 'fit') return { x: 0, y: 0, w: 1, h: 1 };
     var aspect = state.aspect > 0 ? state.aspect : DEFAULT_ASPECT;
     var stageAspect = width / height;
     // One dimension is always the full stage; the other letterboxes.
@@ -626,9 +623,9 @@
   /**
    * Maps the fixed page frame onto the stage and places every instance
    * relative to the frame (percentages of the page, never of the union of
-   * neighbour rects). `fill` stretches the frame; `fit` scales it uniformly
-   * and leaves letterbox bars. Moving or resizing one gauge cannot move
-   * another (ADR 0005).
+   * neighbour rects). The frame is always fit uniformly and letterboxed when
+   * the stage differs. Moving or resizing one gauge cannot move another
+   * (ADR 0005).
    */
   function applyLayout() {
     var stage = document.getElementById('stage');
@@ -913,8 +910,8 @@
 
   /**
    * The frame's on-screen rect, normalized to the stage. The native edit
-   * overlay maps its gestures with this same rect, so a `fit` dash is edited
-   * inside its letterbox exactly as it renders.
+   * overlay maps its gestures with this same rect, so a letterboxed page is
+   * edited inside its letterbox exactly as it renders.
    */
   function publishFrame(frame) {
     if (!window.GyattBridge || !window.GyattBridge.frame) return;
@@ -1401,12 +1398,6 @@
       state.testSignal = next;
       if (state.bundle && state.mode === 'test') { buildHosts(state.bundle); }
     },
-    /** 'fill' stretches the page frame; 'fit' scales it and letterboxes. */
-    setScale: function (mode) {
-      if (mode !== 'fill' && mode !== 'fit') return;
-      state.scale = mode;
-      applyLayout();
-    },
     /**
      * The entry's decoded design aspect (`viewport.aspect` from the Baseline or
      * the cloned manifest, derived from the orientation hint when absent).
@@ -1428,7 +1419,6 @@
         stage ? (stage.clientHeight || 1) : 1,
       );
       frame.aspect = state.aspect;
-      frame.scale = state.scale;
       return frame;
     },
     /**
