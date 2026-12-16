@@ -18,6 +18,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -29,6 +30,8 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -62,7 +65,9 @@ import dev.gyattodash.app.transport.lossDialogVisible
 import dev.gyattodash.app.transport.normaliseBluetoothAddress
 import dev.gyattodash.app.ui.GaugeSurface
 import dev.gyattodash.app.ui.captureThumbnail
+import dev.gyattodash.decoder.Backgrounds
 import dev.gyattodash.decoder.Bundle
+import dev.gyattodash.decoder.ChannelEntry
 import dev.gyattodash.decoder.DocumentStore
 import dev.gyattodash.decoder.EditSession
 import dev.gyattodash.decoder.GaugeEdits
@@ -124,91 +129,21 @@ fun DashboardScreen(
     preview: StagedPreviewUi? = null,
 ) {
     val previewMode = preview != null
-    var error by remember { mutableStateOf<String?>(null) }
-    val webViewRef = remember { mutableStateOf<WebView?>(null) }
-    var captured by remember(entry.id) {
-        mutableStateOf(previewMode || store.thumbnail(entry.id) != null)
-    }
-    var chromeVisible by remember { mutableStateOf(false) }
-    // The top system inset in CSS pixels (issue #67): the region Android owns
-    // for its transient bars; a swipe starting there never opens app chrome.
-    var safeInsetTop by remember { mutableStateOf(0f) }
-    val idleState = remember { MutableStateFlow<LinkState>(LinkState.Idle) }
-    var serviceStarted by remember { mutableStateOf(false) }
-    // Whether a USB serial adapter is plugged in right now; the Connect button
-    // is only meaningful with a transport attached (USB or a saved adapter).
-    var usbAttached by remember { mutableStateOf(false) }
-    // A failure dialog the user closed stays closed until the link moves or a
-    // retry asks again; the failure itself is still named in the chrome line.
-    var dismissedFailure by remember(entry.id) { mutableStateOf<LinkState.Failed?>(null) }
-    // A recreate is not a cold start: the toggle the user flipped comes back.
-    // TEST_SIGNAL_DEFAULT still governs a fresh launch (see TestSignalMode.kt).
-    var testSignalOn by rememberSaveable(entry.id) { mutableStateOf(TEST_SIGNAL_DEFAULT) }
-    var surfaceReady by remember { mutableStateOf(false) }
-    var sensorHint by remember { mutableStateOf<String?>(null) }
-    // The dash document is the edit surface (ADR 0004): `pending` holds the
-    // in-flight drag preview only, and a commit bakes it into dash.json. A
-    // recreation drops it (the finger is gone) — only commits reach the
-    // document, so what is dropped is a preview, never an edit.
-    var pending by remember(entry.id) { mutableStateOf(Overrides.EMPTY) }
-    var dashJson by remember(entry.id) { mutableStateOf(store.dashJson(entry.id).orEmpty()) }
-    // What the user is inside: edit mode, the selection, the sheets and the
-    // settings overlay. It is one saveable object because a recreation (a
-    // headlight day/night switch, a font-scale change) must bring all of it
-    // back coherently, not flag by flag; see DashboardSession.
-    var session by rememberSaveable(entry.id, stateSaver = DashboardSession.Saver) {
-        mutableStateOf(DashboardSession.EMPTY)
-    }
-    val editMode = session.editMode
-    val settingsOpen = session.settingsOpen
-    var currentPage by remember(entry.id) { mutableStateOf(0) }
-    var placed by remember { mutableStateOf<List<PlacedInstance>>(emptyList()) }
-    var frame by remember { mutableStateOf<LayoutRect?>(null) }
-    // A remap confirmation is a question about one pick in one picker; it is
-    // not plain state, so it is not saved. A recreation drops the question —
-    // the pick that raised it was never applied — and the picker returns.
-    var pendingRemap by remember { mutableStateOf<PendingRemap?>(null) }
-    var dirty by remember { mutableStateOf(false) }
-    var manipulating by remember { mutableStateOf(false) }
-    // The buffered edit session's bar state (issue #62): Undo/Redo enable from
-    // the buffer's history, Save from its dirty bit, and a restored draft says
-    // so. The warning is transient, like the sheets it stands above.
-    var canUndo by remember(entry.id) { mutableStateOf(false) }
-    var canRedo by remember(entry.id) { mutableStateOf(false) }
-    var sessionNote by remember(entry.id) { mutableStateOf<String?>(null) }
-    // The whole buffer's gauge set, when a restore/undo/redo/reset moved it:
-    // GaugeSurface re-pushes this after load, so a recreated edit session's
-    // gauge facts reach the host even before the first tap (issue #62).
-    var sessionGauges by remember(entry.id) { mutableStateOf<List<String>>(emptyList()) }
-    var savedFlash by remember(entry.id) { mutableStateOf(false) }
-    var unsavedWarning by remember(entry.id) { mutableStateOf(false) }
-    // Whether anything in this edit session reached the host: the cached
-    // library thumbnail is stale even if the edit was undone or discarded.
-    var sessionTouched by remember(entry.id) { mutableStateOf(false) }
-    // The in-flight drag rects, pushed to the host through its geometry-only
-    // seam. Empty means "the document is the geometry" — a commit re-pushes
-    // the document, and leaving edit mode restores it. A gesture cannot be
-    // restored (the finger is gone): a recreation keeps the committed
-    // document and drops only this preview.
-    var layoutPreview by remember(entry.id) { mutableStateOf("") }
-    // The persistent grid (issues #40, #61) is a display preference, not a
-    // document fact: it survives a recreation and a new entry starts without
-    // it. Nothing in the gesture path reads it — the grid is for the eyes.
-    var gridOn by rememberSaveable(entry.id) { mutableStateOf(false) }
-    // The Edit bubble (issue #63): where it rests is a session preference, so
-    // it survives a recreation like the grid; whether its panel is open is
-    // transient — leaving edit closes it, and Back collapses it.
-    var bubbleSpot by rememberSaveable(entry.id, stateSaver = BubbleSpot.Saver) {
-        mutableStateOf(BubbleSpot.DEFAULT)
-    }
-    var bubbleExpanded by rememberSaveable(entry.id) { mutableStateOf(false) }
-    LaunchedEffect(editMode) {
-        if (!editMode) bubbleExpanded = false
-    }
-    // The poll target is read by the link loop every cycle, so changing it in
-    // settings never tears the connection down.
-    val pollRate = remember { PollRate() }
-    val context = LocalContext.current
+    val state = rememberDashboardState(
+        entry = entry,
+        bundle = bundle,
+        store = store,
+        settings = settings,
+        onSettings = onSettings,
+        onBack = onBack,
+        previewMode = previewMode,
+    )
+    with(state) {
+        val editMode = session.editMode
+        val settingsOpen = session.settingsOpen
+        LaunchedEffect(editMode) {
+            if (!editMode) bubbleExpanded = false
+        }
 
     // The Bluetooth link (issue #14). The saved adapter address IS the
     // transport choice: null means the USB cable, non-null opens an SPP
@@ -220,42 +155,6 @@ fun DashboardScreen(
         ContextCompat.checkSelfPermission(context, permission) ==
             PackageManager.PERMISSION_GRANTED
     }
-    var btPickerOpen by remember { mutableStateOf(false) }
-    var btRationaleOpen by remember { mutableStateOf(false) }
-    var btWarningFor by remember { mutableStateOf<BondedDevice?>(null) }
-    var btDevices by remember { mutableStateOf<List<BondedDevice>>(emptyList()) }
-
-    fun listBondedDevices(): List<BondedDevice> =
-        runCatching { SppSerialLink.bondedDevices(context) }.getOrDefault(emptyList())
-
-    fun openBluetoothPicker() {
-        btDevices = listBondedDevices()
-        btPickerOpen = true
-    }
-
-    fun useCable() {
-        btPickerOpen = false
-        btWarningFor = null
-        error = null
-        onSettings(settings.copy(bluetoothAddress = null, bluetoothName = null))
-    }
-
-    fun connectBluetooth(device: BondedDevice) {
-        val address = normaliseBluetoothAddress(device.address) ?: return
-        btPickerOpen = false
-        btWarningFor = null
-        error = null
-        onSettings(
-            settings.copy(
-                bluetoothAddress = address,
-                bluetoothName = device.name.trim().ifBlank { null },
-                // The slower-than-cable warning is once per adapter, not once
-                // per tap; pairing a different puck warns again.
-                bluetoothWarned = (settings.bluetoothWarned + address).distinct(),
-            ),
-        )
-    }
-
     /** Granted opens the picker; refused says why and leaves the link alone. */
     val btPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
@@ -274,11 +173,10 @@ fun DashboardScreen(
     // its document id; a save or delete changes that answer. The palette
     // window is its own Activity (issue #71), so only the dashboard's editor
     // still reads this version.
-    var paletteVersion by remember(entry.id) { mutableStateOf(0) }
-
     val dashDoc = remember(dashJson) {
         runCatching { Json.parseToJsonElement(dashJson).jsonObject }.getOrNull()
     }
+    state.dashDoc = dashDoc
     // The Background sheet's draft is a view of one page's stored background,
     // not state held beside it: a restored sheet re-reads its page from the
     // rebuilt document, and an Apply cannot leave a stale draft behind.
@@ -330,10 +228,9 @@ fun DashboardScreen(
     val frameAspect = remember(entry.aspect, baselineAspect) {
         store.frameAspect(entry, baselineAspect)
     }
-    // The frame-aspect dialog is transient, like the chrome it opens from.
-    var aspectOpen by remember(entry.id) { mutableStateOf(false) }
 
     val selected = placed.firstOrNull { it.key == session.selectedKey }
+    state.selected = selected
     val selectedGauge = selected?.let { gauges[it.gaugeRef] }
     // A sheet is open for rendering *and* for Back only once the instance it
     // describes is on the rebuilt surface: a restored key the host has not
@@ -345,12 +242,6 @@ fun DashboardScreen(
     // the range and units belong to the gauge, not to one placement. They are
     // re-read after every write — and on every open — so a refused edit cannot
     // leave the sheet showing a value the document does not carry.
-    var gaugeVersion by remember(entry.id) { mutableStateOf(0) }
-    var editorMessage by remember(entry.id) { mutableStateOf<String?>(null) }
-    // Save to palette's own result, shown beside its button: the palette
-    // section is at the bottom of the sheet and the general editor message at
-    // the top would scroll out of sight (issue #65).
-    var paletteSaveMessage by remember(entry.id) { mutableStateOf<String?>(null) }
     val editorFacts = remember(entry.id, session.selectedKey, editorOpen, gaugeVersion) {
         val ref = selected?.gaugeRef
         if (ref == null) {
@@ -359,10 +250,10 @@ fun DashboardScreen(
             runCatching { store.gaugeFacts(entry.id, ref) }.getOrNull()
         }
     }
+    state.editorFacts = editorFacts
     // The placement's group facts come from the dash document (issue #60): the
     // group owns the thresholds, so a member's editor reads them here and links
     // to the group's own surface instead of carrying a second editable copy.
-    var groupVersion by remember(entry.id) { mutableStateOf(0) }
     val groupSection = remember(
         entry.id,
         session.selectedKey,
@@ -402,6 +293,875 @@ fun DashboardScreen(
             "(a device channel). Binding a catalogue channel here changes what it listens for."
     } else {
         null
+    }
+
+    // The palette window sits on top of this dashboard's edit session. Its
+    // Place calls back into this screen's exact add-through-session path; the
+    // registration lives while edit mode is on, so reopening the window in the
+    // session finds it again.
+    val latestPlaceDocument = rememberUpdatedState<(JsonObject, (String?) -> Unit) -> Unit>(
+        { document, onResult -> addPaletteDocument(document, onResult) },
+    )
+    val palettePlacer = remember(entry.id) {
+        PalettePlacement.Placer { document, onResult ->
+            latestPlaceDocument.value(document, onResult)
+        }
+    }
+    DisposableEffect(entry.id, editMode) {
+        if (editMode) PalettePlacement.register(palettePlacer)
+        onDispose { PalettePlacement.unregister(palettePlacer) }
+    }
+
+    // A restored edit session must be one a tap on Edit could have produced,
+    // and it must re-open the buffered session — restoring the recovery draft
+    // a process death left behind (issue #62). The surface re-reads the
+    // document on the way back, so if that document no longer permits editing,
+    // say why instead of drawing an overlay over nothing; a bundle this run
+    // cannot read has no edit surface at all.
+    LaunchedEffect(entry.id, editMode, bundle, openError) {
+        if (!editMode) return@LaunchedEffect
+        if (bundle == null) {
+            // Settings still draws over the error, so that part survives.
+            session = DashboardSession(settingsOpen = session.settingsOpen)
+            return@LaunchedEffect
+        }
+        val blocker = store.editBlocker(entry.id)
+        if (blocker != null) {
+            session = DashboardSession(settingsOpen = session.settingsOpen)
+            error = blocker
+            return@LaunchedEffect
+        }
+        try {
+            val opened = store.openEditSession(entry.id)
+            if (opened == null) {
+                session = DashboardSession(settingsOpen = session.settingsOpen)
+                error = "This dashboard has no document to edit."
+                return@LaunchedEffect
+            }
+            applySession(opened, pushGauges = opened.restored)
+        } catch (e: Exception) {
+            session = DashboardSession(settingsOpen = session.settingsOpen)
+            error = e.message ?: "The edit session could not be opened."
+        }
+    }
+
+    // The "Saved" confirmation is brief, then Save goes quiet until the next
+    // action dirties the buffer.
+    LaunchedEffect(savedFlash) {
+        if (!savedFlash) return@LaunchedEffect
+        delay(1_200)
+        savedFlash = false
+    }
+
+    // The supervisor owns the background poll loop and its retries. It is
+    // rebuilt if the dashboard, its remaps or the chosen transport change, and
+    // it reads the WebView through a ref so a callback never holds a stale
+    // view. A retry builds a fresh link: a dead USB port or Bluetooth socket
+    // cannot be reopened.
+    val supervisor = remember(entry.id, bundle, channelOverrides, btAddress, btName) {
+        bundle?.let { loaded ->
+            LinkSupervisor(
+                linkFactory = {
+                    btAddress?.let { SppSerialLink(context, it, btName) }
+                        ?: UsbSerialLink(context)
+                },
+                bundle = loaded,
+                overrides = channelOverrides,
+                pollRate = pollRate,
+                onValues = { values ->
+                    val view = webViewRef.value ?: return@LinkSupervisor
+                    val json = JSONObject(values as Map<*, *>).toString()
+                    view.post {
+                        view.evaluateJavascript(
+                            "window.GyattHost && GyattHost.replaceValues($json)",
+                            null,
+                        )
+                    }
+                },
+            )
+        }
+    }
+    val linkState by (supervisor?.state ?: idleState).collectAsState()
+    LaunchedEffect(linkState) {
+        if (linkState !is LinkState.Failed) dismissedFailure = null
+    }
+
+    DisposableEffect(supervisor) {
+        onDispose { supervisor?.close() }
+    }
+
+    // The stream survives backgrounding once it has been Live. Keep the service
+    // through reconnecting and failed; stop it when the link goes idle or the
+    // dashboard closes.
+    val linkLive = linkState is LinkState.Live
+    val linkIdle = linkState is LinkState.Idle
+    LaunchedEffect(linkLive, linkIdle, supervisor) {
+        if (supervisor == null) return@LaunchedEffect
+        when {
+            linkLive && !serviceStarted -> {
+                LinkService.start(context)
+                serviceStarted = true
+            }
+            linkIdle && serviceStarted -> {
+                LinkService.stop(context)
+                serviceStarted = false
+            }
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose { LinkService.stop(context) }
+    }
+
+    // Live data wins; otherwise the toggle (pushed by GaugeSurface) chooses
+    // between the sweep and the gauges parked at their range minimum. Keyed on
+    // the derived mode, not the link state: Live republishes twice a second
+    // for the chrome's readout, and every push crosses the bridge into the
+    // surface — pushing on each refresh flickered the gauges while connected.
+    val surfaceMode = testSignalMode(linkState, testSignalOn)
+    LaunchedEffect(surfaceMode, surfaceReady, webViewRef.value) {
+        val view = webViewRef.value ?: return@LaunchedEffect
+        if (!surfaceReady) return@LaunchedEffect
+        val mode = when (surfaceMode) {
+            TestSignalMode.Live -> "channels"
+            TestSignalMode.Sweep, TestSignalMode.Parked -> "test"
+        }
+        view.evaluateJavascript("window.GyattHost && GyattHost.setMode('$mode')", null)
+    }
+
+    // Settings are live: the poll target reaches the running link on its next
+    // cycle, and the frame cap reaches the rAF loop, without a reconnect.
+    LaunchedEffect(settings.pollHz) {
+        pollRate.hz = settings.pollHz
+    }
+
+    LaunchedEffect(settings.frameRateFps, surfaceReady, webViewRef.value) {
+        val view = webViewRef.value ?: return@LaunchedEffect
+        if (!surfaceReady) return@LaunchedEffect
+        val fps: String = settings.frameRateFps?.toString() ?: "null"
+        view.evaluateJavascript("window.GyattHost && GyattHost.setFrameRate($fps)", null)
+    }
+
+    // The library's picture is taken once the first frames have settled. It is
+    // a composition-scoped wait rather than a `postDelayed` on the view: a Back
+    // inside the delay would otherwise draw a WebView the surface has already
+    // destroyed (GaugeSurface disposes it on the way out).
+    LaunchedEffect(surfaceReady, previewMode) {
+        if (previewMode || !surfaceReady || captured) return@LaunchedEffect
+        delay(1_500)
+        val view = webViewRef.value ?: return@LaunchedEffect
+        captured = captureThumbnail(view, store.thumbFile(entry.id))
+    }
+
+    // While the chrome is up, follow the page the host is showing so the
+    // indicator can highlight it after a tap-advance. Nothing to do otherwise.
+    LaunchedEffect(chromeVisible, editMode, settingsOpen, pageCount, webViewRef.value) {
+        val view = webViewRef.value
+        if (!chromeVisible || editMode || settingsOpen || pageCount <= 1 || view == null) {
+            return@LaunchedEffect
+        }
+        while (true) {
+            view.evaluateJavascript(PAGE_INDEX_PROBE) { raw ->
+                val index = raw?.trim('"')?.toIntOrNull()
+                if (index != null && index in 0 until pageCount) currentPage = index
+            }
+            delay(250)
+        }
+    }
+
+    // The phone's own instruments: a compass bearing and a G-meter, for gauges
+    // whose channels no ECU publishes. Started only when the bundle asks for
+    // them, and only while the dash is on screen.
+    val sensors = remember(entry.id, bundle) {
+        val wanted = bundle?.deviceChannels().orEmpty()
+        if (wanted.isEmpty()) {
+            null
+        } else {
+            DeviceSensors(
+                context = context,
+                channels = wanted,
+                displayRotation = { screenRotation(context) },
+                onValues = { values ->
+                    val view = webViewRef.value ?: return@DeviceSensors
+                    val json = JSONObject(values as Map<*, *>).toString()
+                    view.post {
+                        view.evaluateJavascript(
+                            "window.GyattHost && GyattHost.setDeviceValues($json)",
+                            null,
+                        )
+                    }
+                },
+                onHint = { sensorHint = it },
+            )
+        }
+    }
+
+    LifecycleResumeEffect(sensors) {
+        sensors?.start()
+        onPauseOrDispose { sensors?.stop() }
+    }
+
+    // In the car the link is already there when the dash opens: connect without
+    // a tap. USB attaches as it always has (Android only asks for USB
+    // permission once per device until it is unplugged); a saved SPP adapter is
+    // opened only when Android's Nearby devices permission is held, and
+    // otherwise the rationale asks for it instead of assuming it.
+    LaunchedEffect(supervisor, btAddress, btPermissionHeld) {
+        val current = supervisor ?: return@LaunchedEffect
+        if (btAddress != null) {
+            usbAttached = false
+            if (btPermissionHeld) current.onAttached() else btRationaleOpen = true
+        } else {
+            val attached = runCatching { UsbSerialLink(context).attached() }.getOrDefault(emptyList())
+            usbAttached = attached.isNotEmpty()
+            if (attached.isNotEmpty()) {
+                current.onAttached()
+            }
+        }
+    }
+
+    // Plugging the cable in while the dash is open connects; pulling it stops.
+    // In Bluetooth mode the cable's broadcasts are not the link's business.
+    DisposableEffect(supervisor, context, btAddress) {
+        if (supervisor == null || btAddress != null) {
+            onDispose { }
+        } else {
+            val receiver = object : BroadcastReceiver() {
+                override fun onReceive(receiverContext: Context, intent: Intent) {
+                    when (intent.action) {
+                        UsbManager.ACTION_USB_DEVICE_ATTACHED -> {
+                            usbAttached = true
+                            supervisor.onAttached()
+                        }
+                        UsbManager.ACTION_USB_DEVICE_DETACHED -> {
+                            supervisor.onDetached()
+                            usbAttached = runCatching {
+                                UsbSerialLink(context).attached().isNotEmpty()
+                            }.getOrDefault(false)
+                        }
+                    }
+                }
+            }
+            val filter = IntentFilter().apply {
+                addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED)
+                addAction(UsbManager.ACTION_USB_DEVICE_DETACHED)
+            }
+            ContextCompat.registerReceiver(
+                context,
+                receiver,
+                filter,
+                ContextCompat.RECEIVER_NOT_EXPORTED,
+            )
+            onDispose { runCatching { context.unregisterReceiver(receiver) } }
+        }
+    }
+
+    // The bar is not on screen while driving: a swipe down reveals it, and it
+    // puts itself away again so a stray touch cannot leave chrome on the dash.
+    LaunchedEffect(chromeVisible) {
+        if (chromeVisible) {
+            delay(4_000)
+            chromeVisible = false
+        }
+    }
+
+    DashboardWindowEffects(onSafeInsetTop = { safeInsetTop = it })
+
+    // Back's route in one place: settings, then the unsaved-changes warning,
+    // then an edit sheet, then an open Edit bubble, then the edit surface,
+    // then the dashboard. Leaving the dashboard lands on the library (issue
+    // #46) — only the library screen finishes the activity. A car user still
+    // cannot lose the dash to a stray gesture while a gauge is selected, a
+    // dirty buffer never leaves edit without answering Save / Discard / Stay
+    // (issue #62), and an open bubble takes the first Back as its collapse
+    // (issue #63).
+    if (preview != null) {
+        // A staged preview's Back is Discard: the staged files go and the
+        // screen returns to the paste editor with the pasted text intact.
+        BackHandler(enabled = !preview.busy) { preview.onDiscard() }
+    } else {
+        val back = dashboardBack(
+            editMode = editMode,
+            editSheetOpen = session.editSheetOpen(sheetSelected, backgroundOpen) ||
+                pendingRemap != null,
+            settingsOpen = settingsOpen,
+            chromeVisible = chromeVisible,
+            warningOpen = unsavedWarning,
+            bubbleExpanded = bubbleExpanded,
+        )
+        BackHandler(enabled = back == DashboardBack.CloseSettings) {
+            session = session.copy(settingsOpen = false)
+        }
+        BackHandler(enabled = back == DashboardBack.DismissWarning) {
+            // Back answers Stay: the edit surface and its buffer stay exactly here.
+            unsavedWarning = false
+        }
+        BackHandler(enabled = back == DashboardBack.CollapseBubble) {
+            // The expanded bubble owns Back like a sheet (issue #63): the first
+            // Back closes the panel, the next leaves edit.
+            bubbleExpanded = false
+        }
+        BackHandler(enabled = back == DashboardBack.LeaveEdit) {
+            requestExitEdit()
+        }
+        BackHandler(enabled = back == DashboardBack.DismissChrome) {
+            chromeVisible = false
+        }
+        BackHandler(enabled = back == DashboardBack.CloseDashboard) {
+            leaveDashboard()
+        }
+    }
+
+    Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
+        DashboardStageSurface(
+            bundleJson = bundleJson,
+            bundle = bundle,
+            openError = openError,
+            frameAspect = frameAspect,
+            testSignalOn = testSignalOn,
+            previewMode = previewMode,
+            dashJson = dashJson,
+            sessionGauges = sessionGauges,
+            layoutPreview = layoutPreview,
+            editMode = editMode,
+            safeInsetTop = safeInsetTop,
+            onLoaded = { surfaceReady = true },
+            onError = { error = it },
+            onShowChrome = { if (!previewMode) chromeVisible = true },
+            onViewReady = { webViewRef.value = it },
+            onInstances = { json ->
+                if (editMode && !manipulating) {
+                    placed = parseInstances(json)
+                    // A restored selection the rebuilt surface does not
+                    // report is gone: drop it and every sheet that hung
+                    // off it, so Back keeps a route out of edit.
+                    if (placed.none { it.key == session.selectedKey }) {
+                        session = session.copy(selectedKey = null).normalized()
+                    }
+                }
+            },
+            onFrame = { json -> parseFrame(json)?.let { frame = it } },
+        )
+
+        if (editMode) {
+            DashboardEditOverlayLayer(
+                placed = placed,
+                selectedKey = session.selectedKey,
+                frame = frame,
+                gridOn = gridOn,
+                onSelect = { session = session.copy(selectedKey = it).normalized() },
+                onOpenEditor = {
+                    // A body hold selects the gauge it opens (issue #60).
+                    editorMessage = null
+                    paletteSaveMessage = null
+                    session = session.copy(
+                        selectedKey = it.key,
+                        editorOpen = true,
+                        groupEditorOpen = false,
+                    )
+                },
+                onManipulating = { manipulating = it },
+                onGaugeInteraction = { bubbleExpanded = false },
+                onLayout = { instance, rect, commit, mode ->
+                    patch(instance.pageId, instance.gaugeRef, persist = commit, mode = mode) {
+                        it.copy(layout = rect)
+                    }
+                    placed = placed.map {
+                        if (it.key == instance.key) it.withLayout(rect) else it
+                    }
+                    // The drag itself moves the host's boxes through the
+                    // geometry-only seam; only a commit sends the document.
+                    layoutPreview = if (commit) "" else layoutPreviewFor(instance, rect)
+                },
+            )
+            DashboardEditBubbleLayer(
+                spot = bubbleSpot,
+                onSpot = { bubbleSpot = it },
+                expanded = bubbleExpanded,
+                onExpandedChange = { bubbleExpanded = it },
+                gaugeName = selectedGauge?.name,
+                canReset = hasBaseline && store.dashDiffers(entry.id),
+                gridOn = gridOn,
+                canAlign = selected != null,
+                canUndo = canUndo,
+                canRedo = canRedo,
+                dirty = editSessionIsDirty(store, entry.id),
+                savedFlash = savedFlash,
+                note = sessionNote,
+                onDone = { requestExitEdit() },
+                onUndo = { undo() },
+                onRedo = { redo() },
+                onSave = { saveNow(thenExit = false) },
+                onToggleGrid = { gridOn = !gridOn },
+                onAlign = { alignSelected(it) },
+                onBackground = { openBackground() },
+                onAddGauge = { openPaletteWindow() },
+                onResetAll = {
+                    // "Reset to baseline": the whole document set restored
+                    // **in the buffer**, so it is an ordinary undoable
+                    // action until Save (issue #62).
+                    if (store.resetToBaseline(entry.id)) {
+                        pending = Overrides.EMPTY
+                        applySession(
+                            store.editSessionState(entry.id),
+                            pushGauges = true,
+                        )
+                    }
+                    session = session.copy(
+                        selectedKey = null,
+                        editorOpen = false,
+                        pickerOpen = false,
+                    ).normalized()
+                },
+            )
+        }
+
+        if (chromeVisible && !editMode && preview == null) {
+            DashboardChromeHost(
+                entry = entry,
+                baselineAspect = baselineAspect,
+                testSignalOn = testSignalOn,
+                linkState = linkState,
+                bundle = bundle,
+                supervisor = supervisor,
+                btAddress = btAddress,
+                usbAttached = usbAttached,
+                pageCount = pageCount,
+                currentPage = currentPage,
+                onBack = { leaveDashboard() },
+                onOrientation = { onOrientation(nextOrientation(entry.orientation)) },
+                onAspect = { aspectOpen = true },
+                onToggleTestSignal = { testSignalOn = !testSignalOn },
+                onEdit = { enterEdit() },
+                onSettings = { session = session.copy(settingsOpen = true) },
+                onConnect = {
+                    if (supervisor?.isRunning == true) {
+                        supervisor.stop()
+                    } else if (btAddress != null && !btPermissionHeld) {
+                        btRationaleOpen = true
+                    } else if (supervisor?.isAttached == true) {
+                        error = null
+                        supervisor.retry()
+                    } else {
+                        // A disabled button should make this unreachable, but a
+                        // state lag must still say why nothing happened.
+                        error = if (btAddress != null) {
+                            "Bluetooth is not ready yet — check Nearby devices access."
+                        } else {
+                            "Plug in the USB-OTG cable, or choose a Bluetooth adapter."
+                        }
+                    }
+                },
+                onBluetooth = {
+                    if (btAddress != null) {
+                        // On SPP the button is the way back to the cable.
+                        useCable()
+                    } else if (btPermissionHeld) {
+                        openBluetoothPicker()
+                    } else {
+                        btRationaleOpen = true
+                    }
+                },
+                onPage = { index ->
+                    currentPage = index
+                    webViewRef.value?.evaluateJavascript(
+                        "window.GyattHost && GyattHost.setPage($index)",
+                        null,
+                    )
+                },
+            )
+        }
+
+        // The frame-aspect setting (issues #39, #58): an override re-maps the
+        // page frame through the same pinned-aspect the host already obeys, so
+        // letterbox, edit overlay and backgrounds follow; "match Baseline"
+        // clears it. The dialog outlives the chrome's own hide timer.
+        if (aspectOpen) {
+            FrameAspectDialog(
+                current = entry.aspect,
+                baseline = baselineAspect,
+                onPick = { picked ->
+                    onAspect(picked)
+                    aspectOpen = false
+                },
+                onDismiss = { aspectOpen = false },
+            )
+        }
+
+        DashboardStatusStrips(sensorHint = sensorHint, error = error)
+
+        DashboardStagedPreview(preview)
+
+        DashboardSettingsHost(
+            settingsOpen = settingsOpen,
+            settings = settings,
+            authoringConfig = authoringConfig,
+            onSettings = onSettings,
+            onAuthoringConfig = onAuthoringConfig,
+            onClose = { session = session.copy(settingsOpen = false) },
+        )
+
+        DashboardBluetoothDialogs(
+            rationaleOpen = btRationaleOpen,
+            pickerOpen = btPickerOpen,
+            warningFor = btWarningFor,
+            devices = btDevices,
+            btAddress = btAddress,
+            onContinueRationale = {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    btPermissionLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT)
+                } else {
+                    btRationaleOpen = false
+                    openBluetoothPicker()
+                }
+            },
+            onDismissRationale = { btRationaleOpen = false },
+            onRefreshDevices = { btDevices = listBondedDevices() },
+            onPickDevice = { device ->
+                val address = normaliseBluetoothAddress(device.address)
+                if (address != null && address in settings.bluetoothWarned) {
+                    connectBluetooth(device)
+                } else {
+                    // The ticket's warning, before the first connect to this
+                    // adapter: slower reads, and why that is still usable.
+                    btPickerOpen = false
+                    btWarningFor = device
+                }
+            },
+            onUseUsb = { useCable() },
+            onDismissPicker = { btPickerOpen = false },
+            onConnectWarning = { device -> connectBluetooth(device) },
+            onDismissWarning = { btWarningFor = null },
+        )
+
+        DashboardFailureHost(
+            linkState = linkState,
+            dismissedFailure = dismissedFailure,
+            onRetry = {
+                dismissedFailure = null
+                supervisor?.retry()
+            },
+            onShare = {
+                shareDiagnostics(context) { error = NO_DIAGNOSTICS_MESSAGE }
+            },
+            onDismiss = { dismissedFailure = it },
+        )
+
+        // The sheets are drawn only over an instance the rebuilt surface has
+        // reported — the same gate the derived flags above apply, so Back and
+        // the screen agree about whether a sheet is on screen.
+        DashboardEditorHost(
+            sheetInstance = selected,
+            sheetGauge = selectedGauge,
+            editorOpen = editorOpen,
+            groupEditorOpen = groupEditorOpen,
+            pickerOpen = pickerOpen,
+            groupSection = groupSection,
+            editorMessage = editorMessage,
+            paletteSaveMessage = paletteSaveMessage,
+            selectedBinding = selectedBinding,
+            selectedPreset = selectedPreset,
+            editorFacts = editorFacts,
+            catalogue = catalogue,
+            hasBaseline = hasBaseline,
+            entryId = entry.id,
+            paletteVersion = paletteVersion,
+            store = store,
+            deviceNote = deviceNote,
+            authoredInCatalogue = authoredInCatalogue,
+            authoredUnits = authoredUnits,
+            session = session,
+            onSessionChange = { session = it },
+            onEditorMessageChange = { editorMessage = it },
+            onEditableGaugeId = { gaugeId, pageId -> editableGaugeId(gaugeId, pageId) },
+            onPatchMotion = { pageId, gaugeId, presetId ->
+                patch(pageId, gaugeId, persist = true) {
+                    it.copy(motion = MotionOverride(presetId))
+                }
+            },
+            onPatchChannel = { pageId, gaugeId, channelName ->
+                patch(pageId, gaugeId, persist = true) {
+                    it.copy(channel = channelName)
+                }
+            },
+            onApplyGauge = { gaugeId, min, max, units ->
+                applyGauge(gaugeId, min, max, units)
+            },
+            onApplyThresholds = { gaugeId, thresholds, jitter, fadeMs ->
+                applyGaugeOutcome(
+                    store.setGaugeThresholds(
+                        entry.id,
+                        gaugeId,
+                        thresholds,
+                        jitter,
+                        fadeMs,
+                    ),
+                )
+            },
+            onCreateGroup = { pageId, gaugeId, name, channel, thresholds, jitter, fade ->
+                applyDashOutcome(
+                    store.createGroup(
+                        entry.id,
+                        pageId,
+                        gaugeId,
+                        name,
+                        channel,
+                        thresholds,
+                        jitter,
+                        fade,
+                    ),
+                )
+            },
+            onJoinGroup = { pageId, gaugeId, groupId ->
+                applyDashOutcome(
+                    store.joinGroup(entry.id, pageId, gaugeId, groupId),
+                )
+            },
+            onLeaveGroup = { pageId, gaugeId ->
+                applyDashOutcome(
+                    store.leaveGroup(entry.id, pageId, gaugeId),
+                )
+            },
+            onSetMemberStateColour = { pageId, gaugeId, token, colour ->
+                applyDashOutcome(
+                    store.setMemberStateColour(
+                        entry.id,
+                        pageId,
+                        gaugeId,
+                        token,
+                        colour,
+                    ),
+                )
+            },
+            onSetGaugeStateColour = { gaugeId, token, colour ->
+                applyGaugeOutcome(
+                    store.setGaugeStateColour(entry.id, gaugeId, token, colour),
+                )
+            },
+            onApplyTypography = { gaugeId, typography ->
+                applyGaugeOutcome(
+                    store.setGaugeTypography(entry.id, gaugeId, typography),
+                )
+            },
+            onApplyLabelTypography = { gaugeId, label ->
+                applyGaugeOutcome(
+                    store.setGaugeLabelTypography(entry.id, gaugeId, label),
+                )
+            },
+            onSetPictogramImage = { gaugeId, state, image ->
+                applyGaugeOutcome(
+                    store.setGaugePictogramImage(entry.id, gaugeId, state, image),
+                )
+            },
+            onSaveToPalette = { gaugeId, name, overwrite ->
+                saveGaugeToPalette(gaugeId, name, overwrite)
+            },
+            onResetGauge = { pageId, gaugeRef ->
+                store.resetInstance(entry.id, pageId, gaugeRef)
+                pending = pending.without(pageId, gaugeRef)
+                refreshSession()
+                editorMessage = null
+            },
+            onApplyGroup = { groupId, thresholds, jitter, fade ->
+                applyDashOutcome(
+                    store.setGroupThresholds(
+                        entry.id,
+                        groupId,
+                        thresholds,
+                        jitter,
+                        fade,
+                    ),
+                )
+            },
+            onPendingRemap = { pendingRemap = it },
+        )
+
+        backgroundDraft?.let { draft ->
+            DashboardBackgroundSheetHost(
+                draft = draft,
+                entryId = entry.id,
+                store = store,
+                onDismiss = { session = session.copy(backgroundPageId = null) },
+                onApplied = { dash ->
+                    dashJson = dash
+                    refreshSession()
+                    session = session.copy(backgroundPageId = null)
+                },
+            )
+        }
+
+        DashboardRemapHost(
+            pending = pendingRemap,
+            sheetInstance = selected,
+            sheetGauge = selectedGauge,
+            onEditableGaugeId = { gaugeId, pageId -> editableGaugeId(gaugeId, pageId) },
+            onPatchChannel = { pageId, gaugeId, channelName ->
+                patch(pageId, gaugeId, persist = true) {
+                    it.copy(channel = channelName)
+                }
+            },
+            onConfirmed = {
+                session = session.copy(pickerOpen = false)
+                pendingRemap = null
+            },
+            onDismiss = { pendingRemap = null },
+        )
+
+        // The never-silently-lose contract's deliberate-exit guard (issue #62):
+        // Done and Back ask before a dirty buffer can be dropped.
+        if (unsavedWarning) {
+            UnsavedChangesDialog(
+                onSave = { saveNow(thenExit = true) },
+                onDiscard = { finishExit(discardBuffer = true) },
+                onStay = { unsavedWarning = false },
+            )
+        }
+    }
+    }
+}
+
+/**
+ * Holds the dashboard screen's state and actions outside the composable's own
+ * generated method. The screen is large enough that keeping every remembered
+ * value and local action inside one `@Composable` produced a DEX verifier
+ * failure on Android (issue #86); a state holder keeps each generated method
+ * small while the state still lives in Compose snapshot state.
+ */
+@Stable
+private class DashboardState(
+    entry: LibraryEntry,
+    bundle: Bundle?,
+    store: LibraryStore,
+    settings: Settings,
+    onSettings: (Settings) -> Unit,
+    onBack: () -> Unit,
+    context: Context,
+    previewMode: Boolean,
+    capturedInitial: Boolean,
+    testSignalOnState: MutableState<Boolean>,
+    sessionState: MutableState<DashboardSession>,
+    gridOnState: MutableState<Boolean>,
+    bubbleSpotState: MutableState<BubbleSpot>,
+    bubbleExpandedState: MutableState<Boolean>,
+) {
+    var entry: LibraryEntry = entry
+    var bundle: Bundle? = bundle
+    var store: LibraryStore = store
+    var settings: Settings = settings
+    var onSettings: (Settings) -> Unit = onSettings
+    var onBack: () -> Unit = onBack
+    var context: Context = context
+    var previewMode: Boolean = previewMode
+    // Derived composition facts the action paths read, refreshed every composition.
+    var selected: PlacedInstance? = null
+    var dashDoc: JsonObject? = null
+    var editorFacts: GaugeEdits.Facts? = null
+
+    // The saved state: a recreate returns it coherently (see DashboardSession).
+    var testSignalOn by testSignalOnState
+    var session by sessionState
+    var gridOn by gridOnState
+    var bubbleSpot by bubbleSpotState
+    var bubbleExpanded by bubbleExpandedState
+
+    var error by mutableStateOf<String?>(null)
+    val webViewRef = mutableStateOf<WebView?>(null)
+    var captured by mutableStateOf(capturedInitial)
+    var chromeVisible by mutableStateOf(false)
+    // The top system inset in CSS pixels (issue #67): the region Android owns
+    // for its transient bars; a swipe starting there never opens app chrome.
+    var safeInsetTop by mutableStateOf(0f)
+    val idleState = MutableStateFlow<LinkState>(LinkState.Idle)
+    var serviceStarted by mutableStateOf(false)
+    // Whether a USB serial adapter is plugged in right now; the Connect button
+    // is only meaningful with a transport attached (USB or a saved adapter).
+    var usbAttached by mutableStateOf(false)
+    // A failure dialog the user closed stays closed until the link moves or a
+    // retry asks again; the failure itself is still named in the chrome line.
+    var dismissedFailure by mutableStateOf<LinkState.Failed?>(null)
+    var surfaceReady by mutableStateOf(false)
+    var sensorHint by mutableStateOf<String?>(null)
+    // The dash document is the edit surface (ADR 0004): `pending` holds the
+    // in-flight drag preview only, and a commit bakes it into dash.json. A
+    // recreation drops it (the finger is gone) — only commits reach the
+    // document, so what is dropped is a preview, never an edit.
+    var pending by mutableStateOf(Overrides.EMPTY)
+    var dashJson by mutableStateOf(store.dashJson(entry.id).orEmpty())
+    var currentPage by mutableStateOf(0)
+    var placed by mutableStateOf<List<PlacedInstance>>(emptyList())
+    var frame by mutableStateOf<LayoutRect?>(null)
+    // A remap confirmation is a question about one pick in one picker; it is
+    // not plain state, so it is not saved. A recreation drops the question —
+    // the pick that raised it was never applied — and the picker returns.
+    var pendingRemap by mutableStateOf<PendingRemap?>(null)
+    var dirty by mutableStateOf(false)
+    var manipulating by mutableStateOf(false)
+    // The buffered edit session's bar state (issue #62): Undo/Redo enable from
+    // the buffer's history, Save from its dirty bit, and a restored draft says
+    // so. The warning is transient, like the sheets it stands above.
+    var canUndo by mutableStateOf(false)
+    var canRedo by mutableStateOf(false)
+    var sessionNote by mutableStateOf<String?>(null)
+    // The whole buffer's gauge set, when a restore/undo/redo/reset moved it:
+    // GaugeSurface re-pushes this after load, so a recreated edit session's
+    // gauge facts reach the host even before the first tap (issue #62).
+    var sessionGauges by mutableStateOf<List<String>>(emptyList())
+    var savedFlash by mutableStateOf(false)
+    var unsavedWarning by mutableStateOf(false)
+    // Whether anything in this edit session reached the host: the cached
+    // library thumbnail is stale even if the edit was undone or discarded.
+    var sessionTouched by mutableStateOf(false)
+    // The in-flight drag rects, pushed to the host through its geometry-only
+    // seam. Empty means "the document is the geometry" — a commit re-pushes
+    // the document, and leaving edit mode restores it.
+    var layoutPreview by mutableStateOf("")
+    // The poll target is read by the link loop every cycle, so changing it in
+    // settings never tears the connection down.
+    val pollRate = PollRate()
+    var btPickerOpen by mutableStateOf(false)
+    var btRationaleOpen by mutableStateOf(false)
+    var btWarningFor by mutableStateOf<BondedDevice?>(null)
+    var btDevices by mutableStateOf<List<BondedDevice>>(emptyList())
+    // A saved gauge's editor asks whether exactly one palette entry carries
+    // its document id; a save or delete changes that answer.
+    var paletteVersion by mutableStateOf(0)
+    // The frame-aspect dialog is transient, like the chrome it opens from.
+    var aspectOpen by mutableStateOf(false)
+    var gaugeVersion by mutableStateOf(0)
+    var editorMessage by mutableStateOf<String?>(null)
+    // Save to palette's own result, shown beside its button (issue #65).
+    var paletteSaveMessage by mutableStateOf<String?>(null)
+    var groupVersion by mutableStateOf(0)
+
+    fun listBondedDevices(): List<BondedDevice> =
+        runCatching { SppSerialLink.bondedDevices(context) }.getOrDefault(emptyList())
+
+    fun openBluetoothPicker() {
+        btDevices = listBondedDevices()
+        btPickerOpen = true
+    }
+
+    fun useCable() {
+        btPickerOpen = false
+        btWarningFor = null
+        error = null
+        onSettings(settings.copy(bluetoothAddress = null, bluetoothName = null))
+    }
+
+    fun connectBluetooth(device: BondedDevice) {
+        val address = normaliseBluetoothAddress(device.address) ?: return
+        btPickerOpen = false
+        btWarningFor = null
+        error = null
+        onSettings(
+            settings.copy(
+                bluetoothAddress = address,
+                bluetoothName = device.name.trim().ifBlank { null },
+                // The slower-than-cable warning is once per adapter, not once
+                // per tap; pairing a different puck warns again.
+                bluetoothWarned = (settings.bluetoothWarned + address).distinct(),
+            ),
+        )
     }
 
     /**
@@ -514,23 +1274,6 @@ fun DashboardScreen(
                 add(raw?.trim('"')?.toIntOrNull() ?: 0)
             }
         }
-    }
-
-    // The palette window sits on top of this dashboard's edit session. Its
-    // Place calls back into this screen's exact add-through-session path; the
-    // registration lives while edit mode is on, so reopening the window in the
-    // session finds it again.
-    val latestPlaceDocument = rememberUpdatedState<(JsonObject, (String?) -> Unit) -> Unit>(
-        { document, onResult -> addPaletteDocument(document, onResult) },
-    )
-    val palettePlacer = remember(entry.id) {
-        PalettePlacement.Placer { document, onResult ->
-            latestPlaceDocument.value(document, onResult)
-        }
-    }
-    DisposableEffect(entry.id, editMode) {
-        if (editMode) PalettePlacement.register(palettePlacer)
-        onDispose { PalettePlacement.unregister(palettePlacer) }
     }
 
     /**
@@ -902,979 +1645,733 @@ fun DashboardScreen(
         onBack()
     }
 
-    // A restored edit session must be one a tap on Edit could have produced,
-    // and it must re-open the buffered session — restoring the recovery draft
-    // a process death left behind (issue #62). The surface re-reads the
-    // document on the way back, so if that document no longer permits editing,
-    // say why instead of drawing an overlay over nothing; a bundle this run
-    // cannot read has no edit surface at all.
-    LaunchedEffect(entry.id, editMode, bundle, openError) {
-        if (!editMode) return@LaunchedEffect
-        if (bundle == null) {
-            // Settings still draws over the error, so that part survives.
-            session = DashboardSession(settingsOpen = session.settingsOpen)
-            return@LaunchedEffect
-        }
-        val blocker = store.editBlocker(entry.id)
-        if (blocker != null) {
-            session = DashboardSession(settingsOpen = session.settingsOpen)
-            error = blocker
-            return@LaunchedEffect
-        }
-        try {
-            val opened = store.openEditSession(entry.id)
-            if (opened == null) {
-                session = DashboardSession(settingsOpen = session.settingsOpen)
-                error = "This dashboard has no document to edit."
-                return@LaunchedEffect
-            }
-            applySession(opened, pushGauges = opened.restored)
-        } catch (e: Exception) {
-            session = DashboardSession(settingsOpen = session.settingsOpen)
-            error = e.message ?: "The edit session could not be opened."
-        }
-    }
+}
 
-    // The "Saved" confirmation is brief, then Save goes quiet until the next
-    // action dirties the buffer.
-    LaunchedEffect(savedFlash) {
-        if (!savedFlash) return@LaunchedEffect
-        delay(1_200)
-        savedFlash = false
+@Composable
+private fun rememberDashboardState(
+    entry: LibraryEntry,
+    bundle: Bundle?,
+    store: LibraryStore,
+    settings: Settings,
+    onSettings: (Settings) -> Unit,
+    onBack: () -> Unit,
+    previewMode: Boolean,
+): DashboardState {
+    // A recreate is not a cold start: the toggle the user flipped comes back.
+    // TEST_SIGNAL_DEFAULT still governs a fresh launch (see TestSignalMode.kt).
+    val testSignalOnState = rememberSaveable(entry.id) { mutableStateOf(TEST_SIGNAL_DEFAULT) }
+    // What the user is inside: edit mode, the selection, the sheets and the
+    // settings overlay. It is one saveable object because a recreation (a
+    // headlight day/night switch, a font-scale change) must bring all of it
+    // back coherently, not flag by flag; see DashboardSession.
+    val sessionState = rememberSaveable(entry.id, stateSaver = DashboardSession.Saver) {
+        mutableStateOf(DashboardSession.EMPTY)
     }
-
-    // The supervisor owns the background poll loop and its retries. It is
-    // rebuilt if the dashboard, its remaps or the chosen transport change, and
-    // it reads the WebView through a ref so a callback never holds a stale
-    // view. A retry builds a fresh link: a dead USB port or Bluetooth socket
-    // cannot be reopened.
-    val supervisor = remember(entry.id, bundle, channelOverrides, btAddress, btName) {
-        bundle?.let { loaded ->
-            LinkSupervisor(
-                linkFactory = {
-                    btAddress?.let { SppSerialLink(context, it, btName) }
-                        ?: UsbSerialLink(context)
-                },
-                bundle = loaded,
-                overrides = channelOverrides,
-                pollRate = pollRate,
-                onValues = { values ->
-                    val view = webViewRef.value ?: return@LinkSupervisor
-                    val json = JSONObject(values as Map<*, *>).toString()
-                    view.post {
-                        view.evaluateJavascript(
-                            "window.GyattHost && GyattHost.replaceValues($json)",
-                            null,
-                        )
-                    }
-                },
-            )
-        }
+    // The persistent grid (issues #40, #61) is a display preference, not a
+    // document fact: it survives a recreation and a new entry starts without
+    // it. Nothing in the gesture path reads it — the grid is for the eyes.
+    val gridOnState = rememberSaveable(entry.id) { mutableStateOf(false) }
+    // The Edit bubble (issue #63): where it rests is a session preference, so
+    // it survives a recreation like the grid; whether its panel is open is
+    // transient — leaving edit closes it, and Back collapses it.
+    val bubbleSpotState = rememberSaveable(entry.id, stateSaver = BubbleSpot.Saver) {
+        mutableStateOf(BubbleSpot.DEFAULT)
     }
-    val linkState by (supervisor?.state ?: idleState).collectAsState()
-    LaunchedEffect(linkState) {
-        if (linkState !is LinkState.Failed) dismissedFailure = null
-    }
-
-    DisposableEffect(supervisor) {
-        onDispose { supervisor?.close() }
-    }
-
-    // The stream survives backgrounding once it has been Live. Keep the service
-    // through reconnecting and failed; stop it when the link goes idle or the
-    // dashboard closes.
-    val linkLive = linkState is LinkState.Live
-    val linkIdle = linkState is LinkState.Idle
-    LaunchedEffect(linkLive, linkIdle, supervisor) {
-        if (supervisor == null) return@LaunchedEffect
-        when {
-            linkLive && !serviceStarted -> {
-                LinkService.start(context)
-                serviceStarted = true
-            }
-            linkIdle && serviceStarted -> {
-                LinkService.stop(context)
-                serviceStarted = false
-            }
-        }
-    }
-
-    DisposableEffect(Unit) {
-        onDispose { LinkService.stop(context) }
-    }
-
-    // Live data wins; otherwise the toggle (pushed by GaugeSurface) chooses
-    // between the sweep and the gauges parked at their range minimum. Keyed on
-    // the derived mode, not the link state: Live republishes twice a second
-    // for the chrome's readout, and every push crosses the bridge into the
-    // surface — pushing on each refresh flickered the gauges while connected.
-    val surfaceMode = testSignalMode(linkState, testSignalOn)
-    LaunchedEffect(surfaceMode, surfaceReady, webViewRef.value) {
-        val view = webViewRef.value ?: return@LaunchedEffect
-        if (!surfaceReady) return@LaunchedEffect
-        val mode = when (surfaceMode) {
-            TestSignalMode.Live -> "channels"
-            TestSignalMode.Sweep, TestSignalMode.Parked -> "test"
-        }
-        view.evaluateJavascript("window.GyattHost && GyattHost.setMode('$mode')", null)
-    }
-
-    // Settings are live: the poll target reaches the running link on its next
-    // cycle, and the frame cap reaches the rAF loop, without a reconnect.
-    LaunchedEffect(settings.pollHz) {
-        pollRate.hz = settings.pollHz
-    }
-
-    LaunchedEffect(settings.frameRateFps, surfaceReady, webViewRef.value) {
-        val view = webViewRef.value ?: return@LaunchedEffect
-        if (!surfaceReady) return@LaunchedEffect
-        val fps: String = settings.frameRateFps?.toString() ?: "null"
-        view.evaluateJavascript("window.GyattHost && GyattHost.setFrameRate($fps)", null)
-    }
-
-    // The library's picture is taken once the first frames have settled. It is
-    // a composition-scoped wait rather than a `postDelayed` on the view: a Back
-    // inside the delay would otherwise draw a WebView the surface has already
-    // destroyed (GaugeSurface disposes it on the way out).
-    LaunchedEffect(surfaceReady, previewMode) {
-        if (previewMode || !surfaceReady || captured) return@LaunchedEffect
-        delay(1_500)
-        val view = webViewRef.value ?: return@LaunchedEffect
-        captured = captureThumbnail(view, store.thumbFile(entry.id))
-    }
-
-    // While the chrome is up, follow the page the host is showing so the
-    // indicator can highlight it after a tap-advance. Nothing to do otherwise.
-    LaunchedEffect(chromeVisible, editMode, settingsOpen, pageCount, webViewRef.value) {
-        val view = webViewRef.value
-        if (!chromeVisible || editMode || settingsOpen || pageCount <= 1 || view == null) {
-            return@LaunchedEffect
-        }
-        while (true) {
-            view.evaluateJavascript(PAGE_INDEX_PROBE) { raw ->
-                val index = raw?.trim('"')?.toIntOrNull()
-                if (index != null && index in 0 until pageCount) currentPage = index
-            }
-            delay(250)
-        }
-    }
-
-    // The phone's own instruments: a compass bearing and a G-meter, for gauges
-    // whose channels no ECU publishes. Started only when the bundle asks for
-    // them, and only while the dash is on screen.
-    val sensors = remember(entry.id, bundle) {
-        val wanted = bundle?.deviceChannels().orEmpty()
-        if (wanted.isEmpty()) {
-            null
-        } else {
-            DeviceSensors(
-                context = context,
-                channels = wanted,
-                displayRotation = { screenRotation(context) },
-                onValues = { values ->
-                    val view = webViewRef.value ?: return@DeviceSensors
-                    val json = JSONObject(values as Map<*, *>).toString()
-                    view.post {
-                        view.evaluateJavascript(
-                            "window.GyattHost && GyattHost.setDeviceValues($json)",
-                            null,
-                        )
-                    }
-                },
-                onHint = { sensorHint = it },
-            )
-        }
-    }
-
-    LifecycleResumeEffect(sensors) {
-        sensors?.start()
-        onPauseOrDispose { sensors?.stop() }
-    }
-
-    // In the car the link is already there when the dash opens: connect without
-    // a tap. USB attaches as it always has (Android only asks for USB
-    // permission once per device until it is unplugged); a saved SPP adapter is
-    // opened only when Android's Nearby devices permission is held, and
-    // otherwise the rationale asks for it instead of assuming it.
-    LaunchedEffect(supervisor, btAddress, btPermissionHeld) {
-        val current = supervisor ?: return@LaunchedEffect
-        if (btAddress != null) {
-            usbAttached = false
-            if (btPermissionHeld) current.onAttached() else btRationaleOpen = true
-        } else {
-            val attached = runCatching { UsbSerialLink(context).attached() }.getOrDefault(emptyList())
-            usbAttached = attached.isNotEmpty()
-            if (attached.isNotEmpty()) {
-                current.onAttached()
-            }
-        }
-    }
-
-    // Plugging the cable in while the dash is open connects; pulling it stops.
-    // In Bluetooth mode the cable's broadcasts are not the link's business.
-    DisposableEffect(supervisor, context, btAddress) {
-        if (supervisor == null || btAddress != null) {
-            onDispose { }
-        } else {
-            val receiver = object : BroadcastReceiver() {
-                override fun onReceive(receiverContext: Context, intent: Intent) {
-                    when (intent.action) {
-                        UsbManager.ACTION_USB_DEVICE_ATTACHED -> {
-                            usbAttached = true
-                            supervisor.onAttached()
-                        }
-                        UsbManager.ACTION_USB_DEVICE_DETACHED -> {
-                            supervisor.onDetached()
-                            usbAttached = runCatching {
-                                UsbSerialLink(context).attached().isNotEmpty()
-                            }.getOrDefault(false)
-                        }
-                    }
-                }
-            }
-            val filter = IntentFilter().apply {
-                addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED)
-                addAction(UsbManager.ACTION_USB_DEVICE_DETACHED)
-            }
-            ContextCompat.registerReceiver(
-                context,
-                receiver,
-                filter,
-                ContextCompat.RECEIVER_NOT_EXPORTED,
-            )
-            onDispose { runCatching { context.unregisterReceiver(receiver) } }
-        }
-    }
-
-    // The bar is not on screen while driving: a swipe down reveals it, and it
-    // puts itself away again so a stray touch cannot leave chrome on the dash.
-    LaunchedEffect(chromeVisible) {
-        if (chromeVisible) {
-            delay(4_000)
-            chromeVisible = false
-        }
-    }
-
-    DashboardWindowEffects(onSafeInsetTop = { safeInsetTop = it })
-
-    // Back's route in one place: settings, then the unsaved-changes warning,
-    // then an edit sheet, then an open Edit bubble, then the edit surface,
-    // then the dashboard. Leaving the dashboard lands on the library (issue
-    // #46) — only the library screen finishes the activity. A car user still
-    // cannot lose the dash to a stray gesture while a gauge is selected, a
-    // dirty buffer never leaves edit without answering Save / Discard / Stay
-    // (issue #62), and an open bubble takes the first Back as its collapse
-    // (issue #63).
-    if (preview != null) {
-        // A staged preview's Back is Discard: the staged files go and the
-        // screen returns to the paste editor with the pasted text intact.
-        BackHandler(enabled = !preview.busy) { preview.onDiscard() }
-    } else {
-        val back = dashboardBack(
-            editMode = editMode,
-            editSheetOpen = session.editSheetOpen(sheetSelected, backgroundOpen) ||
-                pendingRemap != null,
-            settingsOpen = settingsOpen,
-            chromeVisible = chromeVisible,
-            warningOpen = unsavedWarning,
-            bubbleExpanded = bubbleExpanded,
+    val bubbleExpandedState = rememberSaveable(entry.id) { mutableStateOf(false) }
+    val context = LocalContext.current
+    val state = remember(entry.id) {
+        DashboardState(
+            entry = entry,
+            bundle = bundle,
+            store = store,
+            settings = settings,
+            onSettings = onSettings,
+            onBack = onBack,
+            context = context,
+            previewMode = previewMode,
+            capturedInitial = previewMode || store.thumbnail(entry.id) != null,
+            testSignalOnState = testSignalOnState,
+            sessionState = sessionState,
+            gridOnState = gridOnState,
+            bubbleSpotState = bubbleSpotState,
+            bubbleExpandedState = bubbleExpandedState,
         )
-        BackHandler(enabled = back == DashboardBack.CloseSettings) {
-            session = session.copy(settingsOpen = false)
+    }
+    state.entry = entry
+    state.bundle = bundle
+    state.store = store
+    state.settings = settings
+    state.onSettings = onSettings
+    state.onBack = onBack
+    state.context = context
+    state.previewMode = previewMode
+    return state
+}
+
+@Composable
+private fun BoxScope.DashboardStageSurface(
+    bundleJson: String?,
+    bundle: Bundle?,
+    openError: String?,
+    frameAspect: Double,
+    testSignalOn: Boolean,
+    previewMode: Boolean,
+    dashJson: String,
+    sessionGauges: List<String>,
+    layoutPreview: String,
+    editMode: Boolean,
+    safeInsetTop: Float,
+    onLoaded: () -> Unit,
+    onError: (String) -> Unit,
+    onShowChrome: () -> Unit,
+    onViewReady: (WebView) -> Unit,
+    onInstances: (String) -> Unit,
+    onFrame: (String) -> Unit,
+) {
+    if (bundleJson == null || bundle == null) {
+        Text(
+            openError ?: "This bundle could not be read.",
+            color = MaterialTheme.colorScheme.error,
+            modifier = Modifier.align(Alignment.Center).padding(24.dp),
+        )
+    } else {
+        GaugeSurface(
+            modifier = Modifier.fillMaxSize(),
+            bundleJson = bundleJson,
+            frameAspect = frameAspect,
+            testSignalOn = testSignalOn,
+            onLoaded = onLoaded,
+            onError = onError,
+            onShowChrome = onShowChrome,
+            onViewReady = onViewReady,
+            dashJson = dashJson,
+            gaugesJson = sessionGauges,
+            layoutPreview = layoutPreview,
+            editMode = editMode,
+            safeInsetTop = safeInsetTop,
+            onInstances = onInstances,
+            onFrame = onFrame,
+        )
+    }
+}
+
+@Composable
+private fun DashboardEditOverlayLayer(
+    placed: List<PlacedInstance>,
+    selectedKey: String?,
+    frame: LayoutRect?,
+    gridOn: Boolean,
+    onSelect: (String?) -> Unit,
+    onOpenEditor: (PlacedInstance) -> Unit,
+    onManipulating: (Boolean) -> Unit,
+    onGaugeInteraction: () -> Unit,
+    onLayout: (PlacedInstance, LayoutRect, Boolean, AspectMode) -> Unit,
+) {
+    EditOverlay(
+        modifier = Modifier.fillMaxSize(),
+        instances = placed,
+        selectedKey = selectedKey,
+        frame = frame,
+        grid = gridOn,
+        onSelect = onSelect,
+        onOpenEditor = onOpenEditor,
+        onManipulating = onManipulating,
+        onGaugeInteraction = onGaugeInteraction,
+        onLayout = onLayout,
+    )
+}
+
+@Composable
+private fun DashboardEditBubbleLayer(
+    spot: BubbleSpot,
+    onSpot: (BubbleSpot) -> Unit,
+    expanded: Boolean,
+    onExpandedChange: (Boolean) -> Unit,
+    gaugeName: String?,
+    canReset: Boolean,
+    gridOn: Boolean,
+    canAlign: Boolean,
+    canUndo: Boolean,
+    canRedo: Boolean,
+    dirty: Boolean,
+    savedFlash: Boolean,
+    note: String?,
+    onDone: () -> Unit,
+    onUndo: () -> Unit,
+    onRedo: () -> Unit,
+    onSave: () -> Unit,
+    onToggleGrid: () -> Unit,
+    onAlign: (AlignCommand) -> Unit,
+    onBackground: () -> Unit,
+    onAddGauge: () -> Unit,
+    onResetAll: () -> Unit,
+) {
+    EditBubble(
+        modifier = Modifier.fillMaxSize(),
+        spot = spot,
+        onSpot = onSpot,
+        expanded = expanded,
+        onExpandedChange = onExpandedChange,
+        gaugeName = gaugeName,
+        note = note,
+        canReset = canReset,
+        gridOn = gridOn,
+        canAlign = canAlign,
+        canUndo = canUndo,
+        canRedo = canRedo,
+        dirty = dirty,
+        savedFlash = savedFlash,
+        onDone = onDone,
+        onUndo = onUndo,
+        onRedo = onRedo,
+        onSave = onSave,
+        onToggleGrid = onToggleGrid,
+        onAlign = onAlign,
+        onBackground = onBackground,
+        onResetAll = onResetAll,
+        onAddGauge = onAddGauge,
+    )
+}
+
+@Composable
+private fun BoxScope.DashboardChromeHost(
+    entry: LibraryEntry,
+    baselineAspect: Double,
+    testSignalOn: Boolean,
+    linkState: LinkState,
+    bundle: Bundle?,
+    supervisor: LinkSupervisor?,
+    btAddress: String?,
+    usbAttached: Boolean,
+    pageCount: Int,
+    currentPage: Int,
+    onBack: () -> Unit,
+    onOrientation: () -> Unit,
+    onAspect: () -> Unit,
+    onToggleTestSignal: () -> Unit,
+    onEdit: () -> Unit,
+    onSettings: () -> Unit,
+    onConnect: () -> Unit,
+    onBluetooth: () -> Unit,
+    onPage: (Int) -> Unit,
+) {
+    ChromeBar(
+        modifier = Modifier.align(Alignment.TopCenter),
+        name = entry.name,
+        orientation = entry.orientation,
+        aspect = entry.aspect,
+        baselineAspect = baselineAspect,
+        testSignalOn = testSignalOn,
+        linkState = linkState,
+        expectedSignature = bundle?.iniSignature,
+        supervisorReady = supervisor != null,
+        running = supervisor?.isRunning == true,
+        bluetoothActive = btAddress != null,
+        connectReady = supervisor?.isRunning == true ||
+            btAddress != null ||
+            usbAttached,
+        pageCount = pageCount,
+        currentPage = currentPage,
+        onBack = onBack,
+        onOrientation = onOrientation,
+        onAspect = onAspect,
+        onToggleTestSignal = onToggleTestSignal,
+        onEdit = onEdit,
+        onSettings = onSettings,
+        onConnect = onConnect,
+        onBluetooth = onBluetooth,
+        onPage = onPage,
+    )
+}
+
+@Composable
+private fun BoxScope.DashboardStatusStrips(sensorHint: String?, error: String?) {
+    Column(
+        modifier = Modifier
+            .align(Alignment.BottomCenter)
+            .fillMaxWidth()
+            .padding(bottom = 8.dp),
+    ) {
+        sensorHint?.let { hint ->
+            StatusStrip(
+                text = hint,
+                container = MaterialTheme.colorScheme.surfaceContainerHigh,
+                content = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
-        BackHandler(enabled = back == DashboardBack.DismissWarning) {
-            // Back answers Stay: the edit surface and its buffer stay exactly here.
-            unsavedWarning = false
-        }
-        BackHandler(enabled = back == DashboardBack.CollapseBubble) {
-            // The expanded bubble owns Back like a sheet (issue #63): the first
-            // Back closes the panel, the next leaves edit.
-            bubbleExpanded = false
-        }
-        BackHandler(enabled = back == DashboardBack.LeaveEdit) {
-            requestExitEdit()
-        }
-        BackHandler(enabled = back == DashboardBack.DismissChrome) {
-            chromeVisible = false
-        }
-        BackHandler(enabled = back == DashboardBack.CloseDashboard) {
-            leaveDashboard()
+        error?.let { message ->
+            StatusStrip(
+                text = message,
+                container = MaterialTheme.colorScheme.errorContainer,
+                content = MaterialTheme.colorScheme.onErrorContainer,
+            )
         }
     }
+}
 
-    Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
-        if (bundleJson == null || bundle == null) {
-            Text(
-                openError ?: "This bundle could not be read.",
-                color = MaterialTheme.colorScheme.error,
-                modifier = Modifier.align(Alignment.Center).padding(24.dp),
-            )
-        } else {
-            GaugeSurface(
-                modifier = Modifier.fillMaxSize(),
-                bundleJson = bundleJson,
-                frameAspect = frameAspect,
-                testSignalOn = testSignalOn,
-                onLoaded = {
-                    surfaceReady = true
-                },
-                onError = { error = it },
-                onShowChrome = { if (!previewMode) chromeVisible = true },
-                onViewReady = { webViewRef.value = it },
-                dashJson = dashJson,
-                gaugesJson = sessionGauges,
-                layoutPreview = layoutPreview,
-                editMode = editMode,
-                safeInsetTop = safeInsetTop,
-                onInstances = { json ->
-                    if (editMode && !manipulating) {
-                        placed = parseInstances(json)
-                        // A restored selection the rebuilt surface does not
-                        // report is gone: drop it and every sheet that hung
-                        // off it, so Back keeps a route out of edit.
-                        if (placed.none { it.key == session.selectedKey }) {
-                            session = session.copy(selectedKey = null).normalized()
-                        }
-                    }
-                },
-                onFrame = { json -> parseFrame(json)?.let { frame = it } },
-            )
-
-            if (editMode) {
-                EditOverlay(
-                    modifier = Modifier.fillMaxSize(),
-                    instances = placed,
-                    selectedKey = session.selectedKey,
-                    frame = frame,
-                    grid = gridOn,
-                    onSelect = { session = session.copy(selectedKey = it).normalized() },
-                    onOpenEditor = {
-                        // A body hold selects the gauge it opens (issue #60).
-                        editorMessage = null
-                        paletteSaveMessage = null
-                        session = session.copy(
-                            selectedKey = it.key,
-                            editorOpen = true,
-                            groupEditorOpen = false,
-                        )
-                    },
-                    onManipulating = { manipulating = it },
-                    onGaugeInteraction = { bubbleExpanded = false },
-                    onLayout = { instance, rect, commit, mode ->
-                        patch(instance.pageId, instance.gaugeRef, persist = commit, mode = mode) {
-                            it.copy(layout = rect)
-                        }
-                        placed = placed.map {
-                            if (it.key == instance.key) it.withLayout(rect) else it
-                        }
-                        // The drag itself moves the host's boxes through the
-                        // geometry-only seam; only a commit sends the document.
-                        layoutPreview = if (commit) "" else layoutPreviewFor(instance, rect)
-                    },
-                )
-                EditBubble(
-                    modifier = Modifier.fillMaxSize(),
-                    spot = bubbleSpot,
-                    onSpot = { bubbleSpot = it },
-                    expanded = bubbleExpanded,
-                    onExpandedChange = { bubbleExpanded = it },
-                    gaugeName = selectedGauge?.name,
-                    canReset = hasBaseline && store.dashDiffers(entry.id),
-                    gridOn = gridOn,
-                    canAlign = selected != null,
-                    canUndo = canUndo,
-                    canRedo = canRedo,
-                    dirty = editSessionIsDirty(store, entry.id),
-                    savedFlash = savedFlash,
-                    note = sessionNote,
-                    onDone = { requestExitEdit() },
-                    onUndo = { undo() },
-                    onRedo = { redo() },
-                    onSave = { saveNow(thenExit = false) },
-                    onToggleGrid = { gridOn = !gridOn },
-                    onAlign = { alignSelected(it) },
-                    onBackground = { openBackground() },
-                    onAddGauge = { openPaletteWindow() },
-                    onResetAll = {
-                        // "Reset to baseline": the whole document set restored
-                        // **in the buffer**, so it is an ordinary undoable
-                        // action until Save (issue #62).
-                        if (store.resetToBaseline(entry.id)) {
-                            pending = Overrides.EMPTY
-                            applySession(
-                                store.editSessionState(entry.id),
-                                pushGauges = true,
-                            )
-                        }
-                        session = session.copy(
-                            selectedKey = null,
-                            editorOpen = false,
-                            pickerOpen = false,
-                        ).normalized()
-                    },
-                )
-            }
-        }
-
-        if (chromeVisible && !editMode && preview == null) {
-            ChromeBar(
-                modifier = Modifier.align(Alignment.TopCenter),
-                name = entry.name,
-                orientation = entry.orientation,
-                aspect = entry.aspect,
-                baselineAspect = baselineAspect,
-                testSignalOn = testSignalOn,
-                linkState = linkState,
-                expectedSignature = bundle?.iniSignature,
-                supervisorReady = supervisor != null,
-                running = supervisor?.isRunning == true,
-                bluetoothActive = btAddress != null,
-                connectReady = supervisor?.isRunning == true ||
-                    btAddress != null ||
-                    usbAttached,
-                pageCount = pageCount,
-                currentPage = currentPage,
-                onBack = { leaveDashboard() },
-                onOrientation = { onOrientation(nextOrientation(entry.orientation)) },
-                onAspect = { aspectOpen = true },
-                onToggleTestSignal = { testSignalOn = !testSignalOn },
-                onEdit = { enterEdit() },
-                onSettings = { session = session.copy(settingsOpen = true) },
-                onConnect = {
-                    if (supervisor?.isRunning == true) {
-                        supervisor.stop()
-                    } else if (btAddress != null && !btPermissionHeld) {
-                        btRationaleOpen = true
-                    } else if (supervisor?.isAttached == true) {
-                        error = null
-                        supervisor.retry()
-                    } else {
-                        // A disabled button should make this unreachable, but a
-                        // state lag must still say why nothing happened.
-                        error = if (btAddress != null) {
-                            "Bluetooth is not ready yet — check Nearby devices access."
-                        } else {
-                            "Plug in the USB-OTG cable, or choose a Bluetooth adapter."
-                        }
-                    }
-                },
-                onBluetooth = {
-                    if (btAddress != null) {
-                        // On SPP the button is the way back to the cable.
-                        useCable()
-                    } else if (btPermissionHeld) {
-                        openBluetoothPicker()
-                    } else {
-                        btRationaleOpen = true
-                    }
-                },
-                onPage = { index ->
-                    currentPage = index
-                    webViewRef.value?.evaluateJavascript(
-                        "window.GyattHost && GyattHost.setPage($index)",
-                        null,
-                    )
-                },
-            )
-        }
-
-        // The frame-aspect setting (issues #39, #58): an override re-maps the
-        // page frame through the same pinned-aspect the host already obeys, so
-        // letterbox, edit overlay and backgrounds follow; "match Baseline"
-        // clears it. The dialog outlives the chrome's own hide timer.
-        if (aspectOpen) {
-            FrameAspectDialog(
-                current = entry.aspect,
-                baseline = baselineAspect,
-                onPick = { picked ->
-                    onAspect(picked)
-                    aspectOpen = false
-                },
-                onDismiss = { aspectOpen = false },
-            )
-        }
-
-        Column(
+@Composable
+private fun BoxScope.DashboardStagedPreview(preview: StagedPreviewUi?) {
+    preview?.let { stagedPreview ->
+        androidx.compose.material3.Surface(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
-                .padding(bottom = 8.dp),
+                .padding(12.dp),
+            shape = androidx.compose.foundation.shape.RoundedCornerShape(18.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.96f),
+            contentColor = MaterialTheme.colorScheme.onSurface,
+            tonalElevation = 4.dp,
         ) {
-            sensorHint?.let { hint ->
-                StatusStrip(
-                    text = hint,
-                    container = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    content = MaterialTheme.colorScheme.onSurfaceVariant,
+            Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                Text(
+                    "Preview — not in the library yet",
+                    style = MaterialTheme.typography.titleSmall,
                 )
-            }
-            error?.let { message ->
-                StatusStrip(
-                    text = message,
-                    container = MaterialTheme.colorScheme.errorContainer,
-                    content = MaterialTheme.colorScheme.onErrorContainer,
+                val warnings = dev.gyattodash.app.DashboardPasteUi.warningSummary(
+                    stagedPreview.warnings,
                 )
-            }
-        }
-
-        preview?.let { stagedPreview ->
-            androidx.compose.material3.Surface(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .padding(12.dp),
-                shape = androidx.compose.foundation.shape.RoundedCornerShape(18.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.96f),
-                contentColor = MaterialTheme.colorScheme.onSurface,
-                tonalElevation = 4.dp,
-            ) {
-                Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                Text(
+                    warnings ?: "All channel bindings resolve against this source.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (warnings == null) {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    } else {
+                        MaterialTheme.colorScheme.tertiary
+                    },
+                )
+                stagedPreview.message?.let { message ->
                     Text(
-                        "Preview — not in the library yet",
-                        style = MaterialTheme.typography.titleSmall,
-                    )
-                    val warnings = dev.gyattodash.app.DashboardPasteUi.warningSummary(
-                        stagedPreview.warnings,
-                    )
-                    Text(
-                        warnings ?: "All channel bindings resolve against this source.",
+                        message,
                         style = MaterialTheme.typography.bodySmall,
-                        color = if (warnings == null) {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        } else {
-                            MaterialTheme.colorScheme.tertiary
-                        },
+                        color = MaterialTheme.colorScheme.error,
                     )
-                    stagedPreview.message?.let { message ->
-                        Text(
-                            message,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.error,
-                        )
-                    }
-                    if (
-                        stagedPreview.editableName != null &&
-                        stagedPreview.onEditableNameChange != null
+                }
+                if (
+                    stagedPreview.editableName != null &&
+                    stagedPreview.onEditableNameChange != null
+                ) {
+                    OutlinedTextField(
+                        value = stagedPreview.editableName,
+                        onValueChange = stagedPreview.onEditableNameChange,
+                        modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                        singleLine = true,
+                        enabled = !stagedPreview.busy,
+                        label = { Text("Name") },
+                    )
+                }
+                androidx.compose.foundation.layout.Row(
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                    horizontalArrangement = androidx.compose.foundation.layout.Arrangement.End,
+                ) {
+                    androidx.compose.material3.OutlinedButton(
+                        enabled = !stagedPreview.busy,
+                        onClick = stagedPreview.onDiscard,
                     ) {
-                        OutlinedTextField(
-                            value = stagedPreview.editableName,
-                            onValueChange = stagedPreview.onEditableNameChange,
-                            modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
-                            singleLine = true,
-                            enabled = !stagedPreview.busy,
-                            label = { Text("Name") },
-                        )
+                        Text("Discard")
                     }
-                    androidx.compose.foundation.layout.Row(
-                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-                        horizontalArrangement = androidx.compose.foundation.layout.Arrangement.End,
+                    androidx.compose.foundation.layout.Spacer(
+                        Modifier.width(10.dp),
+                    )
+                    androidx.compose.material3.Button(
+                        enabled = !stagedPreview.busy,
+                        onClick = stagedPreview.onAccept,
                     ) {
-                        androidx.compose.material3.OutlinedButton(
-                            enabled = !stagedPreview.busy,
-                            onClick = stagedPreview.onDiscard,
-                        ) {
-                            Text("Discard")
-                        }
-                        androidx.compose.foundation.layout.Spacer(
-                            Modifier.width(10.dp),
-                        )
-                        androidx.compose.material3.Button(
-                            enabled = !stagedPreview.busy,
-                            onClick = stagedPreview.onAccept,
-                        ) {
-                            Text("Accept")
-                        }
+                        Text("Accept")
                     }
                 }
             }
         }
+    }
+}
 
-        if (settingsOpen) {
-            SettingsScreen(
-                frameRateFps = settings.frameRateFps,
-                pollHz = settings.pollHz,
-                dynamicColor = settings.dynamicColor,
-                authoringConfig = authoringConfig,
-                onFrameRate = { onSettings(settings.copy(frameRateFps = it)) },
-                onPollHz = { onSettings(settings.copy(pollHz = it)) },
-                onDynamicColor = { onSettings(settings.copy(dynamicColor = it)) },
-                onAuthoringConfig = onAuthoringConfig,
-                onBack = { session = session.copy(settingsOpen = false) },
+@Composable
+private fun DashboardSettingsHost(
+    settingsOpen: Boolean,
+    settings: Settings,
+    authoringConfig: dev.gyattodash.decoder.LlmProviderConfig,
+    onSettings: (Settings) -> Unit,
+    onAuthoringConfig: (dev.gyattodash.decoder.LlmProviderConfig) -> Unit,
+    onClose: () -> Unit,
+) {
+    if (settingsOpen) {
+        SettingsScreen(
+            frameRateFps = settings.frameRateFps,
+            pollHz = settings.pollHz,
+            dynamicColor = settings.dynamicColor,
+            authoringConfig = authoringConfig,
+            onFrameRate = { onSettings(settings.copy(frameRateFps = it)) },
+            onPollHz = { onSettings(settings.copy(pollHz = it)) },
+            onDynamicColor = { onSettings(settings.copy(dynamicColor = it)) },
+            onAuthoringConfig = onAuthoringConfig,
+            onBack = onClose,
+        )
+    }
+}
+
+@Composable
+private fun DashboardBluetoothDialogs(
+    rationaleOpen: Boolean,
+    pickerOpen: Boolean,
+    warningFor: BondedDevice?,
+    devices: List<BondedDevice>,
+    btAddress: String?,
+    onContinueRationale: () -> Unit,
+    onDismissRationale: () -> Unit,
+    onRefreshDevices: () -> Unit,
+    onPickDevice: (BondedDevice) -> Unit,
+    onUseUsb: () -> Unit,
+    onDismissPicker: () -> Unit,
+    onConnectWarning: (BondedDevice) -> Unit,
+    onDismissWarning: () -> Unit,
+) {
+    if (rationaleOpen) {
+        BluetoothRationaleDialog(
+            onContinue = onContinueRationale,
+            onDismiss = onDismissRationale,
+        )
+    }
+    if (pickerOpen) {
+        BluetoothPickerDialog(
+            devices = devices,
+            currentAddress = btAddress,
+            onRefresh = onRefreshDevices,
+            onPick = onPickDevice,
+            onUseUsb = onUseUsb,
+            onDismiss = onDismissPicker,
+        )
+    }
+    warningFor?.let { device ->
+        BluetoothSlowerWarningDialog(
+            device = device,
+            onConnect = { onConnectWarning(device) },
+            onDismiss = onDismissWarning,
+        )
+    }
+}
+
+@Composable
+private fun DashboardFailureHost(
+    linkState: LinkState,
+    dismissedFailure: LinkState.Failed?,
+    onRetry: () -> Unit,
+    onShare: () -> Unit,
+    onDismiss: (LinkState.Failed) -> Unit,
+) {
+    if (lossDialogVisible(linkState)) {
+        val failure = linkState as LinkState.Failed
+        if (failure != dismissedFailure) {
+            LinkFailureDialog(
+                message = failure.message,
+                onRetry = onRetry,
+                onShareDiagnostics = onShare,
+                onDismiss = { onDismiss(failure) },
             )
         }
+    }
+}
 
-        if (btRationaleOpen) {
-            BluetoothRationaleDialog(
-                onContinue = {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                        btPermissionLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT)
-                    } else {
-                        btRationaleOpen = false
-                        openBluetoothPicker()
-                    }
+@Composable
+private fun DashboardEditorHost(
+    sheetInstance: PlacedInstance?,
+    sheetGauge: GaugeInfo?,
+    editorOpen: Boolean,
+    groupEditorOpen: Boolean,
+    pickerOpen: Boolean,
+    groupSection: GroupEdits.Section?,
+    editorMessage: String?,
+    paletteSaveMessage: String?,
+    selectedBinding: String?,
+    selectedPreset: String?,
+    editorFacts: GaugeEdits.Facts?,
+    catalogue: List<ChannelEntry>,
+    hasBaseline: Boolean,
+    entryId: String,
+    paletteVersion: Int,
+    store: LibraryStore,
+    deviceNote: String?,
+    authoredInCatalogue: Boolean,
+    authoredUnits: String?,
+    session: DashboardSession,
+    onSessionChange: (DashboardSession) -> Unit,
+    onEditorMessageChange: (String?) -> Unit,
+    onEditableGaugeId: (gaugeId: String, pageId: String) -> String?,
+    onPatchMotion: (pageId: String, gaugeId: String, presetId: String) -> Unit,
+    onPatchChannel: (pageId: String, gaugeId: String, channelName: String) -> Unit,
+    onApplyGauge: (gaugeId: String, min: Double, max: Double, units: String?) -> Unit,
+    onApplyThresholds: (
+        gaugeId: String,
+        thresholds: Thresholds.Values,
+        jitter: Double?,
+        fadeMs: Double?,
+    ) -> Unit,
+    onCreateGroup: (
+        pageId: String,
+        gaugeId: String,
+        name: String,
+        channel: String,
+        thresholds: Thresholds.Values,
+        jitter: Map<String, Double?>,
+        fadeMs: Double?,
+    ) -> Unit,
+    onJoinGroup: (pageId: String, gaugeId: String, groupId: String) -> Unit,
+    onLeaveGroup: (pageId: String, gaugeId: String) -> Boolean,
+    onSetMemberStateColour: (
+        pageId: String,
+        gaugeId: String,
+        token: String,
+        colour: String?,
+    ) -> Unit,
+    onSetGaugeStateColour: (gaugeId: String, token: String, colour: String?) -> Unit,
+    onApplyTypography: (gaugeId: String, typography: GaugeEdits.Typography) -> Unit,
+    onApplyLabelTypography: (gaugeId: String, label: GaugeEdits.LabelTypography) -> Unit,
+    onSetPictogramImage: (
+        gaugeId: String,
+        state: String,
+        image: Backgrounds.PreparedImage?,
+    ) -> Unit,
+    onSaveToPalette: (gaugeId: String, name: String, overwrite: String?) -> Unit,
+    onResetGauge: (pageId: String, gaugeRef: String) -> Unit,
+    onApplyGroup: (
+        groupId: String,
+        thresholds: Thresholds.Values,
+        jitter: Map<String, Double?>,
+        fadeMs: Double?,
+    ) -> Unit,
+    onPendingRemap: (PendingRemap) -> Unit,
+) {
+    val sheetInstanceValue = sheetInstance
+    val sheetGaugeValue = sheetGauge
+    if (sheetInstanceValue == null || sheetGaugeValue == null) return
+    if (editorOpen) {
+        val memberGroup = groupSection?.group
+        if (groupEditorOpen && memberGroup != null) {
+            GroupEditorSheet(
+                group = memberGroup,
+                message = editorMessage,
+                onDismiss = {
+                    onEditorMessageChange(null)
+                    onSessionChange(session.copy(groupEditorOpen = false))
                 },
-                onDismiss = { btRationaleOpen = false },
-            )
-        }
-
-        if (btPickerOpen) {
-            BluetoothPickerDialog(
-                devices = btDevices,
-                currentAddress = btAddress,
-                onRefresh = { btDevices = listBondedDevices() },
-                onPick = { device ->
-                    val address = normaliseBluetoothAddress(device.address)
-                    if (address != null && address in settings.bluetoothWarned) {
-                        connectBluetooth(device)
-                    } else {
-                        // The ticket's warning, before the first connect to this
-                        // adapter: slower reads, and why that is still usable.
-                        btPickerOpen = false
-                        btWarningFor = device
-                    }
+                onApply = { thresholds, jitter, fade ->
+                    onApplyGroup(memberGroup.id, thresholds, jitter, fade)
                 },
-                onUseUsb = { useCable() },
-                onDismiss = { btPickerOpen = false },
             )
-        }
-
-        btWarningFor?.let { device ->
-            BluetoothSlowerWarningDialog(
-                device = device,
-                onConnect = { connectBluetooth(device) },
-                onDismiss = { btWarningFor = null },
-            )
-        }
-
-        if (lossDialogVisible(linkState)) {
-            val failure = linkState as LinkState.Failed
-            if (failure != dismissedFailure) {
-                LinkFailureDialog(
-                    message = failure.message,
-                    onRetry = {
-                        dismissedFailure = null
-                        supervisor?.retry()
-                    },
-                    onShareDiagnostics = {
-                        shareDiagnostics(context) { error = NO_DIAGNOSTICS_MESSAGE }
-                    },
-                    onDismiss = { dismissedFailure = failure },
-                )
+        } else {
+            // A factory-placed gauge (its document id resolves to a
+            // seeded factory entry) opens read-only with a note
+            // pointing at Duplicate (issue #68).
+            val sheetFactory = remember(
+                entryId,
+                sheetGaugeValue.id,
+                paletteVersion,
+                editorOpen,
+            ) {
+                runCatching { store.isFactoryGauge(sheetGaugeValue.id) }.getOrDefault(false)
             }
-        }
-
-        // The sheets are drawn only over an instance the rebuilt surface has
-        // reported — the same gate the derived flags above apply, so Back and
-        // the screen agree about whether a sheet is on screen.
-        val sheetInstance = selected
-        val sheetGauge = selectedGauge
-        if (sheetInstance != null && sheetGauge != null) {
-            if (editorOpen) {
-                val memberGroup = groupSection?.group
-                if (groupEditorOpen && memberGroup != null) {
-                    GroupEditorSheet(
-                        group = memberGroup,
-                        message = editorMessage,
-                        onDismiss = {
-                            editorMessage = null
-                            session = session.copy(groupEditorOpen = false)
-                        },
-                        onApply = { thresholds, jitter, fade ->
-                            applyDashOutcome(
-                                store.setGroupThresholds(
-                                    entry.id,
-                                    memberGroup.id,
-                                    thresholds,
-                                    jitter,
-                                    fade,
-                                ),
+            GaugeEditorSheet(
+                gauge = sheetGaugeValue,
+                readOnly = sheetFactory,
+                binding = selectedBinding,
+                preset = selectedPreset,
+                facts = editorFacts,
+                group = groupSection,
+                channels = catalogue,
+                canReset = hasBaseline,
+                message = editorMessage,
+                paletteMessage = paletteSaveMessage,
+                onDismiss = {
+                    onEditorMessageChange(null)
+                    onSessionChange(
+                        session.copy(editorOpen = false, groupEditorOpen = false),
+                    )
+                },
+                onPickChannel = {
+                    // Opening the picker is not an edit: fork a factory
+                    // gauge only when a channel is actually chosen.
+                    onSessionChange(session.copy(pickerOpen = true))
+                },
+                onPreset = { id ->
+                    onEditableGaugeId(sheetGaugeValue.id, sheetInstanceValue.pageId)?.let { gaugeId ->
+                        onPatchMotion(sheetInstanceValue.pageId, gaugeId, id)
+                    }
+                },
+                onApply = { min, max, units ->
+                    onEditableGaugeId(sheetGaugeValue.id, sheetInstanceValue.pageId)?.let { gaugeId ->
+                        onApplyGauge(gaugeId, min, max, units)
+                    }
+                },
+                onApplyThresholds = { thresholds, jitter, fade ->
+                    onEditableGaugeId(sheetGaugeValue.id, sheetInstanceValue.pageId)?.let { gaugeId ->
+                        onApplyThresholds(gaugeId, thresholds, jitter, fade)
+                    }
+                },
+                onCreateGroup = { name, channel, thresholds, jitter, fade ->
+                    onEditableGaugeId(sheetGaugeValue.id, sheetInstanceValue.pageId)?.let { gaugeId ->
+                        onCreateGroup(
+                            sheetInstanceValue.pageId,
+                            gaugeId,
+                            name,
+                            channel,
+                            thresholds,
+                            jitter,
+                            fade,
+                        )
+                    }
+                },
+                onJoinGroup = { groupId ->
+                    onEditableGaugeId(sheetGaugeValue.id, sheetInstanceValue.pageId)?.let { gaugeId ->
+                        onJoinGroup(sheetInstanceValue.pageId, gaugeId, groupId)
+                    }
+                },
+                onLeaveGroup = {
+                    onEditableGaugeId(sheetGaugeValue.id, sheetInstanceValue.pageId)?.let { gaugeId ->
+                        if (onLeaveGroup(sheetInstanceValue.pageId, gaugeId)) {
+                            onSessionChange(session.copy(groupEditorOpen = false))
+                        }
+                    }
+                },
+                onEditGroup = {
+                    onEditorMessageChange(null)
+                    onSessionChange(session.copy(groupEditorOpen = true))
+                },
+                onStateColour = { token, colour ->
+                    onEditableGaugeId(sheetGaugeValue.id, sheetInstanceValue.pageId)?.let { gaugeId ->
+                        val member = groupSection?.group
+                        if (member != null) {
+                            // A member owns its per-state look on the
+                            // placement; the group owns only the thresholds.
+                            onSetMemberStateColour(
+                                sheetInstanceValue.pageId,
+                                gaugeId,
+                                token,
+                                colour,
                             )
-                        },
+                        } else {
+                            // A standalone gauge's state colours are its
+                            // base palette, shared by every placement.
+                            onSetGaugeStateColour(gaugeId, token, colour)
+                        }
+                    }
+                },
+                onApplyTypography = { typography ->
+                    onEditableGaugeId(sheetGaugeValue.id, sheetInstanceValue.pageId)?.let { gaugeId ->
+                        onApplyTypography(gaugeId, typography)
+                    }
+                },
+                onApplyLabelTypography = { label ->
+                    onEditableGaugeId(sheetGaugeValue.id, sheetInstanceValue.pageId)?.let { gaugeId ->
+                        onApplyLabelTypography(gaugeId, label)
+                    }
+                },
+                onSetPictogramImage = { state, image ->
+                    onEditableGaugeId(sheetGaugeValue.id, sheetInstanceValue.pageId)?.let { gaugeId ->
+                        onSetPictogramImage(gaugeId, state, image)
+                    }
+                },
+                // The palette entry whose document id this gauge carries,
+                // when exactly one does (issue #65): the editor offers
+                // replace-or-new only then.
+                paletteOrigin = remember(entryId, sheetGaugeValue.id, paletteVersion) {
+                    runCatching { store.paletteOriginFor(sheetGaugeValue.id) }.getOrNull()
+                },
+                onSaveToPalette = { name, overwrite ->
+                    onSaveToPalette(sheetGaugeValue.id, name, overwrite)
+                },
+                onReset = {
+                    onResetGauge(sheetInstanceValue.pageId, sheetInstanceValue.gaugeRef)
+                    onSessionChange(
+                        session.copy(editorOpen = false, groupEditorOpen = false),
+                    )
+                },
+            )
+        }
+    }
+
+    if (pickerOpen) {
+        ChannelPicker(
+            gaugeName = sheetGaugeValue.name,
+            channels = catalogue,
+            current = selectedBinding,
+            deviceNote = deviceNote,
+            onDismiss = {
+                onSessionChange(session.copy(pickerOpen = false))
+            },
+            onPick = { target ->
+                if (authoredInCatalogue && !sameUnits(authoredUnits, target.units)) {
+                    onPendingRemap(
+                        PendingRemap(
+                            target = target,
+                            message = "authored for ${authoredUnits ?: "no units"}, " +
+                                "`${target.name}` is ${target.units ?: "unitless"} — " +
+                                "switch anyway?",
+                        ),
                     )
                 } else {
-                    // A factory-placed gauge (its document id resolves to a
-                    // seeded factory entry) opens read-only with a note
-                    // pointing at Duplicate (issue #68).
-                    val sheetFactory = remember(
-                        entry.id,
-                        sheetGauge.id,
-                        paletteVersion,
-                        editorOpen,
-                    ) {
-                        runCatching { store.isFactoryGauge(sheetGauge.id) }.getOrDefault(false)
+                    val gaugeId = onEditableGaugeId(sheetGaugeValue.id, sheetInstanceValue.pageId)
+                    if (gaugeId != null) {
+                        onPatchChannel(sheetInstanceValue.pageId, gaugeId, target.name)
+                        onSessionChange(session.copy(pickerOpen = false))
                     }
-                    GaugeEditorSheet(
-                        gauge = sheetGauge,
-                        readOnly = sheetFactory,
-                        binding = selectedBinding,
-                        preset = selectedPreset,
-                        facts = editorFacts,
-                        group = groupSection,
-                        channels = catalogue,
-                        canReset = hasBaseline,
-                        message = editorMessage,
-                        paletteMessage = paletteSaveMessage,
-                        onDismiss = {
-                            editorMessage = null
-                            session = session.copy(editorOpen = false, groupEditorOpen = false)
-                        },
-                        onPickChannel = {
-                            // Opening the picker is not an edit: fork a factory
-                            // gauge only when a channel is actually chosen.
-                            session = session.copy(pickerOpen = true)
-                        },
-                        onPreset = { id ->
-                            editableGaugeId(sheetGauge.id, sheetInstance.pageId)?.let { gaugeId ->
-                                patch(sheetInstance.pageId, gaugeId, persist = true) {
-                                    it.copy(motion = MotionOverride(id))
-                                }
-                            }
-                        },
-                        onApply = { min, max, units ->
-                            editableGaugeId(sheetGauge.id, sheetInstance.pageId)?.let { gaugeId ->
-                                applyGauge(gaugeId, min, max, units)
-                            }
-                        },
-                        onApplyThresholds = { thresholds, jitter, fade ->
-                            editableGaugeId(sheetGauge.id, sheetInstance.pageId)?.let { gaugeId ->
-                                applyGaugeOutcome(
-                                    store.setGaugeThresholds(
-                                        entry.id,
-                                        gaugeId,
-                                        thresholds,
-                                        jitter,
-                                        fade,
-                                    ),
-                                )
-                            }
-                        },
-                        onCreateGroup = { name, channel, thresholds, jitter, fade ->
-                            editableGaugeId(sheetGauge.id, sheetInstance.pageId)?.let { gaugeId ->
-                                applyDashOutcome(
-                                    store.createGroup(
-                                        entry.id,
-                                        sheetInstance.pageId,
-                                        gaugeId,
-                                        name,
-                                        channel,
-                                        thresholds,
-                                        jitter,
-                                        fade,
-                                    ),
-                                )
-                            }
-                        },
-                        onJoinGroup = { groupId ->
-                            editableGaugeId(sheetGauge.id, sheetInstance.pageId)?.let { gaugeId ->
-                                applyDashOutcome(
-                                    store.joinGroup(
-                                        entry.id,
-                                        sheetInstance.pageId,
-                                        gaugeId,
-                                        groupId,
-                                    ),
-                                )
-                            }
-                        },
-                        onLeaveGroup = {
-                            editableGaugeId(sheetGauge.id, sheetInstance.pageId)?.let { gaugeId ->
-                                val left = applyDashOutcome(
-                                    store.leaveGroup(
-                                        entry.id,
-                                        sheetInstance.pageId,
-                                        gaugeId,
-                                    ),
-                                )
-                                if (left) session = session.copy(groupEditorOpen = false)
-                            }
-                        },
-                        onEditGroup = {
-                            editorMessage = null
-                            session = session.copy(groupEditorOpen = true)
-                        },
-                        onStateColour = { token, colour ->
-                            editableGaugeId(sheetGauge.id, sheetInstance.pageId)?.let { gaugeId ->
-                                val member = groupSection?.group
-                                if (member != null) {
-                                    // A member owns its per-state look on the
-                                    // placement; the group owns only the thresholds.
-                                    applyDashOutcome(
-                                        store.setMemberStateColour(
-                                            entry.id,
-                                            sheetInstance.pageId,
-                                            gaugeId,
-                                            token,
-                                            colour,
-                                        ),
-                                    )
-                                } else {
-                                    // A standalone gauge's state colours are its
-                                    // base palette, shared by every placement.
-                                    applyGaugeOutcome(
-                                        store.setGaugeStateColour(
-                                            entry.id,
-                                            gaugeId,
-                                            token,
-                                            colour,
-                                        ),
-                                    )
-                                }
-                            }
-                        },
-                        onApplyTypography = { typography ->
-                            // The readout's type is a gauge-document fact: one
-                            // atomic write, then the host rebuilds the gauge.
-                            editableGaugeId(sheetGauge.id, sheetInstance.pageId)?.let { gaugeId ->
-                                applyGaugeOutcome(
-                                    store.setGaugeTypography(
-                                        entry.id,
-                                        gaugeId,
-                                        typography,
-                                    ),
-                                )
-                            }
-                        },
-                        onApplyLabelTypography = { label ->
-                            // The label's authored text + type is a gauge-document
-                            // fact (style.label): one atomic write, then rebuild.
-                            editableGaugeId(sheetGauge.id, sheetInstance.pageId)?.let { gaugeId ->
-                                applyGaugeOutcome(
-                                    store.setGaugeLabelTypography(
-                                        entry.id,
-                                        gaugeId,
-                                        label,
-                                    ),
-                                )
-                            }
-                        },
-                        onSetPictogramImage = { state, image ->
-                            // One state's artwork: upsert/prune the gauge's own
-                            // asset and style.pictogram.images in one atomic write.
-                            editableGaugeId(sheetGauge.id, sheetInstance.pageId)?.let { gaugeId ->
-                                applyGaugeOutcome(
-                                    store.setGaugePictogramImage(
-                                        entry.id,
-                                        gaugeId,
-                                        state,
-                                        image,
-                                    ),
-                                )
-                            }
-                        },
-                        // The palette entry whose document id this gauge carries,
-                        // when exactly one does (issue #65): the editor offers
-                        // replace-or-new only then.
-                        paletteOrigin = remember(entry.id, sheetGauge.id, paletteVersion) {
-                            runCatching { store.paletteOriginFor(sheetGauge.id) }.getOrNull()
-                        },
-                        onSaveToPalette = { name, overwrite ->
-                            saveGaugeToPalette(sheetGauge.id, name, overwrite)
-                        },
-                        onReset = {
-                            // The Baseline's instance is restored into the
-                            // buffer. The gauge document's own facts (its range
-                            // and units) are not a placement and are left alone —
-                            // "Reset to baseline" in the edit bubble restores the
-                            // whole set.
-                            store.resetInstance(
-                                entry.id,
-                                sheetInstance.pageId,
-                                sheetInstance.gaugeRef,
-                            )
-                            pending = pending.without(
-                                sheetInstance.pageId,
-                                sheetInstance.gaugeRef,
-                            )
-                            refreshSession()
-                            editorMessage = null
-                            session = session.copy(editorOpen = false, groupEditorOpen = false)
-                        },
-                    )
                 }
+            },
+        )
+    }
+}
+
+@Composable
+private fun DashboardBackgroundSheetHost(
+    draft: PageBackgroundDraft,
+    entryId: String,
+    store: LibraryStore,
+    onDismiss: () -> Unit,
+    onApplied: (String) -> Unit,
+) {
+    PageBackgroundSheet(
+        draft = draft,
+        onDismiss = onDismiss,
+        onApply = { color, image, removeImage ->
+            // One document write: the page background plus (when an
+            // image was imported) its dashboard-owned asset.
+            val imageId = when {
+                image != null -> image.id
+                removeImage -> null
+                else -> draft.imageId
             }
+            store.setPageBackground(
+                entryId,
+                draft.pageId,
+                color,
+                imageId,
+                image?.toJson(),
+            )
+            onApplied(store.dashJson(entryId).orEmpty())
+        },
+    )
+}
 
-            if (pickerOpen) {
-                ChannelPicker(
-                    gaugeName = sheetGauge.name,
-                    channels = catalogue,
-                    current = selectedBinding,
-                    deviceNote = deviceNote,
-                    onDismiss = { session = session.copy(pickerOpen = false) },
-                    onPick = { target ->
-                        if (authoredInCatalogue && !sameUnits(authoredUnits, target.units)) {
-                            pendingRemap = PendingRemap(
-                                target = target,
-                                message = "authored for ${authoredUnits ?: "no units"}, " +
-                                    "`${target.name}` is ${target.units ?: "unitless"} — " +
-                                    "switch anyway?",
-                            )
-                        } else {
-                            val gaugeId = editableGaugeId(sheetGauge.id, sheetInstance.pageId)
-                            if (gaugeId != null) {
-                                patch(sheetInstance.pageId, gaugeId, persist = true) {
-                                    it.copy(channel = target.name)
-                                }
-                                session = session.copy(pickerOpen = false)
-                            }
-                        }
-                    },
-                )
-            }
-        }
-
-        backgroundDraft?.let { draft ->
-            PageBackgroundSheet(
-                draft = draft,
-                onDismiss = { session = session.copy(backgroundPageId = null) },
-                onApply = { color, image, removeImage ->
-                    // One document write: the page background plus (when an
-                    // image was imported) its dashboard-owned asset.
-                    val imageId = when {
-                        image != null -> image.id
-                        removeImage -> null
-                        else -> draft.imageId
+@Composable
+private fun DashboardRemapHost(
+    pending: PendingRemap?,
+    sheetInstance: PlacedInstance?,
+    sheetGauge: GaugeInfo?,
+    onEditableGaugeId: (gaugeId: String, pageId: String) -> String?,
+    onPatchChannel: (pageId: String, gaugeId: String, channelName: String) -> Unit,
+    onConfirmed: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    pending?.let { remap ->
+        RemapWarningDialog(
+            pending = remap,
+            onConfirm = { target ->
+                if (sheetInstance != null && sheetGauge != null) {
+                    onEditableGaugeId(sheetGauge.id, sheetInstance.pageId)?.let { gaugeId ->
+                        onPatchChannel(sheetInstance.pageId, gaugeId, target.name)
                     }
-                    store.setPageBackground(
-                        entry.id,
-                        draft.pageId,
-                        color,
-                        imageId,
-                        image?.toJson(),
-                    )
-                    dashJson = store.dashJson(entry.id).orEmpty()
-                    refreshSession()
-                    session = session.copy(backgroundPageId = null)
-                },
-            )
-        }
-
-        pendingRemap?.let { pending ->
-            RemapWarningDialog(
-                pending = pending,
-                onConfirm = { target ->
-                    if (sheetInstance != null && sheetGauge != null) {
-                        val gaugeId = editableGaugeId(sheetGauge.id, sheetInstance.pageId)
-                        if (gaugeId != null) {
-                            patch(sheetInstance.pageId, gaugeId, persist = true) {
-                                it.copy(channel = target.name)
-                            }
-                        }
-                    }
-                    session = session.copy(pickerOpen = false)
-                    pendingRemap = null
-                },
-                onDismiss = { pendingRemap = null },
-            )
-        }
-
-        // The never-silently-lose contract's deliberate-exit guard (issue #62):
-        // Done and Back ask before a dirty buffer can be dropped.
-        if (unsavedWarning) {
-            UnsavedChangesDialog(
-                onSave = { saveNow(thenExit = true) },
-                onDiscard = { finishExit(discardBuffer = true) },
-                onStay = { unsavedWarning = false },
-            )
-        }
+                }
+                onConfirmed()
+            },
+            onDismiss = onDismiss,
+        )
     }
 }
 
