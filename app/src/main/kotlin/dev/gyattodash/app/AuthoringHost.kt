@@ -18,6 +18,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.painterResource
@@ -55,11 +56,25 @@ internal class AuthoringHostState(
     val configStore: AuthoringConfigStore,
     val transport: HttpTransport = UrlConnectionTransport(),
     initialRoute: AuthoringRoute = AuthoringRoute.Home,
+    val runManager: AuthoringRunManager? = null,
+    val hostKey: String = "main",
 ) {
-    var route: AuthoringRoute by mutableStateOf(initialRoute)
-        private set
-
     private var nextToken: Int = 1
+
+    var route: AuthoringRoute by mutableStateOf(
+        if (initialRoute is AuthoringRoute.Chat) {
+            initialRoute
+        } else {
+            runManager?.discoverableConversationId(hostKey)?.let { id ->
+                AuthoringRoute.Chat(
+                    conversationId = id,
+                    initialTarget = ConversationTarget(),
+                    token = nextToken++,
+                )
+            } ?: initialRoute
+        },
+    )
+        private set
 
     fun openNewChat(target: ConversationTarget = ConversationTarget()) {
         route = AuthoringRoute.Chat(
@@ -152,6 +167,12 @@ internal fun AuthoringHost(
         AuthoringSkillMissing(onClose)
         return
     }
+    // Production hosts supply the application-scoped manager (issue #92); a
+    // legacy caller without one still gets a working, composition-scoped one.
+    val fallbackManager = remember(state.conversations) {
+        state.runManager ?: AuthoringRunManager(conversations = state.conversations)
+    }
+    val runManager = state.runManager ?: fallbackManager
     AnimatedContent(
         targetState = state.route,
         modifier = Modifier.fillMaxSize(),
@@ -211,7 +232,10 @@ internal fun AuthoringHost(
                     store = state.store,
                     conversations = state.conversations,
                     configStore = state.configStore,
+                    runManager = runManager,
+                    hostKey = state.hostKey,
                     conversationId = route.conversationId,
+                    newChatToken = route.token,
                     initialTarget = route.initialTarget,
                     settings = settings,
                     onSettings = onSettings,

@@ -3,9 +3,6 @@ package dev.gyattodash.app
 import android.app.Activity
 import android.content.Context
 import android.net.Uri
-import android.os.Handler
-import android.os.Looper
-import android.os.SystemClock
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -109,28 +106,21 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.gyattodash.decoder.GaugeLibrary
 import dev.gyattodash.decoder.HttpTransport
-import dev.gyattodash.decoder.LlmAttachment
-import dev.gyattodash.decoder.LlmStreamEvent
 import dev.gyattodash.decoder.PastedDashboards
-import dev.gyattodash.decoder.StreamCancellation
 import dev.gyattodash.decoder.UrlConnectionTransport
 import java.io.File
-import java.util.Base64
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
-
-private data class PendingGauge(val gaugeJson: String, val prefillName: String)
-
-private data class PendingDashboard(val dashboardJson: String, val suggestedName: String)
 
 /** Replies longer than this stream as a compact status + tail instead of re-parsing markdown. */
 private const val STREAM_LONG_TEXT_LIMIT = 6_000
@@ -143,7 +133,10 @@ internal fun AuthoringChatScreen(
     store: LibraryStore,
     conversations: AuthoringConversations,
     configStore: AuthoringConfigStore,
+    runManager: AuthoringRunManager,
+    hostKey: String,
     conversationId: String?,
+    newChatToken: Int,
     initialTarget: ConversationTarget,
     settings: Settings,
     onSettings: (Settings) -> Unit,
@@ -161,16 +154,43 @@ internal fun AuthoringChatScreen(
     var chatMenuOpen by remember { mutableStateOf(false) }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val chat = remember(skillPrompt) {
-        AuthoringChat(
-            configStore = configStore,
-            skillPrompt = skillPrompt,
-            transport = transport,
-        )
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val lifecycle = lifecycleOwner.lifecycle
+
+    val currentRun by runManager.run.collectAsStateWithLifecycle()
+    val attachedRun = currentRun?.takeIf {
+        authoringRunMatchesScreen(it, hostKey, conversationId, newChatToken)
     }
-    // Production chat streams every turn through AuthoringChat.sendStreaming;
-    // the legacy synchronous send() exists only for the engine tests.
-    val mainHandler = remember { Handler(Looper.getMainLooper()) }
+    val busy = attachedRun?.status == AuthoringRunStatus.Running
+    val streamingText = if (busy) attachedRun?.streamingText.orEmpty() else ""
+    val streamingThinking = if (busy) attachedRun?.streamingThinking.orEmpty() else ""
+    val streamingUserText: String? = if (busy) attachedRun?.userText else null
+    val streamingUserPhotos: List<PreparedPhoto> =
+        if (busy) attachedRun?.userPhotos.orEmpty() else emptyList()
+    val completedRun = attachedRun?.takeIf { it.status == AuthoringRunStatus.Completed }
+    val completion = completedRun?.completion
+
+    // Lifecycle-aware presentation policy (issue #92): completion in the
+    // background never launches an Activity/dialog. Only a foreground chat
+    // that observed the run live auto-opens the preview/source picker.
+    var resumed by remember {
+        mutableStateOf(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+    }
+    var liveRunId by remember { mutableStateOf<String?>(null) }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> resumed = true
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> {
+                    resumed = false
+                    liveRunId = null
+                }
+                else -> Unit
+            }
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
 
     var loading by remember { mutableStateOf(conversationId != null) }
     var loadError by remember { mutableStateOf<String?>(null) }
@@ -181,17 +201,17 @@ internal fun AuthoringChatScreen(
     LaunchedEffect(conversationId) {
         val id = conversationId ?: return@LaunchedEffect
         val loaded = withContext(Dispatchers.IO) {
-            val conv = conversations.load(id) ?: return@withContext null
-            val history = conversations.llmHistory(id, conv)
-            conv to history
+            conversations.load(id) ?: return@withContext null
         }
         if (loaded == null) {
             loadError = "This conversation could not be found."
         } else {
-            chat.setHistory(loaded.second)
-            conversation = loaded.first
-            target = loaded.first.target
-            activeId = loaded.first.id
+            val current = conversation
+            if (current == null || current.id != loaded.id || loaded.updatedAt >= current.updatedAt) {
+                conversation = loaded
+            }
+            target = loaded.target
+            activeId = loaded.id
         }
         loading = false
     }
@@ -200,13 +220,6 @@ internal fun AuthoringChatScreen(
     var composerFocused by remember { mutableStateOf(false) }
     var pendingPhotos by remember { mutableStateOf<List<PreparedPhoto>>(emptyList()) }
     var attachMenuOpen by remember { mutableStateOf(false) }
-    var busy by remember { mutableStateOf(false) }
-    var streamingText by remember { mutableStateOf("") }
-    var streamingThinking by remember { mutableStateOf("") }
-    var streamingUserText by remember { mutableStateOf<String?>(null) }
-    var streamingUserPhotos by remember { mutableStateOf<List<PreparedPhoto>>(emptyList()) }
-    var activeCancellation by remember { mutableStateOf<StreamCancellation?>(null) }
-    var sendJob by remember { mutableStateOf<Job?>(null) }
     var ephemeralNotice by remember { mutableStateOf<String?>(null) }
     var thinkingSeconds by remember { mutableStateOf(0) }
 
@@ -556,215 +569,111 @@ internal fun AuthoringChatScreen(
             }
             if (updated != null) {
                 conversation = updated
-                chat.setHistory(
-                    withContext(Dispatchers.IO) {
-                        conversations.llmHistory(id, updated)
-                    },
-                )
                 showLocalNotice("Removed photo \"${attachment.originalName}\" from the conversation.")
             }
         }
     }
 
     fun stopStreaming() {
-        activeCancellation?.cancel()
-        sendJob?.cancel()
+        val run = attachedRun ?: return
+        if (run.status == AuthoringRunStatus.Running) runManager.cancel(run.id)
+    }
+
+    LaunchedEffect(attachedRun?.id, attachedRun?.conversationId) {
+        val createdId = attachedRun?.conversationId
+        if (createdId != null && activeId == null) activeId = createdId
+    }
+
+    var appliedCompletionId by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(completedRun?.id, completedRun?.status) {
+        val run = completedRun ?: return@LaunchedEffect
+        if (appliedCompletionId == run.id) return@LaunchedEffect
+        appliedCompletionId = run.id
+        val done = run.completion ?: return@LaunchedEffect
+        val committed = done.conversation
+        if (committed != null) {
+            val current = conversation
+            if (current == null || current.id != committed.id || committed.updatedAt >= current.updatedAt) {
+                conversation = committed
+            }
+            activeId = committed.id
+        }
+        if (done.ephemeralNotice != null) ephemeralNotice = done.ephemeralNotice
+        if (done.restoreDraft) {
+            if (input.isBlank()) input = run.userText
+            if (pendingPhotos.isEmpty()) pendingPhotos = run.userPhotos
+        }
+    }
+
+    LaunchedEffect(attachedRun?.id, attachedRun?.status, active, resumed) {
+        val run = attachedRun ?: return@LaunchedEffect
+        if (run.status == AuthoringRunStatus.Running) {
+            liveRunId = if (active && resumed) run.id else null
+        }
+    }
+
+    LaunchedEffect(completedRun?.id, active, resumed) {
+        val run = completedRun ?: return@LaunchedEffect
+        if (!AuthoringResultPresentation.shouldAutoOpen(active, resumed, liveRunId == run.id)) {
+            return@LaunchedEffect
+        }
+        liveRunId = null
+        val done = run.completion ?: return@LaunchedEffect
+        if (done.candidateGauge != null) {
+            val candidate = runManager.takeGaugeCandidate(run.id)
+            if (candidate != null) launchGaugePreview(candidate)
+        }
+        if (done.candidateDashboard != null) {
+            val candidate = runManager.takeDashboardCandidate(run.id)
+            if (candidate != null) openSourcePicker(candidate)
+        }
     }
 
     fun send() {
         val text = input.trim()
         if (text.isEmpty() || busy) return
+        if (runManager.isRunning()) {
+            showLocalNotice("AI authoring is already in progress in another chat.")
+            return
+        }
         val sentPhotos = pendingPhotos
-        input = ""
-        pendingPhotos = emptyList()
-        ephemeralNotice = null
-        busy = true
-        streamingText = ""
-        streamingThinking = ""
-        streamingUserText = text
-        streamingUserPhotos = sentPhotos
-        thinkingSeconds = 0
-        val cancellation = StreamCancellation()
-        activeCancellation = cancellation
         val targetSnapshot = target
         val existingTitle = conversation?.title?.takeUnless {
             it == AuthoringConversations.DEFAULT_TITLE
         }
         val activeIdAtSend = activeId
-        val job = scope.launch {
-            val thinkingAcc = StringBuilder()
-            val textAcc = StringBuilder()
-            var lastPost = 0L
-            fun publish(force: Boolean) {
-                val now = SystemClock.uptimeMillis()
-                if (!force && now - lastPost < 80L) return
-                lastPost = now
-                val thinkingSnapshot = thinkingAcc.toString()
-                val textSnapshot = textAcc.toString()
-                mainHandler.post {
-                    if (activeCancellation === cancellation) {
-                        streamingThinking = thinkingSnapshot
-                        streamingText = textSnapshot
-                    }
-                }
+        val completedNow = completedRun
+        if (completedNow != null) {
+            if (pendingGauge == null) pendingGauge = runManager.takeGaugeCandidate(completedNow.id)
+            if (pendingDashboard == null) {
+                pendingDashboard = runManager.takeDashboardCandidate(completedNow.id)
             }
-            var result: AuthoringChat.SendResult? = null
-            try {
-                val options = AuthoringChat.StreamOptions(
-                    attachments = sentPhotos.map {
-                        LlmAttachment(
-                            mimeType = it.mimeType,
-                            base64 = Base64.getEncoder().encodeToString(it.bytes),
-                        )
-                    },
-                    currentDesignJson = targetSnapshot.currentDesignJson,
-                    currentDesignKind = if (targetSnapshot.kind == ConversationTargetKind.UNSET) {
-                        ""
-                    } else {
-                        targetSnapshot.kind.wire
-                    },
-                    fallbackName = targetSnapshot.linkedName ?: existingTitle,
-                    cancellation = cancellation,
-                )
-                result = withContext(Dispatchers.IO) {
-                    chat.sendStreaming(text, options) { event ->
-                        when (event) {
-                            is LlmStreamEvent.ThinkingDelta -> {
-                                thinkingAcc.append(event.text)
-                                publish(false)
-                            }
-                            is LlmStreamEvent.TextDelta -> {
-                                textAcc.append(event.text)
-                                publish(false)
-                            }
-                        }
-                    }
-                }
-                publish(true)
-            } catch (e: CancellationException) {
-                result = AuthoringChat.SendResult.Cancelled()
-            } catch (e: Exception) {
-                result = AuthoringChat.SendResult.Failed(
-                    "The provider request failed: ${e.message ?: e.javaClass.simpleName}",
-                )
-            }
-            val streamThinking = thinkingAcc.toString().ifBlank { null }
-            val finalResult = result ?: AuthoringChat.SendResult.Cancelled()
-            val replyText = replyTextOf(finalResult)
-            val resultThinking = thinkingOf(finalResult) ?: streamThinking
-            val reasoningMeta = reasoningMetaOf(finalResult)
-            val notices = mutableListOf<String>()
-            var candidateGauge: PendingGauge? = null
-            var candidateDashboard: PendingDashboard? = null
-            var restoreDraft = false
-            when (finalResult) {
-                is AuthoringChat.SendResult.NotConfigured -> {
-                    notices += finalResult.message
-                    restoreDraft = true
-                }
-                is AuthoringChat.SendResult.Failed -> {
-                    notices += finalResult.message
-                    restoreDraft = true
-                }
-                is AuthoringChat.SendResult.Cancelled -> {
-                    notices += finalResult.message
-                    restoreDraft = true
-                }
-                is AuthoringChat.SendResult.NoJson -> notices += finalResult.message
-                is AuthoringChat.SendResult.Refused -> notices +=
-                    "The design was refused: ${finalResult.message}\n" +
-                    "The conversation is still open — ask the model to fix it and send again."
-                is AuthoringChat.SendResult.Candidate -> {
-                    val fallbackName = targetSnapshot.linkedName ?: existingTitle
-                    val suggested = AuthoringConversations.suggestedName(
-                        candidateName = finalResult.gaugeName,
-                        fallback = fallbackName,
-                        default = "Gauge",
-                    )
-                    notices += "Validated \"${finalResult.gaugeName}\". Opening the preview — " +
-                        "confirm \"${AuthoringChat.PREVIEW_CONFIRM_LABEL}\" to add it, or Back to cancel."
-                    candidateGauge = PendingGauge(finalResult.gaugeJson, suggested)
-                }
-                is AuthoringChat.SendResult.CandidateDashboard -> {
-                    notices += "Validated dashboard \"${finalResult.suggestedName}\". " +
-                        "Choose a channels source to preview it."
-                    candidateDashboard = PendingDashboard(
-                        dashboardJson = finalResult.dashboardJson,
-                        suggestedName = finalResult.suggestedName,
-                    )
-                }
-                else -> notices += "The provider returned an unexpected result."
-            }
-            var persisted: Conversation? = null
-            var ephemeral: String? = null
-            withContext(NonCancellable + Dispatchers.IO) {
-                if (replyText != null) {
-                    val conv0 = activeIdAtSend?.let { conversations.load(it) }
-                        ?: conversations.create(target = targetSnapshot)
-                    val attachments = sentPhotos.mapNotNull { photo ->
-                        conversations.storeImage(
-                            conv0.id,
-                            photo.bytes,
-                            photo.mimeType,
-                            photo.name,
-                        )
-                    }
-                    var conv = conversations.appendMessage(
-                        conv0.id,
-                        ConversationRole.USER,
-                        text,
-                        attachments = attachments,
-                    ) ?: conv0
-                    conv = conversations.appendMessage(
-                        conv.id,
-                        ConversationRole.ASSISTANT,
-                        replyText,
-                        thinking = resultThinking,
-                        reasoningMeta = reasoningMeta,
-                    ) ?: conv
-                    for (notice in notices) {
-                        conv = conversations.appendMessage(
-                            conv.id,
-                            ConversationRole.NOTICE,
-                            notice,
-                        ) ?: conv
-                    }
-                    persisted = conv
-                } else {
-                    val id = activeIdAtSend
-                    val notice = notices.firstOrNull()
-                    if (id != null && notice != null) {
-                        persisted = conversations.appendMessage(
-                            id,
-                            ConversationRole.NOTICE,
-                            notice,
-                        )
-                    } else if (notice != null) {
-                        ephemeral = notice
-                    }
-                }
-            }
-            val committed = persisted
-            if (committed != null) {
-                conversation = committed
-                activeId = committed.id
-            }
-            if (ephemeral != null) ephemeralNotice = ephemeral
-            if (restoreDraft) {
-                if (input.isBlank()) input = text
-                if (pendingPhotos.isEmpty()) pendingPhotos = sentPhotos
-            }
-            streamingText = ""
-            streamingThinking = ""
-            streamingUserText = null
-            streamingUserPhotos = emptyList()
-            busy = false
-            activeCancellation = null
-            sendJob = null
-            if (candidateGauge != null) launchGaugePreview(candidateGauge)
-            if (candidateDashboard != null) openSourcePicker(candidateDashboard)
         }
-        sendJob = job
+        input = ""
+        pendingPhotos = emptyList()
+        ephemeralNotice = null
+        thinkingSeconds = 0
+        val started = runManager.start(
+            AuthoringRunRequest(
+                host = hostKey,
+                conversationId = activeIdAtSend,
+                newChatToken = newChatToken,
+                target = targetSnapshot,
+                existingTitle = existingTitle,
+                userText = text,
+                photos = sentPhotos,
+            ),
+            AuthoringChatTurnSender(
+                configStore = configStore,
+                skillPrompt = skillPrompt,
+                transport = transport,
+            ),
+        )
+        if (started is AuthoringRunStart.Busy) {
+            if (input.isBlank()) input = text
+            if (pendingPhotos.isEmpty()) pendingPhotos = sentPhotos
+            showLocalNotice("AI authoring is already in progress in another chat.")
+        }
     }
 
     LaunchedEffect(busy, streamingThinking.isNotBlank(), streamingText.isNotBlank()) {
@@ -787,11 +696,14 @@ internal fun AuthoringChatScreen(
             info.totalItemsCount == 0 || last >= info.totalItemsCount - 2
         }
     }
+    val displayGauge = pendingGauge ?: completedRun?.completion?.candidateGauge
+    val displayDashboard = pendingDashboard ?: completedRun?.completion?.candidateDashboard
     val showWelcome = messages.isEmpty() && !busy && streamingUserText == null
     val itemCount = messages.size +
         (if (streamingUserText != null) 1 else 0) +
         (if (busy) 1 else 0) +
-        (if (pendingDashboard != null) 1 else 0) +
+        (if (displayDashboard != null) 1 else 0) +
+        (if (displayGauge != null) 1 else 0) +
         (if (ephemeralNotice != null) 1 else 0) +
         (if (showWelcome) 1 else 0)
     LaunchedEffect(itemCount, streamingText.length / 256) {
@@ -1041,7 +953,7 @@ internal fun AuthoringChatScreen(
                         }
                     }
                 }
-                pendingDashboard?.let { candidate ->
+                displayDashboard?.let { candidate ->
                     item(key = "pending-dashboard") {
                         Box(
                             modifier = Modifier.animateItem(
@@ -1057,8 +969,55 @@ internal fun AuthoringChatScreen(
                                 PendingDashboardCard(
                                     candidate = candidate,
                                     busy = sourceBusy,
-                                    onPreview = { openSourcePicker(candidate) },
-                                    onDismiss = { pendingDashboard = null },
+                                    onPreview = {
+                                        val chosen = pendingDashboard ?: completedRun?.let {
+                                            runManager.takeDashboardCandidate(it.id)
+                                        }
+                                        if (chosen != null) {
+                                            pendingDashboard = chosen
+                                            openSourcePicker(chosen)
+                                        }
+                                    },
+                                    onDismiss = {
+                                        if (pendingDashboard != null) {
+                                            pendingDashboard = null
+                                        } else {
+                                            completedRun?.let { runManager.takeDashboardCandidate(it.id) }
+                                        }
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+                displayGauge?.let { candidate ->
+                    item(key = "pending-gauge") {
+                        Box(
+                            modifier = Modifier.animateItem(
+                                fadeInSpec = tween(durationMillis = 200),
+                                placementSpec = spring(
+                                    dampingRatio = Spring.DampingRatioNoBouncy,
+                                    stiffness = Spring.StiffnessMediumLow,
+                                ),
+                                fadeOutSpec = tween(durationMillis = 150),
+                            ),
+                        ) {
+                            RevealOnMount {
+                                PendingGaugeCard(
+                                    candidate = candidate,
+                                    onPreview = {
+                                        val chosen = pendingGauge ?: completedRun?.let {
+                                            runManager.takeGaugeCandidate(it.id)
+                                        }
+                                        if (chosen != null) launchGaugePreview(chosen)
+                                    },
+                                    onDismiss = {
+                                        if (pendingGauge != null) {
+                                            pendingGauge = null
+                                        } else {
+                                            completedRun?.let { runManager.takeGaugeCandidate(it.id) }
+                                        }
+                                    },
                                 )
                             }
                         }
@@ -1297,30 +1256,6 @@ internal fun AuthoringChatScreen(
             )
         }
     }
-}
-
-private fun replyTextOf(result: AuthoringChat.SendResult): String? = when (result) {
-    is AuthoringChat.SendResult.NoJson -> result.reply
-    is AuthoringChat.SendResult.Refused -> result.reply
-    is AuthoringChat.SendResult.Candidate -> result.reply
-    is AuthoringChat.SendResult.CandidateDashboard -> result.reply
-    else -> null
-}
-
-private fun thinkingOf(result: AuthoringChat.SendResult): String? = when (result) {
-    is AuthoringChat.SendResult.NoJson -> result.thinking
-    is AuthoringChat.SendResult.Refused -> result.thinking
-    is AuthoringChat.SendResult.Candidate -> result.thinking
-    is AuthoringChat.SendResult.CandidateDashboard -> result.thinking
-    else -> null
-}
-
-private fun reasoningMetaOf(result: AuthoringChat.SendResult): String? = when (result) {
-    is AuthoringChat.SendResult.NoJson -> result.reasoningMeta
-    is AuthoringChat.SendResult.Refused -> result.reasoningMeta
-    is AuthoringChat.SendResult.Candidate -> result.reasoningMeta
-    is AuthoringChat.SendResult.CandidateDashboard -> result.reasoningMeta
-    else -> null
 }
 
 private fun targetSubtitle(target: ConversationTarget): String {
@@ -1847,6 +1782,55 @@ private fun NoticeBubble(text: String) {
                 modifier = Modifier.weight(1f),
                 style = MaterialTheme.typography.bodySmall,
             )
+        }
+    }
+}
+
+@Composable
+private fun PendingGaugeCard(
+    candidate: PendingGauge,
+    onPreview: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    Surface(
+        shape = MaterialTheme.shapes.large,
+        color = MaterialTheme.colorScheme.secondaryContainer,
+        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(modifier = Modifier.padding(12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Surface(
+                    modifier = Modifier.size(32.dp),
+                    shape = MaterialTheme.shapes.medium,
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.18f),
+                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            painterResource(R.drawable.ic_auto_awesome),
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    "Gauge \"${candidate.prefillName}\" is ready to preview.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            Spacer(Modifier.height(6.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                TextButton(onClick = onDismiss) { Text("Dismiss") }
+                Spacer(Modifier.width(4.dp))
+                Button(onClick = onPreview) { Text("Preview…") }
+            }
         }
     }
 }

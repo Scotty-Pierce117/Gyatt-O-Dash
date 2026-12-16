@@ -28,7 +28,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -61,7 +60,8 @@ class AuthoringActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableGyattEdgeToEdge()
         val skill = AuthoringPack.read(this)
-        val conversations = AuthoringConversations(File(filesDir, "authoring_conversations"))
+        val authoringRuns = (application as GyattApp).authoringRuns
+        val conversations = authoringRuns.conversations
         val configStore = EncryptedAuthoringConfigStore(this)
         val library = LibraryStore(this)
         val settingsStore = SettingsStore(this)
@@ -79,6 +79,8 @@ class AuthoringActivity : ComponentActivity() {
             conversations = conversations,
             configStore = configStore,
             initialRoute = authoringInitialRoute(launch),
+            runManager = authoringRuns,
+            hostKey = "standalone",
         )
         setContent {
             var settings by remember { mutableStateOf(settingsStore.load()) }

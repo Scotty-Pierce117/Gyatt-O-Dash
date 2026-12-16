@@ -26,6 +26,11 @@
 
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
+    <!-- AI authoring keeps its streaming turn alive while the app is backgrounded. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <!-- Optional: if granted the ongoing authoring notification is visible; the
+         foreground service still runs and never blocks sending when denied. -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- In-app authoring talks to the user's configured LLM provider endpoint. -->
     <uses-permission android:name="android.permission.INTERNET" />
 
@@ -103,6 +108,11 @@
         <service
             android:name=".LinkService"
             android:foregroundServiceType="connectedDevice" />
+
+        <service
+            android:name=".AuthoringRunService"
+            android:foregroundServiceType="dataSync"
+            android:exported="false" />
 
         <provider
             android:name="androidx.core.content.FileProvider"

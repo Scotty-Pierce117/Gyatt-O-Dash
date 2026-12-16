@@ -67,7 +67,6 @@ import androidx.compose.ui.zIndex
 import androidx.core.content.FileProvider
 import dev.gyattodash.decoder.Exports
 import dev.gyattodash.decoder.LlmProviderConfig
-import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
@@ -113,13 +112,16 @@ class MainActivity : ComponentActivity() {
         }
         val settingsStore = SettingsStore(this)
         val authoringConfigStore = EncryptedAuthoringConfigStore(this)
-        // The embedded AI tab shares its persisted conversation store, skill
-        // and config with the standalone AuthoringActivity wrapper.
+        val authoringRuns = (application as GyattApp).authoringRuns
+        // The embedded AI tab shares its persisted conversation store, skill,
+        // config and process-lifetime run manager with the standalone wrapper.
         val authoringState = AuthoringHostState(
             skillPrompt = AuthoringPack.read(this),
             store = store,
-            conversations = AuthoringConversations(File(filesDir, "authoring_conversations")),
+            conversations = authoringRuns.conversations,
             configStore = authoringConfigStore,
+            runManager = authoringRuns,
+            hostKey = "main",
         )
         setContent {
             var settings by remember { mutableStateOf(settingsStore.load()) }
