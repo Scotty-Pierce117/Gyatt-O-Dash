@@ -1322,35 +1322,6 @@ private fun targetSubtitle(target: ConversationTarget): String {
     return if (name != null) "$label · $name" else label
 }
 
-/**
- * Expands and fades content as it first enters composition. Used for transient
- * chat cards that appear as a LazyColumn item (the item's own animateItem still
- * handles its list placement/exit); initial visible=true alone would snap in.
- */
-@Composable
-private fun RevealOnMount(
-    modifier: Modifier = Modifier,
-    content: @Composable () -> Unit,
-) {
-    val visibleState = remember {
-        MutableTransitionState(false).apply { targetState = true }
-    }
-    AnimatedVisibility(
-        visibleState = visibleState,
-        modifier = modifier,
-        enter = fadeIn(tween(durationMillis = 180)) + expandVertically(
-            animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
-            expandFrom = Alignment.Top,
-        ),
-        exit = fadeOut(tween(durationMillis = 120)) + shrinkVertically(
-            animationSpec = tween(durationMillis = 160, easing = FastOutLinearInEasing),
-            shrinkTowards = Alignment.Top,
-        ),
-    ) {
-        content()
-    }
-}
-
 @Composable
 private fun AttachmentAction(
     title: String,

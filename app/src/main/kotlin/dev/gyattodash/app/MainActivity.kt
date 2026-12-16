@@ -55,6 +55,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
@@ -313,6 +314,18 @@ internal fun App(
     // Cold launch lands on the Dashboards tab (issue #46); opening still uses
     // the library state switch below rather than a navigation library.
     var openId by rememberSaveable { mutableStateOf<String?>(null) }
+    // Dashboard close is a two-step fade-through scrim instead of an alpha or
+    // scale transform on the dashboard WebView (transforming the AndroidView
+    // layer is unsafe and can flicker on re-raster). The close request is
+    // saveable so a rotation during the fade restarts and still clears openId
+    // instead of stranding the dashboard open; after clear, the same scrim
+    // fades off the returning tab. Touches are consumed only while the
+    // dashboard is still closing, not while the revealed tab is tappable. Back
+    // while closing re-enters onBack, which ignores an in-flight close; any
+    // unsaved-changes dialog stays inside DashboardScreen before onBack runs.
+    var closingId by rememberSaveable { mutableStateOf<String?>(null) }
+    var closeReveal by remember { mutableStateOf(false) }
+    val closeScrim = remember { Animatable(0f) }
     var selectedTab by rememberSaveable { mutableStateOf(AppTab.Dashboards) }
     // Previous top-level tab for the shared-axis transition direction. A
     // dashboard open/close or a full-screen takeover leaves selectedTab alone,
@@ -568,6 +581,47 @@ internal fun App(
     // so only entries with a Baseline are offered as a channels source.
     val donors = remember(entries) { store.channelSources() }
 
+    // Fade the closing scrim over the still-live dashboard, then clear the
+    // dashboard composition atomically and let the reveal effect fade the
+    // scrim off the returning tab. The id guard keeps a stale close (or a
+    // reopened dashboard) from clearing the wrong entry.
+    LaunchedEffect(closingId, open?.id) {
+        val closing = closingId ?: return@LaunchedEffect
+        if (open?.id != closing) {
+            closingId = null
+            return@LaunchedEffect
+        }
+        closeScrim.snapTo(0f)
+        closeScrim.animateTo(
+            targetValue = 1f,
+            animationSpec = tween(durationMillis = 140, easing = FastOutLinearInEasing),
+        )
+        if (closingId == closing) {
+            closingId = null
+            openId = null
+            selectedTab = AppTab.Dashboards
+            closeReveal = true
+            // The surface may have cached a thumbnail while it was open.
+            entries = store.entries()
+        }
+    }
+    LaunchedEffect(closeReveal) {
+        if (!closeReveal) return@LaunchedEffect
+        closeScrim.animateTo(
+            targetValue = 0f,
+            animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
+        )
+        closeReveal = false
+    }
+    // A quick reopen supersedes the tab reveal; the dashboard's own reveal
+    // takes over immediately instead of stacking two scrims.
+    LaunchedEffect(openId) {
+        if (openId != null && closeReveal) {
+            closeReveal = false
+            closeScrim.snapTo(0f)
+        }
+    }
+
     // One activity, two surfaces: opening and closing a dashboard swaps state
     // instead of stacking destinations, so repeated open/Back cycles cannot
     // leave duplicate libraries behind the user (issue #46).
@@ -704,6 +758,10 @@ internal fun App(
                     )
                 }
             },
+            // Material 3's SnackbarHost already wraps snackbar content in
+            // FadeInFadeOutWithScale (fade + scale enter/exit), so this default
+            // host supplies the snackbar motion for Undo and message snackbars
+            // without animating per-frame content.
             snackbarHost = { SnackbarHost(snackbarHostState) },
         ) { padding ->
             Box(
@@ -905,7 +963,7 @@ internal fun App(
             // an index row; Accept indexes it and stays on the dashboard,
             // Discard deletes the staged files and returns to the paste screen.
             val opened = remember(activeStaged.stagedId) { store.open(activeStaged.stagedId) }
-            FullScreenReveal(scrim = Color.Black) {
+            FullScreenReveal(scrim = MaterialTheme.colorScheme.surfaceContainerLowest) {
                 DashboardScreen(
                     entry = activeStaged.entry,
                     bundle = (opened as? OpenResult.Ready)?.bundle,
@@ -966,7 +1024,7 @@ internal fun App(
             // Opening is a store decision, not a composition one: an unreadable
             // document comes back with its reason and the screen says so.
             val opened = remember(open.id) { store.open(open.id) }
-            FullScreenReveal(scrim = Color.Black) {
+            FullScreenReveal(scrim = MaterialTheme.colorScheme.surfaceContainerLowest) {
                 DashboardScreen(
                     entry = open,
                     bundle = (opened as? OpenResult.Ready)?.bundle,
@@ -978,10 +1036,10 @@ internal fun App(
                     authoringConfig = authoringConfig,
                     onAuthoringConfig = onAuthoringConfig,
                     onBack = {
-                        openId = null
-                        selectedTab = AppTab.Dashboards
-                        // The surface may have cached a thumbnail while it was open.
-                        entries = store.entries()
+                        // A repeated Back during the fade-through close is
+                        // ignored; the closing effect clears openId and refreshes
+                        // the cached library thumbnail once the scrim is opaque.
+                        if (closingId == null) closingId = open.id
                     },
                     onOrientation = { orientation ->
                         entries = entries.map {
@@ -999,6 +1057,31 @@ internal fun App(
                     },
                 )
             }
+        }
+        if (closingId != null || closeReveal) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer { alpha = closeScrim.value }
+                    .background(MaterialTheme.colorScheme.surfaceContainerLowest)
+                    .then(
+                        if (closingId != null) {
+                            // Block interaction only while the opaque close is
+                            // forming over the still-live WebView; the reveal
+                            // phase passes touches through so a quick reopen is
+                            // never delayed by the fading scrim.
+                            Modifier.pointerInput(closingId) {
+                                awaitPointerEventScope {
+                                    while (true) {
+                                        awaitPointerEvent().changes.forEach { it.consume() }
+                                    }
+                                }
+                            }
+                        } else {
+                            Modifier
+                        },
+                    ),
+            )
         }
     }
 

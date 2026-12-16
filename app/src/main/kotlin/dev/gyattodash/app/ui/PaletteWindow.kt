@@ -724,7 +724,7 @@ internal fun PaletteWindowScreen(
                                 .weight(1f)
                                 .fillMaxWidth(),
                             shape = MaterialTheme.shapes.medium,
-                            color = Color.Black,
+                            color = MaterialTheme.colorScheme.surfaceContainerLowest,
                         ) {
                             PreviewGaugeSurface(
                                 gaugeJson = preview.document.toString(),
@@ -735,11 +735,11 @@ internal fun PaletteWindowScreen(
                     }
                 }
             }
-            val editEnabled = preview != null && !placing
+            val actionEnabled = preview != null && !placing
             val editInteraction = remember { MutableInteractionSource() }
             val placeInteraction = remember { MutableInteractionSource() }
             val editContainer by animateColorAsState(
-                targetValue = if (editEnabled) {
+                targetValue = if (actionEnabled) {
                     MaterialTheme.colorScheme.secondaryContainer
                 } else {
                     MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f)
@@ -748,7 +748,7 @@ internal fun PaletteWindowScreen(
                 label = "paletteEditContainer",
             )
             val editContent by animateColorAsState(
-                targetValue = if (editEnabled) {
+                targetValue = if (actionEnabled) {
                     MaterialTheme.colorScheme.onSecondaryContainer
                 } else {
                     MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
@@ -757,7 +757,7 @@ internal fun PaletteWindowScreen(
                 label = "paletteEditContent",
             )
             val placeContainer by animateColorAsState(
-                targetValue = if (editEnabled) {
+                targetValue = if (actionEnabled) {
                     MaterialTheme.colorScheme.primary
                 } else {
                     MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f)
@@ -766,7 +766,7 @@ internal fun PaletteWindowScreen(
                 label = "palettePlaceContainer",
             )
             val placeContent by animateColorAsState(
-                targetValue = if (editEnabled) {
+                targetValue = if (actionEnabled) {
                     MaterialTheme.colorScheme.onPrimary
                 } else {
                     MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
@@ -782,10 +782,10 @@ internal fun PaletteWindowScreen(
             ) {
                 FilledTonalButton(
                     onClick = { openTransientEditor() },
-                    enabled = editEnabled,
+                    enabled = actionEnabled,
                     modifier = Modifier
                         .weight(1f)
-                        .pressScale(editInteraction, enabled = editEnabled),
+                        .pressScale(editInteraction, enabled = actionEnabled),
                     colors = ButtonDefaults.filledTonalButtonColors(
                         containerColor = editContainer,
                         contentColor = editContent,
@@ -807,10 +807,10 @@ internal fun PaletteWindowScreen(
                         val selected = selection.preview ?: return@Button
                         place(selected)
                     },
-                    enabled = editEnabled,
+                    enabled = actionEnabled,
                     modifier = Modifier
                         .weight(1f)
-                        .pressScale(placeInteraction, enabled = editEnabled),
+                        .pressScale(placeInteraction, enabled = actionEnabled),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = placeContainer,
                         contentColor = placeContent,

@@ -22,8 +22,12 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -48,7 +52,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import org.json.JSONObject
@@ -66,6 +69,11 @@ import org.json.JSONObject
  * ([EXTRA_EDITABLE_NAME]). The window itself performs no placement or write;
  * it reports `RESULT_OK` with the action id and the confirmed name
  * ([EXTRA_CHOSEN_NAME]), or `RESULT_CANCELED` on Back.
+ *
+ * Activity-level window enter/exit transitions are intentionally skipped here
+ * (like the palette and standalone authoring windows) to avoid WebView
+ * first-paint/edge-to-edge inset flicker and window-transition risk; a future
+ * follow-up can revisit shared window transitions once the preview is warm.
  */
 class PreviewActivity : ComponentActivity() {
 
@@ -233,9 +241,13 @@ private fun PreviewScreen(
                 tonalElevation = 3.dp,
             ) {
                 Row(
+                    // Union IME with navigation bars so the action bar sits
+                    // directly above the keyboard, with no stacked nav-bar gap
+                    // above the IME; Scaffold's content padding keeps the
+                    // name field and preview above this bar.
                     modifier = Modifier
                         .fillMaxWidth()
-                        .navigationBarsPadding()
+                        .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))
                         .padding(horizontal = 16.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -303,7 +315,7 @@ private fun PreviewScreen(
                     .weight(1f)
                     .fillMaxWidth(),
                 shape = MaterialTheme.shapes.large,
-                color = Color.Black,
+                color = MaterialTheme.colorScheme.surfaceContainerLowest,
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
             ) {
                 PreviewGaugeSurface(

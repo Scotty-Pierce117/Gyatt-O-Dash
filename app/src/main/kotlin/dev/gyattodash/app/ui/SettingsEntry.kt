@@ -11,11 +11,9 @@ import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.FastOutLinearInEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -349,26 +347,18 @@ internal fun SettingsScreen(
                             label = { Text("Model") },
                             supportingText = { Text(modelHint(currentProvider)) },
                             trailingIcon = {
-                                androidx.compose.animation.AnimatedVisibility(
-                                    visible = modelOptions.isNotEmpty(),
-                                    enter = fadeIn(tween(durationMillis = 160)) +
-                                        expandHorizontally(
-                                            animationSpec = tween(durationMillis = 180),
-                                        ),
-                                    exit = fadeOut(tween(durationMillis = 100)) +
-                                        shrinkHorizontally(
-                                            animationSpec = tween(durationMillis = 140),
-                                        ),
+                                IconButton(
+                                    onClick = { modelMenuOpen = true },
+                                    // Keep the dropdown affordance permanently
+                                    // present; it is disabled (with animated
+                                    // tint) until models have been fetched.
+                                    enabled = modelOptions.isNotEmpty(),
                                 ) {
-                                    IconButton(
-                                        onClick = { modelMenuOpen = true },
-                                    ) {
-                                        Icon(
-                                            Icons.Filled.ArrowDropDown,
-                                            contentDescription = "Choose from loaded models",
-                                            tint = modelArrowTint,
-                                        )
-                                    }
+                                    Icon(
+                                        Icons.Filled.ArrowDropDown,
+                                        contentDescription = "Choose from loaded models",
+                                        tint = modelArrowTint,
+                                    )
                                 }
                             },
                         )

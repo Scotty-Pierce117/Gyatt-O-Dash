@@ -19,6 +19,11 @@ import dev.gyattodash.decoder.PaletteExpansion
  * window ([PreviewActivity]). Placement goes through [PalettePlacement] to the
  * dashboard's existing add-through-session path, and the window stays open
  * with its expansion state intact for the next add.
+ *
+ * Activity-level window enter/exit transitions are intentionally skipped here
+ * to avoid WebView first-paint/edge-to-edge inset flicker and window-transition
+ * risk; a clear follow-up candidate is a shared window transition once the
+ * preview surface has reported its first paint.
  */
 class PaletteWindowActivity : ComponentActivity() {
 

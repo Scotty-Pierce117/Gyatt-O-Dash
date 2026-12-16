@@ -49,6 +49,11 @@ import kotlinx.coroutines.withContext
  * this Activity remains the standalone wrapper for existing callers such as
  * the palette window's "Revise with AI…", sharing the persisted conversation
  * store and using the same [AuthoringHostState].
+ *
+ * Activity-level window enter/exit transitions are intentionally skipped here
+ * (like the palette and preview windows) to avoid edge-to-edge inset flicker
+ * and WebView first-paint/window-transition risk; a follow-up can add a shared
+ * window transition once the embedded surface is warm.
  */
 class AuthoringActivity : ComponentActivity() {
 

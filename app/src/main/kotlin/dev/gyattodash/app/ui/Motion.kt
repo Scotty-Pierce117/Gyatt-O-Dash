@@ -1,11 +1,21 @@
 package dev.gyattodash.app
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutLinearInEasing
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 
@@ -30,5 +40,34 @@ internal fun Modifier.pressScale(
     return this.graphicsLayer {
         scaleX = scale.value
         scaleY = scale.value
+    }
+}
+
+/**
+ * Expands and fades content as it first enters composition: transient chat
+ * cards, source rows and picker prompts that mount in place should not snap in.
+ * The list's own item animation still handles placement and exit.
+ */
+@Composable
+internal fun RevealOnMount(
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+) {
+    val visibleState = remember {
+        MutableTransitionState(false).apply { targetState = true }
+    }
+    AnimatedVisibility(
+        visibleState = visibleState,
+        modifier = modifier,
+        enter = fadeIn(tween(durationMillis = 180)) + expandVertically(
+            animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+            expandFrom = Alignment.Top,
+        ),
+        exit = fadeOut(tween(durationMillis = 120)) + shrinkVertically(
+            animationSpec = tween(durationMillis = 160, easing = FastOutLinearInEasing),
+            shrinkTowards = Alignment.Top,
+        ),
+    ) {
+        content()
     }
 }

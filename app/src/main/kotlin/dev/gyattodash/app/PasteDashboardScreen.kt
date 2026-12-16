@@ -5,7 +5,6 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutLinearInEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -405,7 +404,7 @@ fun PasteDashboardScreen(
                     Spacer(Modifier.height(4.dp))
                     when (val choice = DashboardPasteUi.sourceChoice(sources)) {
                         is DashboardPasteUi.SourceChoice.None -> {
-                            PasteRevealOnMount {
+                            RevealOnMount {
                                 Surface(
                                     modifier = Modifier.fillMaxWidth(),
                                     shape = MaterialTheme.shapes.large,
@@ -496,35 +495,13 @@ fun PasteDashboardScreen(
 private fun PastedDashboard.pagesLabel(): String =
     if (gauges.size == 1) "1 gauge" else "${gauges.size} gauges"
 
-/**
- * Expands/fades a block as it first enters composition (the ADR 0004
- * no-source card and each channel source row when validation opens the picker).
- */
-@Composable
-private fun PasteRevealOnMount(content: @Composable () -> Unit) {
-    val visibleState = remember {
-        MutableTransitionState(false).apply { targetState = true }
-    }
-    AnimatedVisibility(
-        visibleState = visibleState,
-        enter = fadeIn(tween(durationMillis = 160)) + expandVertically(
-            animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
-        ),
-        exit = fadeOut(tween(durationMillis = 100)) + shrinkVertically(
-            animationSpec = tween(durationMillis = 160, easing = FastOutLinearInEasing),
-        ),
-    ) {
-        content()
-    }
-}
-
 @Composable
 internal fun SourceRow(
     entry: LibraryEntry,
     selected: Boolean,
     onClick: () -> Unit,
 ) {
-    PasteRevealOnMount {
+    RevealOnMount {
         val signature = entry.signature?.trim()?.takeIf { it.isNotEmpty() }
         val container by animateColorAsState(
             targetValue = if (selected) {
