@@ -181,6 +181,156 @@ class AuthoringConversationsTest {
         )
     }
 
+    private val validGaugeJson = """
+        {
+          "schema_version": 2,
+          "id": "g1",
+          "name": "  Oil Pressure  ",
+          "data": {"channel": "oilPressure", "range": {"min": 0, "max": 120}},
+          "renderer": {"id": "analog-dial"}
+        }
+    """.trimIndent()
+
+    private val validDashboardJson = """
+        {
+          "kind": "gdash",
+          "format_version": 2,
+          "min_reader": 2,
+          "channels": {},
+          "dash": {
+            "schema_version": 2,
+            "name": "  Track Dash  ",
+            "pages": [{"id": "main", "name": "Main", "items": []}]
+          },
+          "gauges": []
+        }
+    """.trimIndent()
+
+    @Test
+    fun `candidate metadata derives valid gauge and dashboard replies and rejects prose or invalid json`() {
+        val gaugeReply = "Sure — here is the gauge:\n```json\n$validGaugeJson\n```"
+        assertEquals(
+            ConversationCandidate(ConversationTargetKind.GAUGE, "Oil Pressure"),
+            ConversationCandidates.derive(gaugeReply),
+        )
+
+        val dashboardReply = "Here is your dashboard bundle:\n$validDashboardJson"
+        assertEquals(
+            ConversationCandidate(ConversationTargetKind.DASHBOARD, "Track Dash"),
+            ConversationCandidates.derive(dashboardReply),
+        )
+
+        // Prose, malformed JSON and a refused document are not candidates.
+        assertNull(ConversationCandidates.derive("Just some advice about gauges."))
+        assertNull(ConversationCandidates.derive("```json\n{ not json }\n```"))
+        assertNull(
+            ConversationCandidates.derive(
+                validGaugeJson.replace("\"schema_version\": 2", "\"schema_version\": 3"),
+            ),
+        )
+        assertNull(
+            ConversationCandidates.derive(
+                validDashboardJson.replace("\"format_version\": 2", "\"format_version\": 1"),
+            ),
+        )
+
+        // The 64-character name cap is applied to stored metadata.
+        val longGauge = validGaugeJson.replace("Oil Pressure", "g".repeat(90))
+        assertEquals(
+            64,
+            ConversationCandidates.derive(longGauge)!!.name.length,
+        )
+    }
+
+    @Test
+    fun `candidate metadata round-trips through conversation json and old files hydrate once`() {
+        val root = tempRoot()
+        var clock = 1_000L
+        val store = AuthoringConversations(root) { clock }
+        val conversation = store.create()
+        val appended = present(
+            store.appendMessage(
+                conversation.id,
+                ConversationRole.ASSISTANT,
+                "Here it is:\n$validGaugeJson",
+            ),
+        )
+        val storedMessage = appended.messages.single()
+        assertEquals(
+            ConversationCandidate(ConversationTargetKind.GAUGE, "Oil Pressure"),
+            storedMessage.candidate,
+        )
+        assertTrue(storedMessage.candidateChecked)
+        val jsonFile = File(root, "${conversation.id}/conversation.json")
+        assertTrue(jsonFile.readText().contains("\"candidate\""))
+
+        // It survives a fresh store / reopen without re-deriving.
+        var derivations = 0
+        val reopened = present(
+            AuthoringConversations(
+                root,
+                deriveCandidate = {
+                    derivations += 1
+                    ConversationCandidate(ConversationTargetKind.DASHBOARD, "Wrong")
+                },
+            ).load(conversation.id),
+        )
+        assertEquals(0, derivations)
+        assertEquals(
+            ConversationCandidate(ConversationTargetKind.GAUGE, "Oil Pressure"),
+            reopened.messages.single().candidate,
+        )
+
+        // An old conversation file from before candidate metadata existed gets
+        // cards lazily from its stored raw reply, cached so a second load does
+        // not derive again. Prose caches as an explicit null.
+        val oldId = "old-conversation"
+        val oldDir = File(root, oldId).apply { mkdirs() }
+        val oldFile = File(oldDir, "conversation.json")
+        oldFile.writeText(
+            """
+            {
+              "version": 1,
+              "id": "$oldId",
+              "title": "Old chat",
+              "createdAt": 1,
+              "updatedAt": 2,
+              "target": {"kind": "unset"},
+              "messages": [
+                {"id":"m1","role":"user","content":"Make a gauge","createdAt":1},
+                {"id":"m2","role":"assistant","content":"${"Gauge reply: "}${validGaugeJson.replace("\n", "\\n").replace("\"", "\\\"")}","createdAt":2},
+                {"id":"m3","role":"assistant","content":"Plain prose reply","createdAt":2}
+              ]
+            }
+            """.trimIndent(),
+        )
+        var oldDerivations = 0
+        val migrating = AuthoringConversations(
+            root,
+            deriveCandidate = { reply ->
+                oldDerivations += 1
+                ConversationCandidates.derive(reply)
+            },
+        )
+        val firstLoad = present(migrating.load(oldId))
+        assertEquals(2, oldDerivations)
+        assertEquals(
+            ConversationCandidate(ConversationTargetKind.GAUGE, "Oil Pressure"),
+            firstLoad.messages[1].candidate,
+        )
+        assertNull(firstLoad.messages[2].candidate)
+        assertTrue(firstLoad.messages[2].candidateChecked)
+        // Migration doesn't bump updatedAt (history order stays stable).
+        assertEquals(2L, firstLoad.updatedAt)
+
+        val secondLoad = present(migrating.load(oldId))
+        assertEquals("once-only derivation", 2, oldDerivations)
+        assertEquals(firstLoad.messages, secondLoad.messages)
+        val persisted = oldFile.readText()
+        assertTrue(persisted.contains("\"kind\":\"gauge\""))
+        assertTrue(persisted.contains("\"candidate\":null"))
+    }
+
     @Test
     fun `name helpers suggest from candidate name or fallback and collapse auto titles`() {
         assertEquals("Track Dash", AuthoringConversations.suggestedName("  Track Dash  ", "fallback"))

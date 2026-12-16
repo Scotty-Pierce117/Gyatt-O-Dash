@@ -1,6 +1,8 @@
 package dev.gyattodash.app
 
 import dev.gyattodash.decoder.Bundle
+import dev.gyattodash.decoder.ExportException
+import dev.gyattodash.decoder.Exports
 import dev.gyattodash.decoder.PastedDashboards
 import dev.gyattodash.decoder.UnresolvedBinding
 import java.io.File
@@ -295,6 +297,132 @@ class DashboardAuthoringStoreTest {
         assertTrue(message, message.contains("schema_version"))
         assertEquals(listOf(donor.id), store.entries().map { it.id })
         assertFalse(library.resolve(".staging").exists())
+    }
+
+    @Test
+    fun `staged export re-bundles the preview with an optional name override and no staged id`() {
+        val store = newStore()
+        val donor = importedDonor(store)
+        val staged = (store.stagePasted(pastedBundle(), donor.id) as StageResult.Ok).staged
+
+        val defaulted = store.exportStagedText(staged.stagedId)
+        assertTrue("expected export, got $defaulted", defaulted is StagedExportResult.Ok)
+        val defaultText = (defaulted as StagedExportResult.Ok).export.text
+        val defaultOut = root(defaultText)
+        assertEquals("Pasted Cruiser", defaultOut["dash"]!!.jsonObject.string("name"))
+        assertEquals("pasted-cruiser", defaultOut.string("dashboard_id"))
+        assertFalse(
+            "export leaks the staging id: $defaultText",
+            defaultText.contains(staged.stagedId),
+        )
+        assertEquals(1, (defaultOut["gauges"] as JsonArray).size)
+        assertEquals(donor.signature, Bundle.parse(defaultText).iniSignature)
+
+        // The preview's editable name override applies to the exported dash and
+        // derived dashboard_id without renaming the staged documents on disk.
+        val renamed = store.exportStagedText(staged.stagedId, "  Weekend Dash  ")
+        assertTrue(renamed is StagedExportResult.Ok)
+        val renamedText = (renamed as StagedExportResult.Ok).export.text
+        val renamedOut = root(renamedText)
+        assertEquals("Weekend Dash", renamedOut["dash"]!!.jsonObject.string("name"))
+        assertEquals("weekend-dash", renamedOut.string("dashboard_id"))
+        assertFalse(renamedText.contains(staged.stagedId))
+        assertEquals(
+            "Pasted Cruiser",
+            store.dashJson(staged.stagedId)!!.let { root(it).string("name") },
+        )
+        // The export name is used for the FileProvider share copy, cleaned up
+        // when the staged preview is discarded.
+        val outcome = store.export(staged.stagedId, "Weekend Dash")
+        assertTrue(outcome.file.isFile)
+        assertEquals(store.exportFile(staged.stagedId), outcome.file)
+        assertEquals("Weekend Dash", root(outcome.file.readText())["dash"]!!.jsonObject.string("name"))
+
+        // Normal library exports are unchanged: id stays the entry's id.
+        val normal = store.exportText(donor.id)
+        assertEquals(donor.id, Bundle.parse(normal.text).dashboardId)
+        assertTrue(store.export(donor.id).file.isFile)
+
+        assertTrue(store.discardStaged(staged))
+        assertFalse("discard cleans the temporary export file", outcome.file.exists())
+    }
+
+    @Test
+    fun `staged export reports unresolved channels and validates name length`() {
+        val store = newStore()
+        val donor = importedDonor(store)
+        val staged = (store.stagePasted(
+            pastedBundle(gaugeChannel = "missingPrimary", fallback = "coolant"),
+            donor.id,
+        ) as StageResult.Ok).staged
+
+        val exported = store.exportStagedText(staged.stagedId)
+        assertTrue(exported is StagedExportResult.Ok)
+        val ok = (exported as StagedExportResult.Ok).export
+        assertEquals(
+            listOf(Exports.Unresolved("Coolant", "missingPrimary")),
+            ok.unresolved,
+        )
+        val out = root(ok.text)
+        val names = (out["channels"]!!.jsonObject["entries"] as JsonArray)
+            .map { it.jsonObject.string("name") }
+        assertFalse(names.any { it.equals("missingPrimary", ignoreCase = true) })
+        assertTrue(names.any { it.equals("coolant", ignoreCase = true) })
+        // The gauge document still travels unbound.
+        assertTrue(ok.text.contains("missingPrimary"))
+
+        // The 64-character cap matches accept/rename; blank falls back to the
+        // staged dashboard's own name.
+        val tooLong = "x".repeat(MAX_DASHBOARD_NAME_LENGTH + 1)
+        val refused = store.exportStagedText(staged.stagedId, tooLong)
+        assertTrue(refused is StagedExportResult.Failed)
+        assertEquals(
+            "Names are limited to $MAX_DASHBOARD_NAME_LENGTH characters.",
+            (refused as StagedExportResult.Failed).message,
+        )
+        var threw = false
+        try {
+            store.exportText(staged.stagedId, tooLong)
+        } catch (e: ExportException) {
+            threw = true
+            assertEquals(
+                "Names are limited to $MAX_DASHBOARD_NAME_LENGTH characters.",
+                e.message,
+            )
+        }
+        assertTrue("exportText must refuse an over-long staged override", threw)
+
+        val max = "n".repeat(MAX_DASHBOARD_NAME_LENGTH)
+        val maxed = store.exportStagedText(staged.stagedId, max)
+        assertTrue(maxed is StagedExportResult.Ok)
+        val maxOut = root((maxed as StagedExportResult.Ok).export.text)
+        assertEquals(max, maxOut["dash"]!!.jsonObject.string("name"))
+        assertEquals(MAX_DASHBOARD_NAME_LENGTH, maxOut.string("dashboard_id")!!.length)
+
+        val blank = store.exportStagedText(staged.stagedId, "   ")
+        assertTrue(blank is StagedExportResult.Ok)
+        assertEquals(
+            "Pasted Cruiser",
+            root((blank as StagedExportResult.Ok).export.text)["dash"]!!.jsonObject.string("name"),
+        )
+    }
+
+    @Test
+    fun `accept cleans any temporary staged export file`() {
+        val store = newStore()
+        val donor = importedDonor(store)
+        val staged = (store.stagePasted(pastedBundle(), donor.id) as StageResult.Ok).staged
+        val shared = store.export(staged.stagedId)
+        assertTrue(shared.file.isFile)
+
+        val accepted = store.acceptStaged(staged)
+        assertTrue(accepted is AcceptResult.Ok)
+        assertFalse("accept cleans the temporary export file", shared.file.exists())
+        assertEquals(
+            "Pasted Cruiser",
+            root(store.exportText((accepted as AcceptResult.Ok).entry.id).text)
+                ["dash"]!!.jsonObject.string("name"),
+        )
     }
 
     @Test

@@ -589,6 +589,13 @@ async function verifyPreview() {
   const gauge = JSON.parse(JSON.stringify(sweepGauge));
 
   const harness = await loadPreview(gauge);
+  const countReport = (list, needle) =>
+    list.filter((message) => message.includes(needle)).length;
+  // First paint is reported only after a real frame renders into the sized
+  // surface, and only once; before the frame loop the surface is still loading.
+  if (countReport(harness.reports, 'info: first-painted') !== 0) {
+    throw new Error(`preview reported first-painted before rendering: ${JSON.stringify(harness.reports)}`);
+  }
   const options = harness.host.options;
   if (options.gauge?.id !== gauge.id) throw new Error('preview mounted the wrong gauge');
   if (typeof options.valueProvider !== 'function') {
@@ -631,8 +638,16 @@ async function verifyPreview() {
   const min = gauge.data.range.min;
   const max = gauge.data.range.max;
   const at0 = readSweep(0);
+  if (countReport(harness.reports, 'info: first-painted') !== 1) {
+    throw new Error(
+      `preview did not report first-painted exactly once after the first frame: ${JSON.stringify(harness.reports)}`,
+    );
+  }
   const atMid = readSweep(4000);
   const atEnd = readSweep(8000);
+  if (countReport(harness.reports, 'info: first-painted') !== 1) {
+    throw new Error('preview reported first-painted more than once');
+  }
   const close = (a, b) => Math.abs(a - b) < 1e-6;
   if (!close(at0, min) || !close(atMid, max) || !close(atEnd, min)) {
     throw new Error(
@@ -677,10 +692,14 @@ async function verifyPreview() {
   if (!reportHas(retry.reports, 'mounted') || !reportHas(retry.reports, 'gauge fetch')) {
     throw new Error(`preview did not report mount/fetch at a 0x0 stage: ${JSON.stringify(retry.reports)}`);
   }
-  // First poll sees 0x0: still no resize, no false stage report.
+  // First poll sees 0x0: still no resize, no false stage report, no false
+  // first-painted reveal.
   retry.frameAt(0);
   if (retry.events.some((event) => event.type === 'resize')) {
     throw new Error('preview resized on a 0x0 poll');
+  }
+  if (reportHas(retry.reports, 'info: first-painted')) {
+    throw new Error('preview reported first-painted at a 0x0 stage');
   }
   // Second poll sees the real size: one resize to the percentage #gauge box
   // (86% x 58% of the 240x180 #stage = 206x104), then the poll stops.
@@ -697,6 +716,11 @@ async function verifyPreview() {
   if (!reportHas(retry.reports, 'stage 240x180, gauge 206x104')) {
     throw new Error(
       `the size-poll retry did not report stage 240x180, gauge 206x104: ${JSON.stringify(retry.reports)}`,
+    );
+  }
+  if (countReport(retry.reports, 'info: first-painted') !== 1) {
+    throw new Error(
+      `the size-poll retry did not reveal on its first sized frame: ${JSON.stringify(retry.reports)}`,
     );
   }
   // Later frames with a moved stage must not resize again: polling stopped.
@@ -735,6 +759,9 @@ async function verifyPreview() {
   }
   if (stalled.errorBox.style.display !== 'block') {
     throw new Error('a permanently 0x0 stage did not show the error overlay');
+  }
+  if (reportHas(stalled.reports, 'info: first-painted')) {
+    throw new Error('a permanently 0x0 stage reported first-painted');
   }
   if (!String(stalled.errorBox.textContent).includes('stage 0x0, gauge 0x0')) {
     throw new Error(
@@ -829,6 +856,13 @@ async function verifyTestSignal(bundle) {
   const signalBundle = JSON.parse(JSON.stringify(bundle));
   const pair = addSharedChannelPair(signalBundle);
   const harness = await loadHost(signalBundle);
+  const firstPaintReports = () =>
+    harness.reports.filter((message) => message.includes('info: first-painted')).length;
+  // The host surface is not revealed until its first frame renders, and the
+  // token is reported once per mount.
+  if (firstPaintReports() !== 0) {
+    throw new Error('host.js reported first-painted before its first frame');
+  }
 
   // A cold start is parked: the toggle is session state that begins off, so the
   // first paint's gauges carry no test-signal provider at all.
@@ -858,6 +892,11 @@ async function verifyTestSignal(bundle) {
     values.push(a);
   }
   if (new Set(values).size < 2) throw new Error('the shared-channel pair did not sweep');
+  if (firstPaintReports() !== 1) {
+    throw new Error(
+      `host.js did not report first-painted exactly once: ${JSON.stringify(harness.reports)}`,
+    );
+  }
 
   const lamps = (signalBundle.gauges ?? []).filter(
     (gauge) => gauge.renderer?.id === 'led' && gauge.data?.channel,
@@ -876,6 +915,10 @@ async function verifyTestSignal(bundle) {
     const full = read();
     if (first === half) throw new Error(`lamp ${lamp.id} did not toggle after half a switch period`);
     if (full !== first) throw new Error(`lamp ${lamp.id} did not repeat after one switch period`);
+  }
+
+  if (firstPaintReports() !== 1) {
+    throw new Error('host.js repeated its first-painted report after rebuilds');
   }
 
   return { pair: [pair.a, pair.b], lamps: lamps.length };

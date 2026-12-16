@@ -1,13 +1,17 @@
 package dev.gyattodash.app
 
+import dev.gyattodash.decoder.GaugeExtraction
 import dev.gyattodash.decoder.GaugeFiles
+import dev.gyattodash.decoder.GaugeLibrary
 import dev.gyattodash.decoder.LlmAttachment
 import dev.gyattodash.decoder.LlmMessage
+import dev.gyattodash.decoder.PastedDashboards
 import dev.gyattodash.decoder.writeAtomically
 import java.io.File
 import java.util.Base64
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonObjectBuilder
 import kotlinx.serialization.json.JsonPrimitive
@@ -35,6 +39,60 @@ data class ConversationTarget(
     val linkedName: String? = null,
     val currentDesignJson: String? = null,
 )
+
+/**
+ * Lightweight metadata for one valid assistant reply's design card (Spec #93):
+ * only the document kind and its display name. The raw document JSON stays in
+ * the message's [ConversationMessage.content], so old conversations can derive
+ * the same metadata lazily from the stored reply via [ConversationCandidates.derive].
+ *
+ * [kind] is always [ConversationTargetKind.GAUGE] or
+ * [ConversationTargetKind.DASHBOARD]; [name] is trimmed and capped to the
+ * library's 64-character name limit.
+ */
+data class ConversationCandidate(
+    val kind: ConversationTargetKind,
+    val name: String,
+)
+
+/**
+ * Pure derivation of [ConversationCandidate] metadata from an assistant reply's
+ * stored raw text. Uses the exact paste gates — [GaugeExtraction] to find the
+ * JSON object, [PastedDashboards.validate] for a whole dashboard bundle and
+ * [GaugeLibrary.validateText] for a gauge — so a prose, malformed or refused
+ * reply returns null. The metadata is persisted on assistant messages; old
+ * conversations without it are hydrated once on [AuthoringConversations.load]
+ * from the stored reply and cached back into `conversation.json`.
+ */
+object ConversationCandidates {
+    fun derive(reply: String): ConversationCandidate? {
+        val extracted = GaugeExtraction.extract(reply) ?: return null
+        if (PastedDashboards.isBundle(extracted.document)) {
+            return when (val checked = PastedDashboards.validate(extracted.text)) {
+                is PastedDashboards.Check.Refused -> null
+                is PastedDashboards.Check.Ok -> ConversationCandidate(
+                    kind = ConversationTargetKind.DASHBOARD,
+                    name = AuthoringConversations.suggestedName(
+                        candidateName = checked.dashboard.name,
+                        fallback = null,
+                        default = "Dashboard",
+                    ),
+                )
+            }
+        }
+        return when (val checked = GaugeLibrary.validateText(extracted.text)) {
+            is GaugeLibrary.TextCheck.Refused -> null
+            is GaugeLibrary.TextCheck.Ok -> ConversationCandidate(
+                kind = ConversationTargetKind.GAUGE,
+                name = AuthoringConversations.suggestedName(
+                    candidateName = GaugeFiles.name(checked.document),
+                    fallback = null,
+                    default = "Gauge",
+                ),
+            )
+        }
+    }
+}
 
 enum class ConversationRole(val wire: String) {
     USER("user"),
@@ -65,6 +123,17 @@ data class ConversationMessage(
     val attachments: List<ConversationAttachment> = emptyList(),
     /** Opaque provider reasoning metadata for assistant-turn replay. */
     val reasoningMeta: String? = null,
+    /**
+     * Persisted design-card metadata for a valid assistant reply; null for
+     * prose/refused replies or until an old conversation is hydrated.
+     */
+    val candidate: ConversationCandidate? = null,
+    /**
+     * Whether [candidate] has been resolved (including a cached "none" result).
+     * Old `conversation.json` files omit the candidate key, leaving this false
+     * so the first [AuthoringConversations.load] derives and caches it once.
+     */
+    val candidateChecked: Boolean = false,
     val createdAt: Long = 0L,
 )
 
@@ -105,6 +174,11 @@ data class ConversationSummary(
  */
 class AuthoringConversations(
     private val root: File,
+    /**
+     * Candidate-metadata derivation seam (defaults to [ConversationCandidates.derive]);
+     * injected in tests to prove old-conversation hydration happens once.
+     */
+    private val deriveCandidate: (String) -> ConversationCandidate? = ConversationCandidates::derive,
     private val now: () -> Long = { System.currentTimeMillis() },
 ) {
     private val json = Json {
@@ -178,7 +252,8 @@ class AuthoringConversations(
     fun load(id: String): Conversation? {
         val file = conversationFile(id) ?: return null
         if (!file.isFile) return null
-        return readFile(file)
+        val loaded = readFile(file) ?: return null
+        return hydrateCandidates(loaded)
     }
 
     /** Writes [conversation] as-is (updates its messages/target lineage). */
@@ -193,7 +268,8 @@ class AuthoringConversations(
     fun appendMessage(id: String, message: ConversationMessage): Conversation? {
         val current = load(id) ?: return null
         val timestamp = now()
-        val stamped = if (message.createdAt == 0L) message.copy(createdAt = timestamp) else message
+        val resolved = resolveMessageCandidate(message)
+        val stamped = if (resolved.createdAt == 0L) resolved.copy(createdAt = timestamp) else resolved
         val updatedMessages = current.messages + stamped
         val hadUser = current.messages.any { it.role == ConversationRole.USER }
         var title = current.title
@@ -221,6 +297,7 @@ class AuthoringConversations(
         thinking: String? = null,
         attachments: List<ConversationAttachment> = emptyList(),
         reasoningMeta: String? = null,
+        candidate: ConversationCandidate? = null,
     ): Conversation? = appendMessage(
         id,
         ConversationMessage(
@@ -230,6 +307,8 @@ class AuthoringConversations(
             thinking = thinking,
             attachments = attachments,
             reasoningMeta = reasoningMeta,
+            candidate = candidate,
+            candidateChecked = candidate != null,
             createdAt = now(),
         ),
     )
@@ -344,6 +423,39 @@ class AuthoringConversations(
 
     // -- internals -------------------------------------------------------------
 
+    /** Derives a missing candidate for an assistant message and marks it checked. */
+    private fun resolveMessageCandidate(message: ConversationMessage): ConversationMessage {
+        if (message.role != ConversationRole.ASSISTANT) return message
+        if (message.candidate != null) {
+            return if (message.candidateChecked) message else message.copy(candidateChecked = true)
+        }
+        if (message.candidateChecked) return message
+        return message.copy(
+            candidate = deriveCandidate(message.content),
+            candidateChecked = true,
+        )
+    }
+
+    /**
+     * Lazy cached migration for old conversations: derives candidate metadata
+     * for assistant messages whose stored JSON omits the key, writes the
+     * resolved (including explicit nulls) back once without bumping updatedAt,
+     * and returns the hydrated conversation.
+     */
+    private fun hydrateCandidates(conversation: Conversation): Conversation {
+        if (conversation.messages.none {
+                it.role == ConversationRole.ASSISTANT && !it.candidateChecked && it.candidate == null
+            }
+        ) {
+            return conversation
+        }
+        val hydrated = conversation.copy(
+            messages = conversation.messages.map(::resolveMessageCandidate),
+        )
+        writeFile(conversation.id, hydrated)
+        return hydrated
+    }
+
     private fun writeFile(id: String, conversation: Conversation) {
         val file = conversationFile(id) ?: return
         writeAtomically(file, encode(conversation).toString())
@@ -376,6 +488,19 @@ class AuthoringConversations(
                                 put("content", message.content)
                                 putIfNotNull("thinking", message.thinking)
                                 putIfNotNull("reasoningMeta", message.reasoningMeta)
+                                val candidate = message.candidate
+                                when {
+                                    candidate != null -> put(
+                                        "candidate",
+                                        buildJsonObject {
+                                            put("kind", candidate.kind.wire)
+                                            put("name", candidate.name)
+                                        },
+                                    )
+                                    // Explicit null marks a checked prose/refused
+                                    // reply; absent means an old file to hydrate.
+                                    message.candidateChecked -> put("candidate", JsonNull)
+                                }
                                 put("createdAt", message.createdAt)
                                 put(
                                     "attachments",
@@ -422,6 +547,8 @@ class AuthoringConversations(
                     originalName = a.str("originalName") ?: fileName,
                 )
             }
+            val candidateChecked = obj.containsKey("candidate")
+            val candidate = if (candidateChecked) parseCandidate(obj["candidate"]) else null
             ConversationMessage(
                 id = obj.str("id") ?: GaugeFiles.newId(),
                 role = ConversationRole.fromWire(obj.str("role")),
@@ -429,6 +556,8 @@ class AuthoringConversations(
                 thinking = obj.str("thinking"),
                 attachments = attachments,
                 reasoningMeta = obj.str("reasoningMeta"),
+                candidate = candidate,
+                candidateChecked = candidateChecked,
                 createdAt = obj.long("createdAt"),
             )
         }
@@ -462,6 +591,14 @@ class AuthoringConversations(
 
     private fun JsonObjectBuilder.putIfNotNull(key: String, value: String?) {
         if (value != null) put(key, value)
+    }
+
+    private fun parseCandidate(element: kotlinx.serialization.json.JsonElement?): ConversationCandidate? {
+        val obj = element as? JsonObject ?: return null
+        val kind = ConversationTargetKind.fromWire(obj.str("kind"))
+        if (kind != ConversationTargetKind.GAUGE && kind != ConversationTargetKind.DASHBOARD) return null
+        val name = obj.str("name")?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        return ConversationCandidate(kind, name.take(GaugeFiles.MAX_NAME_LENGTH).trim())
     }
 
     private fun JsonObject.str(key: String): String? =

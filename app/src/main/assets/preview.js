@@ -32,6 +32,7 @@
     sizeReported: false,
     stagePollStartedAt: null,
     zeroStageReported: false,
+    paintedReported: false,
   };
 
   function report(kind, message) {
@@ -321,6 +322,10 @@
     if (state.host) {
       try {
         state.host.render(state.clock);
+        if (state.sized && !state.paintedReported) {
+          state.paintedReported = true;
+          report('info', 'first-painted');
+        }
       } catch (e) {
         report('error', 'render: ' + (e && e.message ? e.message : e));
       }

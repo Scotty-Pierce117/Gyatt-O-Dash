@@ -1883,6 +1883,73 @@ class DocumentStore(private val root: File) {
         return Exports.bundle(baseline, dash, gauges, exporterVersion)
     }
 
+    /**
+     * Exports a staged (not yet accepted) whole-dashboard preview (#73, Spec
+     * #93): the staged dash/gauges against the cloned donor channels, with an
+     * optional preview [nameOverride] applied to the exported dash and a
+     * derived, non-staging `dashboard_id` ([Manifests.slug]) so the preview's
+     * temporary `staged-…` id never leaks into a shared/saved bundle. Nothing
+     * on disk is mutated and the returned text is validated through
+     * [Bundle.parse] + [Bundles.validateReferences]. Unresolved bindings are
+     * reported by [Exports.bundle], never fatal.
+     *
+     * @throws ExportException when the staged dashboard is gone, has no
+     *   readable documents/channel contract, or the composed bundle fails
+     *   validation.
+     */
+    fun exportStagedBundle(
+        stagedId: String,
+        exporterVersion: String,
+        nameOverride: String? = null,
+    ): Exports.Result {
+        if (!isStaged(stagedId)) {
+            throw ExportException("This staged dashboard is no longer available.")
+        }
+        val staging = stagingStore()
+        val stagedDash = staging.readDash(stagedId)
+            ?: throw ExportException("This staged dashboard has no dashboard document.")
+        val gauges = staging.gaugeDocumentsChecked(stagedId)
+        val override = nameOverride?.trim()?.takeIf { it.isNotEmpty() }
+        val dash = if (override != null) {
+            JsonObject(stagedDash + ("name" to JsonPrimitive(override)))
+        } else {
+            stagedDash
+        }
+        val name = (dash["name"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+            ?: "dashboard"
+        val dashboardId = Manifests.slug(name, "dashboard")
+        val channels = staging.channelsFile(stagedId).takeIf { it.isFile }?.let { file ->
+            parseObjectOrNull(file.readText())
+        } ?: throw ExportException("This staged dashboard has no channel contract.")
+        val manifest = staging.manifestFile(stagedId).takeIf { it.isFile }
+            ?.let { file -> parseObjectOrNull(file.readText()) }
+        val baseline = JsonObject(
+            buildMap {
+                put("kind", JsonPrimitive("gdash"))
+                put("format_version", JsonPrimitive(2))
+                put("min_reader", JsonPrimitive(2))
+                put("dashboard_id", JsonPrimitive(dashboardId))
+                manifest?.get("source")?.let { put("source", it) }
+                manifest?.get("viewport")?.let { put("viewport", it) }
+                put(
+                    "orientation",
+                    manifest?.get("orientation") ?: JsonPrimitive("sensor"),
+                )
+                put("channels", channels)
+            },
+        )
+        val result = Exports.bundle(baseline.toString(), dash, gauges, exporterVersion)
+        try {
+            val parsed = Bundle.parse(result.text)
+            Bundles.validateReferences(parsed)
+        } catch (e: BundleException) {
+            throw ExportException(
+                "The staged dashboard could not be exported: ${e.message}",
+            )
+        }
+        return result
+    }
+
     // -- reading the documents' facts -------------------------------------------
 
     /**

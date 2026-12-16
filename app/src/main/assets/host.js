@@ -21,6 +21,11 @@
  *     as well as in logcat, because a phone in a car has no adb,
  *   - `GyattBridge.loaded(pageCount)` tells Kotlin the surface is live, which is
  *     when it captures the thumbnail,
+ *   - `GyattBridge.report('info: first-painted')` fires once after the first
+ *     frame renders a page, so native preview/staged surfaces can hold a
+ *     themed loading placeholder until the dashboard has actually painted.
+ *     `preview.js` reports the same token after its first sized gauge frame
+ *     (see `FirstPaintGate.FIRST_PAINT_REPORT`).
  *   - `GyattBridge.showChrome()` asks for the Back / name / orientation bar on a
  *     downward swipe,
  *   - `GyattHost.setSafeInset(top)` pushes the top system inset in CSS pixels
@@ -63,6 +68,7 @@
     frameRate: null,          // null = the display's own rate; otherwise a cap
     lastFrameAt: 0,           // timestamp of the last drawn frame
     ready: false,
+    firstPainted: false,      // first render frame reported through the bridge
     // A background is warned about once per (page, asset): applyLayout runs at
     // drag rate, and Diag flushes every line it is handed.
     backgroundWarnings: {},
@@ -1274,6 +1280,10 @@
       page.items.forEach(function (entry) {
         try { entry.host.render(state.clock); } catch (e) { report('error', 'render: ' + e.message); }
       });
+      if (!state.firstPainted) {
+        state.firstPainted = true;
+        report('info', 'first-painted');
+      }
     }
     window.requestAnimationFrame(frame);
   }

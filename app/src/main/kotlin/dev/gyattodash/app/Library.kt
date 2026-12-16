@@ -12,6 +12,7 @@ import dev.gyattodash.decoder.DocumentException
 import dev.gyattodash.decoder.DocumentStore
 import dev.gyattodash.decoder.DocumentStore.MigrationReport
 import dev.gyattodash.decoder.EditSession
+import dev.gyattodash.decoder.ExportException
 import dev.gyattodash.decoder.Exports
 import dev.gyattodash.decoder.GaugeEdits
 import dev.gyattodash.decoder.GaugeFiles
@@ -159,6 +160,17 @@ sealed interface DeleteResult {
     data class Ok(val token: String) : DeleteResult
 
     data class Failed(val message: String) : DeleteResult
+}
+
+/**
+ * Exporting a staged preview's bundle (Spec #93): the bundle text plus the
+ * bindings that resolved nowhere, or the refusal (over-long preview name,
+ * missing staged copy, unreadable contract).
+ */
+sealed interface StagedExportResult {
+    data class Ok(val export: ExportText) : StagedExportResult
+
+    data class Failed(val message: String) : StagedExportResult
 }
 
 /** Restoring a trashed dashboard: the entry put back, or why not. */
@@ -501,6 +513,7 @@ class LibraryStore(
                 writeIndex(index.copy(entries = index.entries + entry))
             }
             thumbFile(staged.stagedId).delete()
+            exportFile(staged.stagedId).delete()
             AcceptResult.Ok(entry)
         } catch (e: BundleException) {
             AcceptResult.Failed(e.message ?: "The dashboard could not be accepted.")
@@ -512,6 +525,7 @@ class LibraryStore(
     /** Deletes a staged dashboard's files; the library is unchanged. */
     fun discardStaged(staged: StagedDashboard): Boolean {
         thumbFile(staged.stagedId).delete()
+        exportFile(staged.stagedId).delete()
         return documents.discardStaged(staged.stagedId)
     }
 
@@ -1268,25 +1282,73 @@ class LibraryStore(
     fun exportFile(id: String): File = File(root, "exports/$id.gdash")
 
     /**
+     * Exports a staged whole-dashboard preview's bundle without accepting it
+     * (Spec #93). Uses the cloned donor channels, validates the composed
+     * bundle, reports unresolved bindings, and never leaks the `staged-…` id
+     * as `dashboard_id` (the exported id is the slug of the effective name).
+     * A non-blank [nameOverride] applies the preview's editable name (max
+     * [MAX_DASHBOARD_NAME_LENGTH] characters, same as accept/rename) to the
+     * exported dash/slug without touching staging.
+     *
+     * @return [StagedExportResult.Ok] with the text + unresolved report, or
+     *   [StagedExportResult.Failed] with the refusal wording.
+     */
+    fun exportStagedText(
+        stagedId: String,
+        nameOverride: String? = null,
+    ): StagedExportResult {
+        val cleanOverride = nameOverride?.trim()?.takeIf { it.isNotEmpty() }
+        if (cleanOverride != null && cleanOverride.length > MAX_DASHBOARD_NAME_LENGTH) {
+            return StagedExportResult.Failed(
+                "Names are limited to $MAX_DASHBOARD_NAME_LENGTH characters.",
+            )
+        }
+        if (!documents.isStaged(stagedId)) {
+            return StagedExportResult.Failed("This staged dashboard is no longer available.")
+        }
+        return try {
+            val result = documents.exportStagedBundle(
+                stagedId = stagedId,
+                exporterVersion = BuildConfig.VERSION_NAME,
+                nameOverride = cleanOverride,
+            )
+            logUnresolved("export", stagedId, result.unresolved)
+            StagedExportResult.Ok(ExportText(result.text, result.unresolved))
+        } catch (e: ExportException) {
+            StagedExportResult.Failed(e.message ?: "The preview could not be exported.")
+        } catch (e: DocumentException) {
+            StagedExportResult.Failed(e.message ?: "The preview could not be exported.")
+        } catch (e: Exception) {
+            StagedExportResult.Failed(
+                "The preview could not be exported: ${e.message ?: "storage failed"}",
+            )
+        }
+    }
+
+    /**
      * Re-bundles the entry's live documents against its Baseline (ADR 0004)
-     * and returns the text, writing nothing.
+     * and returns the text, writing nothing. A staged preview id is routed
+     * through [exportStagedText] (honouring [nameOverride] for the preview's
+     * editable name) so the same call works before Accept; for an accepted
+     * entry [nameOverride] is ignored — rename the entry with [rename].
      *
      * A binding the Baseline cannot resolve is skipped, not fatal: the export
      * still lands and the gauges travel unbound. What was skipped is logged
      * here and returned for the caller to show.
      *
      * @throws dev.gyattodash.decoder.ExportException when the entry has no
-     *   documents, no channel contract, or a document that cannot be read.
+     *   documents, no channel contract, an invalid staged name override, or a
+     *   document that cannot be read.
      */
-    fun exportText(id: String): ExportText {
-        val result = documents.exportBundle(id, BuildConfig.VERSION_NAME)
-        if (result.unresolved.isNotEmpty()) {
-            Diag.event(
-                "export",
-                "$id skipped ${result.unresolved.size} unresolved binding(s): " +
-                    result.unresolved.joinToString(", ") { "${it.gauge}=${it.channel}" },
-            )
+    fun exportText(id: String, nameOverride: String? = null): ExportText {
+        if (documents.isStaged(id)) {
+            return when (val staged = exportStagedText(id, nameOverride)) {
+                is StagedExportResult.Ok -> staged.export
+                is StagedExportResult.Failed -> throw ExportException(staged.message)
+            }
         }
+        val result = documents.exportBundle(id, BuildConfig.VERSION_NAME)
+        logUnresolved("export", id, result.unresolved)
         return ExportText(result.text, result.unresolved)
     }
 
@@ -1296,12 +1358,29 @@ class LibraryStore(
      * [exportText] and streams straight to the document the user picked (issue
      * #56), so no intermediate copy is written for a save. The pair stays as
      * the store-level export for anything that wants the copy on disk.
+     *
+     * For a staged preview [nameOverride] is applied as in [exportText], and
+     * the temporary `exports/<stagedId>.gdash` copy is deleted by Accept or
+     * Discard.
      */
-    fun export(id: String): ExportOutcome {
-        val exported = exportText(id)
+    fun export(id: String, nameOverride: String? = null): ExportOutcome {
+        val exported = exportText(id, nameOverride)
         val file = exportFile(id)
         writeAtomically(file, exported.text)
         return ExportOutcome(file, exported.unresolved)
+    }
+
+    private fun logUnresolved(
+        tag: String,
+        id: String,
+        unresolved: List<Exports.Unresolved>,
+    ) {
+        if (unresolved.isEmpty()) return
+        Diag.event(
+            tag,
+            "$id skipped ${unresolved.size} unresolved binding(s): " +
+                unresolved.joinToString(", ") { "${it.gauge}=${it.channel}" },
+        )
     }
 
     /**
