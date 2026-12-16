@@ -55,6 +55,20 @@ directory you were standing in.
   with per-state style ride the groups machinery; groups own one channel +
   thresholds, members own their look.
 
+## UI design language
+
+Every new UI element, page, dialog, sheet, icon or animation follows Google's
+**Material 3 / Material You** design guidance and the app's Google-style
+overhaul (`Map: Gyatt-O-Dash Google-style UI overhaul`, issue #79; settled
+foundations in #78). Start from the official Material 3 component and pattern
+for the job — `NavigationBar`, top app bar, search bar, FAB, `ModalBottomSheet`,
+`Snackbar`, list rows, edge-to-edge insets, Material Symbols vector icons,
+Material motion — with system dynamic colour, adapting the nearest official
+pattern before inventing bespoke styling. Keep the car-safe driving gestures
+intact. The main checkout's untracked `docs/research/google-ui-material3-toolchain.md`
+and `google-ui-overhaul-audit.md` hold the verified BOM 2024.10.01 component/API
+facts and the obsolete-control audit.
+
 ## Agent orchestration (how this repo gets built)
 
 Subagents on the pinned model `opencode-go/deepseek-v4.1-flash#high` carry
