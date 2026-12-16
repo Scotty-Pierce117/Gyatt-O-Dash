@@ -55,42 +55,58 @@ data class ConversationCandidate(
     val name: String,
 )
 
+/** The validated design document extracted from one assistant reply. */
+data class ValidatedDesignReply(
+    val kind: ConversationTargetKind,
+    val json: String,
+    val documentName: String?,
+)
+
 /**
  * Pure derivation of [ConversationCandidate] metadata from an assistant reply's
- * stored raw text. Uses the exact paste gates — [GaugeExtraction] to find the
- * JSON object, [PastedDashboards.validate] for a whole dashboard bundle and
- * [GaugeLibrary.validateText] for a gauge — so a prose, malformed or refused
- * reply returns null. The metadata is persisted on assistant messages; old
- * conversations without it are hydrated once on [AuthoringConversations.load]
- * from the stored reply and cached back into `conversation.json`.
+ * stored raw text. [validate] uses the exact paste gates — [GaugeExtraction]
+ * to find the JSON object, [PastedDashboards.validate] for a whole dashboard
+ * bundle and [GaugeLibrary.validateText] for a gauge — so a prose, malformed
+ * or refused reply returns null; design-card actions resolve through the same
+ * function. The metadata is persisted on assistant messages; old conversations
+ * without it are hydrated once on [AuthoringConversations.load] from the
+ * stored reply and cached back into `conversation.json`.
  */
 object ConversationCandidates {
-    fun derive(reply: String): ConversationCandidate? {
+    /** Extracts and validates the best design document in [reply]. */
+    fun validate(reply: String): ValidatedDesignReply? {
         val extracted = GaugeExtraction.extract(reply) ?: return null
         if (PastedDashboards.isBundle(extracted.document)) {
             return when (val checked = PastedDashboards.validate(extracted.text)) {
                 is PastedDashboards.Check.Refused -> null
-                is PastedDashboards.Check.Ok -> ConversationCandidate(
+                is PastedDashboards.Check.Ok -> ValidatedDesignReply(
                     kind = ConversationTargetKind.DASHBOARD,
-                    name = AuthoringConversations.suggestedName(
-                        candidateName = checked.dashboard.name,
-                        fallback = null,
-                        default = "Dashboard",
-                    ),
+                    json = extracted.text,
+                    documentName = checked.dashboard.name,
                 )
             }
         }
         return when (val checked = GaugeLibrary.validateText(extracted.text)) {
             is GaugeLibrary.TextCheck.Refused -> null
-            is GaugeLibrary.TextCheck.Ok -> ConversationCandidate(
+            is GaugeLibrary.TextCheck.Ok -> ValidatedDesignReply(
                 kind = ConversationTargetKind.GAUGE,
-                name = AuthoringConversations.suggestedName(
-                    candidateName = GaugeFiles.name(checked.document),
-                    fallback = null,
-                    default = "Gauge",
-                ),
+                json = extracted.text,
+                documentName = GaugeFiles.name(checked.document),
             )
         }
+    }
+
+    fun derive(reply: String): ConversationCandidate? {
+        val validated = validate(reply) ?: return null
+        val default = if (validated.kind == ConversationTargetKind.DASHBOARD) "Dashboard" else "Gauge"
+        return ConversationCandidate(
+            kind = validated.kind,
+            name = AuthoringConversations.suggestedName(
+                candidateName = validated.documentName,
+                fallback = null,
+                default = default,
+            ),
+        )
     }
 }
 

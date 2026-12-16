@@ -116,6 +116,37 @@ data class PreviewActions(
     val saveToLibrary: Boolean,
 )
 
+/** The Rendered / Code tabs shared by gauge and staged-dashboard previews. */
+enum class PreviewTab(val label: String) {
+    Rendered("Rendered"),
+    Code("Code"),
+}
+
+/**
+ * Tab state for a staged-dashboard preview (Spec #93). Live and read-only
+ * previews share the same model: start on the rendered dashboard; switching to
+ * Code replaces the visible stage with the raw JSON pane without resetting the
+ * WebView underneath, and Collapse only affects that pane.
+ */
+data class StagedPreviewTabState(
+    val tab: PreviewTab = PreviewTab.Rendered,
+    val codeCollapsed: Boolean = false,
+) {
+    val showsDashboard: Boolean get() = tab == PreviewTab.Rendered
+    val showsCode: Boolean get() = tab == PreviewTab.Code
+}
+
+object StagedPreviewTabs {
+    /** Both live and read-only staged previews default to the rendered dashboard. */
+    fun initial(): StagedPreviewTabState = StagedPreviewTabState()
+
+    fun select(state: StagedPreviewTabState, tab: PreviewTab): StagedPreviewTabState =
+        state.copy(tab = tab)
+
+    fun toggleCodeCollapsed(state: StagedPreviewTabState): StagedPreviewTabState =
+        state.copy(codeCollapsed = !state.codeCollapsed)
+}
+
 /**
  * Pure **preview action model** (Spec #93): Save to device / Share / Code tab
  * require valid document text in hand; Save to library additionally requires
@@ -127,39 +158,14 @@ data class PreviewActions(
  */
 object PreviewActionModel {
     fun of(
-        kind: PreviewDocumentKind,
         hasDocument: Boolean,
         readOnly: Boolean,
-        canSaveToLibrary: Boolean,
+        canSaveToLibrary: Boolean = true,
     ): PreviewActions = PreviewActions(
         saveToDevice = hasDocument,
         share = hasDocument,
         codeTab = hasDocument,
         saveToLibrary = hasDocument && !readOnly && canSaveToLibrary,
-    )
-
-    /** Gauge preview window (authoring or read-only historical). */
-    fun forGauge(
-        hasDocument: Boolean,
-        readOnly: Boolean,
-        canSaveToLibrary: Boolean = true,
-    ): PreviewActions = of(
-        kind = PreviewDocumentKind.GAUGE,
-        hasDocument = hasDocument,
-        readOnly = readOnly,
-        canSaveToLibrary = canSaveToLibrary,
-    )
-
-    /** Dashboard staged preview surface (authoring or read-only historical). */
-    fun forDashboard(
-        hasDocument: Boolean,
-        readOnly: Boolean,
-        canSaveToLibrary: Boolean = true,
-    ): PreviewActions = of(
-        kind = PreviewDocumentKind.DASHBOARD,
-        hasDocument = hasDocument,
-        readOnly = readOnly,
-        canSaveToLibrary = canSaveToLibrary,
     )
 
     /**
@@ -281,22 +287,6 @@ object AuthoringAutoOpen {
             ChatAutoOpenDecision.OpenNow
         }
     }
-
-    fun shouldOpenNow(
-        active: Boolean,
-        resumed: Boolean,
-        observedLiveRun: Boolean,
-        framesSinceCommitted: Int,
-        hasCandidate: Boolean = true,
-        requiredFrames: Int = SETTLE_FRAMES,
-    ): Boolean = decide(
-        active = active,
-        resumed = resumed,
-        observedLiveRun = observedLiveRun,
-        framesSinceCommitted = framesSinceCommitted,
-        hasCandidate = hasCandidate,
-        requiredFrames = requiredFrames,
-    ) == ChatAutoOpenDecision.OpenNow
 }
 
 /** A card's compact Material identity: glyph kind, document name and document type. */
@@ -304,7 +294,6 @@ data class DesignCard(
     val kind: ConversationTargetKind,
     val name: String,
     val kindLabel: String,
-    val documentKind: PreviewDocumentKind,
 )
 
 /**
@@ -322,27 +311,16 @@ object DesignCardMapper {
             ConversationTargetKind.DASHBOARD -> "Dashboard"
             ConversationTargetKind.UNSET -> return null
         }
-        val documentKind = when (candidate.kind) {
-            ConversationTargetKind.GAUGE -> PreviewDocumentKind.GAUGE
-            ConversationTargetKind.DASHBOARD -> PreviewDocumentKind.DASHBOARD
-            ConversationTargetKind.UNSET -> return null
-        }
-        val fallback = if (candidate.kind == ConversationTargetKind.GAUGE) "Gauge" else "Dashboard"
-        val name = AuthoringConversations.suggestedName(
-            candidateName = candidate.name,
-            fallback = null,
-            default = fallback,
-        )
         return DesignCard(
             kind = candidate.kind,
-            name = name,
+            name = AuthoringConversations.suggestedName(
+                candidateName = candidate.name,
+                fallback = null,
+                default = kindLabel,
+            ),
             kindLabel = kindLabel,
-            documentKind = documentKind,
         )
     }
-
-    fun transcriptProse(message: ConversationMessage): String =
-        DesignCardDocuments.transcriptProse(message.content, message.candidate)
 }
 
 /** A validated design document extracted from one assistant reply. */
@@ -362,40 +340,21 @@ data class DesignDocument(
 object DesignCardDocuments {
     fun resolve(reply: String, candidate: ConversationCandidate?): DesignDocument? {
         val card = candidate ?: return null
-        val extracted = GaugeExtraction.extract(reply) ?: return null
-        return when (card.kind) {
-            ConversationTargetKind.DASHBOARD -> {
-                if (!PastedDashboards.isBundle(extracted.document)) return null
-                when (val checked = PastedDashboards.validate(extracted.text)) {
-                    is PastedDashboards.Check.Refused -> null
-                    is PastedDashboards.Check.Ok -> DesignDocument(
-                        kind = ConversationTargetKind.DASHBOARD,
-                        json = extracted.text,
-                        name = AuthoringConversations.suggestedName(
-                            candidateName = card.name,
-                            fallback = checked.dashboard.name,
-                            default = "Dashboard",
-                        ),
-                    )
-                }
-            }
-            ConversationTargetKind.GAUGE -> {
-                if (PastedDashboards.isBundle(extracted.document)) return null
-                when (val checked = GaugeLibrary.validateText(extracted.text)) {
-                    is GaugeLibrary.TextCheck.Refused -> null
-                    is GaugeLibrary.TextCheck.Ok -> DesignDocument(
-                        kind = ConversationTargetKind.GAUGE,
-                        json = extracted.text,
-                        name = AuthoringConversations.suggestedName(
-                            candidateName = card.name,
-                            fallback = GaugeFiles.name(checked.document),
-                            default = "Gauge",
-                        ),
-                    )
-                }
-            }
-            ConversationTargetKind.UNSET -> null
+        if (card.kind != ConversationTargetKind.GAUGE && card.kind != ConversationTargetKind.DASHBOARD) {
+            return null
         }
+        val validated = ConversationCandidates.validate(reply) ?: return null
+        if (validated.kind != card.kind) return null
+        val default = if (validated.kind == ConversationTargetKind.DASHBOARD) "Dashboard" else "Gauge"
+        return DesignDocument(
+            kind = validated.kind,
+            json = validated.json,
+            name = AuthoringConversations.suggestedName(
+                candidateName = card.name,
+                fallback = validated.documentName,
+                default = default,
+            ),
+        )
     }
 
     /**
@@ -403,13 +362,15 @@ object DesignCardDocuments {
      * fence when it was fenced) from [reply], keeping prose and any other
      * blocks. Non-card replies return the reply unchanged.
      *
-     * This runs during chat composition, so it finds the largest design-shaped
-     * JSON object with a cheap brace scan instead of parsing/validating JSON on
-     * the main thread; validation stays on [Dispatchers.IO] in card actions.
+     * Uses the same [GaugeExtraction.extract] selection (score and first-wins
+     * tie order) as candidate derivation and card actions, so a multi-JSON
+     * reply strips the actual design document. Callers cache the result per
+     * message during composition; validation still stays off the main thread
+     * in card actions.
      */
     fun transcriptProse(reply: String, candidate: ConversationCandidate?): String {
         if (candidate == null) return reply
-        val document = findBestJsonObject(reply) ?: return reply
+        val document = GaugeExtraction.extract(reply)?.text ?: return reply
         val index = reply.indexOf(document)
         if (index < 0) return reply
         var start = index
@@ -443,72 +404,13 @@ object DesignCardDocuments {
             .replace(Regex("\\n[ \\t]*\\n(?:[ \\t]*\\n)+"), "\n\n")
             .trim()
     }
-
-    private fun findBestJsonObject(reply: String): String? {
-        var best: String? = null
-        var bestScore = -1
-        var index = 0
-        while (index < reply.length) {
-            if (reply[index] != '{') {
-                index += 1
-                continue
-            }
-            val end = balancedEnd(reply, index)
-            if (end == null) {
-                index += 1
-                continue
-            }
-            val candidate = reply.substring(index, end + 1)
-            val score = designScore(candidate)
-            if (score > bestScore || (score == bestScore && candidate.length > (best?.length ?: 0))) {
-                best = candidate
-                bestScore = score
-            }
-            index = end + 1
-        }
-        return best
-    }
-
-    /** Same shape preference as the paste extractor, without JSON parsing. */
-    private fun designScore(objectText: String): Int = when {
-        objectText.contains("\"kind\"") && objectText.contains("gdash") -> 3
-        objectText.contains("\"schema_version\"") -> 2
-        objectText.contains("\"renderer\"") || objectText.contains("\"data\"") -> 1
-        else -> 0
-    }
-
-    private fun balancedEnd(text: String, start: Int): Int? {
-        var depth = 0
-        var inString = false
-        var escaped = false
-        for (index in start until text.length) {
-            val char = text[index]
-            if (inString) {
-                when {
-                    escaped -> escaped = false
-                    char == '\\' -> escaped = true
-                    char == '"' -> inString = false
-                }
-                continue
-            }
-            when (char) {
-                '"' -> inString = true
-                '{' -> depth += 1
-                '}' -> {
-                    depth -= 1
-                    if (depth == 0) return index
-                }
-            }
-        }
-        return null
-    }
 }
 
 /** How a dashboard design resolves its **channels source** for view/save. */
 sealed interface DesignSourceDecision {
-    data class UseLinked(val donorId: String) : DesignSourceDecision
+    data class UseLinked(val channelSourceId: String) : DesignSourceDecision
 
-    data class Choose(val sources: List<LibraryEntry>) : DesignSourceDecision
+    data class Choose(val channelSources: List<LibraryEntry>) : DesignSourceDecision
 
     data class ImportRequired(
         val message: String = PastedDashboards.NO_SOURCE_MESSAGE,
@@ -521,12 +423,12 @@ sealed interface DesignTapRequest {
 
     data class DashboardStage(
         val document: DesignDocument,
-        val donorId: String,
+        val channelSourceId: String,
     ) : DesignTapRequest
 
     data class DashboardChooseSource(
         val document: DesignDocument,
-        val sources: List<LibraryEntry>,
+        val channelSources: List<LibraryEntry>,
     ) : DesignTapRequest
 
     data class DashboardImportSource(
@@ -545,10 +447,10 @@ sealed interface DesignSaveRequest {
     data class Dashboard(
         val document: DesignDocument,
         val defaultName: String,
-        /** A usable linked Baseline-bearing source: saves without a picker. */
-        val donorId: String? = null,
-        /** Offered by the picker when [donorId] is null and this is non-empty. */
-        val sources: List<LibraryEntry> = emptyList(),
+        /** A usable linked Baseline-bearing channels source: saves without a picker. */
+        val channelSourceId: String? = null,
+        /** Offered by the picker when [channelSourceId] is null and this is non-empty. */
+        val channelSources: List<LibraryEntry> = emptyList(),
         /** ADR 0004 Import wording when no source exists at all. */
         val importMessage: String? = null,
     ) : DesignSaveRequest
@@ -565,15 +467,15 @@ sealed interface DesignSaveRequest {
 object DesignCardFlow {
     fun dashboardSource(
         target: ConversationTarget,
-        sources: List<LibraryEntry>,
+        channelSources: List<LibraryEntry>,
     ): DesignSourceDecision {
         val linkedId = target.linkedEntryId?.trim()?.takeIf { it.isNotEmpty() }
-        val linked = linkedId?.let { id -> sources.firstOrNull { it.id == id } }
+        val linked = linkedId?.let { id -> channelSources.firstOrNull { it.id == id } }
         if (linked != null) return DesignSourceDecision.UseLinked(linked.id)
-        return if (sources.isEmpty()) {
+        return if (channelSources.isEmpty()) {
             DesignSourceDecision.ImportRequired()
         } else {
-            DesignSourceDecision.Choose(sources)
+            DesignSourceDecision.Choose(channelSources)
         }
     }
 
@@ -581,23 +483,25 @@ object DesignCardFlow {
         reply: String,
         candidate: ConversationCandidate?,
         target: ConversationTarget,
-        sources: List<LibraryEntry>,
+        channelSources: List<LibraryEntry>,
     ): DesignTapRequest? {
         val document = DesignCardDocuments.resolve(reply, candidate) ?: return null
-        return tapRequest(document, target, sources)
+        return tapRequest(document, target, channelSources)
     }
 
     fun tapRequest(
         document: DesignDocument,
         target: ConversationTarget,
-        sources: List<LibraryEntry>,
+        channelSources: List<LibraryEntry>,
     ): DesignTapRequest = when (document.kind) {
         ConversationTargetKind.GAUGE -> DesignTapRequest.GaugePreview(document)
-        ConversationTargetKind.DASHBOARD -> when (val decision = dashboardSource(target, sources)) {
+        ConversationTargetKind.DASHBOARD -> when (
+            val decision = dashboardSource(target, channelSources)
+        ) {
             is DesignSourceDecision.UseLinked ->
-                DesignTapRequest.DashboardStage(document, decision.donorId)
+                DesignTapRequest.DashboardStage(document, decision.channelSourceId)
             is DesignSourceDecision.Choose ->
-                DesignTapRequest.DashboardChooseSource(document, decision.sources)
+                DesignTapRequest.DashboardChooseSource(document, decision.channelSources)
             is DesignSourceDecision.ImportRequired ->
                 DesignTapRequest.DashboardImportSource(document, decision.message)
         }
@@ -607,23 +511,24 @@ object DesignCardFlow {
     fun tapRequest(
         message: ConversationMessage,
         target: ConversationTarget,
-        sources: List<LibraryEntry>,
-    ): DesignTapRequest? = tapRequest(message.content, message.candidate, target, sources)
+        channelSources: List<LibraryEntry>,
+    ): DesignTapRequest? =
+        tapRequest(message.content, message.candidate, target, channelSources)
 
     fun saveRequest(
         reply: String,
         candidate: ConversationCandidate?,
         target: ConversationTarget,
-        sources: List<LibraryEntry>,
+        channelSources: List<LibraryEntry>,
     ): DesignSaveRequest? {
         val document = DesignCardDocuments.resolve(reply, candidate) ?: return null
-        return saveRequest(document, target, sources)
+        return saveRequest(document, target, channelSources)
     }
 
     fun saveRequest(
         document: DesignDocument,
         target: ConversationTarget,
-        sources: List<LibraryEntry>,
+        channelSources: List<LibraryEntry>,
     ): DesignSaveRequest = when (document.kind) {
         ConversationTargetKind.GAUGE -> DesignSaveRequest.Gauge(
             document = document,
@@ -642,9 +547,11 @@ object DesignCardFlow {
                     default = "Dashboard",
                 ),
             )
-            when (val decision = dashboardSource(target, sources)) {
-                is DesignSourceDecision.UseLinked -> base.copy(donorId = decision.donorId)
-                is DesignSourceDecision.Choose -> base.copy(sources = decision.sources)
+            when (val decision = dashboardSource(target, channelSources)) {
+                is DesignSourceDecision.UseLinked ->
+                    base.copy(channelSourceId = decision.channelSourceId)
+                is DesignSourceDecision.Choose ->
+                    base.copy(channelSources = decision.channelSources)
                 is DesignSourceDecision.ImportRequired ->
                     base.copy(importMessage = decision.message)
             }
@@ -658,8 +565,9 @@ object DesignCardFlow {
     fun saveRequest(
         message: ConversationMessage,
         target: ConversationTarget,
-        sources: List<LibraryEntry>,
-    ): DesignSaveRequest? = saveRequest(message.content, message.candidate, target, sources)
+        channelSources: List<LibraryEntry>,
+    ): DesignSaveRequest? =
+        saveRequest(message.content, message.candidate, target, channelSources)
 }
 
 /** Naming and notice decisions shared by the card's Save-to-library action. */
@@ -685,6 +593,24 @@ object DesignLibrarySave {
     }
 }
 
+/** Side effects after a design card's Save-to-library succeeds. */
+data class LibrarySaveEffects(
+    val refreshLibrary: Boolean,
+    val openDashboardId: String? = null,
+)
+
+/**
+ * Pure post-save effect policy (Spec #93): both gauge and dashboard card saves
+ * refresh the library/palette state; a saved dashboard also opens its entry.
+ */
+object LibrarySavePolicy {
+    fun afterGaugeSaved(): LibrarySaveEffects =
+        LibrarySaveEffects(refreshLibrary = true, openDashboardId = null)
+
+    fun afterDashboardSaved(entryId: String): LibrarySaveEffects =
+        LibrarySaveEffects(refreshLibrary = true, openDashboardId = entryId)
+}
+
 /**
  * Non-destructive card export decisions: applies the effective name override
  * to the gauge/dashboard JSON and derives the picker's `.ltgauge`/`.gdash`
@@ -701,7 +627,17 @@ object DesignCardExport {
     }
 
     fun json(document: DesignDocument, nameOverride: String?): String = when (document.kind) {
-        ConversationTargetKind.DASHBOARD -> dashboardJson(document, nameOverride)
+        ConversationTargetKind.DASHBOARD -> {
+            val requested = nameOverride?.trim()?.takeIf { it.isNotEmpty() }
+            val effective = requested?.let { exportName(document, it) }
+            if (effective == null || effective == document.name.trim()) {
+                // No explicit name change: keep the stored bundle JSON byte for
+                // byte so its bundle identity (dashboard_id, dash name) is untouched.
+                document.json
+            } else {
+                dashboardJson(document, effective)
+            }
+        }
         else -> gaugeJson(document, nameOverride)
     }
 

@@ -71,9 +71,10 @@ internal class PreviewBridge(
 internal fun PreviewLoadingPlaceholder(
     modifier: Modifier = Modifier,
     label: String = "Loading preview…",
+    background: androidx.compose.ui.graphics.Color = MaterialTheme.colorScheme.background,
 ) {
     Box(
-        modifier = modifier.background(MaterialTheme.colorScheme.background),
+        modifier = modifier.background(background),
         contentAlignment = Alignment.Center,
     ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -197,8 +198,12 @@ internal fun PreviewGaugeSurface(
     val loaderRef = remember { mutableStateOf<PreviewPageLoader?>(null) }
     var loadedGauge by remember { mutableStateOf(gaugeJson) }
     val paintState = remember { mutableStateOf(FirstPaintGate.initial()) }
-    val background = MaterialTheme.colorScheme.background
+    val background = MaterialTheme.colorScheme.surfaceContainerLowest
     val backgroundArgb = background.toArgb()
+
+    LaunchedEffect(backgroundArgb) {
+        webViewRef.value?.setBackgroundColor(backgroundArgb)
+    }
 
     Box(modifier = modifier.background(background)) {
         AndroidView(
@@ -258,7 +263,7 @@ internal fun PreviewGaugeSurface(
 
         val paint = paintState.value
         if (paint.showLoading) {
-            PreviewLoadingPlaceholder(Modifier.fillMaxSize())
+            PreviewLoadingPlaceholder(Modifier.fillMaxSize(), background = background)
         } else {
             paint.error?.let { error ->
                 PreviewErrorPlaceholder(error, Modifier.fillMaxSize())

@@ -187,6 +187,18 @@ class AuthoringRunManagerTest {
         assertTrue(conv.messages[1].candidateChecked)
         assertEquals(ConversationRole.NOTICE, conv.messages[2].role)
         assertTrue(conv.messages[2].content.contains("Validated \"Oil Pressure Dial\""))
+        // The completed reply maps to exactly one design card in the
+        // transcript; there is no separate legacy pending card/item.
+        val cards = conv.messages.mapNotNull(DesignCardMapper::forMessage)
+        assertEquals(1, cards.size)
+        assertEquals(
+            DesignCard(
+                kind = ConversationTargetKind.GAUGE,
+                name = "Oil Pressure Dial",
+                kindLabel = "Gauge",
+            ),
+            cards.single(),
+        )
         val candidate = completion.candidateGauge!!
         assertEquals("""{"name":"Oil Pressure Dial"}""", candidate.gaugeJson)
         assertEquals("Oil Pressure Dial", candidate.prefillName)
@@ -305,6 +317,18 @@ class AuthoringRunManagerTest {
         assertNotNull(candidate)
         assertEquals("Track Dash", candidate!!.suggestedName)
         assertTrue(done.completion?.restoreDraft == false)
+        val cards = done.completion?.conversation?.messages.orEmpty()
+            .mapNotNull(DesignCardMapper::forMessage)
+        assertEquals(
+            listOf(
+                DesignCard(
+                    kind = ConversationTargetKind.DASHBOARD,
+                    name = "Track Dash",
+                    kindLabel = "Dashboard",
+                ),
+            ),
+            cards,
+        )
         // Reattach/observe repeatedly: the candidate remains discoverable.
         assertEquals(candidate, manager.run.value?.completion?.candidateDashboard)
         assertEquals(candidate, manager.takeDashboardCandidate("run-1"))

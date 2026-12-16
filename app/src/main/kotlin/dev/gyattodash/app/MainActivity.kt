@@ -120,6 +120,8 @@ class MainActivity : ComponentActivity() {
             Diag.event("palette", "factory gauge $id refused: $why")
         }
         val settingsStore = SettingsStore(this)
+        val initialSettings = settingsStore.load()
+        applyGyattWindowBackground(initialSettings.dynamicColor)
         val authoringConfigStore = EncryptedAuthoringConfigStore(this)
         val authoringRuns = (application as GyattApp).authoringRuns
         // The embedded AI tab shares its persisted conversation store, skill,
@@ -133,9 +135,12 @@ class MainActivity : ComponentActivity() {
             hostKey = "main",
         )
         setContent {
-            var settings by remember { mutableStateOf(settingsStore.load()) }
+            var settings by remember { mutableStateOf(initialSettings) }
             var authoringConfig by remember { mutableStateOf(authoringConfigStore.load()) }
             GyattTheme(dynamicColor = settings.dynamicColor) {
+                LaunchedEffect(settings.dynamicColor) {
+                    applyGyattWindowBackground(settings.dynamicColor)
+                }
                 App(
                     store = store,
                     settings = settings,
@@ -426,7 +431,7 @@ internal fun App(
         }
     }
     // Re-read the crash report when returning to the home tab so a crash log
-    // cleared from Settings â†’ Diagnostics does not leave a stale banner.
+    // cleared from Settings → Diagnostics does not leave a stale banner.
     LaunchedEffect(selectedTab, openId, pasteOpen, staged?.stagedId) {
         if (selectedTab == AppTab.Dashboards && openId == null && !pasteOpen && staged == null) {
             crashBanner = CrashLog.read(context)?.let(::crashBannerText)
@@ -503,7 +508,7 @@ internal fun App(
 
     // Issue #56: the Export action saves through the system's create-document
     // picker, so the user renames the file and picks somewhere the Files app
-    // can show â€” Downloads, Drive, anywhere the picker offers. A dismissed
+    // can show — Downloads, Drive, anywhere the picker offers. A dismissed
     // picker writes nothing and says nothing.
     val exportSaver = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/json"),
@@ -551,17 +556,12 @@ internal fun App(
             return@rememberLauncherForActivityResult
         }
         scope.launch {
-            val saved = withContext(Dispatchers.IO) {
-                runCatching { writeTextToDocument(context.contentResolver, uri, pending.text) }
-            }
+            val saved = writePreviewExportToUri(context.contentResolver, uri, pending)
             saved.onSuccess {
-                Diag.event("export", "saved \"${pending.name}\" to $uri")
-                previewMessage = unresolvedMessage(pending.name, pending.unresolved)
-                    ?: "Saved \"${pending.name}\"."
+                previewMessage = previewSavedMessage(pending)
                 previewMessageIsError = false
             }.onFailure {
-                Diag.event("export", "saving \"${pending.name}\" failed: ${it.message}")
-                previewMessage = "The preview could not be saved: ${it.message}"
+                previewMessage = previewSaveFailedMessage("preview", it)
                 previewMessageIsError = true
             }
         }
@@ -680,7 +680,7 @@ internal fun App(
     val open = openId?.let { id -> entries.firstOrNull { it.id == id } }
     // ADR 0004: a from-scratch dashboard clones an imported entry's contract,
     // so only entries with a Baseline are offered as a channels source.
-    val donors = remember(entries) { store.channelSources() }
+    val channelSources = remember(entries) { store.channelSources() }
 
     // Fade the closing scrim over the still-live dashboard, then clear the
     // dashboard composition atomically and let the reveal effect fade the
@@ -825,7 +825,7 @@ internal fun App(
                             context,
                             outcome.file,
                             current.entry.name,
-                            "Share dashboard",
+                            shareChooserTitle(PreviewDocumentKind.DASHBOARD),
                         )
                     }.onSuccess {
                         unresolvedMessage(current.entry.name, outcome.unresolved)?.let {
@@ -837,7 +837,7 @@ internal fun App(
                             "export",
                             "sharing \"${current.entry.name}\" failed: ${error.message}",
                         )
-                        previewMessage = "The preview could not be shared: ${error.message}"
+                        previewMessage = previewShareFailedMessage("preview", error)
                         previewMessageIsError = true
                     }
                 }.onFailure { error ->
@@ -970,7 +970,7 @@ internal fun App(
                 ) {
                     LibraryScreen(
                         entries = entries,
-                        donors = donors,
+                        channelSources = channelSources,
                         crashBanner = crashBanner,
                         onDismissCrashBanner = {
                             crashBanner = null
@@ -997,10 +997,10 @@ internal fun App(
                                 ),
                             )
                         },
-                        onCreateDashboard = { name, donorId ->
+                        onCreateDashboard = { name, channelSourceId ->
                             scope.launch {
                                 val result = withContext(Dispatchers.IO) {
-                                    store.create(name, donorId)
+                                    store.create(name, channelSourceId)
                                 }
                                 entries = store.entries()
                                 message = when (result) {
@@ -1044,8 +1044,8 @@ internal fun App(
                         onShare = { entry ->
                             scope.launch {
                                 // Issue #57: Share reuses the store's own export
-                                // file â€” `dashboards/exports/<id>.gdash`, which the
-                                // FileProvider's root already exposes â€” so the save
+                                // file — `dashboards/exports/<id>.gdash`, which the
+                                // FileProvider's root already exposes — so the save
                                 // path is untouched and never writes a copy the user
                                 // did not choose.
                                 val shared = withContext(Dispatchers.IO) {
@@ -1159,7 +1159,8 @@ internal fun App(
             // Discard deletes the staged files and returns to the paste screen.
             val opened = remember(activeStaged.stagedId) { store.open(activeStaged.stagedId) }
             FullScreenReveal(scrim = MaterialTheme.colorScheme.surfaceContainerLowest) {
-                DashboardScreen(
+                StagedDashboardPreviewHost(
+                    previewKey = activeStaged.stagedId,
                     entry = activeStaged.entry,
                     bundle = (opened as? OpenResult.Ready)?.bundle,
                     bundleJson = (opened as? OpenResult.Ready)?.bundleJson,
@@ -1169,33 +1170,33 @@ internal fun App(
                     onSettings = onSettings,
                     authoringConfig = authoringConfig,
                     onAuthoringConfig = onAuthoringConfig,
-                    onBack = discardStaged,
-                    preview = StagedPreviewUi(
-                        warnings = activeStaged.warnings,
-                        busy = previewBusy,
-                        message = previewMessage,
-                        onAccept = acceptStaged,
-                        onDiscard = discardStaged,
-                        messageIsError = previewMessageIsError,
-                        onSaveToDevice = saveStagedPreview,
-                        onShare = shareStagedPreview,
-                    ),
+                    rawJson = pasteText,
+                    headerName = activeStaged.entry.name,
+                    readOnly = false,
+                    busy = previewBusy,
+                    message = previewMessage,
+                    messageIsError = previewMessageIsError,
+                    warnings = activeStaged.warnings,
+                    onAccept = acceptStaged,
+                    onDiscard = discardStaged,
+                    onSaveToDevice = saveStagedPreview,
+                    onShare = shareStagedPreview,
                 )
             }
         } else if (pasteOpen) {
             PasteDashboardScreen(
                 text = pasteText,
                 onTextChange = { pasteText = it },
-                sources = donors,
+                sources = channelSources,
                 error = pasteError,
                 busy = pasteBusy,
                 onError = { pasteError = it },
-                onStage = { text, donorId ->
+                onStage = { text, channelSourceId ->
                     pasteBusy = true
                     pasteError = null
                     scope.launch {
                         val result = withContext(Dispatchers.IO) {
-                            store.stagePasted(text, donorId)
+                            store.stagePasted(text, channelSourceId)
                         }
                         pasteBusy = false
                         when (result) {

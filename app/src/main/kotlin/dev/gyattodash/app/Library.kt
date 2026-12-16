@@ -113,6 +113,7 @@ sealed interface CreateResult {
 data class StagedDashboard(
     val stagedId: String,
     val entry: LibraryEntry,
+    /** Legacy name for the chosen channels source id; kept for compatibility. */
     val donorId: String,
     val warnings: List<UnresolvedBinding>,
 )
@@ -420,9 +421,10 @@ class LibraryStore(
 
     /**
      * Creates a phone-authored dashboard that clones [donorId]'s decode
-     * contract (ADR 0004). The id is a collision-free slug of the name; the
-     * documents are one empty page and no gauges; there is no Baseline, so
-     * export re-bundles against the clone. Nothing here renders.
+     * contract (ADR 0004; [donorId] is the legacy parameter name for the
+     * chosen channels source). The id is a collision-free slug of the name;
+     * the documents are one empty page and no gauges; there is no Baseline,
+     * so export re-bundles against the clone. Nothing here renders.
      */
     fun create(name: String, donorId: String): CreateResult {
         val clean = name.trim()
@@ -457,12 +459,13 @@ class LibraryStore(
     // -- whole-dashboard authoring (issue #73) ----------------------------------
 
     /**
-     * Structurally validates [text], checks the donor's Baseline and stages the
-     * pasted documents under the staging root — no index entry yet. The
-     * returned [StagedDashboard] carries the transient [LibraryEntry] for the
-     * read-only preview and the non-blocking binding warnings against the
-     * chosen source's manifest. A refusal names the failing document and
-     * leaves the library and staging untouched.
+     * Structurally validates [text], checks the chosen channels source's
+     * Baseline and stages the pasted documents under the staging root — no
+     * index entry yet ([donorId] is the legacy parameter name for that
+     * source's id). The returned [StagedDashboard] carries the transient
+     * [LibraryEntry] for the read-only preview and the non-blocking binding
+     * warnings against the chosen source's manifest. A refusal names the
+     * failing document and leaves the library and staging untouched.
      */
     fun stagePasted(text: String, donorId: String): StageResult {
         val dashboard = when (val checked = PastedDashboards.validate(text)) {
@@ -1302,7 +1305,7 @@ class LibraryStore(
 
     /**
      * Exports a staged whole-dashboard preview's bundle without accepting it
-     * (Spec #93). Uses the cloned donor channels, validates the composed
+     * (Spec #93). Uses the cloned channels source, validates the composed
      * bundle, reports unresolved bindings, and never leaks the `staged-…` id
      * as `dashboard_id` (the exported id is the slug of the effective name).
      * A non-blank [nameOverride] applies the preview's editable name (max

@@ -31,7 +31,7 @@ instance, and drive either the engine's test signal or values pushed from Kotlin
 The curated vector drawables under `app/src/main/res/drawable/ic_*.xml`
 (`dashboard`, `auto_awesome`, `save`, `photo_camera`, `stop`, `content_copy`,
 `attach_file`, `history`, `file_upload`, `undo`, `redo`, `grid`, `background`,
-`reset`) are path data from Google's
+`reset`, `add`, `share`, `chevron_right`) are path data from Google's
 [Material Symbols](https://fonts.google.com/icons), licensed under the Apache
 License, Version 2.0; `ic_align.xml` is a simple original nine-point grid
 drawn for the Align action. They are checked in as small XML drawables instead

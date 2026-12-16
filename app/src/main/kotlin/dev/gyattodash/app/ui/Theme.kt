@@ -1,7 +1,9 @@
 package dev.gyattodash.app
 
+import android.content.Context
 import android.os.Build
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.Typography
@@ -9,6 +11,7 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -146,6 +149,23 @@ private val GyattTypography = Typography(
 )
 
 /**
+ * The resolved Material 3 scheme for a window: Material You's dark colours
+ * when [dynamicColor] is on and the platform supports it, else the fixed dark
+ * scheme. Shared by [GyattTheme] and the runtime window-background setup so a
+ * launch, preview or staged reveal never flashes a mismatched hard-coded dark.
+ */
+internal fun gyattColorScheme(context: Context, dynamicColor: Boolean): ColorScheme =
+    if (dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        dynamicDarkColorScheme(context)
+    } else {
+        FixedDarkScheme
+    }
+
+/** The resolved background token as an ARGB int for window/WebView setup. */
+internal fun gyattBackgroundArgb(context: Context, dynamicColor: Boolean): Int =
+    gyattColorScheme(context, dynamicColor).background.toArgb()
+
+/**
  * The dash theme. With [dynamicColor] on and the system able to supply colours,
  * the M3 scheme comes from Material You; it is always the *dark* one, because
  * a car dash has one mode. Otherwise the fixed dark scheme above applies.
@@ -155,13 +175,8 @@ private val GyattTypography = Typography(
 @Composable
 fun GyattTheme(dynamicColor: Boolean = true, content: @Composable () -> Unit) {
     val context = LocalContext.current
-    val scheme = if (dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-        dynamicDarkColorScheme(context)
-    } else {
-        FixedDarkScheme
-    }
     MaterialTheme(
-        colorScheme = scheme,
+        colorScheme = gyattColorScheme(context, dynamicColor),
         shapes = GyattShapes,
         typography = GyattTypography,
         content = content,

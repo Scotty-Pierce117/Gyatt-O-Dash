@@ -32,6 +32,7 @@ class PaletteWindowActivity : ComponentActivity() {
         enableGyattEdgeToEdge()
         val store = LibraryStore(applicationContext)
         val dynamicColor = SettingsStore(applicationContext).load().dynamicColor
+        applyGyattWindowBackground(dynamicColor)
         setContent {
             GyattTheme(dynamicColor = dynamicColor) {
                 PaletteWindowScreen(

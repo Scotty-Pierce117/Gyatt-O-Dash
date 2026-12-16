@@ -92,7 +92,7 @@ class DesignPreviewLogicTest {
 
     @Test
     fun `preview action model gates save share code tab and save to library`() {
-        val gauge = PreviewActionModel.forGauge(hasDocument = true, readOnly = false)
+        val gauge = PreviewActionModel.of(hasDocument = true, readOnly = false)
         assertTrue(gauge.saveToDevice)
         assertTrue(gauge.share)
         assertTrue(gauge.codeTab)
@@ -100,14 +100,14 @@ class DesignPreviewLogicTest {
 
         // Read-only/historical preview: Back only in the chrome, but Save to
         // device, Share and the Code tab stay available.
-        val historicalGauge = PreviewActionModel.forGauge(hasDocument = true, readOnly = true)
+        val historicalGauge = PreviewActionModel.of(hasDocument = true, readOnly = true)
         assertTrue(historicalGauge.saveToDevice)
         assertTrue(historicalGauge.share)
         assertTrue(historicalGauge.codeTab)
         assertFalse(historicalGauge.saveToLibrary)
 
-        // A dashboard with a validation/source gate closed cannot save to library.
-        val blocked = PreviewActionModel.forDashboard(
+        // A preview with a validation/source gate closed cannot save to library.
+        val blocked = PreviewActionModel.of(
             hasDocument = true,
             readOnly = false,
             canSaveToLibrary = false,
@@ -119,7 +119,6 @@ class DesignPreviewLogicTest {
 
         // No document text: nothing can be saved, shared or shown as code.
         val empty = PreviewActionModel.of(
-            kind = PreviewDocumentKind.DASHBOARD,
             hasDocument = false,
             readOnly = false,
             canSaveToLibrary = true,
@@ -235,14 +234,14 @@ class DesignPreviewLogicTest {
                 ConversationTargetKind.GAUGE,
                 "Oil Pressure",
                 "Gauge",
-                PreviewDocumentKind.GAUGE,
             ),
             gaugeCard,
         )
         assertEquals(
             "Here is the gauge:",
-            DesignCardMapper.transcriptProse(
-                ConversationMessage("m1", ConversationRole.ASSISTANT, gaugeReply, candidate = gaugeCandidate),
+            DesignCardDocuments.transcriptProse(
+                gaugeReply,
+                gaugeCandidate,
             ),
         )
         val gaugeDoc = DesignCardDocuments.resolve(gaugeReply, gaugeCandidate)!!
@@ -264,7 +263,6 @@ class DesignPreviewLogicTest {
                 ConversationTargetKind.DASHBOARD,
                 "Track Dash",
                 "Dashboard",
-                PreviewDocumentKind.DASHBOARD,
             ),
             dashboardCard,
         )
@@ -276,7 +274,10 @@ class DesignPreviewLogicTest {
         // Prose/user/refused messages never become design cards.
         val prose = ConversationMessage("m3", ConversationRole.ASSISTANT, "Ask me anything about gauges.")
         assertTrue(DesignCardMapper.forMessage(prose) == null)
-        assertEquals("Ask me anything about gauges.", DesignCardMapper.transcriptProse(prose))
+        assertEquals(
+            "Ask me anything about gauges.",
+            DesignCardDocuments.transcriptProse(prose.content, prose.candidate),
+        )
         val user = ConversationMessage("m4", ConversationRole.USER, gaugeReply, candidate = gaugeCandidate)
         assertTrue(DesignCardMapper.forMessage(user) == null)
         val mismatched = ConversationMessage(
@@ -315,7 +316,7 @@ class DesignPreviewLogicTest {
             reply = gaugeReply,
             candidate = gaugeCandidate,
             target = ConversationTarget(),
-            sources = listOf(linked, other),
+            channelSources = listOf(linked, other),
         )
         assertTrue(gauge is DesignTapRequest.GaugePreview)
         assertEquals("Oil Pressure", (gauge as DesignTapRequest.GaugePreview).document.name)
@@ -331,10 +332,10 @@ class DesignPreviewLogicTest {
             reply = dashboardReply,
             candidate = dashboardCandidate,
             target = linkedTarget,
-            sources = listOf(linked, other),
+            channelSources = listOf(linked, other),
         )
         assertTrue(staged is DesignTapRequest.DashboardStage)
-        assertEquals("imported", (staged as DesignTapRequest.DashboardStage).donorId)
+        assertEquals("imported", (staged as DesignTapRequest.DashboardStage).channelSourceId)
         assertEquals("Track Dash", staged.document.name)
 
         // A phone-authored (Baseline-less) linked entry is not usable: pick a source.
@@ -343,28 +344,28 @@ class DesignPreviewLogicTest {
             reply = dashboardReply,
             candidate = dashboardCandidate,
             target = authoredTarget,
-            sources = listOf(linked, other),
+            channelSources = listOf(linked, other),
         )
         assertTrue(choose is DesignTapRequest.DashboardChooseSource)
         assertEquals(
             listOf(linked, other),
-            (choose as DesignTapRequest.DashboardChooseSource).sources,
+            (choose as DesignTapRequest.DashboardChooseSource).channelSources,
         )
         val single = DesignCardFlow.tapRequest(
             reply = dashboardReply,
             candidate = dashboardCandidate,
             target = ConversationTarget(),
-            sources = listOf(linked),
+            channelSources = listOf(linked),
         )
         assertTrue(single is DesignTapRequest.DashboardChooseSource)
-        assertEquals(listOf(linked), (single as DesignTapRequest.DashboardChooseSource).sources)
+        assertEquals(listOf(linked), (single as DesignTapRequest.DashboardChooseSource).channelSources)
 
         // No Baseline-bearing source at all raises the ADR 0004 Import path.
         val none = DesignCardFlow.tapRequest(
             reply = dashboardReply,
             candidate = dashboardCandidate,
             target = ConversationTarget(),
-            sources = emptyList(),
+            channelSources = emptyList(),
         )
         assertTrue(none is DesignTapRequest.DashboardImportSource)
         assertEquals(
@@ -397,7 +398,7 @@ class DesignPreviewLogicTest {
             reply = gaugeReply,
             candidate = gaugeCandidate,
             target = ConversationTarget(),
-            sources = listOf(linked),
+            channelSources = listOf(linked),
         )
         assertTrue(gaugeSave is DesignSaveRequest.Gauge)
         assertEquals(
@@ -429,12 +430,12 @@ class DesignPreviewLogicTest {
             reply = dashboardReply,
             candidate = dashboardCandidate,
             target = linkedTarget,
-            sources = listOf(linked),
+            channelSources = listOf(linked),
         )
         assertTrue(linkedSave is DesignSaveRequest.Dashboard)
         val dashboard = linkedSave as DesignSaveRequest.Dashboard
-        assertEquals("imported", dashboard.donorId)
-        assertTrue(dashboard.sources.isEmpty())
+        assertEquals("imported", dashboard.channelSourceId)
+        assertTrue(dashboard.channelSources.isEmpty())
         assertTrue(dashboard.importMessage == null)
         assertEquals("Weekend", DesignLibrarySave.effectiveName(dashboard, "  Weekend  "))
         assertEquals("Track Dash", DesignLibrarySave.effectiveName(dashboard, "   "))
@@ -448,20 +449,20 @@ class DesignPreviewLogicTest {
             reply = dashboardReply,
             candidate = dashboardCandidate,
             target = ConversationTarget(),
-            sources = listOf(linked),
+            channelSources = listOf(linked),
         ) as DesignSaveRequest.Dashboard
-        assertTrue(chooseSave.donorId == null)
-        assertEquals(listOf(linked), chooseSave.sources)
+        assertTrue(chooseSave.channelSourceId == null)
+        assertEquals(listOf(linked), chooseSave.channelSources)
         assertTrue(chooseSave.importMessage == null)
 
         val emptySave = DesignCardFlow.saveRequest(
             reply = dashboardReply,
             candidate = dashboardCandidate,
             target = ConversationTarget(),
-            sources = emptyList(),
+            channelSources = emptyList(),
         ) as DesignSaveRequest.Dashboard
-        assertTrue(emptySave.donorId == null)
-        assertTrue(emptySave.sources.isEmpty())
+        assertTrue(emptySave.channelSourceId == null)
+        assertTrue(emptySave.channelSources.isEmpty())
         assertEquals(
             dev.gyattodash.decoder.PastedDashboards.NO_SOURCE_MESSAGE,
             emptySave.importMessage,
@@ -504,11 +505,114 @@ class DesignPreviewLogicTest {
 
     @Test
     fun `read-only dashboard preview keeps save share and code while hiding accept`() {
-        val readOnly = PreviewActionModel.forDashboard(hasDocument = true, readOnly = true)
+        val readOnly = PreviewActionModel.of(hasDocument = true, readOnly = true)
         assertTrue(readOnly.saveToDevice)
         assertTrue(readOnly.share)
         assertTrue(readOnly.codeTab)
         assertFalse(readOnly.saveToLibrary)
+    }
+
+    @Test
+    fun `live staged preview tabs default to rendered and keep collapse state across code switches`() {
+        val initial = StagedPreviewTabs.initial()
+        assertEquals(PreviewTab.Rendered, initial.tab)
+        assertTrue(initial.showsDashboard)
+        assertFalse(initial.showsCode)
+        assertFalse(initial.codeCollapsed)
+
+        // Code replaces the visible stage with raw JSON, keeping the collapsed
+        // toggle local to the pane; switching back restores Rendered.
+        val code = StagedPreviewTabs.select(initial, PreviewTab.Code)
+        assertTrue(code.showsCode)
+        assertFalse(code.showsDashboard)
+        val collapsed = StagedPreviewTabs.toggleCodeCollapsed(code)
+        assertTrue(collapsed.codeCollapsed)
+        assertTrue(collapsed.showsCode)
+        val expanded = StagedPreviewTabs.toggleCodeCollapsed(collapsed)
+        assertFalse(expanded.codeCollapsed)
+
+        val renderedAgain = StagedPreviewTabs.select(collapsed, PreviewTab.Rendered)
+        assertTrue(renderedAgain.showsDashboard)
+        assertFalse(renderedAgain.showsCode)
+        assertTrue(renderedAgain.codeCollapsed)
+        assertEquals("Rendered", PreviewTab.Rendered.label)
+        assertEquals("Code", PreviewTab.Code.label)
+    }
+
+    @Test
+    fun `library save effects refresh both kinds and only dashboards open a saved entry`() {
+        val gauge = LibrarySavePolicy.afterGaugeSaved()
+        assertTrue(gauge.refreshLibrary)
+        assertEquals(null, gauge.openDashboardId)
+
+        val dashboard = LibrarySavePolicy.afterDashboardSaved("saved-dash")
+        assertTrue(dashboard.refreshLibrary)
+        assertEquals("saved-dash", dashboard.openDashboardId)
+    }
+
+    @Test
+    fun `transcript stripping aligns with extractor first-wins tie break and nested code`() {
+        val firstGauge = """{"schema_version":2,"id":"g1","name":"First Dial","data":{"channel":"oilPressure","range":{"min":0,"max":120}},"renderer":{"id":"analog-dial"}}"""
+        val longerGauge = """{"schema_version":2,"id":"g2","name":"Second Dial With A Much Longer Name","data":{"channel":"coolant","range":{"min":0,"max":120}},"renderer":{"id":"analog-dial"},"extra":"padding-padding-padding-padding"}"""
+        val firstCandidate = ConversationCandidate(ConversationTargetKind.GAUGE, "First Dial")
+        val reply = "Use this dial:\n```json\n$firstGauge\n```\nReference only:\n```json\n$longerGauge\n```"
+        // Equal score -> the extractor keeps the first object, not the longest.
+        assertEquals(firstGauge, ConversationCandidates.validate(reply)!!.json)
+        assertEquals(firstGauge, DesignCardDocuments.resolve(reply, firstCandidate)!!.json)
+        val prose = DesignCardDocuments.transcriptProse(reply, firstCandidate)
+        assertTrue(prose, prose.startsWith("Use this dial:"))
+        assertFalse(prose, prose.contains("First Dial"))
+        assertTrue(prose, prose.contains("Reference only:"))
+        assertTrue(prose, prose.contains("Second Dial With A Much Longer Name"))
+
+        // A malformed outer brace containing a valid gauge object: the inner
+        // document is the design, so only it is removed, leaving the prose.
+        val nested = "Example config: { note: $firstGauge }\nDone."
+        assertEquals(firstGauge, DesignCardDocuments.resolve(nested, firstCandidate)!!.json)
+        val nestedProse = DesignCardDocuments.transcriptProse(nested, firstCandidate)
+        assertTrue(nestedProse, nestedProse.contains("Example config:"))
+        assertTrue(nestedProse, nestedProse.contains("Done."))
+        assertFalse(nestedProse, nestedProse.contains("First Dial"))
+    }
+
+    @Test
+    fun `dashboard card export preserves the stored bundle identity when the name is unchanged`() {
+        val original = """
+            {
+              "kind": "gdash",
+              "format_version": 2,
+              "min_reader": 2,
+              "dashboard_id": "original-bundle-id",
+              "channels": {},
+              "dash": {
+                "schema_version": 2,
+                "name": "Track Dash",
+                "pages": [{"id": "main", "name": "Main", "items": []}]
+              },
+              "gauges": []
+            }
+        """.trimIndent()
+        val document = DesignCardDocuments.resolve(original, dashboardCandidate)!!
+        // No override or an identical/same-as-design name keeps the exact
+        // stored bundle JSON, including its original dashboard_id.
+        assertEquals(original, DesignCardExport.json(document, null))
+        assertEquals(original, DesignCardExport.json(document, "   "))
+        assertEquals(original, DesignCardExport.json(document, "Track Dash"))
+        assertEquals("Track Dash.gdash", DesignCardExport.fileName(document, null))
+
+        // An explicit different name override still rewrites the dash name and
+        // derives the identity slug.
+        val renamed = DesignCardExport.json(document, "Weekend Dash")
+        val out = kotlinx.serialization.json.Json.parseToJsonElement(renamed)
+            .let { it as kotlinx.serialization.json.JsonObject }
+        assertEquals(
+            "weekend-dash",
+            (out["dashboard_id"] as kotlinx.serialization.json.JsonPrimitive).content,
+        )
+        assertEquals(
+            "Weekend Dash.gdash",
+            DesignCardExport.fileName(document, "Weekend Dash"),
+        )
     }
 
     @Test
@@ -542,8 +646,9 @@ class DesignPreviewLogicTest {
                 framesSinceCommitted = AuthoringAutoOpen.SETTLE_FRAMES,
             ),
         )
-        assertTrue(
-            AuthoringAutoOpen.shouldOpenNow(
+        assertEquals(
+            ChatAutoOpenDecision.OpenNow,
+            AuthoringAutoOpen.decide(
                 active = true,
                 resumed = true,
                 observedLiveRun = true,

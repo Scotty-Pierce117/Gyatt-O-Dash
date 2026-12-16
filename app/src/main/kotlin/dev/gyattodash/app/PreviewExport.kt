@@ -10,6 +10,8 @@ import dev.gyattodash.decoder.Exports
 import dev.gyattodash.decoder.writeAtomically
 import java.io.File
 import java.io.IOException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /**
  * Shared Android-facing helpers for the preview surfaces' non-destructive
@@ -58,11 +60,12 @@ internal fun shareExportedFile(
 }
 
 /**
- * Writes a gauge's JSON to a FileProvider-shareable cache copy. The gauge
- * preview has no library entry, so its Share file lives under the cache-path
- * declared in `file_paths.xml`; stale preview share copies are swept.
+ * Writes a design export to a FileProvider-shareable cache copy. A gauge
+ * preview or card design has no shared library export file, so its Share copy
+ * lives under the cache-path declared in `file_paths.xml`; stale preview share
+ * copies are swept.
  */
-internal fun writeGaugeShareFile(context: Context, fileName: String, text: String): File {
+internal fun writeShareExportFile(context: Context, fileName: String, text: String): File {
     val dir = File(context.cacheDir, "exports")
     dir.mkdirs()
     dir.listFiles()?.forEach { file ->
@@ -91,4 +94,34 @@ internal fun unresolvedMessage(name: String, unresolved: List<Exports.Unresolved
     }
     return "Exported \"$name\". ${names.size} channel(s) not in this Baseline will render " +
         "unbound: $shown."
+}
+
+/**
+ * Writes a preview export to the Uri the CreateDocument picker returned and
+ * logs the result; shared by the gauge preview and both staged-dashboard
+ * surfaces. The caller maps the result onto its own snackbar/message state.
+ */
+internal suspend fun writePreviewExportToUri(
+    resolver: ContentResolver,
+    uri: Uri,
+    pending: PendingPreviewExport,
+): Result<Unit> = withContext(Dispatchers.IO) {
+    runCatching { writeTextToDocument(resolver, uri, pending.text) }
+        .onSuccess { Diag.event("export", "saved \"${pending.name}\" to $uri") }
+        .onFailure { Diag.event("export", "saving \"${pending.name}\" failed: ${it.message}") }
+}
+
+/** The confirmation text after a preview export lands, including unresolved channels. */
+internal fun previewSavedMessage(pending: PendingPreviewExport): String =
+    unresolvedMessage(pending.name, pending.unresolved) ?: "Saved \"${pending.name}\"."
+
+internal fun previewSaveFailedMessage(label: String, error: Throwable?): String =
+    "The $label could not be saved: ${error?.message}"
+
+internal fun previewShareFailedMessage(label: String, error: Throwable?): String =
+    "The $label could not be shared: ${error?.message}"
+
+internal fun shareChooserTitle(kind: PreviewDocumentKind): String = when (kind) {
+    PreviewDocumentKind.GAUGE -> "Share gauge"
+    PreviewDocumentKind.DASHBOARD -> "Share dashboard"
 }

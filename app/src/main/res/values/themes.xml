@@ -3,12 +3,13 @@
     <string name="app_name">Gyatt-O-Dash</string>
 
     <!-- Compose draws everything; the platform theme is action-bar free and
-         starts on the fixed dark scheme's background token rather than pure
-         black so launches, preview windows and the staged dashboard reveal
-         never dip to #000 (Spec #93 black-flash fix). -->
+         keeps a dark, non-pure-black launch fallback only. Every Activity
+         overrides this at runtime from the resolved Gyatt theme background
+         (dynamicDarkColorScheme or FixedDarkScheme) so it never mismatches
+         Material You colours (Spec #93 black-flash fix). -->
     <style name="Theme.GyattODash" parent="android:Theme.Material.NoActionBar">
-        <item name="android:windowBackground">#FF0B0F0C</item>
-        <item name="android:statusBarColor">#FF0B0F0C</item>
-        <item name="android:navigationBarColor">#FF0B0F0C</item>
+        <item name="android:windowBackground">#FF131814</item>
+        <item name="android:statusBarColor">#FF131814</item>
+        <item name="android:navigationBarColor">#FF131814</item>
     </style>
 </resources>

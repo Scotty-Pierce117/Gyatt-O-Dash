@@ -233,9 +233,10 @@ internal fun AuthoringChatScreen(
     var sourcePickerOpen by remember { mutableStateOf(false) }
     var sourceBusy by remember { mutableStateOf(false) }
     var sourceMessage by remember { mutableStateOf<String?>(null) }
-    var donors by remember { mutableStateOf<List<LibraryEntry>>(emptyList()) }
+    var channelSources by remember { mutableStateOf<List<LibraryEntry>>(emptyList()) }
 
     var staged by remember { mutableStateOf<StagedDashboard?>(null) }
+    var stagedRawJson by remember { mutableStateOf("") }
     var stagedName by remember { mutableStateOf("") }
     var stagedBusy by remember { mutableStateOf(false) }
     var stagedMessage by remember { mutableStateOf<String?>(null) }
@@ -255,17 +256,12 @@ internal fun AuthoringChatScreen(
             return@rememberLauncherForActivityResult
         }
         scope.launch {
-            val saved = withContext(Dispatchers.IO) {
-                runCatching { writeTextToDocument(context.contentResolver, uri, pending.text) }
-            }
+            val saved = writePreviewExportToUri(context.contentResolver, uri, pending)
             saved.onSuccess {
-                Diag.event("export", "saved \"${pending.name}\" to $uri")
-                stagedMessage = unresolvedMessage(pending.name, pending.unresolved)
-                    ?: "Saved \"${pending.name}\"."
+                stagedMessage = previewSavedMessage(pending)
                 stagedMessageIsError = false
             }.onFailure {
-                Diag.event("export", "saving \"${pending.name}\" failed: ${it.message}")
-                stagedMessage = "The preview could not be saved: ${it.message}"
+                stagedMessage = previewSaveFailedMessage("preview", it)
                 stagedMessageIsError = true
             }
         }
@@ -386,7 +382,7 @@ internal fun AuthoringChatScreen(
             val result = withContext(Dispatchers.IO) {
                 store.import(uri, context.contentResolver)
             }
-            donors = withContext(Dispatchers.IO) {
+            channelSources = withContext(Dispatchers.IO) {
                 runCatching { store.channelSources() }.getOrDefault(emptyList())
             }
             sourceBusy = false
@@ -475,6 +471,7 @@ internal fun AuthoringChatScreen(
                     } else {
                         showLocalNotice("Added \"${entry.name}\" to Your gauges.")
                     }
+                    onLibraryChanged()
                 }
                 is GaugeLibrary.Outcome.Refused -> {
                     appendNotice("The gauge was refused: ${outcome.message}")
@@ -505,9 +502,9 @@ internal fun AuthoringChatScreen(
         pendingDashboard = candidate
         sourcePickerOpen = true
         sourceMessage = null
-        donors = emptyList()
+        channelSources = emptyList()
         scope.launch {
-            donors = withContext(Dispatchers.IO) {
+            channelSources = withContext(Dispatchers.IO) {
                 runCatching { store.channelSources() }.getOrDefault(emptyList())
             }
         }
@@ -524,10 +521,12 @@ internal fun AuthoringChatScreen(
             }
             stagedBusy = false
             staged = null
+            stagedRawJson = ""
             stagedName = ""
             stagedMessage = null
             stagedMessageIsError = true
             pendingStagedSave = null
+            pendingDashboard = null
             val updated = withContext(Dispatchers.IO) {
                 val id = conversationAtStaged ?: return@withContext null
                 runCatching {
@@ -599,7 +598,12 @@ internal fun AuthoringChatScreen(
             }
             shared.onSuccess { outcome ->
                 runCatching {
-                    shareExportedFile(context, outcome.file, effectiveName, "Share dashboard")
+                    shareExportedFile(
+                        context,
+                        outcome.file,
+                        effectiveName,
+                        shareChooserTitle(PreviewDocumentKind.DASHBOARD),
+                    )
                 }.onSuccess {
                     unresolvedMessage(effectiveName, outcome.unresolved)?.let { message ->
                         stagedMessage = message
@@ -607,7 +611,7 @@ internal fun AuthoringChatScreen(
                     }
                 }.onFailure { error ->
                     Diag.event("export", "sharing \"$effectiveName\" failed: ${error.message}")
-                    stagedMessage = "The preview could not be shared: ${error.message}"
+                    stagedMessage = previewShareFailedMessage("preview", error)
                     stagedMessageIsError = true
                 }
             }.onFailure { error ->
@@ -660,6 +664,7 @@ internal fun AuthoringChatScreen(
                     }
                     stagedBusy = false
                     staged = null
+                    stagedRawJson = ""
                     stagedName = ""
                     stagedMessage = null
                     stagedMessageIsError = true
@@ -799,13 +804,6 @@ internal fun AuthoringChatScreen(
             it == AuthoringConversations.DEFAULT_TITLE
         }
         val activeIdAtSend = activeId
-        val completedNow = completedRun
-        if (completedNow != null) {
-            if (pendingGauge == null) pendingGauge = runManager.takeGaugeCandidate(completedNow.id)
-            if (pendingDashboard == null) {
-                pendingDashboard = runManager.takeDashboardCandidate(completedNow.id)
-            }
-        }
         input = ""
         pendingPhotos = emptyList()
         ephemeralNotice = null
@@ -853,14 +851,10 @@ internal fun AuthoringChatScreen(
             info.totalItemsCount == 0 || last >= info.totalItemsCount - 2
         }
     }
-    val displayGauge = pendingGauge ?: completedRun?.completion?.candidateGauge
-    val displayDashboard = pendingDashboard ?: completedRun?.completion?.candidateDashboard
     val showWelcome = messages.isEmpty() && !busy && streamingUserText == null
     val itemCount = messages.size +
         (if (streamingUserText != null) 1 else 0) +
         (if (busy) 1 else 0) +
-        (if (displayDashboard != null) 1 else 0) +
-        (if (displayGauge != null) 1 else 0) +
         (if (ephemeralNotice != null) 1 else 0) +
         (if (showWelcome) 1 else 0)
     LaunchedEffect(itemCount, streamingText.length / 256) {
@@ -921,7 +915,8 @@ internal fun AuthoringChatScreen(
     if (activeStaged != null) {
         val opened = remember(activeStaged.stagedId) { store.open(activeStaged.stagedId) }
         val previewName = stagedName.trim().ifEmpty { activeStaged.entry.name }
-        DashboardScreen(
+        StagedDashboardPreviewHost(
+            previewKey = activeStaged.stagedId,
             entry = activeStaged.entry.copy(name = previewName),
             bundle = (opened as? OpenResult.Ready)?.bundle,
             bundleJson = (opened as? OpenResult.Ready)?.bundleJson,
@@ -931,19 +926,19 @@ internal fun AuthoringChatScreen(
             onSettings = onSettings,
             authoringConfig = authoringConfig,
             onAuthoringConfig = onAuthoringConfig,
-            onBack = { discardStagedPreview() },
-            preview = StagedPreviewUi(
-                warnings = activeStaged.warnings,
-                busy = stagedBusy,
-                message = stagedMessage,
-                onAccept = { acceptStagedPreview() },
-                onDiscard = { discardStagedPreview() },
-                editableName = stagedName,
-                onEditableNameChange = { stagedName = it },
-                messageIsError = stagedMessageIsError,
-                onSaveToDevice = { saveStagedPreview() },
-                onShare = { shareStagedPreview() },
-            ),
+            rawJson = stagedRawJson.ifBlank { pendingDashboard?.dashboardJson.orEmpty() },
+            headerName = previewName,
+            readOnly = false,
+            busy = stagedBusy,
+            message = stagedMessage,
+            messageIsError = stagedMessageIsError,
+            warnings = activeStaged.warnings,
+            editableName = stagedName,
+            onEditableNameChange = { stagedName = it },
+            onAccept = { acceptStagedPreview() },
+            onDiscard = { discardStagedPreview() },
+            onSaveToDevice = { saveStagedPreview() },
+            onShare = { shareStagedPreview() },
         )
         return
     }
@@ -1136,76 +1131,6 @@ internal fun AuthoringChatScreen(
                                 thinking = streamingThinking,
                                 elapsedSeconds = thinkingSeconds,
                             )
-                        }
-                    }
-                }
-                displayDashboard?.let { candidate ->
-                    item(key = "pending-dashboard") {
-                        Box(
-                            modifier = Modifier.animateItem(
-                                fadeInSpec = tween(durationMillis = 200),
-                                placementSpec = spring(
-                                    dampingRatio = Spring.DampingRatioNoBouncy,
-                                    stiffness = Spring.StiffnessMediumLow,
-                                ),
-                                fadeOutSpec = tween(durationMillis = 150),
-                            ),
-                        ) {
-                            RevealOnMount {
-                                PendingDashboardCard(
-                                    candidate = candidate,
-                                    busy = sourceBusy,
-                                    onPreview = {
-                                        val chosen = pendingDashboard ?: completedRun?.let {
-                                            runManager.takeDashboardCandidate(it.id)
-                                        }
-                                        if (chosen != null) {
-                                            pendingDashboard = chosen
-                                            openSourcePicker(chosen)
-                                        }
-                                    },
-                                    onDismiss = {
-                                        if (pendingDashboard != null) {
-                                            pendingDashboard = null
-                                        } else {
-                                            completedRun?.let { runManager.takeDashboardCandidate(it.id) }
-                                        }
-                                    },
-                                )
-                            }
-                        }
-                    }
-                }
-                displayGauge?.let { candidate ->
-                    item(key = "pending-gauge") {
-                        Box(
-                            modifier = Modifier.animateItem(
-                                fadeInSpec = tween(durationMillis = 200),
-                                placementSpec = spring(
-                                    dampingRatio = Spring.DampingRatioNoBouncy,
-                                    stiffness = Spring.StiffnessMediumLow,
-                                ),
-                                fadeOutSpec = tween(durationMillis = 150),
-                            ),
-                        ) {
-                            RevealOnMount {
-                                PendingGaugeCard(
-                                    candidate = candidate,
-                                    onPreview = {
-                                        val chosen = pendingGauge ?: completedRun?.let {
-                                            runManager.takeGaugeCandidate(it.id)
-                                        }
-                                        if (chosen != null) launchGaugePreview(chosen)
-                                    },
-                                    onDismiss = {
-                                        if (pendingGauge != null) {
-                                            pendingGauge = null
-                                        } else {
-                                            completedRun?.let { runManager.takeGaugeCandidate(it.id) }
-                                        }
-                                    },
-                                )
-                            }
                         }
                     }
                 }
@@ -1407,26 +1332,28 @@ internal fun AuthoringChatScreen(
         val candidate = pendingDashboard
         if (candidate != null) {
             DashboardSourcePickerDialog(
-                donors = donors,
+                channelSources = channelSources,
                 busy = sourceBusy,
                 message = sourceMessage,
-                onStage = { donorId ->
+                onStage = { channelSourceId ->
                     sourceBusy = true
                     sourceMessage = null
                     scope.launch {
                         val result = withContext(Dispatchers.IO) {
-                            store.stagePasted(candidate.dashboardJson, donorId)
+                            store.stagePasted(candidate.dashboardJson, channelSourceId)
                         }
                         sourceBusy = false
                         when (result) {
                             is StageResult.Ok -> {
                                 staged = result.staged
+                                stagedRawJson = candidate.dashboardJson
                                 stagedName = candidate.suggestedName
                                     .ifBlank { result.staged.entry.name }
                                 stagedMessage = null
                                 stagedMessageIsError = true
                                 pendingStagedSave = null
                                 sourcePickerOpen = false
+                                pendingDashboard = null
                             }
                             is StageResult.Refused -> sourceMessage = result.message
                         }
@@ -1440,6 +1367,7 @@ internal fun AuthoringChatScreen(
                 onDismiss = {
                     sourcePickerOpen = false
                     sourceMessage = null
+                    pendingDashboard = null
                 },
             )
         }
@@ -1630,7 +1558,11 @@ private fun ConversationMessageRow(
         DesignCardMapper.forMessage(message)
     }
     val assistantProse = remember(message.id, message.content, message.candidate, designCard) {
-        if (designCard != null) DesignCardMapper.transcriptProse(message) else message.content
+        if (designCard != null) {
+            DesignCardDocuments.transcriptProse(message.content, message.candidate)
+        } else {
+            message.content
+        }
     }
     when (message.role) {
         ConversationRole.USER -> UserBubble(
@@ -1999,115 +1931,16 @@ private fun NoticeBubble(text: String) {
 }
 
 @Composable
-private fun PendingGaugeCard(
-    candidate: PendingGauge,
-    onPreview: () -> Unit,
-    onDismiss: () -> Unit,
-) {
-    Surface(
-        shape = MaterialTheme.shapes.large,
-        color = MaterialTheme.colorScheme.secondaryContainer,
-        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Column(modifier = Modifier.padding(12.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Surface(
-                    modifier = Modifier.size(32.dp),
-                    shape = MaterialTheme.shapes.medium,
-                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.18f),
-                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            painterResource(R.drawable.ic_auto_awesome),
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                        )
-                    }
-                }
-                Spacer(Modifier.width(10.dp))
-                Text(
-                    "Gauge \"${candidate.prefillName}\" is ready to preview.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    modifier = Modifier.weight(1f),
-                )
-            }
-            Spacer(Modifier.height(6.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                TextButton(onClick = onDismiss) { Text("Dismiss") }
-                Spacer(Modifier.width(4.dp))
-                Button(onClick = onPreview) { Text("Preview…") }
-            }
-        }
-    }
-}
-
-@Composable
-private fun PendingDashboardCard(
-    candidate: PendingDashboard,
-    busy: Boolean,
-    onPreview: () -> Unit,
-    onDismiss: () -> Unit,
-) {
-    Surface(
-        shape = MaterialTheme.shapes.large,
-        color = MaterialTheme.colorScheme.secondaryContainer,
-        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Column(modifier = Modifier.padding(12.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Surface(
-                    modifier = Modifier.size(32.dp),
-                    shape = MaterialTheme.shapes.medium,
-                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.18f),
-                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            painterResource(R.drawable.ic_dashboard),
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                        )
-                    }
-                }
-                Spacer(Modifier.width(10.dp))
-                Text(
-                    "Dashboard \"${candidate.suggestedName}\" is ready to preview.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    modifier = Modifier.weight(1f),
-                )
-            }
-            Spacer(Modifier.height(6.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                TextButton(onClick = onDismiss) { Text("Dismiss") }
-                Spacer(Modifier.width(4.dp))
-                Button(onClick = onPreview, enabled = !busy) { Text("Preview…") }
-            }
-        }
-    }
-}
-
-@Composable
 internal fun DashboardSourcePickerDialog(
-    donors: List<LibraryEntry>,
+    channelSources: List<LibraryEntry>,
     busy: Boolean,
     message: String?,
     onStage: (String) -> Unit,
     onImport: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    var selectedId by remember(donors) { mutableStateOf(donors.firstOrNull()?.id) }
-    val choice = DashboardPasteUi.sourceChoice(donors)
+    var selectedId by remember(channelSources) { mutableStateOf(channelSources.firstOrNull()?.id) }
+    val choice = DashboardPasteUi.sourceChoice(channelSources)
     AlertDialog(
         onDismissRequest = { if (!busy) onDismiss() },
         title = { Text("Channels source") },

@@ -103,7 +103,7 @@ import java.io.File
 fun LibraryScreen(
     entries: List<LibraryEntry>,
     /** Imported entries a new dashboard can clone its channels from. */
-    donors: List<LibraryEntry>,
+    channelSources: List<LibraryEntry>,
     crashBanner: String?,
     onDismissCrashBanner: () -> Unit,
     exportError: String?,
@@ -115,7 +115,7 @@ fun LibraryScreen(
     onChooseReimport: (ReimportChoice) -> Unit,
     onDismissReimport: () -> Unit,
     onImport: () -> Unit,
-    onCreateDashboard: (name: String, donorId: String) -> Unit,
+    onCreateDashboard: (name: String, channelSourceId: String) -> Unit,
     onOpen: (LibraryEntry) -> Unit,
     onExport: (LibraryEntry) -> Unit,
     onShare: (LibraryEntry) -> Unit,
@@ -401,12 +401,12 @@ fun LibraryScreen(
 
     if (newDashboardOpen) {
         NewDashboardSheet(
-            donors = donors,
+            channelSources = channelSources,
             onDismiss = { onNewDashboardOpenChange(false) },
             onImport = onImport,
-            onCreate = { name, donorId ->
+            onCreate = { name, channelSourceId ->
                 onNewDashboardOpenChange(false)
-                onCreateDashboard(name, donorId)
+                onCreateDashboard(name, channelSourceId)
             },
         )
     }
@@ -573,18 +573,20 @@ private fun SheetAction(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun NewDashboardSheet(
-    donors: List<LibraryEntry>,
+    channelSources: List<LibraryEntry>,
     onDismiss: () -> Unit,
     onImport: () -> Unit,
-    onCreate: (name: String, donorId: String) -> Unit,
+    onCreate: (name: String, channelSourceId: String) -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var name by remember { mutableStateOf("") }
-    var donorId by remember(donors) { mutableStateOf(donors.firstOrNull()?.id) }
+    var channelSourceId by remember(channelSources) {
+        mutableStateOf(channelSources.firstOrNull()?.id)
+    }
     val cleanName = name.trim()
     val canCreate = cleanName.isNotEmpty() &&
         cleanName.length <= MAX_DASHBOARD_NAME_LENGTH &&
-        donorId != null
+        channelSourceId != null
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -600,7 +602,7 @@ private fun NewDashboardSheet(
         ) {
             Text("New dashboard", style = MaterialTheme.typography.headlineSmall)
             Spacer(Modifier.height(10.dp))
-            if (donors.isEmpty()) {
+            if (channelSources.isEmpty()) {
                 Text(
                     "A new dashboard needs a channels source. Import a .gdash bundle " +
                         "from LibreTune first — the new dashboard copies its channels " +
@@ -645,20 +647,20 @@ private fun NewDashboardSheet(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Spacer(Modifier.height(4.dp))
-                donors.forEach { donor ->
+                channelSources.forEach { source ->
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable { donorId = donor.id }
+                            .clickable { channelSourceId = source.id }
                             .padding(vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         RadioButton(
-                            selected = donor.id == donorId,
-                            onClick = { donorId = donor.id },
+                            selected = source.id == channelSourceId,
+                            onClick = { channelSourceId = source.id },
                         )
                         Text(
-                            donor.name,
+                            source.name,
                             modifier = Modifier.padding(start = 6.dp),
                             style = MaterialTheme.typography.bodyLarge,
                             maxLines = 1,
@@ -682,7 +684,7 @@ private fun NewDashboardSheet(
                     Spacer(Modifier.width(8.dp))
                     Button(
                         enabled = canCreate,
-                        onClick = { donorId?.let { onCreate(cleanName, it) } },
+                        onClick = { channelSourceId?.let { onCreate(cleanName, it) } },
                     ) {
                         Text("Create")
                     }

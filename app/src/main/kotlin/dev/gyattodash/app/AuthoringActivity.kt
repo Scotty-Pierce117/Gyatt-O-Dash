@@ -65,6 +65,8 @@ class AuthoringActivity : ComponentActivity() {
         val configStore = EncryptedAuthoringConfigStore(this)
         val library = LibraryStore(this)
         val settingsStore = SettingsStore(this)
+        val initialSettings = settingsStore.load()
+        applyGyattWindowBackground(initialSettings.dynamicColor)
         val launch = parseAuthoringLaunch(
             conversationId = intent.getStringExtra(EXTRA_CONVERSATION_ID),
             targetKindWire = intent.getStringExtra(EXTRA_TARGET_KIND),
@@ -83,7 +85,7 @@ class AuthoringActivity : ComponentActivity() {
             hostKey = "standalone",
         )
         setContent {
-            var settings by remember { mutableStateOf(settingsStore.load()) }
+            var settings by remember { mutableStateOf(initialSettings) }
             var authoringConfig by remember { mutableStateOf(configStore.load()) }
             val context = LocalContext.current
             val scope = rememberCoroutineScope()
@@ -116,6 +118,9 @@ class AuthoringActivity : ComponentActivity() {
                 }
             }
             GyattTheme(dynamicColor = settings.dynamicColor) {
+                androidx.compose.runtime.LaunchedEffect(settings.dynamicColor) {
+                    applyGyattWindowBackground(settings.dynamicColor)
+                }
                 AuthoringHost(
                     state = hostState,
                     settings = settings,

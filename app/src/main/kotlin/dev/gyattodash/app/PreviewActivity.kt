@@ -38,7 +38,6 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
@@ -108,6 +107,8 @@ class PreviewActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableGyattEdgeToEdge()
+        val dynamicColor = SettingsStore(applicationContext).load().dynamicColor
+        applyGyattWindowBackground(dynamicColor)
         val gaugeJson = intent.getStringExtra(EXTRA_GAUGE_JSON)
         if (gaugeJson.isNullOrBlank()) {
             setResult(Activity.RESULT_CANCELED)
@@ -130,7 +131,6 @@ class PreviewActivity : ComponentActivity() {
         val editableName = intent.getStringExtra(EXTRA_EDITABLE_NAME)
             ?.takeIf { it.isNotBlank() }
             ?: gaugeName
-        val dynamicColor = SettingsStore(applicationContext).load().dynamicColor
 
         setContent {
             GyattTheme(dynamicColor = dynamicColor) {
@@ -207,11 +207,6 @@ class PreviewActivity : ComponentActivity() {
     }
 }
 
-internal enum class PreviewTab(val label: String) {
-    Rendered("Rendered"),
-    Code("Code"),
-}
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun PreviewScreen(
@@ -234,7 +229,7 @@ private fun PreviewScreen(
     var selectedTab by remember { mutableStateOf(PreviewTab.Rendered) }
     var codeCollapsed by remember { mutableStateOf(false) }
     var pendingSave by remember { mutableStateOf<PendingPreviewExport?>(null) }
-    val actions = PreviewActionModel.forGauge(
+    val actions = PreviewActionModel.of(
         hasDocument = gaugeJson.isNotBlank(),
         readOnly = readOnly,
         canSaveToLibrary = confirmLabel != null && action != null,
@@ -279,15 +274,11 @@ private fun PreviewScreen(
             return@rememberLauncherForActivityResult
         }
         scope.launch {
-            val saved = withContext(Dispatchers.IO) {
-                runCatching { writeTextToDocument(context.contentResolver, uri, pending.text) }
-            }
+            val saved = writePreviewExportToUri(context.contentResolver, uri, pending)
             saved.onSuccess {
-                Diag.event("export", "saved \"${pending.name}\" to $uri")
-                snackbarHostState.showSnackbar("Saved \"${pending.name}\".")
+                snackbarHostState.showSnackbar(previewSavedMessage(pending))
             }.onFailure {
-                Diag.event("export", "saving \"${pending.name}\" failed: ${it.message}")
-                snackbarHostState.showSnackbar("The gauge could not be saved: ${it.message}")
+                snackbarHostState.showSnackbar(previewSaveFailedMessage("gauge", it))
             }
         }
     }
@@ -306,17 +297,23 @@ private fun PreviewScreen(
         val fileName = GaugeFiles.exportFileName(name)
         scope.launch {
             val written = withContext(Dispatchers.IO) {
-                runCatching { writeGaugeShareFile(context, fileName, text) }
+                runCatching { writeShareExportFile(context, fileName, text) }
             }
             written.onSuccess { file ->
-                runCatching { shareExportedFile(context, file, name, "Share gauge") }
-                    .onFailure { error ->
-                        Diag.event("export", "sharing \"$name\" failed: ${error.message}")
-                        snackbarHostState.showSnackbar("The gauge could not be shared: ${error.message}")
-                    }
+                runCatching {
+                    shareExportedFile(
+                        context,
+                        file,
+                        name,
+                        shareChooserTitle(PreviewDocumentKind.GAUGE),
+                    )
+                }.onFailure { error ->
+                    Diag.event("export", "sharing \"$name\" failed: ${error.message}")
+                    snackbarHostState.showSnackbar(previewShareFailedMessage("gauge", error))
+                }
             }.onFailure { error ->
                 Diag.event("export", "sharing \"$name\" failed: ${error.message}")
-                snackbarHostState.showSnackbar("The gauge could not be shared: ${error.message}")
+                snackbarHostState.showSnackbar(previewShareFailedMessage("gauge", error))
             }
         }
     }
@@ -362,7 +359,7 @@ private fun PreviewScreen(
                     if (actions.share) {
                         IconButton(onClick = { shareGauge() }) {
                             Icon(
-                                Icons.Filled.Share,
+                                painterResource(R.drawable.ic_share),
                                 contentDescription = "Share",
                             )
                         }

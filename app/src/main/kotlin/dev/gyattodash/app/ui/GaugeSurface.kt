@@ -36,7 +36,7 @@ import java.io.File
  *
  * Everything the page needs to reach the engine lives under `WebViewAssetLoader`
  * (`https://appassets.androidplatform.net`), which is the only origin where
- * workers and modules behave â€” `file://` does not.
+ * workers and modules behave — `file://` does not.
  */
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
@@ -82,6 +82,12 @@ fun GaugeSurface(
     val latestSafeInsetTop = rememberUpdatedState(safeInsetTop)
     val webViewRef = remember { mutableStateOf<WebView?>(null) }
     val backgroundArgb = MaterialTheme.colorScheme.background.toArgb()
+
+    // The page is transparent so the WebView's own colour (the resolved theme
+    // background) shows through; keep it in step when dynamic colour changes.
+    LaunchedEffect(backgroundArgb) {
+        webViewRef.value?.setBackgroundColor(backgroundArgb)
+    }
 
     // The frame aspect is parsed once, in Kotlin, and pushed: the viewer and
     // the edit overlay then share one mapping (ADR 0005).

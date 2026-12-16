@@ -109,6 +109,7 @@ internal enum class DesignCardAction { SaveToLibrary, SaveToDevice, Share }
 internal data class DesignCardMenuItem(
     val action: DesignCardAction,
     val label: String,
+    val supporting: String,
 )
 
 /**
@@ -118,9 +119,21 @@ internal data class DesignCardMenuItem(
  */
 internal object DesignCardMenu {
     val items: List<DesignCardMenuItem> = listOf(
-        DesignCardMenuItem(DesignCardAction.SaveToLibrary, "Save to library"),
-        DesignCardMenuItem(DesignCardAction.SaveToDevice, "Save to device"),
-        DesignCardMenuItem(DesignCardAction.Share, "Share"),
+        DesignCardMenuItem(
+            DesignCardAction.SaveToLibrary,
+            "Save to library",
+            "Add a new library entry",
+        ),
+        DesignCardMenuItem(
+            DesignCardAction.SaveToDevice,
+            "Save to device",
+            "Choose a file name and location",
+        ),
+        DesignCardMenuItem(
+            DesignCardAction.Share,
+            "Share",
+            "Send the file to another app",
+        ),
     )
 }
 

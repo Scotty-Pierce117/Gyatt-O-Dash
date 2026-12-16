@@ -125,9 +125,6 @@ data class StagedPreviewUi(
     val onEditableNameChange: ((String) -> Unit)? = null,
     /** Whether [message] is a failure (error colour) or plain feedback (Spec #93). */
     val messageIsError: Boolean = true,
-    /** Non-destructive preview actions wired by the host; null hides the button. */
-    val onSaveToDevice: (() -> Unit)? = null,
-    val onShare: (() -> Unit)? = null,
     /** Compact overlay test-signal toggle; filled from DashboardScreen's live state. */
     val testSignalOn: Boolean = false,
     val onToggleTestSignal: (() -> Unit)? = null,
@@ -2112,34 +2109,6 @@ private fun BoxScope.DashboardStagedPreview(preview: StagedPreviewUi?) {
                         enabled = !stagedPreview.busy,
                         label = { Text("Name") },
                     )
-                }
-                if (
-                    stagedPreview.onSaveToDevice != null ||
-                    stagedPreview.onShare != null
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        stagedPreview.onSaveToDevice?.let { save ->
-                            OutlinedButton(
-                                enabled = !stagedPreview.busy,
-                                onClick = save,
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Text("Save to device")
-                            }
-                        }
-                        stagedPreview.onShare?.let { share ->
-                            OutlinedButton(
-                                enabled = !stagedPreview.busy,
-                                onClick = share,
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Text("Share")
-                            }
-                        }
-                    }
                 }
                 if (!stagedPreview.readOnly) {
                     Row(

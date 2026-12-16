@@ -1885,7 +1885,7 @@ class DocumentStore(private val root: File) {
 
     /**
      * Exports a staged (not yet accepted) whole-dashboard preview (#73, Spec
-     * #93): the staged dash/gauges against the cloned donor channels, with an
+     * #93): the staged dash/gauges against the cloned channels source, with an
      * optional preview [nameOverride] applied to the exported dash and a
      * derived, non-staging `dashboard_id` ([Manifests.slug]) so the preview's
      * temporary `staged-…` id never leaks into a shared/saved bundle. Nothing

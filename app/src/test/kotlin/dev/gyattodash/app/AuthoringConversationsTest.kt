@@ -371,7 +371,6 @@ class AuthoringConversationsTest {
                 kind = ConversationTargetKind.GAUGE,
                 name = "Oil Pressure",
                 kindLabel = "Gauge",
-                documentKind = PreviewDocumentKind.GAUGE,
             ),
             DesignCardMapper.forMessage(gaugeMessage),
         )
@@ -388,7 +387,6 @@ class AuthoringConversationsTest {
                 kind = ConversationTargetKind.DASHBOARD,
                 name = "Track Dash",
                 kindLabel = "Dashboard",
-                documentKind = PreviewDocumentKind.DASHBOARD,
             ),
             DesignCardMapper.forMessage(dashboardMessage),
         )
@@ -402,7 +400,15 @@ class AuthoringConversationsTest {
         assertNull(DesignCardMapper.forMessage(loaded.messages[2]))
         assertNull(DesignCardDocuments.resolve(loaded.messages[2].content, loaded.messages[2].candidate))
         assertNull(DesignCardMapper.forMessage(loaded.messages[3]))
-        assertEquals(proseReply, DesignCardMapper.transcriptProse(loaded.messages[3]))
+        assertEquals(proseReply, DesignCardDocuments.transcriptProse(proseReply, loaded.messages[3].candidate))
+        // One design card per valid assistant reply, never duplicated.
+        assertEquals(
+            listOf(
+                DesignCard(ConversationTargetKind.GAUGE, "Oil Pressure", "Gauge"),
+                DesignCard(ConversationTargetKind.DASHBOARD, "Track Dash", "Dashboard"),
+            ),
+            loaded.messages.mapNotNull(DesignCardMapper::forMessage),
+        )
     }
 
     @Test

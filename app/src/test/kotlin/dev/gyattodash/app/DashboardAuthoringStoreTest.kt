@@ -87,23 +87,23 @@ class DashboardAuthoringStoreTest {
         """.trimIndent()
     }
 
-    private fun importedDonor(store: LibraryStore): LibraryEntry =
+    private fun importedSource(store: LibraryStore): LibraryEntry =
         (store.importText(fixtureText()) as ImportResult.Ok).entry
 
     @Test
     fun `staging writes outside the index and accept indexes a new entry that exports its clone`() {
         val store = newStore()
-        val donor = importedDonor(store)
-        val donorFixture = root(fixtureText())
-        val donorChannels = donorFixture["channels"]!!
+        val source = importedSource(store)
+        val sourceFixture = root(fixtureText())
+        val sourceChannels = sourceFixture["channels"]!!
 
-        val result = store.stagePasted(pastedBundle(), donor.id)
+        val result = store.stagePasted(pastedBundle(), source.id)
         assertTrue("expected staged, got $result", result is StageResult.Ok)
         val staged = (result as StageResult.Ok).staged
 
         // Invisible to the library until accepted.
-        assertEquals(listOf(donor.id), store.entries().map { it.id })
-        assertEquals(listOf(donor.id), store.channelSources().map { it.id })
+        assertEquals(listOf(source.id), store.entries().map { it.id })
+        assertEquals(listOf(source.id), store.channelSources().map { it.id })
         assertFalse(library.resolve("index.json").let { file ->
             file.isFile && file.readText().contains(staged.stagedId)
         })
@@ -125,12 +125,12 @@ class DashboardAuthoringStoreTest {
         assertEquals("pasted-cruiser", entry.id)
         assertEquals("Pasted Cruiser", entry.name)
         assertEquals("portrait", entry.orientation)
-        assertEquals(donor.signature, entry.signature)
+        assertEquals(source.signature, entry.signature)
         assertFalse(store.hasBaseline(entry.id))
         assertFalse(library.resolve(".staging/${staged.stagedId}").exists())
-        assertEquals(listOf(donor.id, entry.id).sorted(), store.entries().map { it.id }.sorted())
+        assertEquals(listOf(source.id, entry.id).sorted(), store.entries().map { it.id }.sorted())
         // A phone-authored entry is not a channels source.
-        assertEquals(listOf(donor.id), store.channelSources().map { it.id })
+        assertEquals(listOf(source.id), store.channelSources().map { it.id })
         assertNotNull(store.load(entry))
 
         // Export re-bundles the pasted documents against the cloned manifest.
@@ -141,11 +141,11 @@ class DashboardAuthoringStoreTest {
         assertEquals("Pasted Cruiser", exportedRoot["dash"]!!.jsonObject.string("name"))
         assertEquals(1, (exportedRoot["gauges"] as JsonArray).size)
         assertEquals(1.5, exportedRoot["viewport"]!!.jsonObject["aspect"]!!.jsonPrimitive.content.toDouble(), 1e-9)
-        assertEquals(donorFixture["source"], exportedRoot["source"])
-        // The channels block is the donor's clone (block size/envelope and catalogue).
-        assertEquals(donorChannels.jsonObject["block_size"], exportedRoot["channels"]!!.jsonObject["block_size"])
-        assertEquals(donorChannels.jsonObject["byte_order"], exportedRoot["channels"]!!.jsonObject["byte_order"])
-        assertEquals(donorChannels.jsonObject["catalogue"], exportedRoot["channels"]!!.jsonObject["catalogue"])
+        assertEquals(sourceFixture["source"], exportedRoot["source"])
+        // The channels block is the source's clone (block size/envelope and catalogue).
+        assertEquals(sourceChannels.jsonObject["block_size"], exportedRoot["channels"]!!.jsonObject["block_size"])
+        assertEquals(sourceChannels.jsonObject["byte_order"], exportedRoot["channels"]!!.jsonObject["byte_order"])
+        assertEquals(sourceChannels.jsonObject["catalogue"], exportedRoot["channels"]!!.jsonObject["catalogue"])
         assertTrue(
             "the closure carries the pasted gauge's channel",
             exported.channels.entries.any { it.name.equals("coolant", ignoreCase = true) },
@@ -157,12 +157,12 @@ class DashboardAuthoringStoreTest {
     @Test
     fun `a bind resolved through its fallback does not warn while a fully unresolved bind warns once by primary`() {
         val store = newStore()
-        val donor = importedDonor(store)
+        val source = importedSource(store)
 
-        // Primary missing, fallback resolves (coolant is in the donor catalogue).
+        // Primary missing, fallback resolves (coolant is in the source catalogue).
         val resolved = store.stagePasted(
             pastedBundle(gaugeChannel = "missingPrimary", fallback = "coolant"),
-            donor.id,
+            source.id,
         )
         assertTrue("expected staged, got $resolved", resolved is StageResult.Ok)
         val resolvedStaged = (resolved as StageResult.Ok).staged
@@ -174,7 +174,7 @@ class DashboardAuthoringStoreTest {
         // Primary and fallback both absent -> one warning naming the primary.
         val unresolved = store.stagePasted(
             pastedBundle(gaugeChannel = "missingPrimary", fallback = "alsoMissing"),
-            donor.id,
+            source.id,
         )
         val unresolvedStaged = (unresolved as StageResult.Ok).staged
         assertEquals(
@@ -184,12 +184,12 @@ class DashboardAuthoringStoreTest {
     }
 
     @Test
-    fun `accept falls back to the donor orientation and viewport when the bundle omits them`() {
+    fun `accept falls back to the source orientation and viewport when the bundle omits them`() {
         val store = newStore()
-        val donor = importedDonor(store)
+        val source = importedSource(store)
         val staged = (store.stagePasted(
             pastedBundle(orientation = null, aspect = null),
-            donor.id,
+            source.id,
         ) as StageResult.Ok).staged
         assertEquals("landscape", staged.entry.orientation)
         assertEquals(2.1667, store.baselineAspect(staged.entry), 1e-9)
@@ -205,8 +205,8 @@ class DashboardAuthoringStoreTest {
     @Test
     fun `accept with a name override renames the accepted dashboard and export`() {
         val store = newStore()
-        val donor = importedDonor(store)
-        val staged = (store.stagePasted(pastedBundle(), donor.id) as StageResult.Ok).staged
+        val source = importedSource(store)
+        val staged = (store.stagePasted(pastedBundle(), source.id) as StageResult.Ok).staged
 
         val accepted = store.acceptStaged(staged, "  Weekend Dash  ")
         assertTrue("expected accepted, got $accepted", accepted is AcceptResult.Ok)
@@ -218,7 +218,7 @@ class DashboardAuthoringStoreTest {
         assertEquals("Weekend Dash", exportedRoot["dash"]!!.jsonObject.string("name"))
 
         // An over-long override is refused without consuming the staged copy.
-        val second = (store.stagePasted(pastedBundle(), donor.id) as StageResult.Ok).staged
+        val second = (store.stagePasted(pastedBundle(), source.id) as StageResult.Ok).staged
         val refused = store.acceptStaged(second, "x".repeat(MAX_DASHBOARD_NAME_LENGTH + 1))
         assertTrue(refused is AcceptResult.Failed)
         assertTrue(library.resolve(".staging/${second.stagedId}").isDirectory)
@@ -227,10 +227,10 @@ class DashboardAuthoringStoreTest {
     @Test
     fun `discard deletes staged files and leaves the library unchanged`() {
         val store = newStore()
-        val donor = importedDonor(store)
+        val source = importedSource(store)
         val beforeEntries = store.entries()
         val beforeIndex = library.resolve("index.json").readText()
-        val staged = (store.stagePasted(pastedBundle(), donor.id) as StageResult.Ok).staged
+        val staged = (store.stagePasted(pastedBundle(), source.id) as StageResult.Ok).staged
         assertTrue(library.resolve(".staging/${staged.stagedId}").isDirectory)
 
         assertTrue(store.discardStaged(staged))
@@ -243,20 +243,20 @@ class DashboardAuthoringStoreTest {
     @Test
     fun `a fresh store sweeps orphaned staging directories after a crash`() {
         val store = newStore()
-        val donor = importedDonor(store)
-        val staged = (store.stagePasted(pastedBundle(), donor.id) as StageResult.Ok).staged
+        val source = importedSource(store)
+        val staged = (store.stagePasted(pastedBundle(), source.id) as StageResult.Ok).staged
         assertTrue(library.resolve(".staging/${staged.stagedId}").isDirectory)
 
         val reopened = LibraryStore(library)
         assertFalse(library.resolve(".staging/${staged.stagedId}").exists())
-        assertEquals(listOf(donor.id), reopened.entries().map { it.id })
-        assertEquals(listOf(donor.id), reopened.channelSources().map { it.id })
+        assertEquals(listOf(source.id), reopened.entries().map { it.id })
+        assertEquals(listOf(source.id), reopened.channelSources().map { it.id })
     }
 
     @Test
     fun `no imported source refuses with the ADR 0004 reason and stages nothing`() {
         val empty = newStore()
-        val refused = empty.stagePasted(pastedBundle(), "missing-donor")
+        val refused = empty.stagePasted(pastedBundle(), "missing-source")
         assertTrue(refused is StageResult.Refused)
         assertEquals(
             PastedDashboards.NO_SOURCE_MESSAGE,
@@ -270,8 +270,8 @@ class DashboardAuthoringStoreTest {
         assertFalse(library.resolve(".staging").exists())
 
         // A phone-authored entry has no Baseline and cannot be a source either.
-        val donor = importedDonor(empty)
-        val authored = (empty.create("Phone Dash", donor.id) as CreateResult.Ok).entry
+        val source = importedSource(empty)
+        val authored = (empty.create("Phone Dash", source.id) as CreateResult.Ok).entry
         val second = empty.stagePasted(pastedBundle(), authored.id)
         assertTrue(second is StageResult.Refused)
         assertEquals(PastedDashboards.NO_SOURCE_MESSAGE, (second as StageResult.Refused).message)
@@ -282,7 +282,7 @@ class DashboardAuthoringStoreTest {
     @Test
     fun `a structural fault names the failing document and stages nothing`() {
         val store = newStore()
-        val donor = importedDonor(store)
+        val source = importedSource(store)
         val broken = pastedBundle().replace(
             "\"name\":\"Coolant\"",
             "\"name\":\"Coolant\"",
@@ -290,20 +290,20 @@ class DashboardAuthoringStoreTest {
             "\"schema_version\":2,\"id\":\"g1\"",
             "\"schema_version\":3,\"id\":\"g1\"",
         )
-        val refused = store.stagePasted(broken, donor.id)
+        val refused = store.stagePasted(broken, source.id)
         assertTrue(refused is StageResult.Refused)
         val message = (refused as StageResult.Refused).message
         assertTrue(message, message.contains("Gauge 1 \"Coolant\""))
         assertTrue(message, message.contains("schema_version"))
-        assertEquals(listOf(donor.id), store.entries().map { it.id })
+        assertEquals(listOf(source.id), store.entries().map { it.id })
         assertFalse(library.resolve(".staging").exists())
     }
 
     @Test
     fun `staged export re-bundles the preview with an optional name override and no staged id`() {
         val store = newStore()
-        val donor = importedDonor(store)
-        val staged = (store.stagePasted(pastedBundle(), donor.id) as StageResult.Ok).staged
+        val source = importedSource(store)
+        val staged = (store.stagePasted(pastedBundle(), source.id) as StageResult.Ok).staged
 
         val defaulted = store.exportStagedText(staged.stagedId)
         assertTrue("expected export, got $defaulted", defaulted is StagedExportResult.Ok)
@@ -316,7 +316,7 @@ class DashboardAuthoringStoreTest {
             defaultText.contains(staged.stagedId),
         )
         assertEquals(1, (defaultOut["gauges"] as JsonArray).size)
-        assertEquals(donor.signature, Bundle.parse(defaultText).iniSignature)
+        assertEquals(source.signature, Bundle.parse(defaultText).iniSignature)
 
         // The preview's editable name override applies to the exported dash and
         // derived dashboard_id without renaming the staged documents on disk.
@@ -339,9 +339,9 @@ class DashboardAuthoringStoreTest {
         assertEquals("Weekend Dash", root(outcome.file.readText())["dash"]!!.jsonObject.string("name"))
 
         // Normal library exports are unchanged: id stays the entry's id.
-        val normal = store.exportText(donor.id)
-        assertEquals(donor.id, Bundle.parse(normal.text).dashboardId)
-        assertTrue(store.export(donor.id).file.isFile)
+        val normal = store.exportText(source.id)
+        assertEquals(source.id, Bundle.parse(normal.text).dashboardId)
+        assertTrue(store.export(source.id).file.isFile)
 
         assertTrue(store.discardStaged(staged))
         assertFalse("discard cleans the temporary export file", outcome.file.exists())
@@ -350,10 +350,10 @@ class DashboardAuthoringStoreTest {
     @Test
     fun `staged export reports unresolved channels and validates name length`() {
         val store = newStore()
-        val donor = importedDonor(store)
+        val source = importedSource(store)
         val staged = (store.stagePasted(
             pastedBundle(gaugeChannel = "missingPrimary", fallback = "coolant"),
-            donor.id,
+            source.id,
         ) as StageResult.Ok).staged
 
         val exported = store.exportStagedText(staged.stagedId)
@@ -410,8 +410,8 @@ class DashboardAuthoringStoreTest {
     @Test
     fun `accept cleans any temporary staged export file`() {
         val store = newStore()
-        val donor = importedDonor(store)
-        val staged = (store.stagePasted(pastedBundle(), donor.id) as StageResult.Ok).staged
+        val source = importedSource(store)
+        val staged = (store.stagePasted(pastedBundle(), source.id) as StageResult.Ok).staged
         val shared = store.export(staged.stagedId)
         assertTrue(shared.file.isFile)
 
@@ -428,34 +428,34 @@ class DashboardAuthoringStoreTest {
     @Test
     fun `a fresh store sweeps orphaned staged export copies without touching entry exports`() {
         val store = newStore()
-        val donor = importedDonor(store)
-        val staged = (store.stagePasted(pastedBundle(), donor.id) as StageResult.Ok).staged
+        val source = importedSource(store)
+        val staged = (store.stagePasted(pastedBundle(), source.id) as StageResult.Ok).staged
         val stagedExport = store.export(staged.stagedId, "Shared Preview").file
-        val donorExport = store.export(donor.id).file
+        val sourceExport = store.export(source.id).file
         assertTrue(stagedExport.isFile)
-        assertTrue(donorExport.isFile)
+        assertTrue(sourceExport.isFile)
 
         // Crash while the staged preview was alive: store init sweeps the
         // staging directory, so the temporary staged export copy is orphaned
         // and swept too; a real entry's export is never an orphan.
         val restarted = LibraryStore(library)
         assertFalse("orphaned staged export swept", stagedExport.exists())
-        assertTrue("entry export kept", donorExport.isFile)
-        assertEquals(listOf(donor.id), restarted.entries().map { it.id })
+        assertTrue("entry export kept", sourceExport.isFile)
+        assertEquals(listOf(source.id), restarted.entries().map { it.id })
     }
 
     @Test
     fun `staged entries never leak into a rebuilt index`() {
         val store = newStore()
-        val donor = importedDonor(store)
-        val staged = (store.stagePasted(pastedBundle(), donor.id) as StageResult.Ok).staged
+        val source = importedSource(store)
+        val staged = (store.stagePasted(pastedBundle(), source.id) as StageResult.Ok).staged
         // Simulate a corrupt index while a staged directory exists: the rebuilt
         // index reads root entries and ignores the staging directory.
         library.resolve("index.json").writeText("{ not json")
         val rebuilt = LibraryStore(library)
         // The fresh store's orphan sweep already removed the staged directory.
         assertFalse(library.resolve(".staging/${staged.stagedId}").exists())
-        assertEquals(listOf(donor.id), rebuilt.entries().map { it.id })
+        assertEquals(listOf(source.id), rebuilt.entries().map { it.id })
         assertNull(rebuilt.entry(staged.stagedId))
     }
 }
