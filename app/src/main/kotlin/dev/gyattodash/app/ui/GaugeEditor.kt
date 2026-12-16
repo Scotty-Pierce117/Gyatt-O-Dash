@@ -2,6 +2,16 @@ package dev.gyattodash.app
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -57,6 +67,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -394,7 +405,10 @@ internal fun GaugeEditorSheet(
 
                 layout.sections.forEach { section ->
                     stickyHeader(key = "header:${section.name}") {
-                        GaugeEditorSectionHeader(section.title)
+                        GaugeEditorSectionHeader(
+                            title = section.title,
+                            active = activeSection == section,
+                        )
                     }
                     item(key = "content:${section.name}") {
                         sectionState.SaveableStateProvider(section.name) {
@@ -510,15 +524,7 @@ internal fun GaugeEditorSheet(
                                                 },
                                             )
 
-                                            val shown = localError ?: message
-                                            shown?.let {
-                                                Spacer(Modifier.height(4.dp))
-                                                Text(
-                                                    it,
-                                                    style = MaterialTheme.typography.bodySmall,
-                                                    color = MaterialTheme.colorScheme.error,
-                                                )
-                                            }
+                                            EditorMessage(text = localError ?: message)
 
                                             Spacer(Modifier.height(8.dp))
                                             Row(
@@ -692,10 +698,29 @@ internal fun GaugeEditorSheet(
 }
 
 @Composable
-private fun GaugeEditorSectionHeader(title: String) {
+private fun GaugeEditorSectionHeader(title: String, active: Boolean) {
+    val container by animateColorAsState(
+        targetValue = if (active) {
+            MaterialTheme.colorScheme.surfaceContainerHigh
+        } else {
+            MaterialTheme.colorScheme.surfaceContainerLow
+        },
+        animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
+        label = "editorSectionHeaderContainer",
+    )
+    val content by animateColorAsState(
+        targetValue = if (active) {
+            MaterialTheme.colorScheme.primary
+        } else {
+            MaterialTheme.colorScheme.onSurface
+        },
+        animationSpec = tween(durationMillis = 200),
+        label = "editorSectionHeaderContent",
+    )
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        color = container,
+        contentColor = content,
         tonalElevation = 1.dp,
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
@@ -707,6 +732,40 @@ private fun GaugeEditorSectionHeader(title: String) {
                 style = MaterialTheme.typography.titleMedium,
             )
             HorizontalDivider()
+        }
+    }
+}
+
+/**
+ * Validation/refusal feedback that expands in and fades out without moving the
+ * sticky section layout abruptly. Keeps the last text while leaving so an exit
+ * never collapses to an empty line the same frame.
+ */
+@Composable
+private fun EditorMessage(
+    text: String?,
+    color: Color = MaterialTheme.colorScheme.error,
+    modifier: Modifier = Modifier,
+) {
+    var lastText by remember { mutableStateOf<String?>(null) }
+    if (text != null) lastText = text
+    AnimatedVisibility(
+        visible = text != null,
+        modifier = modifier,
+        enter = fadeIn(tween(durationMillis = 160)) + expandVertically(
+            animationSpec = tween(durationMillis = 180),
+        ),
+        exit = fadeOut(tween(durationMillis = 100)) + shrinkVertically(
+            animationSpec = tween(durationMillis = 140),
+        ),
+    ) {
+        lastText?.let { message ->
+            Text(
+                message,
+                modifier = Modifier.padding(top = 4.dp),
+                style = MaterialTheme.typography.bodySmall,
+                color = color,
+            )
         }
     }
 }
@@ -908,15 +967,7 @@ internal fun GroupEditorSheet(
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                 )
 
-                val shown = localError ?: message
-                shown?.let {
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        it,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
-                    )
-                }
+                EditorMessage(text = localError ?: message)
             }
             HorizontalDivider()
             Row(
@@ -1066,11 +1117,7 @@ private fun ThresholdsSection(
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
         )
     }
-    val shown = localError ?: message
-    shown?.let {
-        Spacer(Modifier.height(4.dp))
-        Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-    }
+    EditorMessage(text = localError ?: message)
     Spacer(Modifier.height(8.dp))
     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
         Button(onClick = { apply() }) { Text("Apply thresholds") }
@@ -1156,14 +1203,7 @@ private fun GroupSection(
         Spacer(Modifier.height(8.dp))
         ValeRow("Channel", member.channel)
         ValeRow("Members", member.memberCount.toString())
-        message?.let {
-            Spacer(Modifier.height(4.dp))
-            Text(
-                it,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.error,
-            )
-        }
+        EditorMessage(text = message)
         Spacer(Modifier.height(8.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(onClick = onEditGroup) { Text("Edit group") }
@@ -1222,14 +1262,7 @@ private fun GroupSection(
                 }
             }
         }
-        message?.let {
-            Spacer(Modifier.height(4.dp))
-            Text(
-                it,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.error,
-            )
-        }
+        EditorMessage(text = message)
         return
     }
 
@@ -1390,11 +1423,7 @@ private fun GroupSection(
         supportingText = { Text("The colour cross-fade every member shares.") },
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
     )
-    val shown = localError ?: message
-    shown?.let {
-        Spacer(Modifier.height(4.dp))
-        Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-    }
+    EditorMessage(text = localError ?: message)
     Spacer(Modifier.height(8.dp))
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -1476,6 +1505,11 @@ private val COLOUR_SWATCHES = listOf(
 
 @Composable
 private fun StateColourRow(token: String, colour: String?, onClick: () -> Unit) {
+    val swatchColour by animateColorAsState(
+        targetValue = parseColour(colour) ?: MaterialTheme.colorScheme.surfaceVariant,
+        animationSpec = tween(durationMillis = 200),
+        label = "stateColourSwatch",
+    )
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1486,7 +1520,7 @@ private fun StateColourRow(token: String, colour: String?, onClick: () -> Unit) 
         Box(
             modifier = Modifier
                 .size(30.dp)
-                .background(parseColour(colour) ?: MaterialTheme.colorScheme.surfaceVariant, CircleShape)
+                .background(swatchColour, CircleShape)
                 .border(1.dp, MaterialTheme.colorScheme.outline, CircleShape),
         )
         Spacer(Modifier.width(12.dp))
@@ -1523,13 +1557,40 @@ private fun ColourPickerDialog(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     COLOUR_SWATCHES.forEach { swatch ->
+                        val selected = swatch.equals(hex.trim(), ignoreCase = true)
+                        val scale by animateFloatAsState(
+                            targetValue = if (selected) 1.08f else 1f,
+                            animationSpec = tween(durationMillis = 160),
+                            label = "colourSwatchScale",
+                        )
+                        val borderColour by animateColorAsState(
+                            targetValue = if (selected) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.outline
+                            },
+                            animationSpec = tween(durationMillis = 180),
+                            label = "colourSwatchBorder",
+                        )
+                        val borderWidth by animateDpAsState(
+                            targetValue = if (selected) 3.dp else 1.dp,
+                            animationSpec = tween(durationMillis = 180),
+                            label = "colourSwatchBorderWidth",
+                        )
                         Box(
                             modifier = Modifier
                                 .size(34.dp)
-                                .background(parseColour(swatch) ?: Color.Gray, RoundedCornerShape(6.dp))
+                                .graphicsLayer {
+                                    scaleX = scale
+                                    scaleY = scale
+                                }
+                                .background(
+                                    parseColour(swatch) ?: Color.Gray,
+                                    RoundedCornerShape(6.dp),
+                                )
                                 .border(
-                                    if (swatch.equals(hex.trim(), ignoreCase = true)) 3.dp else 1.dp,
-                                    MaterialTheme.colorScheme.outline,
+                                    borderWidth,
+                                    borderColour,
                                     RoundedCornerShape(6.dp),
                                 )
                                 .clickable {
@@ -1799,11 +1860,7 @@ private fun TypographySection(
         },
     )
 
-    val shown = localError ?: message
-    shown?.let {
-        Spacer(Modifier.height(4.dp))
-        Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-    }
+    EditorMessage(text = localError ?: message)
     Spacer(Modifier.height(8.dp))
     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
         Button(onClick = { apply() }) { Text("Apply typography") }
@@ -1980,11 +2037,7 @@ private fun LabelTypographySection(
         },
     )
 
-    val shown = localError ?: message
-    shown?.let {
-        Spacer(Modifier.height(4.dp))
-        Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-    }
+    EditorMessage(text = localError ?: message)
     Spacer(Modifier.height(8.dp))
     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
         Button(onClick = { apply() }) { Text("Apply typography") }
@@ -2093,15 +2146,11 @@ private fun PictogramArtSection(
         }
     }
 
-    notice?.let {
-        Spacer(Modifier.height(4.dp))
-        Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary)
-    }
-    val shown = error ?: message
-    shown?.let {
-        Spacer(Modifier.height(4.dp))
-        Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-    }
+    EditorMessage(
+        text = notice,
+        color = MaterialTheme.colorScheme.tertiary,
+    )
+    EditorMessage(text = error ?: message)
 }
 
 /**

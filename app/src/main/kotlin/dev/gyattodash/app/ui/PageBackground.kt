@@ -8,10 +8,24 @@ import android.graphics.Matrix
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -57,6 +71,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
@@ -278,14 +293,10 @@ internal fun PageBackgroundSheet(
                     placeholder = { Text("#rrggbb") },
                     isError = colorError != null,
                 )
-                colorError?.let {
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        it,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
-                    )
-                }
+                AnimatedNoticeText(
+                    text = colorError,
+                    color = MaterialTheme.colorScheme.error,
+                )
 
                 Spacer(Modifier.height(20.dp))
                 HorizontalDivider()
@@ -309,24 +320,29 @@ internal fun PageBackgroundSheet(
                     color = MaterialTheme.colorScheme.surfaceVariant,
                 ) {
                     Box(contentAlignment = Alignment.Center) {
-                        val bitmap = previewBitmap
-                        if (bitmap != null) {
-                            Image(
-                                bitmap = bitmap.asImageBitmap(),
-                                contentDescription = "Page background preview",
-                                modifier = Modifier.fillMaxWidth().height(150.dp),
-                                contentScale = ContentScale.Crop,
-                            )
-                        } else {
-                            Text(
-                                if (previewData != null && previewKind == "svg") {
-                                    "SVG background"
-                                } else {
-                                    "No background image"
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                        Crossfade(
+                            targetState = previewBitmap,
+                            animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
+                            label = "backgroundPreviewFade",
+                        ) { bitmap ->
+                            if (bitmap != null) {
+                                Image(
+                                    bitmap = bitmap.asImageBitmap(),
+                                    contentDescription = "Page background preview",
+                                    modifier = Modifier.fillMaxWidth().height(150.dp),
+                                    contentScale = ContentScale.Crop,
+                                )
+                            } else {
+                                Text(
+                                    if (previewData != null && previewKind == "svg") {
+                                        "SVG background"
+                                    } else {
+                                        "No background image"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
                         }
                     }
                 }
@@ -364,22 +380,14 @@ internal fun PageBackgroundSheet(
                     }
                 }
 
-                notice?.let {
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        it,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.tertiary,
-                    )
-                }
-                error?.let {
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        it,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
-                    )
-                }
+                AnimatedNoticeText(
+                    text = notice,
+                    color = MaterialTheme.colorScheme.tertiary,
+                )
+                AnimatedNoticeText(
+                    text = error,
+                    color = MaterialTheme.colorScheme.error,
+                )
             }
 
             HorizontalDivider()
@@ -414,20 +422,48 @@ internal fun PageBackgroundSheet(
 
 @Composable
 private fun ColorSwatch(hex: String, selected: Boolean, onClick: () -> Unit) {
-    val border = if (selected) {
-        Modifier.border(2.dp, MaterialTheme.colorScheme.primary, CircleShape)
-    } else {
-        Modifier.border(1.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape)
-    }
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = when {
+            pressed -> 0.92f
+            selected -> 1.08f
+            else -> 1f
+        },
+        animationSpec = tween(durationMillis = 160),
+        label = "backgroundSwatchScale",
+    )
+    val borderColor by animateColorAsState(
+        targetValue = if (selected) {
+            MaterialTheme.colorScheme.primary
+        } else {
+            MaterialTheme.colorScheme.outlineVariant
+        },
+        animationSpec = tween(durationMillis = 180),
+        label = "backgroundSwatchBorder",
+    )
+    val borderWidth by animateDpAsState(
+        targetValue = if (selected) 2.dp else 1.dp,
+        animationSpec = tween(durationMillis = 180),
+        label = "backgroundSwatchBorderWidth",
+    )
     Box(
         modifier = Modifier
             .size(48.dp)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
             .semantics {
                 contentDescription = "Colour $hex"
                 this.selected = selected
             }
             .clip(CircleShape)
-            .clickable(onClick = onClick),
+            .clickable(
+                interactionSource = interactionSource,
+                indication = LocalIndication.current,
+                onClick = onClick,
+            ),
         contentAlignment = Alignment.Center,
     ) {
         Box(
@@ -435,8 +471,41 @@ private fun ColorSwatch(hex: String, selected: Boolean, onClick: () -> Unit) {
                 .size(38.dp)
                 .clip(CircleShape)
                 .background(colorOf(hex), CircleShape)
-                .then(border),
+                .border(borderWidth, borderColor, CircleShape),
         )
+    }
+}
+
+/**
+ * A validation/notice line that expands and fades in and out, keeping its
+ * last text while leaving so the sheet never jumps or clips the message.
+ */
+@Composable
+private fun AnimatedNoticeText(
+    text: String?,
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    var lastText by remember { mutableStateOf<String?>(null) }
+    if (text != null) lastText = text
+    AnimatedVisibility(
+        visible = text != null,
+        modifier = modifier,
+        enter = fadeIn(tween(durationMillis = 160)) + expandVertically(
+            animationSpec = tween(durationMillis = 180),
+        ),
+        exit = fadeOut(tween(durationMillis = 100)) + shrinkVertically(
+            animationSpec = tween(durationMillis = 140),
+        ),
+    ) {
+        lastText?.let { message ->
+            Text(
+                message,
+                modifier = Modifier.padding(top = 4.dp),
+                style = MaterialTheme.typography.bodySmall,
+                color = color,
+            )
+        }
     }
 }
 

@@ -16,6 +16,16 @@ import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutLinearInEasing
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -730,64 +740,63 @@ fun DashboardScreen(
             )
         }
 
-        if (chromeVisible && !editMode && preview == null) {
-            DashboardChromeHost(
-                entry = entry,
-                baselineAspect = baselineAspect,
-                testSignalOn = testSignalOn,
-                linkState = linkState,
-                bundle = bundle,
-                supervisor = supervisor,
-                btAddress = btAddress,
-                usbAttached = usbAttached,
-                pageCount = pageCount,
-                currentPage = currentPage,
-                moreOpen = moreOpen,
-                topInset = safeInsetTop.dp,
-                onMoreOpenChange = { moreOpen = it },
-                onBack = { leaveDashboard() },
-                onOrientation = { onOrientation(nextOrientation(entry.orientation)) },
-                onAspect = { aspectOpen = true },
-                onToggleTestSignal = { testSignalOn = !testSignalOn },
-                onEdit = { enterEdit() },
-                onSettings = { session = session.copy(settingsOpen = true) },
-                onConnect = {
-                    if (supervisor?.isRunning == true) {
-                        supervisor.stop()
-                    } else if (btAddress != null && !btPermissionHeld) {
-                        btRationaleOpen = true
-                    } else if (supervisor?.isAttached == true) {
-                        error = null
-                        supervisor.retry()
+        DashboardChromeHost(
+            visible = chromeVisible && !editMode && preview == null,
+            entry = entry,
+            baselineAspect = baselineAspect,
+            testSignalOn = testSignalOn,
+            linkState = linkState,
+            bundle = bundle,
+            supervisor = supervisor,
+            btAddress = btAddress,
+            usbAttached = usbAttached,
+            pageCount = pageCount,
+            currentPage = currentPage,
+            moreOpen = moreOpen,
+            topInset = safeInsetTop.dp,
+            onMoreOpenChange = { moreOpen = it },
+            onBack = { leaveDashboard() },
+            onOrientation = { onOrientation(nextOrientation(entry.orientation)) },
+            onAspect = { aspectOpen = true },
+            onToggleTestSignal = { testSignalOn = !testSignalOn },
+            onEdit = { enterEdit() },
+            onSettings = { session = session.copy(settingsOpen = true) },
+            onConnect = {
+                if (supervisor?.isRunning == true) {
+                    supervisor.stop()
+                } else if (btAddress != null && !btPermissionHeld) {
+                    btRationaleOpen = true
+                } else if (supervisor?.isAttached == true) {
+                    error = null
+                    supervisor.retry()
+                } else {
+                    // A disabled button should make this unreachable, but a
+                    // state lag must still say why nothing happened.
+                    error = if (btAddress != null) {
+                        "Bluetooth is not ready yet — check Nearby devices access."
                     } else {
-                        // A disabled button should make this unreachable, but a
-                        // state lag must still say why nothing happened.
-                        error = if (btAddress != null) {
-                            "Bluetooth is not ready yet — check Nearby devices access."
-                        } else {
-                            "Plug in the USB-OTG cable, or choose a Bluetooth adapter."
-                        }
+                        "Plug in the USB-OTG cable, or choose a Bluetooth adapter."
                     }
-                },
-                onBluetooth = {
-                    if (btAddress != null) {
-                        // On SPP the button is the way back to the cable.
-                        useCable()
-                    } else if (btPermissionHeld) {
-                        openBluetoothPicker()
-                    } else {
-                        btRationaleOpen = true
-                    }
-                },
-                onPage = { index ->
-                    currentPage = index
-                    webViewRef.value?.evaluateJavascript(
-                        "window.GyattHost && GyattHost.setPage($index)",
-                        null,
-                    )
-                },
-            )
-        }
+                }
+            },
+            onBluetooth = {
+                if (btAddress != null) {
+                    // On SPP the button is the way back to the cable.
+                    useCable()
+                } else if (btPermissionHeld) {
+                    openBluetoothPicker()
+                } else {
+                    btRationaleOpen = true
+                }
+            },
+            onPage = { index ->
+                currentPage = index
+                webViewRef.value?.evaluateJavascript(
+                    "window.GyattHost && GyattHost.setPage($index)",
+                    null,
+                )
+            },
+        )
 
         // The frame-aspect setting (issues #39, #58): an override re-maps the
         // page frame through the same pinned-aspect the host already obeys, so
@@ -1855,6 +1864,7 @@ private fun DashboardEditBubbleLayer(
 
 @Composable
 private fun BoxScope.DashboardChromeHost(
+    visible: Boolean,
     entry: LibraryEntry,
     baselineAspect: Double,
     testSignalOn: Boolean,
@@ -1878,36 +1888,51 @@ private fun BoxScope.DashboardChromeHost(
     onBluetooth: () -> Unit,
     onPage: (Int) -> Unit,
 ) {
-    ChromeBar(
-        modifier = Modifier.align(Alignment.TopCenter),
-        name = entry.name,
-        orientation = entry.orientation,
-        aspect = entry.aspect,
-        baselineAspect = baselineAspect,
-        testSignalOn = testSignalOn,
-        linkState = linkState,
-        expectedSignature = bundle?.iniSignature,
-        supervisorReady = supervisor != null,
-        running = supervisor?.isRunning == true,
-        bluetoothActive = btAddress != null,
-        connectReady = supervisor?.isRunning == true ||
-            btAddress != null ||
-            usbAttached,
-        pageCount = pageCount,
-        currentPage = currentPage,
-        moreOpen = moreOpen,
-        topInset = topInset,
-        onMoreOpenChange = onMoreOpenChange,
-        onBack = onBack,
-        onOrientation = onOrientation,
-        onAspect = onAspect,
-        onToggleTestSignal = onToggleTestSignal,
-        onEdit = onEdit,
-        onSettings = onSettings,
-        onConnect = onConnect,
-        onBluetooth = onBluetooth,
-        onPage = onPage,
-    )
+    AnimatedVisibility(
+        visible = visible,
+        modifier = Modifier
+            .align(Alignment.TopCenter)
+            .fillMaxWidth(),
+        enter = slideInVertically(
+            initialOffsetY = { -it },
+            animationSpec = tween(durationMillis = 250, easing = FastOutSlowInEasing),
+        ) + fadeIn(tween(durationMillis = 180)),
+        exit = slideOutVertically(
+            targetOffsetY = { -it },
+            animationSpec = tween(durationMillis = 200, easing = FastOutLinearInEasing),
+        ) + fadeOut(tween(durationMillis = 140)),
+    ) {
+        ChromeBar(
+            modifier = Modifier.fillMaxWidth(),
+            name = entry.name,
+            orientation = entry.orientation,
+            aspect = entry.aspect,
+            baselineAspect = baselineAspect,
+            testSignalOn = testSignalOn,
+            linkState = linkState,
+            expectedSignature = bundle?.iniSignature,
+            supervisorReady = supervisor != null,
+            running = supervisor?.isRunning == true,
+            bluetoothActive = btAddress != null,
+            connectReady = supervisor?.isRunning == true ||
+                btAddress != null ||
+                usbAttached,
+            pageCount = pageCount,
+            currentPage = currentPage,
+            moreOpen = moreOpen,
+            topInset = topInset,
+            onMoreOpenChange = onMoreOpenChange,
+            onBack = onBack,
+            onOrientation = onOrientation,
+            onAspect = onAspect,
+            onToggleTestSignal = onToggleTestSignal,
+            onEdit = onEdit,
+            onSettings = onSettings,
+            onConnect = onConnect,
+            onBluetooth = onBluetooth,
+            onPage = onPage,
+        )
+    }
 }
 
 @Composable
@@ -1918,18 +1943,42 @@ private fun BoxScope.DashboardStatusStrips(sensorHint: String?, error: String?) 
             .fillMaxWidth()
             .padding(bottom = 8.dp),
     ) {
-        sensorHint?.let { hint ->
-            StatusStrip(
-                text = hint,
-                container = MaterialTheme.colorScheme.surfaceContainerHigh,
-                content = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        error?.let { message ->
+        AnimatedStatusStrip(
+            text = sensorHint,
+            container = MaterialTheme.colorScheme.surfaceContainerHigh,
+            content = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        AnimatedStatusStrip(
+            text = error,
+            container = MaterialTheme.colorScheme.errorContainer,
+            content = MaterialTheme.colorScheme.onErrorContainer,
+        )
+    }
+}
+
+/**
+ * A notice strip that fades and expands into the bottom stack, keeping the
+ * last text while it fades out. The error pair (sensor hint / error) is drawn
+ * in one place; transient messages never jump the layout.
+ */
+@Composable
+private fun AnimatedStatusStrip(text: String?, container: Color, content: Color) {
+    var lastText by remember { mutableStateOf<String?>(null) }
+    if (text != null) lastText = text
+    AnimatedVisibility(
+        visible = text != null,
+        enter = fadeIn(tween(durationMillis = 180)) + expandVertically(
+            animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+        ),
+        exit = fadeOut(tween(durationMillis = 140)) + shrinkVertically(
+            animationSpec = tween(durationMillis = 180, easing = FastOutLinearInEasing),
+        ),
+    ) {
+        lastText?.let { message ->
             StatusStrip(
                 text = message,
-                container = MaterialTheme.colorScheme.errorContainer,
-                content = MaterialTheme.colorScheme.onErrorContainer,
+                container = container,
+                content = content,
             )
         }
     }

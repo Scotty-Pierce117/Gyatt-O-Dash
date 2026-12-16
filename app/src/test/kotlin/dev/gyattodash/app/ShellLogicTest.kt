@@ -38,6 +38,15 @@ class ShellLogicTest {
     )
 
     @Test
+    fun `tab switches carry a shared-axis direction`() {
+        assertEquals(1, tabTransitionDirection(AppTab.Dashboards, AppTab.AI))
+        assertEquals(1, tabTransitionDirection(AppTab.AI, AppTab.Settings))
+        assertEquals(-1, tabTransitionDirection(AppTab.Settings, AppTab.Dashboards))
+        assertEquals(-1, tabTransitionDirection(AppTab.Settings, AppTab.AI))
+        assertEquals(0, tabTransitionDirection(AppTab.Dashboards, AppTab.Dashboards))
+    }
+
+    @Test
     fun `bottom bar is visible only on top-level tabs`() {
         assertTrue(bottomBarVisible(false, false, false, false))
         assertFalse("open dashboard hides bar", bottomBarVisible(true, false, false, false))

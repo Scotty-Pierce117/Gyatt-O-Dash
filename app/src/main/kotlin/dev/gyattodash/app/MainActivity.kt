@@ -9,10 +9,17 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutLinearInEasing
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.consumeWindowInsets
@@ -37,6 +44,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -44,15 +52,21 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import androidx.core.content.FileProvider
 import dev.gyattodash.decoder.Exports
 import dev.gyattodash.decoder.LlmProviderConfig
 import java.io.File
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -154,15 +168,129 @@ class MainActivity : ComponentActivity() {
  * One row of the bottom navigation shell. Inactive tabs stay composed in a
  * zero-size box so AI chat streaming and home search state survive tab
  * switches; focus is dropped when a tab hides.
+ *
+ * A tab switch plays a short Material shared-axis/fade transition by keeping
+ * the panel mounted while its alpha and horizontal offset animate, then
+ * collapsing it back to zero size. Compose honours the system animator duration
+ * scale, so reduced-motion settings collapse the transition automatically.
  */
 @Composable
-private fun TabSlot(active: Boolean, content: @Composable () -> Unit) {
+private fun TabSlot(
+    active: Boolean,
+    direction: Int,
+    /** A live tab composed lazily (the AI tab) fades in on its first mount. */
+    enterOnFirstMount: Boolean = false,
+    content: @Composable () -> Unit,
+) {
     val focusManager = LocalFocusManager.current
     LaunchedEffect(active) {
         if (!active) focusManager.clearFocus()
     }
-    Box(modifier = if (active) Modifier.fillMaxSize() else Modifier.size(0.dp)) {
+    val density = LocalDensity.current
+    val slidePx = with(density) { 24.dp.toPx() }
+    val startVisible = active && !enterOnFirstMount
+    val visibilityAlpha = remember { Animatable(if (startVisible) 1f else 0f) }
+    val slideProgress = remember { Animatable(if (startVisible) 1f else 0f) }
+    var rendered by remember { mutableStateOf(active) }
+    var slideSign by remember { mutableStateOf(if (startVisible) 0 else direction) }
+
+    LaunchedEffect(active) {
+        if (active) {
+            if (rendered && visibilityAlpha.value >= 1f && slideProgress.value >= 1f) {
+                return@LaunchedEffect
+            }
+            rendered = true
+            slideSign = direction
+            coroutineScope {
+                launch {
+                    visibilityAlpha.animateTo(
+                        targetValue = 1f,
+                        animationSpec = tween(
+                            durationMillis = 210,
+                            delayMillis = 60,
+                            easing = FastOutSlowInEasing,
+                        ),
+                    )
+                }
+                launch {
+                    slideProgress.animateTo(
+                        targetValue = 1f,
+                        animationSpec = tween(
+                            durationMillis = 260,
+                            easing = FastOutSlowInEasing,
+                        ),
+                    )
+                }
+            }
+        } else if (rendered) {
+            slideSign = -direction
+            coroutineScope {
+                launch {
+                    visibilityAlpha.animateTo(
+                        targetValue = 0f,
+                        animationSpec = tween(
+                            durationMillis = 110,
+                            easing = FastOutLinearInEasing,
+                        ),
+                    )
+                }
+                launch {
+                    slideProgress.animateTo(
+                        targetValue = 0f,
+                        animationSpec = tween(
+                            durationMillis = 190,
+                            easing = FastOutLinearInEasing,
+                        ),
+                    )
+                }
+            }
+            rendered = false
+        }
+    }
+
+    Box(
+        modifier = if (rendered) {
+            Modifier
+                .fillMaxSize()
+                .clipToBounds()
+                .zIndex(if (active) 1f else 0f)
+                .graphicsLayer {
+                    alpha = visibilityAlpha.value
+                    translationX = (1f - slideProgress.value) * slideSign * slidePx
+                }
+        } else {
+            Modifier.size(0.dp)
+        },
+    ) {
         content()
+    }
+}
+
+/**
+ * Swaps a full-screen surface in over the shell with a brief Material
+ * fade-through: an opaque scrim in the surface's own background colour fades
+ * out while the surface is already composed underneath. The fade is a Compose
+ * overlay, never an alpha/scale transform on the dashboard WebView, so the
+ * AndroidView keeps painting, measuring and hit-testing exactly as before; the
+ * return to the Dashboards tab is the [TabSlot]'s own fade/slide.
+ */
+@Composable
+private fun FullScreenReveal(scrim: Color, content: @Composable () -> Unit) {
+    val reveal = remember { Animatable(1f) }
+    LaunchedEffect(Unit) {
+        reveal.animateTo(
+            targetValue = 0f,
+            animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing),
+        )
+    }
+    Box(modifier = Modifier.fillMaxSize()) {
+        content()
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer { alpha = reveal.value }
+                .background(scrim),
+        )
     }
 }
 
@@ -186,6 +314,12 @@ internal fun App(
     // the library state switch below rather than a navigation library.
     var openId by rememberSaveable { mutableStateOf<String?>(null) }
     var selectedTab by rememberSaveable { mutableStateOf(AppTab.Dashboards) }
+    // Previous top-level tab for the shared-axis transition direction. A
+    // dashboard open/close or a full-screen takeover leaves selectedTab alone,
+    // so those fades carry direction 0; only an actual tab switch slides.
+    var lastTab by remember { mutableStateOf(selectedTab) }
+    val tabDirection = tabTransitionDirection(lastTab, selectedTab)
+    SideEffect { lastTab = selectedTab }
     var aiVisited by rememberSaveable { mutableStateOf(false) }
     var newDashboardOpen by rememberSaveable { mutableStateOf(false) }
     var authoringFullScreen by remember { mutableStateOf(false) }
@@ -495,7 +629,17 @@ internal fun App(
             modifier = Modifier.fillMaxSize(),
             contentWindowInsets = WindowInsets(0, 0, 0, 0),
             bottomBar = {
-                if (showBar) {
+                AnimatedVisibility(
+                    visible = showBar,
+                    enter = slideInVertically(
+                        initialOffsetY = { it },
+                        animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+                    ) + fadeIn(tween(durationMillis = 180)),
+                    exit = slideOutVertically(
+                        targetOffsetY = { it },
+                        animationSpec = tween(durationMillis = 170, easing = FastOutLinearInEasing),
+                    ) + fadeOut(tween(durationMillis = 120)),
+                ) {
                     NavigationBar {
                         NavigationBarItem(
                             selected = selectedTab == AppTab.Dashboards,
@@ -510,7 +654,13 @@ internal fun App(
                         )
                         NavigationBarItem(
                             selected = selectedTab == AppTab.AI,
-                            onClick = { selectedTab = AppTab.AI },
+                            onClick = {
+                                // Compose AI in the same frame as the switch so
+                                // its first visit enters with the shared-axis
+                                // motion instead of popping in one frame later.
+                                if (selectedTab != AppTab.AI) aiVisited = true
+                                selectedTab = AppTab.AI
+                            },
                             icon = {
                                 Icon(
                                     painterResource(R.drawable.ic_auto_awesome),
@@ -538,8 +688,14 @@ internal fun App(
                     visible = showBar &&
                         !authoringFullScreen &&
                         selectedTab == AppTab.Dashboards,
-                    enter = fadeIn() + scaleIn(initialScale = 0.85f),
-                    exit = fadeOut() + scaleOut(targetScale = 0.85f),
+                    enter = fadeIn(tween(durationMillis = 180)) + scaleIn(
+                        initialScale = 0.85f,
+                        animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+                    ),
+                    exit = fadeOut(tween(durationMillis = 120)) + scaleOut(
+                        targetScale = 0.85f,
+                        animationSpec = tween(durationMillis = 160, easing = FastOutLinearInEasing),
+                    ),
                 ) {
                     ExtendedFloatingActionButton(
                         onClick = { newDashboardOpen = true },
@@ -560,6 +716,7 @@ internal fun App(
                     active = !externalFullScreen &&
                         !authoringFullScreen &&
                         selectedTab == AppTab.Dashboards,
+                    direction = tabDirection,
                 ) {
                     LibraryScreen(
                         entries = entries,
@@ -697,7 +854,11 @@ internal fun App(
                     )
                 }
                 if (aiVisited) {
-                    TabSlot(active = !externalFullScreen && selectedTab == AppTab.AI) {
+                    TabSlot(
+                        active = !externalFullScreen && selectedTab == AppTab.AI,
+                        direction = tabDirection,
+                        enterOnFirstMount = true,
+                    ) {
                         AuthoringHost(
                             state = authoringState,
                             settings = settings,
@@ -717,6 +878,7 @@ internal fun App(
                     active = !externalFullScreen &&
                         !authoringFullScreen &&
                         selectedTab == AppTab.Settings,
+                    direction = tabDirection,
                 ) {
                     SettingsScreen(
                         frameRateFps = settings.frameRateFps,
@@ -743,25 +905,27 @@ internal fun App(
             // an index row; Accept indexes it and stays on the dashboard,
             // Discard deletes the staged files and returns to the paste screen.
             val opened = remember(activeStaged.stagedId) { store.open(activeStaged.stagedId) }
-            DashboardScreen(
-                entry = activeStaged.entry,
-                bundle = (opened as? OpenResult.Ready)?.bundle,
-                bundleJson = (opened as? OpenResult.Ready)?.bundleJson,
-                openError = (opened as? OpenResult.Unreadable)?.message,
-                store = store,
-                settings = settings,
-                onSettings = onSettings,
-                authoringConfig = authoringConfig,
-                onAuthoringConfig = onAuthoringConfig,
-                onBack = discardStaged,
-                preview = StagedPreviewUi(
-                    warnings = activeStaged.warnings,
-                    busy = previewBusy,
-                    message = previewMessage,
-                    onAccept = acceptStaged,
-                    onDiscard = discardStaged,
-                ),
-            )
+            FullScreenReveal(scrim = Color.Black) {
+                DashboardScreen(
+                    entry = activeStaged.entry,
+                    bundle = (opened as? OpenResult.Ready)?.bundle,
+                    bundleJson = (opened as? OpenResult.Ready)?.bundleJson,
+                    openError = (opened as? OpenResult.Unreadable)?.message,
+                    store = store,
+                    settings = settings,
+                    onSettings = onSettings,
+                    authoringConfig = authoringConfig,
+                    onAuthoringConfig = onAuthoringConfig,
+                    onBack = discardStaged,
+                    preview = StagedPreviewUi(
+                        warnings = activeStaged.warnings,
+                        busy = previewBusy,
+                        message = previewMessage,
+                        onAccept = acceptStaged,
+                        onDiscard = discardStaged,
+                    ),
+                )
+            }
         } else if (pasteOpen) {
             PasteDashboardScreen(
                 text = pasteText,
@@ -802,37 +966,39 @@ internal fun App(
             // Opening is a store decision, not a composition one: an unreadable
             // document comes back with its reason and the screen says so.
             val opened = remember(open.id) { store.open(open.id) }
-            DashboardScreen(
-                entry = open,
-                bundle = (opened as? OpenResult.Ready)?.bundle,
-                bundleJson = (opened as? OpenResult.Ready)?.bundleJson,
-                openError = (opened as? OpenResult.Unreadable)?.message,
-                store = store,
-                settings = settings,
-                onSettings = onSettings,
-                authoringConfig = authoringConfig,
-                onAuthoringConfig = onAuthoringConfig,
-                onBack = {
-                    openId = null
-                    selectedTab = AppTab.Dashboards
-                    // The surface may have cached a thumbnail while it was open.
-                    entries = store.entries()
-                },
-                onOrientation = { orientation ->
-                    entries = entries.map {
-                        if (it.id == open.id) it.copy(orientation = orientation) else it
-                    }
-                    scope.launch(Dispatchers.IO) { store.setOrientation(open.id, orientation) }
-                },
-                onAspect = { aspect ->
-                    // The frame aspect is phone-side entry metadata like the two
-                    // above: the documents and the Baseline do not know it.
-                    entries = entries.map {
-                        if (it.id == open.id) it.copy(aspect = aspect) else it
-                    }
-                    scope.launch(Dispatchers.IO) { store.setAspect(open.id, aspect) }
-                },
-            )
+            FullScreenReveal(scrim = Color.Black) {
+                DashboardScreen(
+                    entry = open,
+                    bundle = (opened as? OpenResult.Ready)?.bundle,
+                    bundleJson = (opened as? OpenResult.Ready)?.bundleJson,
+                    openError = (opened as? OpenResult.Unreadable)?.message,
+                    store = store,
+                    settings = settings,
+                    onSettings = onSettings,
+                    authoringConfig = authoringConfig,
+                    onAuthoringConfig = onAuthoringConfig,
+                    onBack = {
+                        openId = null
+                        selectedTab = AppTab.Dashboards
+                        // The surface may have cached a thumbnail while it was open.
+                        entries = store.entries()
+                    },
+                    onOrientation = { orientation ->
+                        entries = entries.map {
+                            if (it.id == open.id) it.copy(orientation = orientation) else it
+                        }
+                        scope.launch(Dispatchers.IO) { store.setOrientation(open.id, orientation) }
+                    },
+                    onAspect = { aspect ->
+                        // The frame aspect is phone-side entry metadata like the two
+                        // above: the documents and the Baseline do not know it.
+                        entries = entries.map {
+                            if (it.id == open.id) it.copy(aspect = aspect) else it
+                        }
+                        scope.launch(Dispatchers.IO) { store.setAspect(open.id, aspect) }
+                    },
+                )
+            }
         }
     }
 

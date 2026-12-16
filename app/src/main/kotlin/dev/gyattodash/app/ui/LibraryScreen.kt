@@ -1,6 +1,17 @@
 package dev.gyattodash.app
 
 import android.graphics.BitmapFactory
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutLinearInEasing
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -65,6 +76,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
@@ -112,6 +124,16 @@ fun LibraryScreen(
     onDelete: (LibraryEntry) -> Unit,
 ) {
     var query by rememberSaveable { mutableStateOf("") }
+    var searchFocused by remember { mutableStateOf(false) }
+    val searchContainer by animateColorAsState(
+        targetValue = if (searchFocused) {
+            MaterialTheme.colorScheme.surfaceContainerHighest
+        } else {
+            MaterialTheme.colorScheme.surfaceContainerHigh
+        },
+        animationSpec = tween(durationMillis = 180),
+        label = "searchFieldContainer",
+    )
     var importMenuOpen by remember { mutableStateOf(false) }
     // The row action sheet and rename dialog are modal: swipes are disabled
     // while any modal is up so a gesture cannot delete behind it.
@@ -209,11 +231,23 @@ fun LibraryScreen(
                 .fillMaxSize()
                 .padding(padding),
         ) {
-            if (crashBanner != null) {
-                CrashBanner(
-                    text = crashBanner,
-                    onDismiss = onDismissCrashBanner,
-                )
+            var lastCrashBanner by remember { mutableStateOf(crashBanner) }
+            if (crashBanner != null) lastCrashBanner = crashBanner
+            AnimatedVisibility(
+                visible = crashBanner != null,
+                enter = fadeIn(tween(durationMillis = 180)) + expandVertically(
+                    animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+                ),
+                exit = fadeOut(tween(durationMillis = 140)) + shrinkVertically(
+                    animationSpec = tween(durationMillis = 180, easing = FastOutLinearInEasing),
+                ),
+            ) {
+                lastCrashBanner?.let { banner ->
+                    CrashBanner(
+                        text = banner,
+                        onDismiss = onDismissCrashBanner,
+                    )
+                }
             }
 
             TextField(
@@ -221,6 +255,7 @@ fun LibraryScreen(
                 onValueChange = { query = it },
                 modifier = Modifier
                     .fillMaxWidth()
+                    .onFocusChanged { searchFocused = it.isFocused }
                     .padding(horizontal = 16.dp, vertical = 4.dp),
                 placeholder = { Text("Search dashboards") },
                 leadingIcon = {
@@ -239,8 +274,8 @@ fun LibraryScreen(
                 singleLine = true,
                 shape = RoundedCornerShape(28.dp),
                 colors = TextFieldDefaults.colors(
-                    focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    focusedContainerColor = searchContainer,
+                    unfocusedContainerColor = searchContainer,
                     focusedIndicatorColor = Color.Transparent,
                     unfocusedIndicatorColor = Color.Transparent,
                     disabledIndicatorColor = Color.Transparent,
@@ -258,7 +293,16 @@ fun LibraryScreen(
                     contentPadding = PaddingValues(bottom = 96.dp),
                 ) {
                     items(visible, key = { it.id }) { entry ->
-                        Column(modifier = Modifier.animateItem()) {
+                        Column(
+                            modifier = Modifier.animateItem(
+                                fadeInSpec = tween(durationMillis = 180),
+                                placementSpec = spring(
+                                    dampingRatio = Spring.DampingRatioNoBouncy,
+                                    stiffness = Spring.StiffnessMediumLow,
+                                ),
+                                fadeOutSpec = tween(durationMillis = 150),
+                            ),
+                        ) {
                             DashboardRow(
                                 entry = entry,
                                 thumbnailFor = thumbnailFor,
@@ -428,10 +472,19 @@ private fun DashboardRow(
         enableDismissFromEndToStart = true,
         gesturesEnabled = gesturesEnabled,
         backgroundContent = {
+            val backgroundColor by animateColorAsState(
+                targetValue = if (dismissState.dismissDirection == SwipeToDismissBoxValue.EndToStart) {
+                    MaterialTheme.colorScheme.errorContainer
+                } else {
+                    MaterialTheme.colorScheme.errorContainer.copy(alpha = 0f)
+                },
+                animationSpec = tween(durationMillis = 180),
+                label = "swipeDeleteBackground",
+            )
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(MaterialTheme.colorScheme.errorContainer),
+                    .background(backgroundColor),
                 contentAlignment = Alignment.CenterEnd,
             ) {
                 Icon(
