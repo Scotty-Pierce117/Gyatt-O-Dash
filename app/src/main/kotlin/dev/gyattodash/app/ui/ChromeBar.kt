@@ -112,8 +112,8 @@ internal fun ChromeBar(
     onPage: (Int) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val status = linkLabel(linkState, expectedSignature, testSignalOn)
-    val (statusContainer, statusContent, statusDot) = statusColours(linkState)
+    val statusText = linkLabel(linkState, expectedSignature, testSignalOn)
+    val status = statusColoursFor(linkState)
 
     Surface(
         modifier = modifier
@@ -162,7 +162,7 @@ internal fun ChromeBar(
                 IconButton(onClick = { onMoreOpenChange(true) }) {
                     Icon(
                         Icons.Filled.MoreVert,
-                        contentDescription = "Dashboard options",
+                        contentDescription = "More",
                     )
                 }
             }
@@ -170,11 +170,10 @@ internal fun ChromeBar(
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 8.dp, vertical = 2.dp)
-                    .semantics { contentDescription = status },
+                    .padding(horizontal = 8.dp, vertical = 2.dp),
                 shape = RoundedCornerShape(50),
-                color = statusContainer,
-                contentColor = statusContent,
+                color = status.container,
+                contentColor = status.content,
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
@@ -184,11 +183,11 @@ internal fun ChromeBar(
                         modifier = Modifier
                             .size(8.dp)
                             .clip(CircleShape)
-                            .background(statusDot),
+                            .background(status.dot),
                     )
                     Spacer(Modifier.width(8.dp))
                     Text(
-                        status,
+                        statusText,
                         style = MaterialTheme.typography.labelSmall,
                         modifier = Modifier.weight(1f),
                     )
@@ -209,6 +208,7 @@ internal fun ChromeBar(
         ModalBottomSheet(
             onDismissRequest = { onMoreOpenChange(false) },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
         ) {
             MoreSheetContent(
                 name = name,
@@ -261,6 +261,10 @@ private fun MoreSheetContent(
 ) {
     val connectEnabled = connectionButtonEnabled(running = running, connectReady = connectReady)
     val testSignalEnabled = testSignalToggleEnabled(linkState)
+    fun navigate(action: () -> Unit): () -> Unit = {
+        onDismiss()
+        action()
+    }
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -268,7 +272,7 @@ private fun MoreSheetContent(
             .padding(horizontal = 20.dp)
             .padding(bottom = 28.dp),
     ) {
-        Text("Dashboard options", style = MaterialTheme.typography.titleLarge)
+        Text("More", style = MaterialTheme.typography.titleLarge)
         Spacer(Modifier.height(2.dp))
         Text(
             name,
@@ -294,10 +298,7 @@ private fun MoreSheetContent(
                     contentDescription = null,
                 )
             },
-            onClick = {
-                onDismiss()
-                onConnect()
-            },
+            onClick = navigate(onConnect),
         )
         MoreActionRow(
             title = transportToggleLabel(bluetoothActive),
@@ -316,10 +317,7 @@ private fun MoreSheetContent(
                     contentDescription = null,
                 )
             },
-            onClick = {
-                onDismiss()
-                onBluetooth()
-            },
+            onClick = navigate(onBluetooth),
         )
 
         MoreSectionLabel("Display")
@@ -329,10 +327,7 @@ private fun MoreSheetContent(
             icon = {
                 Icon(painterResource(R.drawable.ic_rotate_screen), contentDescription = null)
             },
-            onClick = {
-                onDismiss()
-                onOrientation()
-            },
+            onClick = navigate(onOrientation),
         )
         MoreSwitchRow(
             title = "Test signal",
@@ -352,10 +347,7 @@ private fun MoreSheetContent(
             icon = {
                 Icon(painterResource(R.drawable.ic_aspect), contentDescription = null)
             },
-            onClick = {
-                onDismiss()
-                onAspect()
-            },
+            onClick = navigate(onAspect),
         )
 
         MoreSectionLabel("App")
@@ -363,10 +355,7 @@ private fun MoreSheetContent(
             title = "Settings",
             supporting = "Frame rate, poll rate, appearance and diagnostics.",
             icon = { Icon(Icons.Filled.Settings, contentDescription = null) },
-            onClick = {
-                onDismiss()
-                onSettings()
-            },
+            onClick = navigate(onSettings),
         )
     }
 }
@@ -389,40 +378,19 @@ private fun MoreActionRow(
     onClick: () -> Unit,
     enabled: Boolean = true,
 ) {
-    val colours = MaterialTheme.colorScheme
-    val content = if (enabled) colours.onSurface else colours.onSurface.copy(alpha = 0.38f)
     Surface(
         onClick = onClick,
         enabled = enabled,
         modifier = Modifier.fillMaxWidth(),
         color = Color.Transparent,
-        contentColor = content,
         shape = MaterialTheme.shapes.medium,
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = 56.dp)
-                .padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box(modifier = Modifier.size(24.dp), contentAlignment = Alignment.Center) {
-                icon()
-            }
-            Spacer(Modifier.width(16.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(title, style = MaterialTheme.typography.bodyLarge)
-                Text(
-                    supporting,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (enabled) {
-                        colours.onSurfaceVariant
-                    } else {
-                        colours.onSurfaceVariant.copy(alpha = 0.6f)
-                    },
-                )
-            }
-        }
+        MoreRowContent(
+            title = title,
+            supporting = supporting,
+            icon = icon,
+            enabled = enabled,
+        )
     }
 }
 
@@ -435,18 +403,39 @@ private fun MoreSwitchRow(
     icon: @Composable () -> Unit,
     onCheckedChange: (Boolean) -> Unit,
 ) {
+    MoreRowContent(
+        title = title,
+        supporting = supporting,
+        icon = icon,
+        enabled = enabled,
+        modifier = Modifier.toggleable(
+            value = checked,
+            enabled = enabled,
+            role = Role.Switch,
+            onValueChange = { onCheckedChange(it) },
+        ),
+        trailing = {
+            Spacer(Modifier.width(12.dp))
+            Switch(checked = checked, onCheckedChange = null, enabled = enabled)
+        },
+    )
+}
+
+@Composable
+private fun MoreRowContent(
+    title: String,
+    supporting: String,
+    icon: @Composable () -> Unit,
+    enabled: Boolean,
+    modifier: Modifier = Modifier,
+    trailing: (@Composable () -> Unit)? = null,
+) {
     val colours = MaterialTheme.colorScheme
     val content = if (enabled) colours.onSurface else colours.onSurface.copy(alpha = 0.38f)
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .heightIn(min = 56.dp)
-            .toggleable(
-                value = checked,
-                enabled = enabled,
-                role = Role.Switch,
-                onValueChange = { onCheckedChange(it) },
-            )
             .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -466,34 +455,39 @@ private fun MoreSwitchRow(
                 },
             )
         }
-        Spacer(Modifier.width(12.dp))
-        Switch(checked = checked, onCheckedChange = null, enabled = enabled)
+        trailing?.invoke()
     }
 }
 
+private data class StatusColours(
+    val container: Color,
+    val content: Color,
+    val dot: Color,
+)
+
 @Composable
-private fun statusColours(state: LinkState): Triple<Color, Color, Color> {
+private fun statusColoursFor(state: LinkState): StatusColours {
     val colours = MaterialTheme.colorScheme
     return when (state) {
-        is LinkState.Failed -> Triple(
-            colours.errorContainer,
-            colours.onErrorContainer,
-            colours.error,
+        is LinkState.Failed -> StatusColours(
+            container = colours.errorContainer,
+            content = colours.onErrorContainer,
+            dot = colours.error,
         )
-        is LinkState.Connecting, is LinkState.Reconnecting -> Triple(
-            colours.tertiaryContainer,
-            colours.onTertiaryContainer,
-            colours.tertiary,
+        is LinkState.Connecting, is LinkState.Reconnecting -> StatusColours(
+            container = colours.tertiaryContainer,
+            content = colours.onTertiaryContainer,
+            dot = colours.tertiary,
         )
-        is LinkState.Live -> Triple(
-            colours.secondaryContainer,
-            colours.onSecondaryContainer,
-            colours.primary,
+        is LinkState.Live -> StatusColours(
+            container = colours.secondaryContainer,
+            content = colours.onSecondaryContainer,
+            dot = colours.primary,
         )
-        LinkState.Idle -> Triple(
-            colours.surfaceContainerHighest,
-            colours.onSurfaceVariant,
-            colours.outline,
+        LinkState.Idle -> StatusColours(
+            container = colours.surfaceContainerHighest,
+            content = colours.onSurfaceVariant,
+            dot = colours.outline,
         )
     }
 }

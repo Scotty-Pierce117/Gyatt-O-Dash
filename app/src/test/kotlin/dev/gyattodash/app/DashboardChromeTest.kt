@@ -36,19 +36,6 @@ class DashboardChromeTest {
     }
 
     @Test
-    fun `connect stays gated on an attached transport or running link`() {
-        assertFalse(connectionButtonEnabled(running = false, connectReady = false))
-        assertTrue(connectionButtonEnabled(running = true, connectReady = false))
-        assertTrue(connectionButtonEnabled(running = false, connectReady = true))
-    }
-
-    @Test
-    fun `transport toggle names the route back from the stored transport`() {
-        assertEquals("USB cable", transportToggleLabel(bluetoothActive = true))
-        assertEquals("Bluetooth", transportToggleLabel(bluetoothActive = false))
-    }
-
-    @Test
     fun `orientation cycles sensor portrait landscape and back`() {
         assertEquals("Sensor", orientationLabel("sensor"))
         assertEquals("Portrait", orientationLabel("portrait"))

@@ -2,6 +2,7 @@ package dev.gyattodash.app
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -130,5 +131,34 @@ class GaugeEditorSectionsTest {
         val titles = GaugeEditorSection.entries.map { it.title }
         assertTrue(titles.all { it.isNotBlank() })
         assertEquals(titles.size, titles.distinct().size)
+    }
+
+    @Test
+    fun `lazy item keys map back to their section for active-chip tracking`() {
+        val sections = GaugeEditorSections.forGauge(analog).sections
+        for (section in sections) {
+            assertEquals(
+                section,
+                GaugeEditorSections.sectionForKey(sections, "header:${section.name}"),
+            )
+            assertEquals(
+                section,
+                GaugeEditorSections.sectionForKey(sections, "content:${section.name}"),
+            )
+        }
+        assertNull(GaugeEditorSections.sectionForKey(sections, "factory-notice"))
+        assertNull(GaugeEditorSections.sectionForKey(sections, null))
+        assertNull(GaugeEditorSections.sectionForKey(sections, "content:Unknown"))
+    }
+
+    @Test
+    fun `a hidden section key is ignored so the chip stays on a visible section`() {
+        val transient = GaugeEditorSections.forGauge(analog, transient = true).sections
+        assertNull(GaugeEditorSections.sectionForKey(transient, "header:Group"))
+        assertNull(GaugeEditorSections.sectionForKey(transient, "content:Palette"))
+        assertEquals(
+            GaugeEditorSection.Thresholds,
+            GaugeEditorSections.sectionForKey(transient, "header:Thresholds"),
+        )
     }
 }

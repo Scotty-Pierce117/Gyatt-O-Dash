@@ -67,8 +67,8 @@ import kotlin.math.roundToInt
  *
  * `x = 0` is the left edge and `x = 1` the right one; `y = 0` the top and
  * `y = 1` the bottom, each measured between the handle's own margins. A
- * fraction rather than a pixel pair is what lets a recreation â€” or a rotation
- * â€” bring the bubble back to the same place, which is why this is the shape
+ * fraction rather than a pixel pair is what lets a recreation — or a rotation
+ * — bring the bubble back to the same place, which is why this is the shape
  * the session saves.
  */
 internal data class BubbleSpot(val x: Float, val y: Float) {
@@ -193,8 +193,8 @@ private const val BUBBLE_GLIDE_MS = 180
  * Collapsed it is one circular button; a drag anywhere on it moves it, and on
  * release it glides to the nearest screen edge ([magnetTarget]) and reports
  * where it landed as a [BubbleSpot] the session saves. Expanded it shows the
- * panel â€” Done, Save, Undo, Redo, Grid, Align, Background, Reset to baseline
- * and Add gauge â€” with the "Editing <name>" hint in its header. The panel is anchored beside the handle, flipping to whichever
+ * panel — Done, Save, Undo, Redo, Grid, Align, Background, Reset to baseline
+ * and Add gauge — with the "Editing <name>" hint in its header. The panel is anchored beside the handle, flipping to whichever
  * side has room.
  *
  * The layer is additive: only the handle and the open panel take pointer input,
@@ -435,7 +435,7 @@ internal fun EditBubble(
  * The panel the bubble opens (issue #63): the "Editing <name>" header, then
  * two four-button rows (Done / Save / Undo / Redo, and Grid / Align /
  * Background / Reset to baseline), with Add gauge on its own full-width row.
- * The actions are the ones the static bar carried â€” moving their home did not
+ * The actions are the ones the static bar carried — moving their home did not
  * change what they do, including the unsaved-changes warning behind Done.
  */
 @Composable
@@ -675,10 +675,7 @@ private fun BubbleAction(
         onClick = onClick,
         modifier = modifier
             .heightIn(min = 48.dp)
-            .semantics {
-                contentDescription = label
-                if (active) selected = true
-            },
+            .semantics { selected = active },
         enabled = enabled,
         shape = MaterialTheme.shapes.large,
         color = container,

@@ -69,4 +69,18 @@ internal object GaugeEditorSections {
             showFactoryNotice = readOnly && !transient,
         )
     }
+
+    /**
+     * Maps a list item key (`header:<Section>` / `content:<Section>`) back to
+     * the section it belongs to. Unknown keys (e.g. the factory notice) return
+     * null so the caller can keep the nearest/current section highlighted.
+     */
+    fun sectionForKey(
+        sections: List<GaugeEditorSection>,
+        key: Any?,
+    ): GaugeEditorSection? {
+        val name = (key as? String)?.substringAfter(':', missingDelimiterValue = "") ?: return null
+        if (name.isEmpty()) return null
+        return sections.firstOrNull { it.name == name }
+    }
 }

@@ -2,6 +2,7 @@ package dev.gyattodash.app
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -11,16 +12,18 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -35,7 +38,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
@@ -44,17 +46,17 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -149,10 +151,13 @@ internal val MOTION_PRESETS = listOf(
  * mode — the two long-presses are distinct hit targets, so neither steals the
  * other's press.
  *
- * The sheet's header and jump-chip row stay fixed while every section remains
- * composed in one scroll column: switching jumps never drops in-progress field
- * text. [GaugeEditorSections] decides the ordered sections for the renderer
- * family, factory copy, transient copy and group membership:
+ * The header and jump-chip row stay fixed; the body is a LazyColumn with a
+ * sticky header per section. Section drafts live in `rememberSaveable` inside
+ * a per-section saveable-state holder, so scrolling, jumping or a recreation
+ * never loses in-progress field text. [GaugeEditorSections] decides the
+ * ordered sections for the renderer family, factory copy, transient copy and
+ * group membership; the same layout drives section visibility and the
+ * read-only thresholds view so the tested model is authoritative:
  * - **Binding**: the channel picker, display range and units;
  * - **Gauge response**: the six motion presets;
  * - **Thresholds**: a standalone gauge's four boundaries, zone jitter and fade,
@@ -170,7 +175,7 @@ internal val MOTION_PRESETS = listOf(
  * facts. All of them are binding facts, so the host rebuilds the gauge they
  * change.
  */
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 internal fun GaugeEditorSheet(
     gauge: GaugeInfo,
@@ -206,10 +211,10 @@ internal fun GaugeEditorSheet(
         thresholds: Thresholds.Values,
         jitter: Map<String, Double?>,
         fadeMs: Double?,
-    ) -> Unit = { _, _, _, _, _ -> },
-    onJoinGroup: (String) -> Unit = {},
-    onLeaveGroup: () -> Unit = {},
-    onEditGroup: () -> Unit = {},
+    ) -> Unit,
+    onJoinGroup: (String) -> Unit,
+    onLeaveGroup: () -> Unit,
+    onEditGroup: () -> Unit,
     /**
      * One state colour write; `null` removes the override so the default
      * state look (or the group fallback) applies again.
@@ -220,10 +225,10 @@ internal fun GaugeEditorSheet(
     /** One pictogram state's art; null removes the state's image (fallback). */
     onSetPictogramImage: (state: String, image: Backgrounds.PreparedImage?) -> Unit,
     /** The single palette entry this gauge document came from, when one does. */
-    paletteOrigin: GaugeLibrary.Entry? = null,
+    paletteOrigin: GaugeLibrary.Entry?,
     /** Saves the tuned document: [overwrite] is the entry id or null for new. */
-    onSaveToPalette: (name: String, overwrite: String?) -> Unit = { _, _ -> },
-    onReset: () -> Unit = {},
+    onSaveToPalette: (name: String, overwrite: String?) -> Unit,
+    onReset: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val layout = remember(gauge, readOnly, transient, group) {
@@ -234,24 +239,29 @@ internal fun GaugeEditorSheet(
             groupMember = group?.group != null,
         )
     }
-    var selectedSection by remember(layout.sections) {
-        mutableStateOf(layout.sections.firstOrNull())
-    }
-    val scrollState = rememberScrollState()
-    val sectionOffsets = remember { mutableStateMapOf<GaugeEditorSection, Int>() }
+    val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
+    val sectionState = rememberSaveableStateHolder()
+    val leadingItems = if (layout.showFactoryNotice) 1 else 0
+    val activeSection by remember(layout.sections, listState) {
+        derivedStateOf {
+            val key = listState.layoutInfo.visibleItemsInfo.firstOrNull()?.key
+            GaugeEditorSections.sectionForKey(layout.sections, key)
+                ?: layout.sections.firstOrNull()
+        }
+    }
     // The drafts are seeded from the document and re-seeded whenever it moves:
     // a refused write leaves `facts` where it was, so the field the user typed
     // keeps their value while the message below explains why it did not land.
-    var minText by remember(facts) { mutableStateOf(numberText(facts?.min)) }
-    var maxText by remember(facts) { mutableStateOf(numberText(facts?.max)) }
-    var unitsText by remember(facts) { mutableStateOf(facts?.units.orEmpty()) }
-    var localError by remember(facts) { mutableStateOf<String?>(null) }
+    var minText by rememberSaveable(facts) { mutableStateOf(numberText(facts?.min)) }
+    var maxText by rememberSaveable(facts) { mutableStateOf(numberText(facts?.max)) }
+    var unitsText by rememberSaveable(facts) { mutableStateOf(facts?.units.orEmpty()) }
+    var localError by rememberSaveable(facts) { mutableStateOf<String?>(null) }
     // Save to palette: choose Replace / Save as new / Cancel when the gauge
     // came from an entry (issue #65); otherwise the name dialog is the whole
     // flow.
-    var paletteChoice by remember { mutableStateOf(false) }
-    var paletteNameOpen by remember { mutableStateOf(false) }
+    var paletteChoice by rememberSaveable { mutableStateOf(false) }
+    var paletteNameOpen by rememberSaveable { mutableStateOf(false) }
 
     fun apply() {
         val min = minText.trim().toDoubleOrNull()
@@ -264,12 +274,15 @@ internal fun GaugeEditorSheet(
         onApply(min, max, unitsText.trim().ifBlank { null })
     }
 
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .fillMaxHeight(0.94f)
-                .imePadding(),
+                .fillMaxHeight(),
         ) {
             Row(
                 modifier = Modifier
@@ -293,18 +306,21 @@ internal fun GaugeEditorSheet(
                             else -> "Saves into the dashboard's documents."
                         },
                         style = MaterialTheme.typography.bodySmall,
-                        color = if (readOnly && !transient) {
+                        color = if (layout.showFactoryNotice) {
                             MaterialTheme.colorScheme.tertiary
                         } else {
                             MaterialTheme.colorScheme.onSurfaceVariant
                         },
                     )
                 }
-                IconButton(onClick = onDismiss) {
+                TextButton(onClick = onDismiss) {
                     Icon(
                         Icons.Filled.Close,
-                        contentDescription = if (transient) "Done editing" else "Close gauge editor",
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
                     )
+                    Spacer(Modifier.width(4.dp))
+                    Text("Done")
                 }
             }
 
@@ -316,14 +332,13 @@ internal fun GaugeEditorSheet(
                         .padding(horizontal = 16.dp, vertical = 6.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    layout.sections.forEach { section ->
+                    layout.sections.forEachIndexed { index, section ->
                         FilterChip(
-                            selected = selectedSection == section,
+                            selected = activeSection == section,
                             onClick = {
-                                selectedSection = section
-                                val target = sectionOffsets[section] ?: 0
+                                val headerIndex = leadingItems + index * 2
                                 scope.launch {
-                                    scrollState.animateScrollTo(maxOf(0, target - 8))
+                                    listState.animateScrollToItem(headerIndex)
                                 }
                             },
                             label = { Text(section.title) },
@@ -333,294 +348,291 @@ internal fun GaugeEditorSheet(
             }
             HorizontalDivider()
 
-            Column(
+            LazyColumn(
+                state = listState,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .weight(1f)
-                    .verticalScroll(scrollState)
-                    .padding(horizontal = 20.dp)
-                    .padding(top = 12.dp, bottom = 28.dp),
+                    .weight(1f),
+                contentPadding = PaddingValues(bottom = 28.dp),
             ) {
                 if (layout.showFactoryNotice) {
                     // A factory-placed gauge opens read-only (issue #68
                     // re-scope): the seed file stays pristine, and the first
                     // edit attempt forks the gauge into the user's library and
                     // switches this editor to the copy.
-                    Surface(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = MaterialTheme.shapes.large,
-                        color = MaterialTheme.colorScheme.tertiaryContainer,
-                        contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(12.dp),
-                            verticalAlignment = Alignment.Top,
+                    item(key = "factory-notice") {
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 20.dp)
+                                .padding(top = 12.dp),
+                            shape = MaterialTheme.shapes.large,
+                            color = MaterialTheme.colorScheme.tertiaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
                         ) {
-                            Icon(
-                                Icons.Filled.Info,
-                                contentDescription = null,
-                                modifier = Modifier.size(20.dp),
-                            )
-                            Spacer(Modifier.width(10.dp))
-                            Text(
-                                "This gauge is part of the factory set. Touch any " +
-                                    "attribute and a copy is saved to Your gauges — " +
-                                    "you'll keep editing that copy. The factory gauge " +
-                                    "stays untouched.",
-                                style = MaterialTheme.typography.bodyMedium,
-                            )
+                            Row(
+                                modifier = Modifier.padding(12.dp),
+                                verticalAlignment = Alignment.Top,
+                            ) {
+                                Icon(
+                                    Icons.Filled.Info,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                                Spacer(Modifier.width(10.dp))
+                                Text(
+                                    "This gauge is part of the factory set. Touch any " +
+                                        "attribute and a copy is saved to Your gauges — " +
+                                        "you'll keep editing that copy. The factory gauge " +
+                                        "stays untouched.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                )
+                            }
                         }
                     }
-                    Spacer(Modifier.height(16.dp))
                 }
 
-                layout.sections.forEachIndexed { index, section ->
-                    if (index > 0) {
-                        Spacer(Modifier.height(20.dp))
-                        HorizontalDivider()
-                        Spacer(Modifier.height(16.dp))
+                layout.sections.forEach { section ->
+                    stickyHeader(key = "header:${section.name}") {
+                        GaugeEditorSectionHeader(section.title)
                     }
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .onGloballyPositioned { coordinates ->
-                                sectionOffsets[section] = coordinates.positionInParent().y.toInt()
-                            },
-                    ) {
-                        when (section) {
-                            GaugeEditorSection.Binding -> {
-                                Text("Binding", style = MaterialTheme.typography.titleMedium)
-                                Spacer(Modifier.height(8.dp))
-                                Surface(
-                                    onClick = onPickChannel,
-                                    modifier = Modifier.fillMaxWidth(),
-                                    shape = MaterialTheme.shapes.medium,
-                                    color = MaterialTheme.colorScheme.surfaceContainerHighest,
-                                ) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .heightIn(min = 56.dp)
-                                            .padding(horizontal = 14.dp, vertical = 8.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        Column(modifier = Modifier.weight(1f)) {
+                    item(key = "content:${section.name}") {
+                        sectionState.SaveableStateProvider(section.name) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 20.dp)
+                                    .padding(top = 12.dp, bottom = 20.dp),
+                            ) {
+                                when (section) {
+                                    GaugeEditorSection.Binding -> {
+                                        Surface(
+                                            onClick = onPickChannel,
+                                            modifier = Modifier.fillMaxWidth(),
+                                            shape = MaterialTheme.shapes.medium,
+                                            color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                        ) {
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .heightIn(min = 56.dp)
+                                                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(
+                                                        "Channel",
+                                                        style = MaterialTheme.typography.labelMedium,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    )
+                                                    Text(
+                                                        binding ?: "Unbound",
+                                                        style = MaterialTheme.typography.bodyLarge,
+                                                    )
+                                                }
+                                                Text(
+                                                    "Choose",
+                                                    style = MaterialTheme.typography.labelLarge,
+                                                    color = MaterialTheme.colorScheme.primary,
+                                                )
+                                            }
+                                        }
+
+                                        Spacer(Modifier.height(12.dp))
+                                        Text(
+                                            "Display range",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                        Text(
+                                            "The scale every placement of this gauge is drawn against.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                        Spacer(Modifier.height(8.dp))
+                                        if (facts == null) {
+                                            // A gauge whose document is missing
+                                            // or torn: the store would refuse
+                                            // the write anyway, so the sheet
+                                            // says it once, here.
                                             Text(
-                                                "Channel",
-                                                style = MaterialTheme.typography.labelMedium,
+                                                "This gauge has no document in this dashboard, so its range " +
+                                                    "and units cannot be edited. Re-import the dash to repair it.",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.error,
+                                            )
+                                        } else {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                OutlinedTextField(
+                                                    value = minText,
+                                                    onValueChange = {
+                                                        minText = it
+                                                        localError = null
+                                                    },
+                                                    modifier = Modifier.weight(1f),
+                                                    singleLine = true,
+                                                    isError = localError != null,
+                                                    label = { Text("Min") },
+                                                    keyboardOptions = KeyboardOptions(
+                                                        keyboardType = KeyboardType.Decimal,
+                                                    ),
+                                                )
+                                                Spacer(Modifier.width(12.dp))
+                                                OutlinedTextField(
+                                                    value = maxText,
+                                                    onValueChange = {
+                                                        maxText = it
+                                                        localError = null
+                                                    },
+                                                    modifier = Modifier.weight(1f),
+                                                    singleLine = true,
+                                                    isError = localError != null,
+                                                    label = { Text("Max") },
+                                                    keyboardOptions = KeyboardOptions(
+                                                        keyboardType = KeyboardType.Decimal,
+                                                    ),
+                                                )
+                                            }
+
+                                            Spacer(Modifier.height(8.dp))
+                                            OutlinedTextField(
+                                                value = unitsText,
+                                                onValueChange = { unitsText = it },
+                                                modifier = Modifier.fillMaxWidth(),
+                                                singleLine = true,
+                                                label = { Text("Units") },
+                                                placeholder = { Text("e.g. rpm") },
+                                                supportingText = {
+                                                    Text("Blank leaves the face without a suffix.")
+                                                },
+                                            )
+
+                                            val shown = localError ?: message
+                                            shown?.let {
+                                                Spacer(Modifier.height(4.dp))
+                                                Text(
+                                                    it,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.error,
+                                                )
+                                            }
+
+                                            Spacer(Modifier.height(8.dp))
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.End,
+                                            ) {
+                                                Button(onClick = { apply() }) {
+                                                    Text("Apply range and units")
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    GaugeEditorSection.GaugeResponse -> {
+                                        FlowRow(
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            MOTION_PRESETS.forEach { choice ->
+                                                FilterChip(
+                                                    selected = choice.id == preset,
+                                                    onClick = { onPreset(choice.id) },
+                                                    label = { Text(choice.label) },
+                                                )
+                                            }
+                                        }
+                                        val detail = MOTION_PRESETS
+                                            .firstOrNull { it.id == preset }?.detail
+                                        if (detail != null) {
+                                            Spacer(Modifier.height(8.dp))
+                                            Text(
+                                                detail,
+                                                style = MaterialTheme.typography.bodySmall,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             )
+                                        }
+                                    }
+
+                                    GaugeEditorSection.Thresholds -> ThresholdsSection(
+                                        facts = facts,
+                                        group = group?.group,
+                                        readOnly = layout.thresholdsReadOnly,
+                                        message = message,
+                                        onApplyThresholds = onApplyThresholds,
+                                    )
+
+                                    GaugeEditorSection.Group -> GroupSection(
+                                        gaugeName = gauge.name,
+                                        binding = binding,
+                                        facts = facts,
+                                        group = group,
+                                        channels = channels,
+                                        message = message,
+                                        onCreateGroup = onCreateGroup,
+                                        onJoinGroup = onJoinGroup,
+                                        onLeaveGroup = onLeaveGroup,
+                                        onEditGroup = onEditGroup,
+                                    )
+
+                                    GaugeEditorSection.StateColours -> StateColoursSection(
+                                        group = group,
+                                        palette = facts?.palette.orEmpty(),
+                                        onStateColour = onStateColour,
+                                    )
+
+                                    GaugeEditorSection.Typography -> TypographySection(
+                                        facts = facts,
+                                        message = message,
+                                        onApply = onApplyTypography,
+                                    )
+
+                                    GaugeEditorSection.LabelTypography -> LabelTypographySection(
+                                        facts = facts,
+                                        message = message,
+                                        onApply = onApplyLabelTypography,
+                                    )
+
+                                    GaugeEditorSection.PictogramArt -> PictogramArtSection(
+                                        facts = facts,
+                                        message = message,
+                                        onSetImage = onSetPictogramImage,
+                                    )
+
+                                    GaugeEditorSection.Palette -> {
+                                        Text(
+                                            "Save this gauge — thresholds, art, typography and colours — to your " +
+                                                "library, ready to add to any dashboard.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                        Spacer(Modifier.height(8.dp))
+                                        Button(
+                                            onClick = {
+                                                if (paletteOrigin != null) {
+                                                    paletteChoice = true
+                                                } else {
+                                                    paletteNameOpen = true
+                                                }
+                                            },
+                                        ) { Text("Save to palette") }
+                                        paletteMessage?.let {
+                                            Spacer(Modifier.height(4.dp))
                                             Text(
-                                                binding ?: "Unbound",
-                                                style = MaterialTheme.typography.bodyLarge,
+                                                it,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             )
                                         }
-                                        Text(
-                                            "Choose",
-                                            style = MaterialTheme.typography.labelLarge,
-                                            color = MaterialTheme.colorScheme.primary,
-                                        )
-                                    }
-                                }
-
-                                Spacer(Modifier.height(12.dp))
-                                Text(
-                                    "Display range",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                                Text(
-                                    "The scale every placement of this gauge is drawn against.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                                Spacer(Modifier.height(8.dp))
-                                if (facts == null) {
-                                    // A gauge whose document is missing or torn:
-                                    // the store would refuse the write anyway, so
-                                    // the sheet says it once, here.
-                                    Text(
-                                        "This gauge has no document in this dashboard, so its range " +
-                                            "and units cannot be edited. Re-import the dash to repair it.",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.error,
-                                    )
-                                } else {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        OutlinedTextField(
-                                            value = minText,
-                                            onValueChange = {
-                                                minText = it
-                                                localError = null
-                                            },
-                                            modifier = Modifier.weight(1f),
-                                            singleLine = true,
-                                            isError = localError != null,
-                                            label = { Text("Min") },
-                                            keyboardOptions = KeyboardOptions(
-                                                keyboardType = KeyboardType.Decimal,
-                                            ),
-                                        )
-                                        Spacer(Modifier.width(12.dp))
-                                        OutlinedTextField(
-                                            value = maxText,
-                                            onValueChange = {
-                                                maxText = it
-                                                localError = null
-                                            },
-                                            modifier = Modifier.weight(1f),
-                                            singleLine = true,
-                                            isError = localError != null,
-                                            label = { Text("Max") },
-                                            keyboardOptions = KeyboardOptions(
-                                                keyboardType = KeyboardType.Decimal,
-                                            ),
-                                        )
-                                    }
-
-                                    Spacer(Modifier.height(8.dp))
-                                    OutlinedTextField(
-                                        value = unitsText,
-                                        onValueChange = { unitsText = it },
-                                        modifier = Modifier.fillMaxWidth(),
-                                        singleLine = true,
-                                        label = { Text("Units") },
-                                        placeholder = { Text("e.g. rpm") },
-                                        supportingText = {
-                                            Text("Blank leaves the face without a suffix.")
-                                        },
-                                    )
-
-                                    val shown = localError ?: message
-                                    shown?.let {
-                                        Spacer(Modifier.height(4.dp))
-                                        Text(
-                                            it,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.error,
-                                        )
-                                    }
-
-                                    Spacer(Modifier.height(8.dp))
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.End,
-                                    ) {
-                                        Button(onClick = { apply() }) {
-                                            Text("Apply range and units")
+                                        if (canReset) {
+                                            Spacer(Modifier.height(12.dp))
+                                            TextButton(onClick = onReset) {
+                                                Text("Reset this placement to the Baseline")
+                                            }
                                         }
-                                    }
-                                }
-                            }
-
-                            GaugeEditorSection.GaugeResponse -> {
-                                Text(
-                                    "Gauge response",
-                                    style = MaterialTheme.typography.titleMedium,
-                                )
-                                Spacer(Modifier.height(8.dp))
-                                FlowRow(
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    MOTION_PRESETS.forEach { choice ->
-                                        FilterChip(
-                                            selected = choice.id == preset,
-                                            onClick = { onPreset(choice.id) },
-                                            label = { Text(choice.label) },
-                                        )
-                                    }
-                                }
-                                val detail = MOTION_PRESETS
-                                    .firstOrNull { it.id == preset }?.detail
-                                if (detail != null) {
-                                    Spacer(Modifier.height(8.dp))
-                                    Text(
-                                        detail,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-                            }
-
-                            GaugeEditorSection.Thresholds -> ThresholdsSection(
-                                facts = facts,
-                                group = group?.group,
-                                message = message,
-                                onApplyThresholds = onApplyThresholds,
-                            )
-
-                            GaugeEditorSection.Group -> GroupSection(
-                                gaugeName = gauge.name,
-                                binding = binding,
-                                facts = facts,
-                                group = group,
-                                channels = channels,
-                                message = message,
-                                onCreateGroup = onCreateGroup,
-                                onJoinGroup = onJoinGroup,
-                                onLeaveGroup = onLeaveGroup,
-                                onEditGroup = onEditGroup,
-                            )
-
-                            GaugeEditorSection.StateColours -> StateColoursSection(
-                                group = group,
-                                palette = facts?.palette.orEmpty(),
-                                onStateColour = onStateColour,
-                            )
-
-                            GaugeEditorSection.Typography -> TypographySection(
-                                facts = facts,
-                                message = message,
-                                onApply = onApplyTypography,
-                            )
-
-                            GaugeEditorSection.LabelTypography -> LabelTypographySection(
-                                facts = facts,
-                                message = message,
-                                onApply = onApplyLabelTypography,
-                            )
-
-                            GaugeEditorSection.PictogramArt -> PictogramArtSection(
-                                facts = facts,
-                                message = message,
-                                onSetImage = onSetPictogramImage,
-                            )
-
-                            GaugeEditorSection.Palette -> {
-                                Text("Palette", style = MaterialTheme.typography.titleMedium)
-                                Spacer(Modifier.height(4.dp))
-                                Text(
-                                    "Save this gauge — thresholds, art, typography and colours — to your " +
-                                        "library, ready to add to any dashboard.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                                Spacer(Modifier.height(8.dp))
-                                Button(
-                                    onClick = {
-                                        if (paletteOrigin != null) {
-                                            paletteChoice = true
-                                        } else {
-                                            paletteNameOpen = true
-                                        }
-                                    },
-                                ) { Text("Save to palette") }
-                                paletteMessage?.let {
-                                    Spacer(Modifier.height(4.dp))
-                                    Text(
-                                        it,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-                                if (canReset) {
-                                    Spacer(Modifier.height(12.dp))
-                                    TextButton(onClick = onReset) {
-                                        Text("Reset this placement to the Baseline")
                                     }
                                 }
                             }
@@ -676,6 +688,26 @@ internal fun GaugeEditorSheet(
                 onSaveToPalette(name, null)
             },
         )
+    }
+}
+
+@Composable
+private fun GaugeEditorSectionHeader(title: String) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        tonalElevation = 1.dp,
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Text(
+                title,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 10.dp),
+                style = MaterialTheme.typography.titleMedium,
+            )
+            HorizontalDivider()
+        }
     }
 }
 
@@ -753,8 +785,7 @@ internal fun GroupEditorSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .fillMaxHeight(0.90f)
-                .imePadding(),
+                .fillMaxHeight(),
         ) {
             Row(
                 modifier = Modifier
@@ -784,8 +815,14 @@ internal fun GroupEditorSheet(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                IconButton(onClick = onDismiss) {
-                    Icon(Icons.Filled.Close, contentDescription = "Close group editor")
+                TextButton(onClick = onDismiss) {
+                    Icon(
+                        Icons.Filled.Close,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text("Close")
                 }
             }
             HorizontalDivider()
@@ -903,12 +940,20 @@ internal fun GroupEditorSheet(
 private fun ThresholdsSection(
     facts: GaugeEdits.Facts?,
     group: GroupEdits.Facts?,
+    /** True for a group member; the sheet's section model owns this decision. */
+    readOnly: Boolean,
     message: String?,
     onApplyThresholds: (Thresholds.Values, Double?, Double?) -> Unit,
 ) {
-    Text("Thresholds", style = MaterialTheme.typography.titleMedium)
-    Spacer(Modifier.height(4.dp))
-    if (group != null) {
+    if (readOnly) {
+        if (group == null) {
+            Text(
+                "This gauge's group thresholds are unavailable.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+            )
+            return
+        }
         Text(
             "This gauge is in the group \"${group.id}\". The group owns these values; " +
                 "edit them at the group so every member stays in step.",
@@ -940,13 +985,13 @@ private fun ThresholdsSection(
         color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
     Spacer(Modifier.height(8.dp))
-    var lowCrit by remember(facts) { mutableStateOf(numberText(facts.thresholds.lowCrit)) }
-    var lowWarn by remember(facts) { mutableStateOf(numberText(facts.thresholds.lowWarn)) }
-    var warn by remember(facts) { mutableStateOf(numberText(facts.thresholds.warn)) }
-    var crit by remember(facts) { mutableStateOf(numberText(facts.thresholds.crit)) }
-    var jitter by remember(facts) { mutableStateOf(numberText(facts.zoneJitter)) }
-    var fade by remember(facts) { mutableStateOf(numberText(facts.zoneFadeMs)) }
-    var localError by remember(facts) { mutableStateOf<String?>(null) }
+    var lowCrit by rememberSaveable(facts) { mutableStateOf(numberText(facts.thresholds.lowCrit)) }
+    var lowWarn by rememberSaveable(facts) { mutableStateOf(numberText(facts.thresholds.lowWarn)) }
+    var warn by rememberSaveable(facts) { mutableStateOf(numberText(facts.thresholds.warn)) }
+    var crit by rememberSaveable(facts) { mutableStateOf(numberText(facts.thresholds.crit)) }
+    var jitter by rememberSaveable(facts) { mutableStateOf(numberText(facts.zoneJitter)) }
+    var fade by rememberSaveable(facts) { mutableStateOf(numberText(facts.zoneFadeMs)) }
+    var localError by rememberSaveable(facts) { mutableStateOf<String?>(null) }
 
     fun apply() {
         val texts = listOf(lowCrit, lowWarn, warn, crit)
@@ -1091,8 +1136,6 @@ private fun GroupSection(
     onLeaveGroup: () -> Unit,
     onEditGroup: () -> Unit,
 ) {
-    Text("Group", style = MaterialTheme.typography.titleMedium)
-    Spacer(Modifier.height(4.dp))
     if (group == null) {
         Text(
             "This dashboard's document could not be read, so its groups are not available.",
@@ -1140,7 +1183,7 @@ private fun GroupSection(
         TextButton(onClick = onLeaveGroup) { Text("Clear the stale group reference") }
     }
 
-    var creating by remember { mutableStateOf(false) }
+    var creating by rememberSaveable { mutableStateOf(false) }
     if (!creating) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(onClick = { creating = true }) { Text("Create a group around this gauge") }
@@ -1193,19 +1236,19 @@ private fun GroupSection(
     // The create form, inline: name, channel (the searchable picker reused),
     // thresholds, per-boundary jitter and fade. Defaults are this gauge's own
     // facts, so "around this gauge" starts from what it already shows.
-    var name by remember(facts) { mutableStateOf("") }
-    var channel by remember(facts) { mutableStateOf(binding ?: "") }
-    var picking by remember { mutableStateOf(false) }
-    var lowCrit by remember(facts) { mutableStateOf(numberText(facts?.thresholds?.lowCrit)) }
-    var lowWarn by remember(facts) { mutableStateOf(numberText(facts?.thresholds?.lowWarn)) }
-    var warn by remember(facts) { mutableStateOf(numberText(facts?.thresholds?.warn)) }
-    var crit by remember(facts) { mutableStateOf(numberText(facts?.thresholds?.crit)) }
-    var jitterCrit by remember(facts) { mutableStateOf("") }
-    var jitterLowCrit by remember(facts) { mutableStateOf("") }
-    var jitterLowWarn by remember(facts) { mutableStateOf("") }
-    var jitterWarn by remember(facts) { mutableStateOf("") }
-    var fade by remember(facts) { mutableStateOf(numberText(facts?.zoneFadeMs)) }
-    var localError by remember(facts) { mutableStateOf<String?>(null) }
+    var name by rememberSaveable(facts) { mutableStateOf("") }
+    var channel by rememberSaveable(facts, binding) { mutableStateOf(binding ?: "") }
+    var picking by rememberSaveable { mutableStateOf(false) }
+    var lowCrit by rememberSaveable(facts) { mutableStateOf(numberText(facts?.thresholds?.lowCrit)) }
+    var lowWarn by rememberSaveable(facts) { mutableStateOf(numberText(facts?.thresholds?.lowWarn)) }
+    var warn by rememberSaveable(facts) { mutableStateOf(numberText(facts?.thresholds?.warn)) }
+    var crit by rememberSaveable(facts) { mutableStateOf(numberText(facts?.thresholds?.crit)) }
+    var jitterCrit by rememberSaveable(facts) { mutableStateOf("") }
+    var jitterLowCrit by rememberSaveable(facts) { mutableStateOf("") }
+    var jitterLowWarn by rememberSaveable(facts) { mutableStateOf("") }
+    var jitterWarn by rememberSaveable(facts) { mutableStateOf("") }
+    var fade by rememberSaveable(facts) { mutableStateOf(numberText(facts?.zoneFadeMs)) }
+    var localError by rememberSaveable(facts) { mutableStateOf<String?>(null) }
 
     fun create() {
         val texts = listOf(lowCrit, lowWarn, warn, crit)
@@ -1371,8 +1414,6 @@ private fun StateColoursSection(
     palette: Map<String, String>,
     onStateColour: (String, String?) -> Unit,
 ) {
-    Text("State colours", style = MaterialTheme.typography.titleMedium)
-    Spacer(Modifier.height(4.dp))
     if (group == null) {
         Text(
             "This dashboard's document could not be read, so its colours are not available.",
@@ -1382,7 +1423,7 @@ private fun StateColoursSection(
         return
     }
     Text(
-        if (group?.group != null) {
+        if (group.group != null) {
             "Each member paints its own five states. These colours are this placement's; " +
                 "the group owns the thresholds, not the look."
         } else {
@@ -1393,7 +1434,7 @@ private fun StateColoursSection(
         color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
     Spacer(Modifier.height(8.dp))
-    var picking by remember { mutableStateOf<String?>(null) }
+    var picking by rememberSaveable { mutableStateOf<String?>(null) }
     for (token in StateColours.TOKENS) {
         val current = group?.stateColours?.get(token) ?: palette[token]
         StateColourRow(
@@ -1470,8 +1511,8 @@ private fun ColourPickerDialog(
     onDismiss: () -> Unit,
     onPick: (String?) -> Unit,
 ) {
-    var hex by remember { mutableStateOf(initial) }
-    var error by remember { mutableStateOf<String?>(null) }
+    var hex by rememberSaveable(token) { mutableStateOf(initial) }
+    var error by rememberSaveable(token) { mutableStateOf<String?>(null) }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("${stateLabel(token)} colour") },
@@ -1580,8 +1621,6 @@ private fun TypographySection(
     message: String?,
     onApply: (GaugeEdits.Typography) -> Unit,
 ) {
-    Text("Typography", style = MaterialTheme.typography.titleMedium)
-    Spacer(Modifier.height(4.dp))
     if (facts == null) {
         Text(
             "This gauge has no document to hold its typography.",
@@ -1598,15 +1637,15 @@ private fun TypographySection(
     )
 
     val typography = facts.typography
-    var family by remember(facts) { mutableStateOf(typography.family.orEmpty()) }
-    var weight by remember(facts) { mutableStateOf(typography.weight?.toString().orEmpty()) }
-    var italic by remember(facts) { mutableStateOf(typography.italic) }
-    var tracking by remember(facts) { mutableStateOf(numberText(typography.tracking)) }
-    var size by remember(facts) { mutableStateOf(numberText(typography.size)) }
-    var align by remember(facts) { mutableStateOf(typography.align) }
-    var digits by remember(facts) { mutableStateOf(typography.digits?.toString().orEmpty()) }
-    var inlineUnits by remember(facts) { mutableStateOf(typography.unitInline) }
-    var localError by remember(facts) { mutableStateOf<String?>(null) }
+    var family by rememberSaveable(facts) { mutableStateOf(typography.family.orEmpty()) }
+    var weight by rememberSaveable(facts) { mutableStateOf(typography.weight?.toString().orEmpty()) }
+    var italic by rememberSaveable(facts) { mutableStateOf(typography.italic) }
+    var tracking by rememberSaveable(facts) { mutableStateOf(numberText(typography.tracking)) }
+    var size by rememberSaveable(facts) { mutableStateOf(numberText(typography.size)) }
+    var align by rememberSaveable(facts) { mutableStateOf(typography.align) }
+    var digits by rememberSaveable(facts) { mutableStateOf(typography.digits?.toString().orEmpty()) }
+    var inlineUnits by rememberSaveable(facts) { mutableStateOf(typography.unitInline) }
+    var localError by rememberSaveable(facts) { mutableStateOf<String?>(null) }
 
     fun apply() {
         val weightValue = weight.trim().takeIf { it.isNotEmpty() }?.toIntOrNull()
@@ -1788,8 +1827,6 @@ private fun LabelTypographySection(
     message: String?,
     onApply: (GaugeEdits.LabelTypography) -> Unit,
 ) {
-    Text(GaugeEditorSection.LabelTypography.title, style = MaterialTheme.typography.titleMedium)
-    Spacer(Modifier.height(4.dp))
     if (facts == null) {
         Text(
             "This gauge has no document to hold its label.",
@@ -1806,14 +1843,14 @@ private fun LabelTypographySection(
     )
 
     val label = facts.label
-    var text by remember(facts) { mutableStateOf(label.text) }
-    var family by remember(facts) { mutableStateOf(label.family.orEmpty()) }
-    var weight by remember(facts) { mutableStateOf(label.weight?.toString().orEmpty()) }
-    var italic by remember(facts) { mutableStateOf(label.italic) }
-    var tracking by remember(facts) { mutableStateOf(numberText(label.tracking)) }
-    var size by remember(facts) { mutableStateOf(numberText(label.size)) }
-    var align by remember(facts) { mutableStateOf(label.align) }
-    var localError by remember(facts) { mutableStateOf<String?>(null) }
+    var text by rememberSaveable(facts) { mutableStateOf(label.text) }
+    var family by rememberSaveable(facts) { mutableStateOf(label.family.orEmpty()) }
+    var weight by rememberSaveable(facts) { mutableStateOf(label.weight?.toString().orEmpty()) }
+    var italic by rememberSaveable(facts) { mutableStateOf(label.italic) }
+    var tracking by rememberSaveable(facts) { mutableStateOf(numberText(label.tracking)) }
+    var size by rememberSaveable(facts) { mutableStateOf(numberText(label.size)) }
+    var align by rememberSaveable(facts) { mutableStateOf(label.align) }
+    var localError by rememberSaveable(facts) { mutableStateOf<String?>(null) }
 
     fun apply() {
         val weightValue = weight.trim().takeIf { it.isNotEmpty() }?.toIntOrNull()
@@ -1976,8 +2013,6 @@ private fun PictogramArtSection(
     message: String?,
     onSetImage: (state: String, image: Backgrounds.PreparedImage?) -> Unit,
 ) {
-    Text("Pictogram art", style = MaterialTheme.typography.titleMedium)
-    Spacer(Modifier.height(4.dp))
     if (facts == null) {
         Text(
             "This gauge has no document to hold its pictogram artwork.",
@@ -1996,9 +2031,9 @@ private fun PictogramArtSection(
 
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var pendingState by remember { mutableStateOf<String?>(null) }
-    var notice by remember { mutableStateOf<String?>(null) }
-    var error by remember { mutableStateOf<String?>(null) }
+    var pendingState by rememberSaveable { mutableStateOf<String?>(null) }
+    var notice by rememberSaveable { mutableStateOf<String?>(null) }
+    var error by rememberSaveable { mutableStateOf<String?>(null) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         val state = pendingState ?: return@rememberLauncherForActivityResult
