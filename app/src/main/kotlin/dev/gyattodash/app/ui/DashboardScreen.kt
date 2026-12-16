@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -99,6 +100,9 @@ data class StagedPreviewUi(
     val message: String? = null,
     val onAccept: () -> Unit,
     val onDiscard: () -> Unit,
+    /** When non-null together with [onEditableNameChange], the Accept overlay shows a name field. */
+    val editableName: String? = null,
+    val onEditableNameChange: ((String) -> Unit)? = null,
 )
 
 @Composable
@@ -1428,6 +1432,19 @@ fun DashboardScreen(
                             message,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                    if (
+                        stagedPreview.editableName != null &&
+                        stagedPreview.onEditableNameChange != null
+                    ) {
+                        OutlinedTextField(
+                            value = stagedPreview.editableName,
+                            onValueChange = stagedPreview.onEditableNameChange,
+                            modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                            singleLine = true,
+                            enabled = !stagedPreview.busy,
+                            label = { Text("Name") },
                         )
                     }
                     androidx.compose.foundation.layout.Row(

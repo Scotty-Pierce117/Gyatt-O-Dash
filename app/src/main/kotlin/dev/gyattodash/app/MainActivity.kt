@@ -128,6 +128,14 @@ fun App(
     }
     val scope = rememberCoroutineScope()
 
+    // The authoring window writes new gauges/dashboards; refreshing on return
+    // makes accepted designs visible in the library immediately.
+    val authoringLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+    ) {
+        entries = store.entries()
+    }
+
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
@@ -448,6 +456,30 @@ fun App(
                     }
                 }
             },
+            onReviseWithAi = { entry ->
+                scope.launch {
+                    val opened = withContext(Dispatchers.IO) {
+                        runCatching { store.open(entry.id) }.getOrNull()
+                    }
+                    when (opened) {
+                        is OpenResult.Ready -> runCatching {
+                            authoringLauncher.launch(
+                                AuthoringActivity.intent(
+                                    context = context,
+                                    targetKind = ConversationTargetKind.DASHBOARD,
+                                    entryId = entry.id,
+                                    entryName = entry.name,
+                                    currentDesignJson = opened.bundleJson,
+                                ),
+                            )
+                        }.onFailure {
+                            message = "There is no authoring window to open: ${it.message}"
+                        }
+                        is OpenResult.Unreadable -> message = opened.message
+                        null -> message = "This dashboard could not be read."
+                    }
+                }
+            },
             onShareLog = {
                 val file = Diag.file(context)
                 if (!file.isFile || file.length() == 0L) {
@@ -501,7 +533,7 @@ fun App(
                 }
             },
             onInAppAuthor = {
-                runCatching { context.startActivity(AuthoringActivity.intent(context)) }
+                runCatching { authoringLauncher.launch(AuthoringActivity.intent(context)) }
                     .onFailure {
                         message = "There is no authoring window to open: ${it.message}"
                     }

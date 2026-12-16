@@ -16,10 +16,15 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -38,6 +43,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -46,8 +52,13 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import dev.gyattodash.decoder.LlmModelsResult
 import dev.gyattodash.decoder.LlmProviderConfig
 import dev.gyattodash.decoder.LlmProviders
+import dev.gyattodash.decoder.UrlConnectionTransport
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
 /** The lowest cap the settings offer; below it a dash reads as frozen. */
@@ -82,6 +93,7 @@ internal fun SettingsScreen(
     onBack: () -> Unit,
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val maxFps = remember(context) { frameRateCeiling(displayRefreshRate(context)) }
     val dynamicSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
     var crashOpen by remember { mutableStateOf(false) }
@@ -158,9 +170,9 @@ internal fun SettingsScreen(
 
                 SettingsSection("AI authoring") {
                     Text(
-                        "Bring your own API key for in-app gauge authoring. The key is " +
-                            "stored encrypted on this device and sent only to the provider " +
-                            "endpoint you choose.",
+                        "Bring your own API key for in-app gauge and dashboard authoring. " +
+                            "The key is stored encrypted on this device and sent only to the " +
+                            "provider endpoint you choose.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -169,6 +181,15 @@ internal fun SettingsScreen(
                         .trim()
                         .lowercase()
                         .ifEmpty { LlmProviders.PROVIDER_OPENAI }
+                    var fetchedModels by remember(currentProvider) {
+                        mutableStateOf<List<String>>(emptyList())
+                    }
+                    var fetchMessage by remember(currentProvider) {
+                        mutableStateOf<String?>(null)
+                    }
+                    var fetchError by remember(currentProvider) { mutableStateOf(false) }
+                    var fetching by remember(currentProvider) { mutableStateOf(false) }
+                    var modelMenuOpen by remember { mutableStateOf(false) }
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -215,16 +236,113 @@ internal fun SettingsScreen(
                         )
                     }
                     Spacer(Modifier.height(8.dp))
-                    OutlinedTextField(
-                        value = authoringConfig.model,
-                        onValueChange = {
-                            onAuthoringConfig(authoringConfig.copy(model = it))
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                        singleLine = true,
-                        label = { Text("Model") },
-                        supportingText = { Text(modelHint(currentProvider)) },
+                    val modelOptions = AuthoringSettingsLogic.modelOptions(
+                        currentProvider,
+                        fetchedModels,
                     )
+                    Box(modifier = Modifier.fillMaxWidth()) {
+                        OutlinedTextField(
+                            value = authoringConfig.model,
+                            onValueChange = {
+                                onAuthoringConfig(authoringConfig.copy(model = it))
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true,
+                            label = { Text("Model") },
+                            supportingText = { Text(modelHint(currentProvider)) },
+                            trailingIcon = {
+                                TextButton(
+                                    onClick = { modelMenuOpen = true },
+                                    enabled = modelOptions.isNotEmpty(),
+                                ) {
+                                    Text("▾")
+                                }
+                            },
+                        )
+                        DropdownMenu(
+                            expanded = modelMenuOpen,
+                            onDismissRequest = { modelMenuOpen = false },
+                        ) {
+                            modelOptions.forEach { id ->
+                                DropdownMenuItem(
+                                    text = { Text(id) },
+                                    onClick = {
+                                        modelMenuOpen = false
+                                        onAuthoringConfig(authoringConfig.copy(model = id))
+                                    },
+                                )
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedButton(
+                            enabled = !fetching,
+                            onClick = {
+                                fetching = true
+                                fetchMessage = null
+                                fetchError = false
+                                val config = authoringConfig
+                                scope.launch {
+                                    val result = withContext(Dispatchers.IO) {
+                                        runCatching {
+                                            LlmProviders.fetchModels(
+                                                config,
+                                                UrlConnectionTransport(),
+                                            )
+                                        }.getOrElse {
+                                            LlmModelsResult.Failed(
+                                                it.message ?: "Could not fetch models.",
+                                            )
+                                        }
+                                    }
+                                    fetching = false
+                                    when (result) {
+                                        is LlmModelsResult.Ok -> {
+                                            fetchedModels = result.models
+                                            fetchError = false
+                                            fetchMessage = if (result.models.isEmpty()) {
+                                                "The provider returned no models."
+                                            } else {
+                                                "Fetched ${result.models.size} models."
+                                            }
+                                        }
+                                        is LlmModelsResult.Failed -> {
+                                            fetchError = true
+                                            fetchMessage = result.message
+                                        }
+                                    }
+                                }
+                            },
+                        ) {
+                            if (fetching) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp,
+                                )
+                                Spacer(Modifier.width(8.dp))
+                            }
+                            Text(if (fetching) "Fetching…" else "Fetch models")
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        Text(
+                            "Loads this provider's model list (no key is shown or logged).",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    fetchMessage?.let {
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            it,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (fetchError) {
+                                MaterialTheme.colorScheme.error
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                        )
+                    }
                     Spacer(Modifier.height(8.dp))
                     OutlinedTextField(
                         value = authoringConfig.apiKey,
@@ -246,6 +364,60 @@ internal fun SettingsScreen(
                                 },
                             )
                         },
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    CapabilityToggle(
+                        title = "Model accepts images",
+                        detail = "Attach reference photos to authoring requests. Turn off if " +
+                            "this endpoint or model rejects image input.",
+                        checked = authoringConfig.supportsImages,
+                        onCheckedChange = {
+                            onAuthoringConfig(authoringConfig.copy(supportsImages = it))
+                        },
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    CapabilityToggle(
+                        title = "Show thinking",
+                        detail = "Ask for reasoning summaries when the model supports them. " +
+                            "Turn off for endpoints that reject reasoning parameters.",
+                        checked = authoringConfig.supportsThinking,
+                        onCheckedChange = {
+                            onAuthoringConfig(authoringConfig.copy(supportsThinking = it))
+                        },
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "Reasoning effort",
+                        style = MaterialTheme.typography.titleSmall,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    val currentEffort = AuthoringSettingsLogic.normalizeEffort(
+                        authoringConfig.reasoningEffort,
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        for (option in AuthoringSettingsLogic.reasoningOptions) {
+                            FilterChip(
+                                selected = currentEffort == option.value,
+                                onClick = {
+                                    onAuthoringConfig(
+                                        authoringConfig.copy(reasoningEffort = option.value),
+                                    )
+                                },
+                                label = { Text(option.label) },
+                            )
+                        }
+                    }
+                    Text(
+                        "Auto leaves the effort unset so the provider uses its model default " +
+                            "and falls back when a model has no reasoning support; low, medium " +
+                            "and high are hints sent only when configured. Capability toggles " +
+                            "are assertions about this model — turn them off if a request is " +
+                            "rejected.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
 
@@ -342,11 +514,32 @@ private fun providerLabel(id: String): String = when (id) {
 }
 
 private fun modelHint(provider: String): String = when (provider) {
-    LlmProviders.PROVIDER_OPENAI -> "e.g. gpt-4o-mini or gpt-4o"
-    LlmProviders.PROVIDER_ANTHROPIC -> "e.g. claude-3-5-sonnet-20241022"
-    LlmProviders.PROVIDER_GOOGLE -> "e.g. gemini-1.5-pro"
-    LlmProviders.PROVIDER_COMPATIBLE -> "e.g. deepseek-flash, llama3.1, qwen2.5"
+    LlmProviders.PROVIDER_OPENAI -> "Pick a model or type any id, e.g. gpt-5-mini"
+    LlmProviders.PROVIDER_ANTHROPIC -> "Pick a model or type any Claude id"
+    LlmProviders.PROVIDER_GOOGLE -> "Pick a model or type any Gemini id"
+    LlmProviders.PROVIDER_COMPATIBLE -> "Type the endpoint's model id, e.g. deepseek-chat or llama3.1"
     else -> ""
+}
+
+@Composable
+private fun CapabilityToggle(
+    title: String,
+    detail: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.titleSmall)
+            Text(
+                detail,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Spacer(Modifier.width(8.dp))
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
+    }
 }
 
 /** The cap, as a slider from the floor to the display's rate; the top is default. */

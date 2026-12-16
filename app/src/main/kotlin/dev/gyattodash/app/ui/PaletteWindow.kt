@@ -207,6 +207,13 @@ internal fun PaletteWindowScreen(
         return outcome
     }
 
+    val authoringLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+    ) {
+        // Accepting a revised gauge adds a new Your gauges entry.
+        refresh()
+    }
+
     val importer = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument(),
     ) { uri ->
@@ -268,6 +275,23 @@ internal fun PaletteWindowScreen(
                 message = "There is no file picker to save the gauge: ${it.message}"
                 messageIsError = true
             }
+    }
+
+    fun reviseWithAi(entry: GaugeLibrary.Entry) {
+        runCatching {
+            authoringLauncher.launch(
+                AuthoringActivity.intent(
+                    context = context,
+                    targetKind = ConversationTargetKind.GAUGE,
+                    entryId = entry.id,
+                    entryName = entry.name,
+                    currentDesignJson = entry.document.toString(),
+                ),
+            )
+        }.onFailure {
+            message = "There is no authoring window to open: ${it.message}"
+            messageIsError = true
+        }
     }
 
     fun openTransientEditor() {
@@ -656,6 +680,10 @@ internal fun PaletteWindowScreen(
                             actionsFor = null
                             exportGauge(entry)
                         }
+                        PaletteAction("Revise with AI…") {
+                            actionsFor = null
+                            reviseWithAi(entry)
+                        }
                     } else {
                         PaletteAction("Export .ltgauge") {
                             actionsFor = null
@@ -672,6 +700,10 @@ internal fun PaletteWindowScreen(
                         PaletteAction("Delete") {
                             actionsFor = null
                             deleteFor = entry
+                        }
+                        PaletteAction("Revise with AI…") {
+                            actionsFor = null
+                            reviseWithAi(entry)
                         }
                     }
                 }

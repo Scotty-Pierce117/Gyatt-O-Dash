@@ -438,31 +438,41 @@ class LibraryStore(
      * `dash.name`, collision-free id from its slug, orientation/viewport from
      * the pasted bundle (donor fallback), signature from the donor, scale
      * `fill`, and no Baseline. The staged files move under the entry's own
-     * directory and staging is cleaned up.
+     * directory and staging is cleaned up. A non-blank [nameOverride] (the
+     * authoring Accept screen's name field) renames the accepted dash document
+     * and its slug; blank keeps the dashboard's own name (#76).
      */
-    fun acceptStaged(staged: StagedDashboard): AcceptResult = try {
-        val accepted = documents.acceptStaged(staged.stagedId)
-        val entry = LibraryEntry(
-            id = accepted.id,
-            name = accepted.summary.name,
-            importedAt = Instant.now().toString(),
-            pages = accepted.summary.pages,
-            gauges = accepted.summary.gauges,
-            instances = accepted.summary.instances,
-            orientation = accepted.orientation,
-            scale = "fill",
-            signature = accepted.signature,
-        )
-        synchronized(indexLock) {
-            val index = readIndex()
-            writeIndex(index.copy(entries = index.entries + entry))
+    fun acceptStaged(staged: StagedDashboard, nameOverride: String? = null): AcceptResult {
+        val cleanOverride = nameOverride?.trim()?.takeIf { it.isNotEmpty() }
+        if (cleanOverride != null && cleanOverride.length > MAX_DASHBOARD_NAME_LENGTH) {
+            return AcceptResult.Failed(
+                "Names are limited to $MAX_DASHBOARD_NAME_LENGTH characters.",
+            )
         }
-        thumbFile(staged.stagedId).delete()
-        AcceptResult.Ok(entry)
-    } catch (e: BundleException) {
-        AcceptResult.Failed(e.message ?: "The dashboard could not be accepted.")
-    } catch (e: Exception) {
-        AcceptResult.Failed("The dashboard could not be accepted: ${e.message}")
+        return try {
+            val accepted = documents.acceptStaged(staged.stagedId, cleanOverride)
+            val entry = LibraryEntry(
+                id = accepted.id,
+                name = accepted.summary.name,
+                importedAt = Instant.now().toString(),
+                pages = accepted.summary.pages,
+                gauges = accepted.summary.gauges,
+                instances = accepted.summary.instances,
+                orientation = accepted.orientation,
+                scale = "fill",
+                signature = accepted.signature,
+            )
+            synchronized(indexLock) {
+                val index = readIndex()
+                writeIndex(index.copy(entries = index.entries + entry))
+            }
+            thumbFile(staged.stagedId).delete()
+            AcceptResult.Ok(entry)
+        } catch (e: BundleException) {
+            AcceptResult.Failed(e.message ?: "The dashboard could not be accepted.")
+        } catch (e: Exception) {
+            AcceptResult.Failed("The dashboard could not be accepted: ${e.message}")
+        }
     }
 
     /** Deletes a staged dashboard's files; the library is unchanged. */

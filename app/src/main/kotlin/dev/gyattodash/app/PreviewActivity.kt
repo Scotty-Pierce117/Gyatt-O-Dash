@@ -24,12 +24,15 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -74,18 +77,22 @@ class PreviewActivity : ComponentActivity() {
         val gaugeName = runCatching {
             JSONObject(gaugeJson).optString("name")
         }.getOrNull()?.takeIf { it.isNotBlank() } ?: "Gauge preview"
+        // Only the authoring flow asks for a name on the Accept screen; the
+        // palette's Place flow passes no extra and keeps its old behaviour.
+        val editableName = intent.getStringExtra(EXTRA_EDITABLE_NAME)
+        val dynamicColor = SettingsStore(applicationContext).load().dynamicColor
 
         setContent {
-            GyattTheme(dynamicColor = false) {
+            GyattTheme(dynamicColor = dynamicColor) {
                 PreviewScreen(
                     gaugeJson = gaugeJson,
                     gaugeName = gaugeName,
                     confirmLabel = confirmLabel,
-                    onConfirm = {
-                        setResult(
-                            Activity.RESULT_OK,
-                            Intent().putExtra(EXTRA_ACTION, action),
-                        )
+                    editableName = editableName,
+                    onConfirm = { chosenName ->
+                        val result = Intent().putExtra(EXTRA_ACTION, action)
+                        if (chosenName != null) result.putExtra(EXTRA_CHOSEN_NAME, chosenName)
+                        setResult(Activity.RESULT_OK, result)
                         finish()
                     },
                 )
@@ -97,6 +104,12 @@ class PreviewActivity : ComponentActivity() {
         const val EXTRA_GAUGE_JSON = "dev.gyattodash.app.PREVIEW_GAUGE_JSON"
         const val EXTRA_CONFIRM_LABEL = "dev.gyattodash.app.PREVIEW_CONFIRM_LABEL"
         const val EXTRA_ACTION = "dev.gyattodash.app.PREVIEW_ACTION"
+
+        /** When present, the Accept screen shows an editable name field prefilled with this value. */
+        const val EXTRA_EDITABLE_NAME = "dev.gyattodash.app.PREVIEW_EDITABLE_NAME"
+
+        /** The name the user confirmed on the Accept screen (trimmed, never blank). */
+        const val EXTRA_CHOSEN_NAME = "dev.gyattodash.app.PREVIEW_CHOSEN_NAME"
 
         /** The palette's confirm action: place the previewed gauge through the session. */
         const val ACTION_PLACE = "place"
@@ -110,10 +123,12 @@ class PreviewActivity : ComponentActivity() {
             gaugeJson: String,
             confirmLabel: String = DEFAULT_CONFIRM_LABEL,
             action: String = ACTION_PLACE,
+            editableName: String? = null,
         ): Intent = Intent(context, PreviewActivity::class.java)
             .putExtra(EXTRA_GAUGE_JSON, gaugeJson)
             .putExtra(EXTRA_CONFIRM_LABEL, confirmLabel)
             .putExtra(EXTRA_ACTION, action)
+            .apply { if (editableName != null) putExtra(EXTRA_EDITABLE_NAME, editableName) }
     }
 }
 
@@ -122,8 +137,11 @@ private fun PreviewScreen(
     gaugeJson: String,
     gaugeName: String,
     confirmLabel: String,
-    onConfirm: () -> Unit,
+    editableName: String?,
+    onConfirm: (String?) -> Unit,
 ) {
+    val fallbackName = editableName?.takeIf { it.isNotBlank() } ?: gaugeName
+    var chosenName by remember(editableName) { mutableStateOf(fallbackName) }
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -137,6 +155,18 @@ private fun PreviewScreen(
             style = MaterialTheme.typography.bodySmall,
             color = Color(0xFFBFC9C1),
         )
+        if (editableName != null) {
+            OutlinedTextField(
+                value = chosenName,
+                onValueChange = { chosenName = it },
+                modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                singleLine = true,
+                label = { Text("Name") },
+                supportingText = {
+                    Text("Leave blank to use \"$fallbackName\".")
+                },
+            )
+        }
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             PreviewSurface(gaugeJson = gaugeJson, modifier = Modifier.fillMaxSize())
         }
@@ -150,7 +180,16 @@ private fun PreviewScreen(
                 style = MaterialTheme.typography.bodySmall,
                 color = Color(0xFFBFC9C1),
             )
-            Button(onClick = onConfirm) { Text(confirmLabel) }
+            Button(
+                onClick = {
+                    val chosen = if (editableName != null) {
+                        chosenName.trim().ifEmpty { fallbackName }
+                    } else {
+                        null
+                    }
+                    onConfirm(chosen)
+                },
+            ) { Text(confirmLabel) }
         }
     }
 }

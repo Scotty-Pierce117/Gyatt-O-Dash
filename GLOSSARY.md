@@ -130,27 +130,31 @@ cannot break it.
 _Avoid_: donor bundle, channel donor, reference dash
 
 **Dashboard authoring**:
-The whole-dashboard paste flow in the library's **Author** area: **Paste
-dashboard JSON** opens a full-screen editor capped at 4 MB; **Continue** runs
-source-independent structural validation all-or-nothing (the first fault names
-its document); a valid set picks a **Channels source** from the
-**Baseline**-bearing entries (refusing with the ADR 0004 reason and an Import
-action when none exists); unresolved channel bindings (a bind whose primary
-and every fallback are absent from the source's manifest; a bind resolving
-through any name emits no warning) are warnings, not refusals; the set is
-staged outside the library index and opened read-only with
-**Accept** / **Discard**; **Accept** indexes a new phone-authored entry (name
-from the dash, collision-free id, cloned manifest, no Baseline) and stays on
-the dashboard, while **Discard** deletes the staged files and returns to the
-paste screen. It never overwrites an existing entry.
+The whole-dashboard authoring flow in the library's **Author** area and
+**in-app authoring**: **Paste dashboard JSON** opens a full-screen editor
+capped at 4 MB, and an AI chat reply carrying a valid whole-dashboard bundle
+uses the same staging gate. Structural validation is source-independent and
+all-or-nothing (the first fault names its document); a valid set picks a
+**Channels source** from the **Baseline**-bearing entries (refusing with the
+ADR 0004 reason and an Import action when none exists); unresolved channel
+bindings (a bind whose primary and every fallback are absent from the
+source's manifest; a bind resolving through any name emits no warning) are
+warnings, not refusals; the set is staged outside the library index and
+opened read-only with **Accept** / **Discard**. **Accept** indexes a new
+phone-authored entry (name from the dash, or the editable name field on the
+Accept overlay when launched from chat; collision-free id, cloned manifest,
+no Baseline) and never overwrites an existing entry; **Discard** deletes the
+staged files and leaves the library unchanged.
 _Avoid_: dashboard import, AI dashboard, paste wizard, draft dashboard
 
 **Staged dashboard**:
-A structurally valid pasted dashboard written under the staging root while it
-is previewed: its dash, gauges, cloned **Manifest** and envelope hints. It is
-not a library entry and never appears in the library list or the **Channels
-source** list; **Accept** promotes it to an entry and **Discard** deletes it,
-and a store init sweeps any staging directory a crash left behind.
+A structurally valid pasted or AI-authored dashboard written under the
+staging root while it is previewed: its dash, gauges, cloned **Manifest** and
+envelope hints. It is not a library entry and never appears in the library
+list or the **Channels source** list; **Accept** promotes it to an entry
+(honouring an optional name override on the dash document and entry id) and
+**Discard** deletes it, and a store init sweeps any staging directory a crash
+left behind.
 _Avoid_: draft dashboard, temporary entry, pending dashboard
 
 **Device channel**:
@@ -179,11 +183,11 @@ The floating, draggable handle that carries the edit surface's controls — tap 
 _Avoid_: toolbar, FAB, menu
 
 **Palette window**:
-The add-gauge surface: a dedicated Activity, not a sheet. A landscape split — the gauge catalogue on the left (**factory gauges** in their seven renderer-family sections, **saved gauges**, and **type starters**), a live preview pane on the right rendering the selected gauge on the **test signal**'s sweep, with **Edit** and Place under it. All sections start collapsed and remember their expansion per session. Tapping a row previews in the pane; **Edit** opens the **gauge editor** on a transient copy of the previewed gauge — the edits apply to the copy being placed only (the library entry is untouched, nothing forks into Your gauges, and a pre-edited factory placement no longer matches the factory document, so later edits touch it directly); back in the pane, the preview sweeps the edited document. **Place** lands the (possibly edited) gauge (frame centre, grid-snapped, selected, one undo step, toast) and the window stays open for the next add; Back is the only exit. Long-press acts on a saved entry (duplicate, rename, delete, export); the **+** in the upper-left corner of the catalogue column opens a small popup with **Import .ltgauge** / **Paste gauge JSON** — the import paths live there, not as rows in the list.
+The add-gauge surface: a dedicated Activity, not a sheet. A landscape split — the gauge catalogue on the left (**factory gauges** in their seven renderer-family sections, **saved gauges**, and **type starters**), a live preview pane on the right rendering the selected gauge on the **test signal**'s sweep, with **Edit** and Place under it. All sections start collapsed and remember their expansion per session. Tapping a row previews in the pane; **Edit** opens the **gauge editor** on a transient copy of the previewed gauge — the edits apply to the copy being placed only (the library entry is untouched, nothing forks into Your gauges, and a pre-edited factory placement no longer matches the factory document, so later edits touch it directly); back in the pane, the preview sweeps the edited document. **Place** lands the (possibly edited) gauge (frame centre, grid-snapped, selected, one undo step, toast) and the window stays open for the next add; Back is the only exit. Long-press acts on a saved entry (duplicate, rename, delete, export) and offers **Revise with AI…** on both saved and factory rows, which opens **in-app authoring** with that gauge document as the current design — accepting a revision always creates a new Your gauges entry and never modifies a factory gauge. The **+** in the upper-left corner of the catalogue column opens a small popup with **Import .ltgauge** / **Paste gauge JSON** — the import paths live there, not as rows in the list.
 _Avoid_: widget drawer, toolbox, gallery, palette sheet, add-gauge dialog
 
 **Preview window**:
-The dedicated Activity that renders one **gauge** on the **test signal**'s sweep before committing it — the accept step for **in-app authoring**, whose confirm is labelled "Add to library"; Back cancels. Not a dialog. The **palette window** has its own embedded preview pane; this Activity is the list-less preview.
+The dedicated Activity that renders one **gauge** on the **test signal**'s sweep before committing it — the accept step for **in-app authoring**, whose confirm is labelled "Add to library"; Back cancels. When launched from **in-app authoring** it shows an editable name field prefilled with the suggested/default name and returns the confirmed name; the palette's Place flow passes no name extra and behaves unchanged. Not a dialog. The **palette window** has its own embedded preview pane; this Activity is the list-less preview.
 _Avoid_: popup, preview dialog
 
 **Factory gauge**:
@@ -195,11 +199,11 @@ The self-contained, SKILL.md-style markdown document that lets an external codin
 _Avoid_: authoring pack, prompt chooser, prompt template, plugin
 
 **In-app authoring**:
-The dedicated Authoring Activity conversation entered from the library's **Author** area: it sends the **authoring skill** as the lead prompt to the user's configured provider (BYO API key), keeps multi-turn context, extracts one `.ltgauge` per reply, validates it through the same sandbox-gated reader as **Paste gauge JSON**, opens the **preview window** with confirm label "Add to library", and writes it into Your gauges only on confirm. It stays **gauge-only**: a whole-dashboard bundle reply is not handed to the gauge reader — it points the user to **Paste dashboard JSON** in the library instead.
+The dedicated Authoring Activity entered from the library's **Author** area or entry points such as **Revise with AI…**. It opens on the **Author home** with **New chat**, **Revise existing…** (dashboards and palette gauges) and a newest-first history of saved **authoring conversations** (auto-titled from the first prompt, renameable, deletable with stored photos; deleting leaves library entries alone). Each conversation is one design lineage — target kind, linked entry and current design JSON — persisted on-device; old conversations reopen and continue with their stored photos and thinking. The chat sends the **authoring skill** as the lead prompt to the user's configured provider (BYO API key), streams replies with collapsible thinking, readable markdown/code and a Stop button, and accepts reference photos from the camera or Photo Picker (up to four, downscaled and EXIF-oriented, stored app-privately and included on requests to models that accept images). It extracts one `.ltgauge` gauge or one whole `.gdash` dashboard per reply, validates through the same gates as **Paste gauge JSON** / **Paste dashboard JSON**, and opens the **preview window** for a gauge (editable name, confirm "Add to library") or the staged read-only dashboard preview with **Accept** / **Discard** and an editable name after a **Channels source** pick is chosen. Nothing is written until confirm; each accept creates a new library entry, appends a notice and binds the conversation's lineage to that entry while keeping the conversation open for another iteration. Later turns auto-attach the stored current design so the model returns a complete revised document.
 _Avoid_: AI chat popup, assistant sheet, prompt chooser
 
 **Authoring provider**:
-The user's configured LLM endpoint for **in-app authoring**: OpenAI, Anthropic, Google, or any OpenAI-compatible base URL (DeepSeek, Ollama/LM Studio local), with a model name and an API key kept in `EncryptedSharedPreferences` (Android Keystore). The key is sent only to that endpoint and never logged.
+The user's configured LLM endpoint for **in-app authoring**: OpenAI, Anthropic, Google, or any OpenAI-compatible base URL (DeepSeek, Ollama/LM Studio local), with an editable model id (curated suggestions plus a **Fetch models** action for the provider's list), an API key kept in `EncryptedSharedPreferences` (Android Keystore), capability toggles for image input and thinking, and a reasoning-effort choice (Auto/Low/Medium/High). The key is sent only to that endpoint and never logged or displayed.
 _Avoid_: AI account, built-in bot, API key setting
 
 **Test signal**:

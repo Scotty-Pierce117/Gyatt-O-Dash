@@ -153,6 +153,30 @@ class StagedPasteTest {
     }
 
     @Test
+    fun `accept applies an optional name override to the dash document and entry slug`() {
+        val (store, fixture) = importedStore()
+        val stagedId = store.newStagedId()
+        store.stagePasted(stagedId, parsed(), fixture.dashboardId)
+
+        val accepted = store.acceptStaged(stagedId, "  Track Monster  ")
+        assertEquals("track-monster", accepted.id)
+        assertEquals("Track Monster", accepted.summary.name)
+        assertEquals("Track Monster", store.summary(accepted.id)!!.name)
+        val dash = store.dashDocument(accepted.id)!!
+        assertEquals("Track Monster", dash.string("name"))
+        assertEquals(1, store.gaugeDocuments(accepted.id).size)
+        assertEquals(fixture.iniSignature, accepted.signature)
+        assertFalse(store.isStaged(stagedId))
+
+        // A blank override falls back to the dashboard document's own name.
+        val second = store.newStagedId()
+        store.stagePasted(second, parsed(), fixture.dashboardId)
+        val defaulted = store.acceptStaged(second, "   ")
+        assertEquals("pasted-cruiser", defaulted.id)
+        assertEquals("Pasted Cruiser", defaulted.summary.name)
+    }
+
+    @Test
     fun `discard deletes the staged files and sweep clears orphans`() {
         val (store, fixture) = importedStore()
         val stagedId = store.newStagedId()

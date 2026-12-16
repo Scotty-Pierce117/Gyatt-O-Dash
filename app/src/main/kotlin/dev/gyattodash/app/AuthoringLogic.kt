@@ -1,0 +1,189 @@
+package dev.gyattodash.app
+
+import dev.gyattodash.decoder.GaugeFiles
+import dev.gyattodash.decoder.LlmModels
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+
+/**
+ * Pure routing/helper logic for the #76 authoring UI. Kept out of Compose and
+ * Android types so every rule tests on the plain JVM.
+ */
+
+/**
+ * What an [AuthoringActivity] launch asks for:
+ *  - [openChat] false: land on the authoring home (new chat + history).
+ *  - [openChat] true with a [conversationId]: reopen that stored conversation.
+ *  - [openChat] true with a null [conversationId]: start a new conversation,
+ *    possibly already bound to a [target] ("Revise with AI…").
+ */
+data class AuthoringLaunch(
+    val openChat: Boolean,
+    val conversationId: String?,
+    val target: ConversationTarget,
+)
+
+/** Parses the raw intent extras into an [AuthoringLaunch]. */
+fun parseAuthoringLaunch(
+    conversationId: String?,
+    targetKindWire: String?,
+    entryId: String?,
+    entryName: String?,
+    currentDesignJson: String?,
+    startNewChat: Boolean,
+): AuthoringLaunch {
+    val conversation = conversationId?.trim()?.takeIf { it.isNotEmpty() }
+    if (startNewChat) {
+        return AuthoringLaunch(openChat = true, conversationId = null, target = ConversationTarget())
+    }
+    if (conversation != null) {
+        return AuthoringLaunch(
+            openChat = true,
+            conversationId = conversation,
+            target = ConversationTarget(),
+        )
+    }
+    val kind = ConversationTargetKind.fromWire(targetKindWire)
+    val id = entryId?.trim()?.takeIf { it.isNotEmpty() }
+    val name = entryName?.trim()?.takeIf { it.isNotEmpty() }
+    val design = currentDesignJson?.takeIf { it.isNotBlank() }
+    val hasContext = kind != ConversationTargetKind.UNSET ||
+        id != null ||
+        name != null ||
+        design != null
+    if (!hasContext) {
+        return AuthoringLaunch(openChat = false, conversationId = null, target = ConversationTarget())
+    }
+    return AuthoringLaunch(
+        openChat = true,
+        conversationId = null,
+        target = ConversationTarget(
+            kind = kind,
+            linkedEntryId = id,
+            linkedName = name,
+            currentDesignJson = design,
+        ),
+    )
+}
+
+/** One conversation = one design lineage; binding it on accept. */
+object AuthoringLineage {
+    /**
+     * Updates the conversation's target after a gauge or dashboard is accepted:
+     * the conversation now revises that new library entry on later turns.
+     * Every accept creates a new entry, so the target moves to it.
+     */
+    fun bindAccepted(
+        existing: ConversationTarget,
+        kind: ConversationTargetKind,
+        entryId: String,
+        entryName: String?,
+        designJson: String?,
+    ): ConversationTarget = existing.copy(
+        kind = kind,
+        linkedEntryId = entryId.takeIf { it.isNotBlank() } ?: existing.linkedEntryId,
+        linkedName = entryName?.trim()?.takeIf { it.isNotEmpty() } ?: existing.linkedName,
+        currentDesignJson = designJson?.takeIf { it.isNotBlank() } ?: existing.currentDesignJson,
+    )
+}
+
+/** Pure Accept-screen naming helpers. */
+object AuthoringAccept {
+    /**
+     * The confirmed name: the user's typed name when non-blank, else the
+     * prefilled suggestion, else the default. Blank never produces an empty
+     * name; the 64-character gauge/library cap is applied.
+     */
+    fun effectiveName(entered: String?, fallback: String?, default: String = "Design"): String {
+        val chosen = entered?.trim()?.takeIf { it.isNotEmpty() }
+            ?: fallback?.trim()?.takeIf { it.isNotEmpty() }
+            ?: default.trim().ifEmpty { "Design" }
+        return chosen.take(GaugeFiles.MAX_NAME_LENGTH).trim().ifEmpty { default.trim().ifEmpty { "Design" } }
+    }
+
+    /**
+     * Rewrites the candidate gauge document's `name` field, preserving the rest
+     * of the document verbatim. A blank name or unparseable document is
+     * returned unchanged so the caller's validation gate still sees it.
+     */
+    fun renameGaugeJson(gaugeJson: String, name: String): String {
+        val clean = name.trim().take(GaugeFiles.MAX_NAME_LENGTH).trim()
+        if (clean.isEmpty()) return gaugeJson
+        val obj = runCatching {
+            Json.parseToJsonElement(gaugeJson) as? JsonObject
+        }.getOrNull() ?: return gaugeJson
+        return JsonObject(obj + ("name" to JsonPrimitive(clean))).toString()
+    }
+}
+
+/** Model-dropdown and reasoning-effort mapping for Settings → AI authoring. */
+object AuthoringSettingsLogic {
+
+    data class ReasoningOption(val label: String, val value: String)
+
+    /** Auto ("") means provider default; the rest map straight to `reasoningEffort`. */
+    val reasoningOptions: List<ReasoningOption> = listOf(
+        ReasoningOption("Auto", ""),
+        ReasoningOption("Low", "low"),
+        ReasoningOption("Medium", "medium"),
+        ReasoningOption("High", "high"),
+    )
+
+    /** Curated defaults for [provider] followed by fetched ids, de-duplicated in order. */
+    fun modelOptions(provider: String, fetched: List<String>): List<String> =
+        (LlmModels.curatedDefaults(provider) + fetched)
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+
+    /** Coerces a stored effort to the one of the four offered values. */
+    fun normalizeEffort(raw: String?): String {
+        val value = raw?.trim()?.lowercase() ?: return ""
+        return if (reasoningOptions.any { it.value == value }) value else ""
+    }
+}
+
+/** Client-side photo attachment policy (pure half; Android decoding lives in AuthoringImages.kt). */
+object AuthoringImagePolicy {
+    const val MAX_PHOTOS: Int = 4
+    const val TARGET_LONG_EDGE: Int = 1568
+    const val JPEG_QUALITY: Int = 85
+    const val MAX_SOURCE_BYTES: Long = 25L * 1024 * 1024
+
+    fun remainingSlots(current: Int, max: Int = MAX_PHOTOS): Int =
+        (max - current).coerceAtLeast(0)
+
+    fun capNotice(max: Int = MAX_PHOTOS): String =
+        "You can attach up to $max photos per message."
+
+    fun tooLargeMessage(name: String): String =
+        "\"$name\" is too large to attach (limit 25 MB)."
+
+    fun unreadableMessage(name: String): String =
+        "\"$name\" could not be read as an image."
+
+    /**
+     * A power-of-two `inSampleSize` that brings the longer decoded edge down
+     * toward [maxEdge] without dropping below it first (exact scaling happens
+     * after decode).
+     */
+    fun sampleSizeFor(width: Int, height: Int, maxEdge: Int = TARGET_LONG_EDGE): Int {
+        if (width <= 0 || height <= 0 || maxEdge <= 0) return 1
+        val longest = maxOf(width, height)
+        var sample = 1
+        while (longest / (sample * 2) >= maxEdge) sample *= 2
+        return sample
+    }
+
+    /** Final dimensions with the longer edge capped at [maxEdge], aspect preserved. */
+    fun scaledDimensions(width: Int, height: Int, maxEdge: Int = TARGET_LONG_EDGE): Pair<Int, Int> {
+        if (width <= 0 || height <= 0 || maxEdge <= 0) return 1 to 1
+        val longest = maxOf(width, height)
+        if (longest <= maxEdge) return width to height
+        val scale = maxEdge.toDouble() / longest.toDouble()
+        val scaledW = (width * scale).toInt().coerceAtLeast(1)
+        val scaledH = (height * scale).toInt().coerceAtLeast(1)
+        return scaledW to scaledH
+    }
+}

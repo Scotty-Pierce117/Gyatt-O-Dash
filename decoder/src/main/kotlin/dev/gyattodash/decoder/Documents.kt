@@ -691,10 +691,12 @@ class DocumentStore(private val root: File) {
      * Promotes a staged entry into a real phone-authored library entry: a
      * collision-free id from the dashboard's name, the documents and cloned
      * contract moved into `dashboards/<id>/`, and the staging directory
-     * removed. A failed write removes the half-written entry and leaves the
-     * staged copy so the user can retry or discard.
+     * removed. A non-blank [nameOverride] rewrites the accepted dash document's
+     * `name` (and therefore the entry slug) before promotion (#76). A failed
+     * write removes the half-written entry and leaves the staged copy so the
+     * user can retry or discard.
      */
-    fun acceptStaged(stagedId: String): AuthoredEntry {
+    fun acceptStaged(stagedId: String, nameOverride: String? = null): AuthoredEntry {
         if (!FILE_ID_PATTERN.matches(stagedId)) {
             throw BundleException("That staged dashboard is not valid.")
         }
@@ -703,13 +705,19 @@ class DocumentStore(private val root: File) {
         if (!stagedDir.isDirectory) {
             throw BundleException("This staged dashboard is no longer available.")
         }
-        val dash = staging.dashDocument(stagedId)
+        val stagedDash = staging.dashDocument(stagedId)
             ?: throw BundleException("The staged dashboard's document could not be read.")
         val gauges = staging.gaugeDocumentsChecked(stagedId)
         val channelsText = staging.channelsFile(stagedId).takeIf { it.isFile }?.readText()
             ?: throw BundleException("The staged dashboard has no channels block.")
         val manifestText = staging.manifestFile(stagedId).takeIf { it.isFile }?.readText()
             ?: throw BundleException("The staged dashboard has no manifest.")
+        val override = nameOverride?.trim()?.takeIf { it.isNotEmpty() }
+        val dash = if (override != null) {
+            JsonObject(stagedDash + ("name" to JsonPrimitive(override)))
+        } else {
+            stagedDash
+        }
         val name = (dash["name"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
             ?: "dashboard"
         val id = firstFree(Manifests.slug(name))

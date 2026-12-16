@@ -77,6 +77,7 @@ fun LibraryScreen(
     onExport: (LibraryEntry) -> Unit,
     onShare: (LibraryEntry) -> Unit,
     onRename: (LibraryEntry, String) -> Unit,
+    onReviseWithAi: (LibraryEntry) -> Unit,
     onShareLog: () -> Unit,
     onSettings: () -> Unit,
     onSaveAuthoringSkill: () -> Unit,
@@ -154,6 +155,10 @@ fun LibraryScreen(
             onRename = {
                 actionsFor = null
                 renameFor = entry
+            },
+            onReviseWithAi = {
+                actionsFor = null
+                onReviseWithAi(entry)
             },
             onDismiss = { actionsFor = null },
         )
@@ -322,8 +327,9 @@ private fun AuthorDialog(
                 )
                 EntryAction(
                     title = "Write with AI in the app…",
-                    detail = "Chat with your own provider key; one gauge at a time, every " +
-                        "gauge validated and previewed before it can enter Your gauges.",
+                    detail = "Open the authoring home: chat with your own provider key, " +
+                        "attach reference photos, and revise gauges or whole dashboards. " +
+                        "Every design is validated and previewed before it can enter your library.",
                     onClick = onInAppAuthor,
                 )
             }
@@ -533,6 +539,7 @@ private fun EntryActionsDialog(
     onSave: () -> Unit,
     onShare: () -> Unit,
     onRename: () -> Unit,
+    onReviseWithAi: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     AlertDialog(
@@ -556,6 +563,12 @@ private fun EntryActionsDialog(
                     title = "Rename…",
                     detail = "Change the name the library shows and every export carries.",
                     onClick = onRename,
+                )
+                EntryAction(
+                    title = "Revise with AI…",
+                    detail = "Open the authoring chat with this dashboard's current design; " +
+                        "accepting creates a new library entry.",
+                    onClick = onReviseWithAi,
                 )
             }
         },

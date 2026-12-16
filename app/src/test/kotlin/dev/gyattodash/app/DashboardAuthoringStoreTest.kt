@@ -202,6 +202,28 @@ class DashboardAuthoringStoreTest {
     }
 
     @Test
+    fun `accept with a name override renames the accepted dashboard and export`() {
+        val store = newStore()
+        val donor = importedDonor(store)
+        val staged = (store.stagePasted(pastedBundle(), donor.id) as StageResult.Ok).staged
+
+        val accepted = store.acceptStaged(staged, "  Weekend Dash  ")
+        assertTrue("expected accepted, got $accepted", accepted is AcceptResult.Ok)
+        val entry = (accepted as AcceptResult.Ok).entry
+        assertEquals("weekend-dash", entry.id)
+        assertEquals("Weekend Dash", entry.name)
+        assertEquals("Weekend Dash", store.dashJson(entry.id)!!.let { root(it).string("name") })
+        val exportedRoot = root(store.exportText(entry.id).text)
+        assertEquals("Weekend Dash", exportedRoot["dash"]!!.jsonObject.string("name"))
+
+        // An over-long override is refused without consuming the staged copy.
+        val second = (store.stagePasted(pastedBundle(), donor.id) as StageResult.Ok).staged
+        val refused = store.acceptStaged(second, "x".repeat(MAX_DASHBOARD_NAME_LENGTH + 1))
+        assertTrue(refused is AcceptResult.Failed)
+        assertTrue(library.resolve(".staging/${second.stagedId}").isDirectory)
+    }
+
+    @Test
     fun `discard deletes staged files and leaves the library unchanged`() {
         val store = newStore()
         val donor = importedDonor(store)
