@@ -26,12 +26,19 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -54,7 +61,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
@@ -128,7 +137,8 @@ internal fun SettingsScreen(
                     title = {
                         Text(
                             "Settings",
-                            style = MaterialTheme.typography.titleLarge,
+                            style = MaterialTheme.typography.headlineSmall,
+                            fontWeight = FontWeight.SemiBold,
                         )
                     },
                     navigationIcon = {
@@ -157,10 +167,13 @@ internal fun SettingsScreen(
                     .padding(horizontal = 16.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                SettingsCard("Frame rate") {
+                SettingsCard(
+                    title = "Frame rate",
+                    icon = { Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                ) {
                     Text(
                         "How often the dash redraws. The display's own rate is the default.",
-                        style = MaterialTheme.typography.bodyMedium,
+                        style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     FrameRateSlider(
@@ -170,11 +183,14 @@ internal fun SettingsScreen(
                     )
                 }
 
-                SettingsCard("Poll rate") {
+                SettingsCard(
+                    title = "Poll rate",
+                    icon = { Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                ) {
                     Text(
                         "How often the ECU is asked for data. The chrome bar shows the " +
                             "achieved rate; unpaced is how the link has always run.",
-                        style = MaterialTheme.typography.bodyMedium,
+                        style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Spacer(Modifier.height(8.dp))
@@ -182,27 +198,36 @@ internal fun SettingsScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
-                        FilterChip(
+                        SettingsChip(
+                            label = "Unpaced",
                             selected = pollHz == null,
                             onClick = { onPollHz(null) },
-                            label = { Text("Unpaced") },
                         )
                         for (hz in listOf(1, 2, 5, 10, 20)) {
-                            FilterChip(
+                            SettingsChip(
+                                label = "$hz Hz",
                                 selected = pollHz == hz,
                                 onClick = { onPollHz(hz) },
-                                label = { Text("$hz Hz") },
                             )
                         }
                     }
                 }
 
-                SettingsCard("AI authoring") {
+                SettingsCard(
+                    title = "AI authoring",
+                    icon = {
+                        Icon(
+                            painterResource(R.drawable.ic_auto_awesome),
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    },
+                ) {
                     Text(
                         "Bring your own API key for in-app gauge and dashboard authoring. " +
                             "The key is stored encrypted on this device and sent only to the " +
                             "provider endpoint you choose.",
-                        style = MaterialTheme.typography.bodyMedium,
+                        style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Spacer(Modifier.height(8.dp))
@@ -224,7 +249,8 @@ internal fun SettingsScreen(
                         verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
                         for (id in LlmProviders.PROVIDERS) {
-                            FilterChip(
+                            SettingsChip(
+                                label = providerLabel(id),
                                 selected = currentProvider == id ||
                                     (id == LlmProviders.PROVIDER_OPENAI && currentProvider == ""),
                                 onClick = {
@@ -242,7 +268,6 @@ internal fun SettingsScreen(
                                         ),
                                     )
                                 },
-                                label = { Text(providerLabel(id)) },
                             )
                         }
                     }
@@ -255,6 +280,7 @@ internal fun SettingsScreen(
                             },
                             modifier = Modifier.fillMaxWidth(),
                             singleLine = true,
+                            shape = MaterialTheme.shapes.medium,
                             label = { Text("Base URL") },
                             supportingText = {
                                 Text(
@@ -277,6 +303,7 @@ internal fun SettingsScreen(
                             },
                             modifier = Modifier.fillMaxWidth(),
                             singleLine = true,
+                            shape = MaterialTheme.shapes.medium,
                             label = { Text("Model") },
                             supportingText = { Text(modelHint(currentProvider)) },
                             trailingIcon = {
@@ -298,6 +325,17 @@ internal fun SettingsScreen(
                             modelOptions.forEach { id ->
                                 DropdownMenuItem(
                                     text = { Text(id) },
+                                    leadingIcon = if (id == authoringConfig.model) {
+                                        {
+                                            Icon(
+                                                Icons.Filled.Check,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                        }
+                                    } else {
+                                        null
+                                    },
                                     onClick = {
                                         modelMenuOpen = false
                                         onAuthoringConfig(authoringConfig.copy(model = id))
@@ -306,74 +344,101 @@ internal fun SettingsScreen(
                             }
                         }
                     }
-                    Spacer(Modifier.height(6.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        OutlinedButton(
-                            enabled = !fetching,
-                            onClick = {
-                                fetching = true
-                                fetchMessage = null
-                                fetchError = false
-                                val config = authoringConfig
-                                scope.launch {
-                                    val result = withContext(Dispatchers.IO) {
-                                        runCatching {
-                                            LlmProviders.fetchModels(
-                                                config,
-                                                UrlConnectionTransport(),
-                                            )
-                                        }.getOrElse {
-                                            LlmModelsResult.Failed(
-                                                it.message ?: "Could not fetch models.",
-                                            )
-                                        }
-                                    }
-                                    fetching = false
-                                    when (result) {
-                                        is LlmModelsResult.Ok -> {
-                                            fetchedModels = result.models
-                                            fetchError = false
-                                            fetchMessage = if (result.models.isEmpty()) {
-                                                "The provider returned no models."
-                                            } else {
-                                                "Fetched ${result.models.size} models."
-                                            }
-                                        }
-                                        is LlmModelsResult.Failed -> {
-                                            fetchError = true
-                                            fetchMessage = result.message
-                                        }
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedButton(
+                        enabled = !fetching,
+                        onClick = {
+                            fetching = true
+                            fetchMessage = null
+                            fetchError = false
+                            val config = authoringConfig
+                            scope.launch {
+                                val result = withContext(Dispatchers.IO) {
+                                    runCatching {
+                                        LlmProviders.fetchModels(
+                                            config,
+                                            UrlConnectionTransport(),
+                                        )
+                                    }.getOrElse {
+                                        LlmModelsResult.Failed(
+                                            it.message ?: "Could not fetch models.",
+                                        )
                                     }
                                 }
-                            },
-                        ) {
-                            if (fetching) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(16.dp),
-                                    strokeWidth = 2.dp,
-                                )
-                                Spacer(Modifier.width(8.dp))
+                                fetching = false
+                                when (result) {
+                                    is LlmModelsResult.Ok -> {
+                                        fetchedModels = result.models
+                                        fetchError = false
+                                        fetchMessage = if (result.models.isEmpty()) {
+                                            "The provider returned no models."
+                                        } else {
+                                            "Fetched ${result.models.size} models."
+                                        }
+                                    }
+                                    is LlmModelsResult.Failed -> {
+                                        fetchError = true
+                                        fetchMessage = result.message
+                                    }
+                                }
                             }
-                            Text(if (fetching) "Fetching…" else "Fetch models")
+                        },
+                    ) {
+                        if (fetching) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                            )
+                            Spacer(Modifier.width(8.dp))
+                        } else {
+                            Icon(
+                                Icons.Filled.Refresh,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(Modifier.width(8.dp))
                         }
-                        Spacer(Modifier.width(10.dp))
-                        Text(
-                            "Loads this provider's model list (no key is shown or logged).",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                        Text(if (fetching) "Fetching…" else "Fetch models")
                     }
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "Loads this provider's model list (no key is shown or logged).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                     fetchMessage?.let {
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            it,
-                            style = MaterialTheme.typography.bodySmall,
+                        Spacer(Modifier.height(6.dp))
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = MaterialTheme.shapes.medium,
                             color = if (fetchError) {
-                                MaterialTheme.colorScheme.error
+                                MaterialTheme.colorScheme.errorContainer
+                            } else {
+                                MaterialTheme.colorScheme.surfaceContainerHigh
+                            },
+                            contentColor = if (fetchError) {
+                                MaterialTheme.colorScheme.onErrorContainer
                             } else {
                                 MaterialTheme.colorScheme.onSurfaceVariant
                             },
-                        )
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(
+                                    if (fetchError) Icons.Filled.Info else Icons.Filled.Check,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    it,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                        }
                     }
                     Spacer(Modifier.height(8.dp))
                     OutlinedTextField(
@@ -383,6 +448,7 @@ internal fun SettingsScreen(
                         },
                         modifier = Modifier.fillMaxWidth(),
                         singleLine = true,
+                        shape = MaterialTheme.shapes.medium,
                         label = { Text("API key") },
                         visualTransformation = PasswordVisualTransformation(),
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
@@ -431,14 +497,14 @@ internal fun SettingsScreen(
                         verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
                         for (option in AuthoringSettingsLogic.reasoningOptions) {
-                            FilterChip(
+                            SettingsChip(
+                                label = option.label,
                                 selected = currentEffort == option.value,
                                 onClick = {
                                     onAuthoringConfig(
                                         authoringConfig.copy(reasoningEffort = option.value),
                                     )
                                 },
-                                label = { Text(option.label) },
                             )
                         }
                     }
@@ -453,10 +519,19 @@ internal fun SettingsScreen(
                     )
                 }
 
-                SettingsCard("Appearance") {
+                SettingsCard(
+                    title = "Appearance",
+                    icon = {
+                        Icon(
+                            painterResource(R.drawable.ic_background),
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    },
+                ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Dynamic color", style = MaterialTheme.typography.titleMedium)
+                            Text("Dynamic color", style = MaterialTheme.typography.titleSmall)
                             Text(
                                 if (dynamicSupported) {
                                     "Use the system's Material You palette; the dash stays " +
@@ -469,6 +544,7 @@ internal fun SettingsScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
+                        Spacer(Modifier.width(8.dp))
                         Switch(
                             checked = dynamicColor,
                             enabled = dynamicSupported,
@@ -477,14 +553,36 @@ internal fun SettingsScreen(
                     }
                 }
 
-                SettingsCard("Diagnostics") {
+                SettingsCard(
+                    title = "Diagnostics",
+                    icon = { Icon(Icons.Filled.Build, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                ) {
                     val summary = diagnosticsSummary(Diag.file(context), crashText)
-                    Text(
-                        summary.text,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Spacer(Modifier.height(8.dp))
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = MaterialTheme.shapes.medium,
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                Icons.Filled.Info,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                summary.text,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(10.dp))
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -512,20 +610,33 @@ internal fun SettingsScreen(
                                 onCrashLogCleared()
                             },
                         ) {
+                            Icon(
+                                Icons.Filled.Delete,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(Modifier.width(6.dp))
                             Text("Clear crash log")
                         }
                     }
                     diagMessage?.let {
-                        Spacer(Modifier.height(6.dp))
-                        Text(
-                            it,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                        Spacer(Modifier.height(8.dp))
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = MaterialTheme.shapes.medium,
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        ) {
+                            Text(
+                                it,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     }
-                    Spacer(Modifier.height(10.dp))
+                    Spacer(Modifier.height(12.dp))
                     Text("Last crash report", style = MaterialTheme.typography.titleSmall)
-                    Spacer(Modifier.height(4.dp))
+                    Spacer(Modifier.height(6.dp))
                     Surface(
                         modifier = Modifier.fillMaxWidth(),
                         shape = MaterialTheme.shapes.medium,
@@ -548,11 +659,15 @@ internal fun SettingsScreen(
                     }
                 }
 
-                SettingsCard("About") {
+                SettingsCard(
+                    title = "About",
+                    icon = { Icon(Icons.Filled.Info, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                ) {
                     Text(
                         "Gyatt-O-Dash ${BuildConfig.VERSION_NAME}",
                         style = MaterialTheme.typography.titleMedium,
                     )
+                    Spacer(Modifier.height(2.dp))
                     Text(
                         "A peer editor and author for LibreTune dashboard clusters: import a " +
                             ".gdash bundle, tune gauges and dashboards on the phone, author new " +
@@ -625,29 +740,70 @@ private fun FrameRateSlider(current: Int?, maxFps: Int, onFrameRate: (Int?) -> U
             // "default" control is needed to get back to it.
             onFrameRate(if (fps >= maxFps) null else fps)
         },
+        modifier = Modifier.fillMaxWidth(),
         valueRange = FRAME_RATE_MIN.toFloat()..maxFps.toFloat(),
         steps = (maxFps - FRAME_RATE_MIN - 1).coerceAtLeast(0),
     )
 }
 
-/** One Material 3 tonal group card in [SettingsScreen]. */
+/** One Material 3 tonal group card in [SettingsScreen], with an icon header. */
 @Composable
-private fun SettingsCard(title: String, content: @Composable ColumnScope.() -> Unit) {
+private fun SettingsCard(
+    title: String,
+    icon: @Composable () -> Unit,
+    content: @Composable ColumnScope.() -> Unit,
+) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
+        shape = MaterialTheme.shapes.large,
         color = MaterialTheme.colorScheme.surfaceContainerLow,
     ) {
-        Column(modifier = Modifier.padding(16.dp)) {
-            Text(
-                title,
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.primary,
-            )
-            Spacer(Modifier.height(8.dp))
+        Column(modifier = Modifier.fillMaxWidth().padding(16.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Surface(
+                    modifier = Modifier.size(32.dp),
+                    shape = MaterialTheme.shapes.medium,
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                ) {
+                    Box(contentAlignment = Alignment.Center) { icon() }
+                }
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    title,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+            }
+            Spacer(Modifier.height(10.dp))
             content()
         }
     }
+}
+
+/** One Material 3 filter chip; selected chips carry a check leading icon. */
+@Composable
+private fun SettingsChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    FilterChip(
+        selected = selected,
+        onClick = onClick,
+        label = { Text(label) },
+        leadingIcon = if (selected) {
+            {
+                Icon(
+                    Icons.Filled.Check,
+                    contentDescription = null,
+                    modifier = Modifier.size(FilterChipDefaults.IconSize),
+                )
+            }
+        } else {
+            null
+        },
+    )
 }
 
 /**

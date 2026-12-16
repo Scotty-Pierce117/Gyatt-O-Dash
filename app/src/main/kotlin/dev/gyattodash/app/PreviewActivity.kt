@@ -5,20 +5,32 @@ import android.content.Context
 import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
-import androidx.compose.foundation.background
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -27,6 +39,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import org.json.JSONObject
 
@@ -79,6 +92,10 @@ class PreviewActivity : ComponentActivity() {
                     gaugeName = gaugeName,
                     confirmLabel = confirmLabel,
                     editableName = editableName,
+                    onCancel = {
+                        setResult(Activity.RESULT_CANCELED)
+                        finish()
+                    },
                     onConfirm = { chosenName ->
                         setResult(
                             Activity.RESULT_OK,
@@ -119,55 +136,110 @@ class PreviewActivity : ComponentActivity() {
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun PreviewScreen(
     gaugeJson: String,
     gaugeName: String,
     confirmLabel: String,
     editableName: String,
+    onCancel: () -> Unit,
     onConfirm: (String) -> Unit,
 ) {
     val fallbackName = editableName.ifBlank { gaugeName }
     var chosenName by remember(editableName) { mutableStateOf(fallbackName) }
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color.Black)
-            .safeDrawingPadding()
-            .padding(16.dp),
-    ) {
-        Text(gaugeName, style = MaterialTheme.typography.titleMedium, color = Color(0xFFE0E8E1))
-        Text(
-            "Test-signal preview — sweeps through the gauge's range.",
-            style = MaterialTheme.typography.bodySmall,
-            color = Color(0xFFBFC9C1),
-        )
-        OutlinedTextField(
-            value = chosenName,
-            onValueChange = { chosenName = it },
-            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-            singleLine = true,
-            label = { Text("Name") },
-            supportingText = {
-                Text("Leave blank to use \"$fallbackName\".")
-            },
-        )
-        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-            PreviewGaugeSurface(gaugeJson = gaugeJson, modifier = Modifier.fillMaxSize())
-        }
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Text(
-                "Back cancels",
-                style = MaterialTheme.typography.bodySmall,
-                color = Color(0xFFBFC9C1),
+    BackHandler(enabled = true) { onCancel() }
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = {
+                    Column {
+                        Text(
+                            gaugeName,
+                            style = MaterialTheme.typography.titleMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            "Test-signal preview — sweeps through the gauge's range.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                },
+                navigationIcon = {
+                    IconButton(onClick = onCancel) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "Back",
+                        )
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.surface,
+                    titleContentColor = MaterialTheme.colorScheme.onSurface,
+                ),
             )
-            Button(
-                onClick = { onConfirm(chosenName.trim().ifEmpty { fallbackName }) },
-            ) { Text(confirmLabel) }
+        },
+        bottomBar = {
+            Surface(
+                color = MaterialTheme.colorScheme.surface,
+                tonalElevation = 3.dp,
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    FilledTonalButton(
+                        onClick = onCancel,
+                        modifier = Modifier.weight(1f),
+                    ) { Text("Back") }
+                    Button(
+                        onClick = { onConfirm(chosenName.trim().ifEmpty { fallbackName }) },
+                        modifier = Modifier.weight(1f),
+                    ) { Text(confirmLabel) }
+                }
+            }
+        },
+        containerColor = MaterialTheme.colorScheme.background,
+    ) { padding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+        ) {
+            OutlinedTextField(
+                value = chosenName,
+                onValueChange = { chosenName = it },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                shape = MaterialTheme.shapes.medium,
+                label = { Text("Name") },
+                supportingText = {
+                    Text("Leave blank to use \"$fallbackName\".")
+                },
+            )
+            Spacer(Modifier.height(10.dp))
+            Surface(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+                shape = MaterialTheme.shapes.large,
+                color = Color.Black,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            ) {
+                PreviewGaugeSurface(
+                    gaugeJson = gaugeJson,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
         }
     }
 }

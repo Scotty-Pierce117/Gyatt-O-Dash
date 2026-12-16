@@ -14,6 +14,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -32,18 +33,34 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MenuDefaults
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -56,14 +73,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.webkit.WebViewAssetLoader
 import dev.gyattodash.decoder.ChannelEntry
@@ -130,6 +147,7 @@ internal fun routePaletteAddOption(
  *   sit behind a compact **+** in the upper-left corner of the catalogue
  *   column (issues #72, #74), keeping the list itself for gauges.
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun PaletteWindowScreen(
     store: LibraryStore,
@@ -367,9 +385,9 @@ internal fun PaletteWindowScreen(
                 Surface(
                     onClick = { addOpen = true },
                     modifier = Modifier
-                        .size(40.dp)
+                        .size(44.dp)
                         .semantics { contentDescription = "Import or paste a gauge" },
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(14.dp),
                     color = if (addOpen) {
                         addColours.primaryContainer
                     } else {
@@ -383,17 +401,10 @@ internal fun PaletteWindowScreen(
                     border = BorderStroke(1.dp, addColours.outlineVariant),
                 ) {
                     Box(contentAlignment = Alignment.Center) {
-                        Text(
-                            "+",
-                            fontSize = 22.sp,
-                            lineHeight = 22.sp,
-                            maxLines = 1,
-                            color = if (addOpen) {
-                                addColours.onPrimaryContainer
-                            } else {
-                                addColours.onSurface
-                            },
-                            modifier = Modifier.clearAndSetSemantics {},
+                        Icon(
+                            Icons.Filled.Add,
+                            contentDescription = null,
+                            modifier = Modifier.size(22.dp),
                         )
                     }
                 }
@@ -408,6 +419,18 @@ internal fun PaletteWindowScreen(
                                     option.label,
                                     color = MaterialTheme.colorScheme.onSurface,
                                 )
+                            },
+                            leadingIcon = {
+                                when (option) {
+                                    PaletteAddOption.ImportLtgauge -> Icon(
+                                        painterResource(R.drawable.ic_upload),
+                                        contentDescription = null,
+                                    )
+                                    PaletteAddOption.PasteJson -> Icon(
+                                        painterResource(R.drawable.ic_content_copy),
+                                        contentDescription = null,
+                                    )
+                                }
                             },
                             colors = MenuDefaults.itemColors(
                                 textColor = MaterialTheme.colorScheme.onSurface,
@@ -434,18 +457,41 @@ internal fun PaletteWindowScreen(
                 }
             }
             message?.let {
-                Text(
-                    it,
-                    style = MaterialTheme.typography.bodySmall,
+                Spacer(Modifier.height(6.dp))
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = MaterialTheme.shapes.medium,
                     color = if (messageIsError) {
-                        MaterialTheme.colorScheme.error
+                        MaterialTheme.colorScheme.errorContainer
                     } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
+                        MaterialTheme.colorScheme.secondaryContainer
                     },
-                )
-                Spacer(Modifier.height(4.dp))
+                    contentColor = if (messageIsError) {
+                        MaterialTheme.colorScheme.onErrorContainer
+                    } else {
+                        MaterialTheme.colorScheme.onSecondaryContainer
+                    },
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            if (messageIsError) Icons.Filled.Info else Icons.Filled.Check,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            it,
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
             }
-            HorizontalDivider()
+            Spacer(Modifier.height(6.dp))
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
             Column(
                 modifier = Modifier
                     .weight(1f)
@@ -453,7 +499,7 @@ internal fun PaletteWindowScreen(
                     .verticalScroll(rememberScrollState()),
             ) {
                 if (factorySections.isNotEmpty()) {
-                    Spacer(Modifier.height(6.dp))
+                    Spacer(Modifier.height(4.dp))
                     for (section in factorySections) {
                         val key = PaletteSection.Factory(section.family)
                         val expanded = key.key in expandedKeys
@@ -461,6 +507,13 @@ internal fun PaletteWindowScreen(
                             title = section.family.label,
                             count = section.entries.size,
                             expanded = expanded,
+                            icon = {
+                                Icon(
+                                    painterResource(R.drawable.ic_dashboard),
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            },
                             onClick = { toggle(key) },
                         )
                         if (expanded) {
@@ -475,8 +528,7 @@ internal fun PaletteWindowScreen(
                             }
                         }
                     }
-                    Spacer(Modifier.height(8.dp))
-                    HorizontalDivider()
+                    Spacer(Modifier.height(6.dp))
                 }
 
                 val yourKey = PaletteSection.YourGauges
@@ -485,6 +537,13 @@ internal fun PaletteWindowScreen(
                     title = "Your gauges",
                     count = null,
                     expanded = yourExpanded,
+                    icon = {
+                        Icon(
+                            painterResource(R.drawable.ic_auto_awesome),
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    },
                     onClick = { toggle(yourKey) },
                 )
                 if (yourExpanded) {
@@ -494,6 +553,7 @@ internal fun PaletteWindowScreen(
                                 "or start from a type below.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp),
                         )
                     }
                     for (entry in userEntries) {
@@ -507,14 +567,20 @@ internal fun PaletteWindowScreen(
                     }
                 }
 
-                Spacer(Modifier.height(8.dp))
-                HorizontalDivider()
+                Spacer(Modifier.height(6.dp))
                 val startKey = PaletteSection.StartFromType
                 val startExpanded = startKey.key in expandedKeys
                 PaletteSectionHeader(
                     title = "Start from type",
                     count = null,
                     expanded = startExpanded,
+                    icon = {
+                        Icon(
+                            painterResource(R.drawable.ic_grid),
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    },
                     onClick = { toggle(startKey) },
                 )
                 if (startExpanded) {
@@ -522,6 +588,7 @@ internal fun PaletteWindowScreen(
                         "A blank gauge from the curated renderers, with its family defaults.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp),
                     )
                     for ((renderer, label) in starters) {
                         PaletteRow(
@@ -563,49 +630,91 @@ internal fun PaletteWindowScreen(
                 .padding(start = 8.dp, top = 8.dp, bottom = 8.dp, end = 12.dp),
         ) {
             val preview = selection.preview
-            if (preview == null) {
-                Box(
-                    modifier = Modifier.weight(1f).fillMaxWidth(),
-                    contentAlignment = Alignment.Center,
+            Surface(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+                shape = MaterialTheme.shapes.large,
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(10.dp),
                 ) {
-                    Text(
-                        "Tap a gauge on the left to preview it on the test signal.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.padding(16.dp),
-                    )
-                }
-            } else {
-                Text(
-                    preview.title,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    "Test-signal preview — sweeps through the gauge's range.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                    PreviewGaugeSurface(
-                        gaugeJson = preview.document.toString(),
-                        modifier = Modifier.fillMaxSize(),
-                        reloadOnChange = true,
-                    )
+                    if (preview == null) {
+                        Box(
+                            modifier = Modifier.fillMaxSize(),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                modifier = Modifier.padding(16.dp),
+                            ) {
+                                Icon(
+                                    painterResource(R.drawable.ic_auto_awesome),
+                                    contentDescription = null,
+                                    modifier = Modifier.size(32.dp),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Spacer(Modifier.height(8.dp))
+                                Text(
+                                    "Tap a gauge on the left to preview it on the test signal.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    textAlign = TextAlign.Center,
+                                )
+                            }
+                        }
+                    } else {
+                        Text(
+                            preview.title,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            "Test-signal preview — sweeps through the gauge's range.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Surface(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth(),
+                            shape = MaterialTheme.shapes.medium,
+                            color = Color.Black,
+                        ) {
+                            PreviewGaugeSurface(
+                                gaugeJson = preview.document.toString(),
+                                modifier = Modifier.fillMaxSize(),
+                                reloadOnChange = true,
+                            )
+                        }
+                    }
                 }
             }
             Row(
-                modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                OutlinedButton(
+                FilledTonalButton(
                     onClick = { openTransientEditor() },
                     enabled = preview != null && !placing,
                     modifier = Modifier.weight(1f),
                 ) {
+                    Icon(
+                        Icons.Filled.Edit,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(Modifier.width(6.dp))
                     Text("Edit")
                 }
                 Button(
@@ -616,6 +725,12 @@ internal fun PaletteWindowScreen(
                     enabled = preview != null && !placing,
                     modifier = Modifier.weight(1f),
                 ) {
+                    Icon(
+                        Icons.Filled.Add,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(Modifier.width(6.dp))
                     Text(if (placing) "Placing…" else "Place")
                 }
             }
@@ -663,53 +778,28 @@ internal fun PaletteWindowScreen(
     }
 
     actionsFor?.let { entry ->
-        AlertDialog(
-            onDismissRequest = { actionsFor = null },
-            title = { Text(entry.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-            text = {
-                Column {
-                    if (entry.readOnly) {
-                        // Factory gauges are read-only: Duplicate forks them
-                        // into a fully editable user entry. Rename/Delete are
-                        // absent here and refused by the store too.
-                        PaletteAction("Duplicate") {
-                            actionsFor = null
-                            paletteAction("Duplicated") { store.duplicatePaletteGauge(entry.id) }
-                        }
-                        PaletteAction("Export .ltgauge") {
-                            actionsFor = null
-                            exportGauge(entry)
-                        }
-                        PaletteAction("Revise with AI…") {
-                            actionsFor = null
-                            reviseWithAi(entry)
-                        }
-                    } else {
-                        PaletteAction("Export .ltgauge") {
-                            actionsFor = null
-                            exportGauge(entry)
-                        }
-                        PaletteAction("Duplicate") {
-                            actionsFor = null
-                            paletteAction("Duplicated") { store.duplicatePaletteGauge(entry.id) }
-                        }
-                        PaletteAction("Rename") {
-                            actionsFor = null
-                            renameFor = entry
-                        }
-                        PaletteAction("Delete") {
-                            actionsFor = null
-                            deleteFor = entry
-                        }
-                        PaletteAction("Revise with AI…") {
-                            actionsFor = null
-                            reviseWithAi(entry)
-                        }
-                    }
-                }
+        PaletteActionsSheet(
+            entry = entry,
+            onDismiss = { actionsFor = null },
+            onDuplicate = {
+                actionsFor = null
+                paletteAction("Duplicated") { store.duplicatePaletteGauge(entry.id) }
             },
-            confirmButton = {
-                TextButton(onClick = { actionsFor = null }) { Text("Close") }
+            onExport = {
+                actionsFor = null
+                exportGauge(entry)
+            },
+            onRename = {
+                actionsFor = null
+                renameFor = entry
+            },
+            onDelete = {
+                actionsFor = null
+                deleteFor = entry
+            },
+            onRevise = {
+                actionsFor = null
+                reviseWithAi(entry)
             },
         )
     }
@@ -761,43 +851,51 @@ internal fun PaletteWindowScreen(
                         }
                         refresh()
                     },
+                    colors = ButtonDefaults.textButtonColors(
+                        contentColor = MaterialTheme.colorScheme.error,
+                    ),
                 ) { Text("Delete") }
             },
             dismissButton = {
                 TextButton(onClick = { deleteFor = null }) { Text("Cancel") }
             },
+            shape = MaterialTheme.shapes.extraLarge,
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            titleContentColor = MaterialTheme.colorScheme.onSurface,
+            textContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+            tonalElevation = 6.dp,
         )
     }
 }
 
-/** One collapsible section header: a tappable card with a chevron badge and count pill. */
+/** One collapsible section header: a tappable card with an icon, count pill and chevron. */
 @Composable
 private fun PaletteSectionHeader(
     title: String,
     count: Int?,
     expanded: Boolean,
+    icon: @Composable () -> Unit,
     onClick: () -> Unit,
 ) {
     Surface(
         onClick = onClick,
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 3.dp),
-        shape = RoundedCornerShape(12.dp),
+            .padding(vertical = 2.dp),
+        shape = MaterialTheme.shapes.large,
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
         contentColor = MaterialTheme.colorScheme.onSurface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        tonalElevation = 2.dp,
+        tonalElevation = 1.dp,
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
+                .padding(horizontal = 10.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Surface(
-                modifier = Modifier.size(26.dp),
-                shape = RoundedCornerShape(8.dp),
+                modifier = Modifier.size(28.dp),
+                shape = MaterialTheme.shapes.medium,
                 color = if (expanded) {
                     MaterialTheme.colorScheme.primaryContainer
                 } else {
@@ -809,17 +907,7 @@ private fun PaletteSectionHeader(
                     MaterialTheme.colorScheme.onSurfaceVariant
                 },
             ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Text(
-                        if (expanded) "▾" else "▸",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = if (expanded) {
-                            MaterialTheme.colorScheme.onPrimaryContainer
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                    )
-                }
+                Box(contentAlignment = Alignment.Center) { icon() }
             }
             Spacer(Modifier.width(10.dp))
             Text(
@@ -843,12 +931,23 @@ private fun PaletteSectionHeader(
                         color = MaterialTheme.colorScheme.onPrimaryContainer,
                     )
                 }
+                Spacer(Modifier.width(4.dp))
             }
+            Icon(
+                if (expanded) {
+                    Icons.Filled.KeyboardArrowDown
+                } else {
+                    Icons.AutoMirrored.Filled.KeyboardArrowRight
+                },
+                contentDescription = null,
+                modifier = Modifier.size(20.dp),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
     }
 }
 
-/** One tappable palette row; a saved gauge row opens actions on long-press. */
+/** One tappable palette row; a saved gauge row opens actions from overflow or long-press. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun PaletteRow(
@@ -873,7 +972,7 @@ private fun PaletteRow(
     } else {
         MaterialTheme.colorScheme.onSurfaceVariant
     }
-    val shape = RoundedCornerShape(10.dp)
+    val shape = MaterialTheme.shapes.medium
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -881,18 +980,12 @@ private fun PaletteRow(
             .clip(shape)
             .background(container)
             .border(
-                BorderStroke(
-                    1.dp,
-                    if (selected) {
-                        MaterialTheme.colorScheme.primary
-                    } else {
-                        MaterialTheme.colorScheme.outlineVariant
-                    },
-                ),
-                shape,
+                width = if (selected) 1.dp else 0.dp,
+                color = if (selected) MaterialTheme.colorScheme.primary else Color.Transparent,
+                shape = shape,
             )
             .combinedClickable(onClick = onClick, onLongClick = onLongClick)
-            .padding(horizontal = 10.dp, vertical = 9.dp),
+            .padding(start = 10.dp, end = if (onLongClick != null) 2.dp else 10.dp, top = 8.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(modifier = Modifier.weight(1f)) {
@@ -911,17 +1004,143 @@ private fun PaletteRow(
                 overflow = TextOverflow.Ellipsis,
             )
         }
+        if (selected) {
+            Spacer(Modifier.width(4.dp))
+            Icon(
+                Icons.Filled.Check,
+                contentDescription = "Selected",
+                modifier = Modifier.size(18.dp),
+                tint = MaterialTheme.colorScheme.onSecondaryContainer,
+            )
+        }
+        if (onLongClick != null) {
+            IconButton(
+                onClick = onLongClick,
+                modifier = Modifier.size(36.dp),
+            ) {
+                Icon(
+                    Icons.Filled.MoreVert,
+                    contentDescription = "Actions for $title",
+                    modifier = Modifier.size(20.dp),
+                    tint = if (selected) {
+                        MaterialTheme.colorScheme.onSecondaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                )
+            }
+        }
     }
 }
 
-/** One action in the long-press chooser: a full-width text button, not a menu. */
+/** The gauge row's actions as a Material 3 bottom sheet. */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun PaletteAction(label: String, onClick: () -> Unit) {
-    TextButton(
-        onClick = onClick,
-        modifier = Modifier.fillMaxWidth(),
+private fun PaletteActionsSheet(
+    entry: GaugeLibrary.Entry,
+    onDismiss: () -> Unit,
+    onDuplicate: () -> Unit,
+    onExport: () -> Unit,
+    onRename: () -> Unit,
+    onDelete: () -> Unit,
+    onRevise: () -> Unit,
+) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
     ) {
-        Text(label, modifier = Modifier.fillMaxWidth())
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(bottom = 16.dp),
+        ) {
+            Text(
+                entry.name,
+                modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp),
+                style = MaterialTheme.typography.titleLarge,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (entry.readOnly) {
+                // Factory gauges are read-only: Duplicate forks them into a
+                // fully editable user entry. Rename/Delete are absent here and
+                // refused by the store too.
+                PaletteSheetAction(
+                    label = "Duplicate",
+                    icon = { Icon(painterResource(R.drawable.ic_content_copy), contentDescription = null) },
+                    onClick = onDuplicate,
+                )
+                PaletteSheetAction(
+                    label = "Export .ltgauge",
+                    icon = { Icon(painterResource(R.drawable.ic_upload), contentDescription = null) },
+                    onClick = onExport,
+                )
+                PaletteSheetAction(
+                    label = "Revise with AI…",
+                    icon = { Icon(painterResource(R.drawable.ic_auto_awesome), contentDescription = null) },
+                    onClick = onRevise,
+                )
+            } else {
+                PaletteSheetAction(
+                    label = "Export .ltgauge",
+                    icon = { Icon(painterResource(R.drawable.ic_upload), contentDescription = null) },
+                    onClick = onExport,
+                )
+                PaletteSheetAction(
+                    label = "Duplicate",
+                    icon = { Icon(painterResource(R.drawable.ic_content_copy), contentDescription = null) },
+                    onClick = onDuplicate,
+                )
+                PaletteSheetAction(
+                    label = "Rename",
+                    icon = { Icon(Icons.Filled.Edit, contentDescription = null) },
+                    onClick = onRename,
+                )
+                PaletteSheetAction(
+                    label = "Delete",
+                    icon = {
+                        Icon(
+                            Icons.Filled.Delete,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.error,
+                        )
+                    },
+                    tint = MaterialTheme.colorScheme.error,
+                    onClick = onDelete,
+                )
+                PaletteSheetAction(
+                    label = "Revise with AI…",
+                    icon = { Icon(painterResource(R.drawable.ic_auto_awesome), contentDescription = null) },
+                    onClick = onRevise,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PaletteSheetAction(
+    label: String,
+    icon: @Composable () -> Unit,
+    onClick: () -> Unit,
+    tint: Color = MaterialTheme.colorScheme.onSurface,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 24.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        icon()
+        Spacer(Modifier.width(18.dp))
+        Text(
+            label,
+            style = MaterialTheme.typography.bodyLarge,
+            color = tint,
+        )
     }
 }
 
@@ -960,6 +1179,7 @@ private fun GaugePasteDialog(
                     modifier = Modifier.fillMaxWidth(),
                     minLines = 5,
                     maxLines = 10,
+                    shape = MaterialTheme.shapes.medium,
                     label = { Text("Gauge JSON") },
                 )
                 error?.let {
@@ -987,6 +1207,11 @@ private fun GaugePasteDialog(
         dismissButton = {
             TextButton(onClick = onDismiss) { Text("Cancel") }
         },
+        shape = MaterialTheme.shapes.extraLarge,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        titleContentColor = MaterialTheme.colorScheme.onSurface,
+        textContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+        tonalElevation = 6.dp,
     )
 }
 
@@ -1016,7 +1241,9 @@ internal fun GaugeNameDialog(
                         text = it
                         error = null
                     },
+                    modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
+                    shape = MaterialTheme.shapes.medium,
                     label = { Text("Name") },
                     supportingText = {
                         Text("Up to ${GaugeFiles.MAX_NAME_LENGTH} characters.")
@@ -1048,6 +1275,11 @@ internal fun GaugeNameDialog(
         dismissButton = {
             TextButton(onClick = onDismiss) { Text("Cancel") }
         },
+        shape = MaterialTheme.shapes.extraLarge,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        titleContentColor = MaterialTheme.colorScheme.onSurface,
+        textContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+        tonalElevation = 6.dp,
     )
 }
 
