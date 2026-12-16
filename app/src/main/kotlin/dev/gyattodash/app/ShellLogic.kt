@@ -32,6 +32,18 @@ fun bottomBarVisible(
 ): Boolean = !openDashboard && !pasteOpen && !stagedPreview && !authoringFullScreen
 
 /**
+ * Which way a top-level tab switch moves in the shared-axis transition:
+ * +1 when the destination sits later in the bar (slide left), -1 when earlier
+ * (slide right), and 0 when nothing moved. Pure so the shell's motion direction
+ * is reasoned about off the phone.
+ */
+fun tabTransitionDirection(from: AppTab, to: AppTab): Int = when {
+    to.ordinal > from.ordinal -> 1
+    to.ordinal < from.ordinal -> -1
+    else -> 0
+}
+
+/**
  * Back on a top-level tab goes to Dashboards before it leaves the app (the
  * second Back on Dashboards exits). Null means this handler does not consume
  * Back.

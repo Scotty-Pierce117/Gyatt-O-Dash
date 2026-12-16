@@ -1,5 +1,9 @@
 package dev.gyattodash.app
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -113,7 +117,22 @@ internal fun ChromeBar(
     modifier: Modifier = Modifier,
 ) {
     val statusText = linkLabel(linkState, expectedSignature, testSignalOn)
-    val status = statusColoursFor(linkState)
+    val targetStatus = statusColoursFor(linkState)
+    val statusContainer by animateColorAsState(
+        targetValue = targetStatus.container,
+        animationSpec = tween(durationMillis = 240),
+        label = "linkStatusContainer",
+    )
+    val statusContent by animateColorAsState(
+        targetValue = targetStatus.content,
+        animationSpec = tween(durationMillis = 240),
+        label = "linkStatusContent",
+    )
+    val statusDot by animateColorAsState(
+        targetValue = targetStatus.dot,
+        animationSpec = tween(durationMillis = 240),
+        label = "linkStatusDot",
+    )
 
     Surface(
         modifier = modifier
@@ -172,8 +191,8 @@ internal fun ChromeBar(
                     .fillMaxWidth()
                     .padding(horizontal = 8.dp, vertical = 2.dp),
                 shape = RoundedCornerShape(50),
-                color = status.container,
-                contentColor = status.content,
+                color = statusContainer,
+                contentColor = statusContent,
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
@@ -183,7 +202,7 @@ internal fun ChromeBar(
                         modifier = Modifier
                             .size(8.dp)
                             .clip(CircleShape)
-                            .background(status.dot),
+                            .background(statusDot),
                     )
                     Spacer(Modifier.width(8.dp))
                     Text(
@@ -584,6 +603,20 @@ private fun PageIndicator(pageCount: Int, currentPage: Int, onPage: (Int) -> Uni
     ) {
         for (index in 0 until pageCount) {
             val active = index == currentPage
+            val dotWidth by animateDpAsState(
+                targetValue = if (active) 20.dp else 8.dp,
+                animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+                label = "pageDotWidth",
+            )
+            val dotColor by animateColorAsState(
+                targetValue = if (active) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.outlineVariant
+                },
+                animationSpec = tween(durationMillis = 220),
+                label = "pageDotColor",
+            )
             Box(
                 modifier = Modifier
                     .size(width = 32.dp, height = 32.dp)
@@ -596,15 +629,9 @@ private fun PageIndicator(pageCount: Int, currentPage: Int, onPage: (Int) -> Uni
             ) {
                 Box(
                     modifier = Modifier
-                        .size(width = if (active) 20.dp else 8.dp, height = 8.dp)
+                        .size(width = dotWidth, height = 8.dp)
                         .clip(RoundedCornerShape(50))
-                        .background(
-                            if (active) {
-                                MaterialTheme.colorScheme.primary
-                            } else {
-                                MaterialTheme.colorScheme.outlineVariant
-                            },
-                        ),
+                        .background(dotColor),
                 )
             }
         }

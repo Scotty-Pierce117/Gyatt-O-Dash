@@ -1,6 +1,13 @@
 package dev.gyattodash.app
 
 import android.view.HapticFeedbackConstants
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -853,30 +860,43 @@ internal fun ChannelPicker(
                         },
                     )
 
-                    if (deviceNote != null) {
-                        Surface(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 6.dp),
-                            shape = MaterialTheme.shapes.large,
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(12.dp),
-                                verticalAlignment = Alignment.Top,
+                    val latestDeviceNote = deviceNote
+                    var lastDeviceNote by remember { mutableStateOf(latestDeviceNote) }
+                    if (latestDeviceNote != null) lastDeviceNote = latestDeviceNote
+                    AnimatedVisibility(
+                        visible = latestDeviceNote != null,
+                        enter = fadeIn(tween(durationMillis = 160)) + expandVertically(
+                            animationSpec = tween(durationMillis = 180),
+                        ),
+                        exit = fadeOut(tween(durationMillis = 100)) + shrinkVertically(
+                            animationSpec = tween(durationMillis = 140),
+                        ),
+                    ) {
+                        lastDeviceNote?.let { note ->
+                            Surface(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                                shape = MaterialTheme.shapes.large,
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
                             ) {
-                                Icon(
-                                    Icons.Filled.Info,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(20.dp),
-                                    tint = MaterialTheme.colorScheme.tertiary,
-                                )
-                                Spacer(Modifier.width(8.dp))
-                                Text(
-                                    deviceNote,
-                                    style = MaterialTheme.typography.bodySmall,
-                                )
+                                Row(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalAlignment = Alignment.Top,
+                                ) {
+                                    Icon(
+                                        Icons.Filled.Info,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(20.dp),
+                                        tint = MaterialTheme.colorScheme.tertiary,
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        note,
+                                        style = MaterialTheme.typography.bodySmall,
+                                    )
+                                }
                             }
                         }
                     }
@@ -911,6 +931,7 @@ internal fun ChannelPicker(
                                     units,
                                     modifier = Modifier
                                         .fillMaxWidth()
+                                        .animateItem()
                                         .padding(horizontal = 20.dp, vertical = 10.dp),
                                     style = MaterialTheme.typography.labelLarge,
                                     color = MaterialTheme.colorScheme.primary,
@@ -918,22 +939,33 @@ internal fun ChannelPicker(
                             }
                             items(entries, key = { "channel:${it.name}" }) { entry ->
                                 val bound = entry.name.equals(current, ignoreCase = true)
-                                Surface(
-                                    onClick = { onPick(entry) },
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 12.dp, vertical = 2.dp),
-                                    shape = MaterialTheme.shapes.medium,
-                                    color = if (bound) {
+                                val containerColor by animateColorAsState(
+                                    targetValue = if (bound) {
                                         MaterialTheme.colorScheme.secondaryContainer
                                     } else {
                                         Color.Transparent
                                     },
-                                    contentColor = if (bound) {
+                                    animationSpec = tween(durationMillis = 180),
+                                    label = "channelRowContainer",
+                                )
+                                val contentColor by animateColorAsState(
+                                    targetValue = if (bound) {
                                         MaterialTheme.colorScheme.onSecondaryContainer
                                     } else {
                                         MaterialTheme.colorScheme.onSurface
                                     },
+                                    animationSpec = tween(durationMillis = 180),
+                                    label = "channelRowContent",
+                                )
+                                Surface(
+                                    onClick = { onPick(entry) },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .animateItem()
+                                        .padding(horizontal = 12.dp, vertical = 2.dp),
+                                    shape = MaterialTheme.shapes.medium,
+                                    color = containerColor,
+                                    contentColor = contentColor,
                                 ) {
                                     Row(
                                         modifier = Modifier

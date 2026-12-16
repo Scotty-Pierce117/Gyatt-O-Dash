@@ -1,7 +1,15 @@
 package dev.gyattodash.app
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutLinearInEasing
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -45,6 +53,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
@@ -294,39 +303,79 @@ internal fun EditBubble(
             val width = size.width.toFloat()
             val height = size.height.toFloat()
 
-            if (expanded) {
-                val measured = panelSize.width > 0 && panelSize.height > 0
-                val availableForPanel = (
-                    width - 2f * marginPx - 2f * radiusPx - gapPx
-                    ).coerceAtLeast(with(density) { BUBBLE_PANEL_MIN_WIDTH.toPx() })
-                val panelWidth = if (measured) {
-                    panelSize.width.toFloat()
+            val measured = panelSize.width > 0 && panelSize.height > 0
+            val availableForPanel = (
+                width - 2f * marginPx - 2f * radiusPx - gapPx
+                ).coerceAtLeast(with(density) { BUBBLE_PANEL_MIN_WIDTH.toPx() })
+            val panelWidth = if (measured) {
+                panelSize.width.toFloat()
+            } else {
+                minOf(
+                    with(density) { BUBBLE_PANEL_WIDTH.toPx() },
+                    availableForPanel,
+                )
+            }
+            val panelHeight = if (measured) {
+                panelSize.height.toFloat()
+            } else {
+                with(density) { BUBBLE_PANEL_ESTIMATE.toPx() }
+            }
+            // The panel opens toward the middle of the screen: on the
+            // right half it sits to the handle's left, and the other way
+            // round on the left half.
+            val opensLeft = centre.x > width / 2f
+            val rawX = if (opensLeft) {
+                centre.x - radiusPx - gapPx - panelWidth
+            } else {
+                centre.x + radiusPx + gapPx
+            }
+            val rawY = centre.y - panelHeight / 2f
+            val panelX = clampTo(rawX, marginPx, width - panelWidth - marginPx)
+            val panelY = clampTo(rawY, marginPx, height - panelHeight - marginPx)
+            val panelOrigin = TransformOrigin(if (opensLeft) 1f else 0f, 0.5f)
+            val handleContainer by animateColorAsState(
+                targetValue = if (expanded) colour.secondaryContainer else colour.primary,
+                animationSpec = tween(durationMillis = 180),
+                label = "editBubbleHandleContainer",
+            )
+            val handleContent by animateColorAsState(
+                targetValue = if (expanded) {
+                    colour.onSecondaryContainer
                 } else {
-                    minOf(
-                        with(density) { BUBBLE_PANEL_WIDTH.toPx() },
-                        availableForPanel,
-                    )
-                }
-                val panelHeight = if (measured) {
-                    panelSize.height.toFloat()
-                } else {
-                    with(density) { BUBBLE_PANEL_ESTIMATE.toPx() }
-                }
-                // The panel opens toward the middle of the screen: on the
-                // right half it sits to the handle's left, and the other way
-                // round on the left half.
-                val opensLeft = centre.x > width / 2f
-                val rawX = if (opensLeft) {
-                    centre.x - radiusPx - gapPx - panelWidth
-                } else {
-                    centre.x + radiusPx + gapPx
-                }
-                val rawY = centre.y - panelHeight / 2f
-                val panelX = clampTo(rawX, marginPx, width - panelWidth - marginPx)
-                val panelY = clampTo(rawY, marginPx, height - panelHeight - marginPx)
+                    colour.onPrimary
+                },
+                animationSpec = tween(durationMillis = 180),
+                label = "editBubbleHandleContent",
+            )
+
+            AnimatedVisibility(
+                visible = expanded,
+                modifier = Modifier.offset {
+                    IntOffset(panelX.roundToInt(), panelY.roundToInt())
+                },
+                enter = fadeIn(
+                    tween(durationMillis = 160, easing = FastOutLinearInEasing),
+                ) + scaleIn(
+                    initialScale = 0.92f,
+                    animationSpec = tween(
+                        durationMillis = 200,
+                        easing = FastOutSlowInEasing,
+                    ),
+                    transformOrigin = panelOrigin,
+                ),
+                exit = fadeOut(
+                    tween(durationMillis = 120, easing = FastOutLinearInEasing),
+                ) + scaleOut(
+                    targetScale = 0.92f,
+                    animationSpec = tween(
+                        durationMillis = 150,
+                        easing = FastOutLinearInEasing,
+                    ),
+                    transformOrigin = panelOrigin,
+                ),
+            ) {
                 EditBubblePanel(
                     modifier = Modifier
-                        .offset { IntOffset(panelX.roundToInt(), panelY.roundToInt()) }
                         // The first frame has only an estimate; it stays
                         // invisible until the panel has measured itself.
                         .graphicsLayer { alpha = if (measured) 1f else 0f }
@@ -410,12 +459,8 @@ internal fun EditBubble(
                 Surface(
                     modifier = Modifier.fillMaxSize(),
                     shape = CircleShape,
-                    color = if (expanded) colour.secondaryContainer else colour.primary,
-                    contentColor = if (expanded) {
-                        colour.onSecondaryContainer
-                    } else {
-                        colour.onPrimary
-                    },
+                    color = handleContainer,
+                    contentColor = handleContent,
                     shadowElevation = 6.dp,
                 ) {
                     Box(contentAlignment = Alignment.Center) {
@@ -657,20 +702,30 @@ private fun BubbleAction(
     icon: @Composable () -> Unit,
 ) {
     val colours = MaterialTheme.colorScheme
-    val container = when {
+    val targetContainer = when {
         active -> colours.secondaryContainer
         !enabled -> Color.Transparent
         tone == BubbleTone.Primary -> colours.primary
         tone == BubbleTone.Tonal -> colours.secondaryContainer
         else -> colours.surfaceContainerHighest.copy(alpha = 0.55f)
     }
-    val content = when {
+    val targetContent = when {
         !enabled -> colours.onSurface.copy(alpha = 0.38f)
         active -> colours.onSecondaryContainer
         tone == BubbleTone.Primary -> colours.onPrimary
         tone == BubbleTone.Tonal -> colours.onSecondaryContainer
         else -> colours.onSurface
     }
+    val containerColor by animateColorAsState(
+        targetValue = targetContainer,
+        animationSpec = tween(durationMillis = 180),
+        label = "bubbleActionContainer",
+    )
+    val contentColor by animateColorAsState(
+        targetValue = targetContent,
+        animationSpec = tween(durationMillis = 180),
+        label = "bubbleActionContent",
+    )
     Surface(
         onClick = onClick,
         modifier = modifier
@@ -678,8 +733,8 @@ private fun BubbleAction(
             .semantics { selected = active },
         enabled = enabled,
         shape = MaterialTheme.shapes.large,
-        color = container,
-        contentColor = content,
+        color = containerColor,
+        contentColor = contentColor,
     ) {
         Row(
             modifier = Modifier
