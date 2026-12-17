@@ -1095,9 +1095,12 @@ internal fun AuthoringChatScreen(
                     item(key = "streaming-user") {
                         Box(
                             modifier = Modifier.animateItem(
-                                fadeInSpec = tween(durationMillis = 200),
+                                // Streaming rows recompose on every token and must
+                                // stay opaque: animateItem's fade would restart
+                                // and dim them over the dark background (Spec #93).
+                                fadeInSpec = null,
                                 placementSpec = null,
-                                fadeOutSpec = tween(durationMillis = 120),
+                                fadeOutSpec = null,
                             ),
                         ) {
                             UserBubble(
@@ -1114,12 +1117,12 @@ internal fun AuthoringChatScreen(
                     item(key = "streaming-assistant") {
                         Box(
                             modifier = Modifier.animateItem(
-                                fadeInSpec = tween(durationMillis = 200),
-                                // Streaming grows the bubble every token: fade the
-                                // arrival/removal but never animate placement against
-                                // the token stream.
+                                // Streaming grows the bubble every token: swap it
+                                // opaque and never animate fade or placement against
+                                // the token stream (Spec #93).
+                                fadeInSpec = null,
                                 placementSpec = null,
-                                fadeOutSpec = tween(durationMillis = 120),
+                                fadeOutSpec = null,
                             ),
                         ) {
                             StreamingAssistantBubble(
