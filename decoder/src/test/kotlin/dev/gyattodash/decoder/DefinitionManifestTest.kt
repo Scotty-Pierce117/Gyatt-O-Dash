@@ -146,4 +146,31 @@ class DefinitionManifestTest {
         assertEquals(1, speedOnly.updateCount(one))
         assertEquals("1 update available", speedOnly.updateLabel(one))
     }
+
+    @Test
+    fun `the hosted manifest shipped in the repo lists only fetchable open families`() {
+        val path = System.getProperty("ecudefs.manifest") ?: "../docs/definitions/manifest.json"
+        val file = java.io.File(path)
+        assertTrue(file.isFile, "hosted manifest missing: ${file.absolutePath}")
+        val manifest = DefinitionManifest.parse(file.readText(Charsets.UTF_8))
+
+        assertEquals(1, manifest.schemaVersion)
+        assertTrue(manifest.definitions.isNotEmpty())
+        assertTrue(
+            "the manifest must not list proprietary families: ${manifest.definitions.map { it.family }}",
+        ) {
+            manifest.definitions.all {
+                it.family == EcuFamily.RUSEFI ||
+                    it.family == EcuFamily.FOME ||
+                    it.family == EcuFamily.SPEEDUINO
+            }
+        }
+        assertTrue(
+            manifest.definitions.all { it.url.startsWith("https://") && it.revision > 0 && it.licence.isNotBlank() },
+        )
+        val pinned = manifest.definitions.first { it.family == EcuFamily.RUSEFI }
+        assertEquals(DefinitionCatalogue.RUSEFI_INI_SIGNATURE, pinned.signature)
+        assertEquals(DefinitionCatalogue.RUSEFI_INI_URL, pinned.url)
+        assertEquals(DefinitionCatalogue.RUSEFI_INI_SHA256, pinned.sha256)
+    }
 }

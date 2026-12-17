@@ -68,7 +68,12 @@ import androidx.compose.ui.zIndex
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import dev.gyattodash.decoder.ConnectedDecision
+import dev.gyattodash.decoder.DefinitionAcquisition
+import dev.gyattodash.decoder.DefinitionFetcher
+import dev.gyattodash.decoder.DefinitionUpdateStore
 import dev.gyattodash.decoder.LlmProviderConfig
+import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
@@ -357,6 +362,7 @@ internal fun App(
     authoringState: AuthoringHostState,
     openPasteRequest: MutableState<Boolean> = remember { mutableStateOf(false) },
     openEntryRequest: MutableState<String?> = remember { mutableStateOf(null) },
+    definitionFetcher: DefinitionFetcher = remember { UrlConnectionDefinitionFetcher() },
 ) {
     var entries by remember { mutableStateOf(store.entries()) }
     // Cold launch lands on the Dashboards tab (issue #46); opening still uses
@@ -416,6 +422,17 @@ internal fun App(
     var pendingUndo by remember { mutableStateOf<PendingUndo?>(null) }
     var crashLogEpoch by remember { mutableStateOf(0) }
     val scope = rememberCoroutineScope()
+    // Spec #98 Ticket B: Settings → Definitions, the connected ECU's reported
+    // signature and the mismatch offer (never silently switching the active definition).
+    val definitionUpdateStore = remember(context) {
+        DefinitionUpdateStore(File(context.filesDir, "definitions"))
+    }
+    var definitionsOpen by rememberSaveable { mutableStateOf(false) }
+    var definitionsRevision by remember { mutableStateOf(0) }
+    var definitionsAutoAdd by remember { mutableStateOf<String?>(null) }
+    var connectedSignature by remember { mutableStateOf<String?>(null) }
+    var activeDefinitionSignature by remember { mutableStateOf<String?>(null) }
+    var mismatchDecision by remember { mutableStateOf<ConnectedDecision?>(null) }
     val lifecycleOwner = LocalLifecycleOwner.current
     var appResumed by remember {
         mutableStateOf(
@@ -436,6 +453,30 @@ internal fun App(
 
     LaunchedEffect(selectedTab) {
         if (selectedTab == AppTab.AI) aiVisited = true
+    }
+    LaunchedEffect(settings.activeDefinitionId, definitionsRevision) {
+        activeDefinitionSignature = withContext(Dispatchers.IO) {
+            settings.activeDefinitionId?.let { id ->
+                runCatching { store.definitions.definition(id) }.getOrNull()?.signature
+            }
+        }
+    }
+    LaunchedEffect(connectedSignature, settings.activeDefinitionId, definitionsRevision) {
+        val signature = connectedSignature?.trim()?.takeIf { it.isNotEmpty() }
+        if (signature == null) {
+            mismatchDecision = null
+        } else {
+            val decision = withContext(Dispatchers.IO) {
+                val all = runCatching { store.definitions.definitions(includeHidden = true) }
+                    .getOrDefault(emptyList())
+                DefinitionAcquisition.decide(signature, all, settings.activeDefinitionId)
+            }
+            mismatchDecision = decision.takeIf { it.needsOffer }
+        }
+    }
+    val reportConnectedSignature: (String?) -> Unit = { signature ->
+        val clean = signature?.trim()?.takeIf { it.isNotEmpty() }
+        if (connectedSignature != clean) connectedSignature = clean
     }
     // Spec #93: returning to / landing on the Dashboards list re-reads entries,
     // covering a staged dashboard accepted in standalone AuthoringActivity.
@@ -864,7 +905,7 @@ internal fun App(
         }
     }
 
-    val externalFullScreen = activeStaged != null || pasteOpen || open != null
+    val externalFullScreen = activeStaged != null || pasteOpen || open != null || definitionsOpen
     val showBar = bottomBarVisible(
         openDashboard = open != null,
         pasteOpen = pasteOpen,
@@ -1164,6 +1205,8 @@ internal fun App(
                             crashLogEpoch += 1
                         },
                         refreshToken = crashLogEpoch,
+                        onOpenDefinitions = { definitionsOpen = true },
+                        activeDefinitionSignature = activeDefinitionSignature,
                     )
                 }
             }
@@ -1272,6 +1315,9 @@ internal fun App(
                         }
                         scope.launch(Dispatchers.IO) { store.setAspect(open.id, aspect) }
                     },
+                    onEcuSignature = reportConnectedSignature,
+                    onOpenDefinitions = { definitionsOpen = true },
+                    activeDefinitionSignature = activeDefinitionSignature,
                 )
             }
         }
@@ -1298,6 +1344,48 @@ internal fun App(
                             Modifier
                         },
                     ),
+            )
+        }
+        if (definitionsOpen) {
+            Box(modifier = Modifier.fillMaxSize().zIndex(2f)) {
+                DefinitionsFlow(
+                    store = store,
+                    updateStore = definitionUpdateStore,
+                    settings = settings,
+                    onSettings = onSettings,
+                    fetcher = definitionFetcher,
+                    connectedSignature = connectedSignature,
+                    autoAddSignature = definitionsAutoAdd,
+                    onAutoAddHandled = { definitionsAutoAdd = null },
+                    onDefinitionsChanged = { definitionsRevision += 1 },
+                    onBack = {
+                        definitionsOpen = false
+                        definitionsAutoAdd = null
+                    },
+                )
+            }
+        }
+    }
+
+    mismatchDecision?.let { decision ->
+        if (!definitionsOpen) {
+            ConnectedMismatchDialog(
+                decision = decision,
+                onSwitch = { target ->
+                    onSettings(settings.copy(activeDefinitionId = target.id))
+                    mismatchDecision = null
+                    message = "Switched active definition."
+                },
+                onAdd = {
+                    definitionsAutoAdd = decision.signature
+                    definitionsOpen = true
+                    mismatchDecision = null
+                },
+                onKeep = { mismatchDecision = null },
+                onOpenDefinitions = {
+                    definitionsOpen = true
+                    mismatchDecision = null
+                },
             )
         }
     }

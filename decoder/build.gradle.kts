@@ -31,6 +31,7 @@ tasks.test {
     // The golden vectors live in the spec, not in a copy under src/test —
     // one source of truth, and a stale copy cannot pass by accident.
     systemProperty("gdash.fixtures", rootProject.file("docs/spec/fixtures").absolutePath)
+    systemProperty("ecudefs.manifest", rootProject.file("docs/definitions/manifest.json").absolutePath)
     // Cross-repo acceptance hook: run with -Dgdash.realBundle=<path-to-a-.gdash>
     // to prove the decoder accepts a bundle LibreTune's real exporter wrote.
     // Unset in CI (no LibreTune sibling) — the test skips.

@@ -2,14 +2,32 @@
 
 ## Bundled ECU definition
 
-`definitions/speeduino.ini` is Speeduino's TunerStudio ECU definition, shipped
-for the bundled Speeduino family (ADR 0009). It is taken from
+`definitions/speeduino.ini` is Speeduino's TunerStudio ECU definition
+(`speeduino 202504-dev`), shipped for the bundled Speeduino family (ADR 0009).
+It is taken from
 [speeduino/speeduino](https://github.com/speeduino/speeduino) at commit
 `e4a5c4b40f7a9ad12e35f8fba6adf3320c6370d6` (`reference/speeduino.ini`).
 **Licence:** GPL-2.0, compatible with this repository's GPL-2.0-only licence.
-rusEFI and FOME definitions are fetched from upstream at runtime and
-MegaSquirt MS2/MS3 definitions are imported from the user's own copy; they are
-not bundled in the APK.
+
+The definition catalogue (Settings → Definitions → Add definitions) only
+downloads open-family definitions from upstream at runtime:
+
+- **rusEFI** — [rusefi/rusefi](https://github.com/rusefi/rusefi) definitions
+  from `rusefi.com/online/ini/`, licensed GPL-3.0-or-later with additional
+  terms. Not redistributed in the APK.
+- **FOME** — [FOME-Tech/fome-fw](https://github.com/FOME-Tech/fome-fw)
+  definitions, licensed GPL-3.0-or-later. Not redistributed in the APK.
+- **Speeduino** — [speeduino/speeduino](https://github.com/speeduino/speeduino)
+  `reference/speeduino.ini`, licensed GPL-2.0; the same asset bundled above is
+  also available from upstream at runtime.
+- **MegaSquirt MS2 / MS3** — proprietary EFI Analytics / DIYAutoTune
+  definitions. Never bundled or hosted by the app; the catalogue only links to
+  the firmware package pages at `msextra.com` and imports the user's own
+  `.ini` copy.
+
+The hosted update manifest at `docs/definitions/manifest.json` lists only the
+open families that may be fetched; the app stores the definition's source URL
+and licence so provenance is visible in the detail sheet and About notices.
 
 ## Gauge engine
 
@@ -44,7 +62,8 @@ instance, and drive either the engine's test signal or values pushed from Kotlin
 The curated vector drawables under `app/src/main/res/drawable/ic_*.xml`
 (`dashboard`, `auto_awesome`, `save`, `photo_camera`, `stop`, `content_copy`,
 `attach_file`, `history`, `file_upload`, `undo`, `redo`, `grid`, `background`,
-`reset`, `add`, `share`, `chevron_right`) are path data from Google's
+`reset`, `add`, `share`, `chevron_right`, `tune`, `refresh`, `download`,
+`delete`, `close`, `check`, `info`, `open_in_new`, `visibility_off`) are path data from Google's
 [Material Symbols](https://fonts.google.com/icons), licensed under the Apache
 License, Version 2.0; `ic_align.xml` is a simple original nine-point grid
 drawn for the Align action. They are checked in as small XML drawables instead

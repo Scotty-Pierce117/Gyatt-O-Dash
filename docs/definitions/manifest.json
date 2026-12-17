@@ -1,0 +1,27 @@
+{
+  "schema_version": 1,
+  "definitions": [
+    {
+      "family": "rusEFI",
+      "signature": "rusEFI master.2026.12.16.proteus_f4.3987388026",
+      "revision": 1,
+      "url": "https://rusefi.com/online/ini/rusefi/master/2026/12/16/proteus_f4/3987388026.ini",
+      "licence": "GPL-3.0-or-later",
+      "sha256": "b89b72a30a184458e6a193bd3e5afbc15aea976075295d0a164a00eae3e8f636"
+    },
+    {
+      "family": "FOME",
+      "signature": "rusEFI (FOME) master.2026.12.15.proteus_f4.982284827",
+      "revision": 1,
+      "url": "https://raw.githubusercontent.com/FOME-Tech/fome-fw/master/firmware/tunerstudio/generated/fome_proteus_f4.ini",
+      "licence": "GPL-3.0-or-later"
+    },
+    {
+      "family": "Speeduino",
+      "signature": "speeduino 202504-dev",
+      "revision": 1,
+      "url": "https://raw.githubusercontent.com/speeduino/speeduino/master/reference/speeduino.ini",
+      "licence": "GPL-2.0"
+    }
+  ]
+}

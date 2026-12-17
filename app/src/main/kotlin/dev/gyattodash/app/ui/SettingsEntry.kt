@@ -52,6 +52,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
@@ -130,6 +131,10 @@ internal fun SettingsScreen(
     onCrashLogCleared: () -> Unit = {},
     /** Bumped by the shell when the crash report changed elsewhere. */
     refreshToken: Int = 0,
+    /** Opens Settings → Definitions (Spec #98, Ticket B). */
+    onOpenDefinitions: () -> Unit = {},
+    /** The active definition's signature, when one is set. */
+    activeDefinitionSignature: String? = null,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -611,6 +616,57 @@ internal fun SettingsScreen(
                 }
 
                 SettingsCard(
+                    title = "ECU definitions",
+                    icon = {
+                        Icon(
+                            painterResource(R.drawable.ic_tune),
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    },
+                ) {
+                    Text(
+                        if (activeDefinitionSignature != null) {
+                            "Active definition: $activeDefinitionSignature"
+                        } else {
+                            "No active definition is set yet."
+                        },
+                        style = MaterialTheme.typography.titleSmall,
+                        maxLines = 2,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "Choose the active ECU definition, manage installed definitions, " +
+                            "import an .ini from your device, or add one from the definition catalogue.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    FilledTonalButton(
+                        onClick = onOpenDefinitions,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(20.dp),
+                    ) {
+                        Text("Open definitions")
+                        Spacer(Modifier.width(8.dp))
+                        Icon(
+                            painterResource(R.drawable.ic_chevron_right),
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "Bundled: Speeduino speeduino.ini (GPL-2.0, from speeduino/speeduino). " +
+                            "rusEFI and FOME definitions are downloaded from upstream " +
+                            "(GPL-3.0-or-later); MegaSquirt MS2/MS3 are linked for your own " +
+                            ".ini import. See NOTICE.md.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+
+                SettingsCard(
                     title = "Diagnostics",
                     icon = { Icon(Icons.Filled.Build, contentDescription = null, modifier = Modifier.size(18.dp)) },
                 ) {
@@ -774,6 +830,16 @@ internal fun SettingsScreen(
                         "A peer editor and author for LibreTune dashboard clusters: import a " +
                             ".gdash bundle, tune gauges and dashboards on the phone, author new " +
                             "ones with AI, and export it back — it never writes to the ECU.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "ECU definition licences: the bundled Speeduino definition is GPL-2.0 " +
+                            "from speeduino/speeduino; rusEFI and FOME definitions are " +
+                            "GPL-3.0-or-later and fetched from upstream at runtime; MegaSquirt " +
+                            "MS2/MS3 definitions are proprietary and imported from your own " +
+                            "copy. See NOTICE.md for attribution.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

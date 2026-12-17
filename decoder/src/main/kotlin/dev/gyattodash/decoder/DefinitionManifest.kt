@@ -24,6 +24,8 @@ data class DefinitionManifestEntry(
     val revision: Int,
     val url: String,
     val licence: String,
+    /** Optional lower-case hex SHA-256 of the `.ini` at [url]. */
+    val sha256: String? = null,
 )
 
 /** One hosted entry that is newer than — or absent from — what the phone stores. */
@@ -33,6 +35,8 @@ data class DefinitionUpdate(
     val revision: Int,
     val url: String,
     val licence: String,
+    /** Optional lower-case hex SHA-256 of the `.ini` at [url]. */
+    val sha256: String? = null,
     /** The newest installed revision of this signature, or null when none is installed. */
     val installedRevision: Int?,
     /** The id of that installed definition, or null when none is installed. */
@@ -82,6 +86,7 @@ data class DefinitionManifest(
                     revision = hosted.revision,
                     url = hosted.url,
                     licence = hosted.licence,
+                    sha256 = hosted.sha256,
                     installedRevision = newest?.revision,
                     installedDefinitionId = newest?.id,
                 )
@@ -162,12 +167,25 @@ data class DefinitionManifest(
                 ?: throw DefinitionManifestException("$subject has no positive `revision`.")
             val url = requiredString("url")
             val licence = requiredString("licence")
+            val sha256 = when (val raw = entry["sha256"]) {
+                null -> null
+                is kotlinx.serialization.json.JsonNull -> null
+                else -> {
+                    val primitive = raw as? JsonPrimitive
+                    val text = primitive?.takeIf { it.isString }?.contentOrNull?.trim()
+                    if (text.isNullOrEmpty()) {
+                        throw DefinitionManifestException("$subject has an invalid `sha256`.")
+                    }
+                    text.lowercase()
+                }
+            }
             return DefinitionManifestEntry(
                 family = family,
                 signature = signature,
                 revision = revision,
                 url = url,
                 licence = licence,
+                sha256 = sha256,
             )
         }
     }

@@ -152,6 +152,11 @@ fun DashboardScreen(
     /** Orientation and frame-aspect changes; unreachable in a staged preview. */
     onOrientation: (String) -> Unit = {},
     onAspect: (Double?) -> Unit = {},
+    /** The connected ECU's reported signature, or null when the link stops. */
+    onEcuSignature: (String?) -> Unit = {},
+    /** Opens Settings → Definitions over the live dashboard (connected ECU stays linked). */
+    onOpenDefinitions: () -> Unit = {},
+    activeDefinitionSignature: String? = null,
     /** Non-null while a pasted dashboard is staged for a read-only preview. */
     preview: StagedPreviewUi? = null,
 ) {
@@ -411,6 +416,17 @@ fun DashboardScreen(
     val linkState by (supervisor?.state ?: idleState).collectAsState()
     LaunchedEffect(linkState) {
         if (linkState !is LinkState.Failed) dismissedFailure = null
+    }
+    // Spec #98 Ticket B: read the reported signature as soon as the link is
+    // live and hand it to the shell (never the .ini — the ECU only reports it).
+    LaunchedEffect(linkState) {
+        when (val state = linkState) {
+            is LinkState.Live -> {
+                state.signature?.trim()?.takeIf { it.isNotEmpty() }?.let(onEcuSignature)
+            }
+            LinkState.Idle, is LinkState.Failed -> onEcuSignature(null)
+            LinkState.Connecting, is LinkState.Reconnecting -> Unit
+        }
     }
 
     DisposableEffect(supervisor) {
@@ -868,6 +884,8 @@ fun DashboardScreen(
             authoringConfig = authoringConfig,
             onSettings = onSettings,
             onAuthoringConfig = onAuthoringConfig,
+            onOpenDefinitions = onOpenDefinitions,
+            activeDefinitionSignature = activeDefinitionSignature,
             onClose = { session = session.copy(settingsOpen = false) },
         )
 
@@ -2142,6 +2160,8 @@ private fun DashboardSettingsHost(
     authoringConfig: dev.gyattodash.decoder.LlmProviderConfig,
     onSettings: (Settings) -> Unit,
     onAuthoringConfig: (dev.gyattodash.decoder.LlmProviderConfig) -> Unit,
+    onOpenDefinitions: () -> Unit,
+    activeDefinitionSignature: String?,
     onClose: () -> Unit,
 ) {
     if (settingsOpen) {
@@ -2155,6 +2175,11 @@ private fun DashboardSettingsHost(
             onDynamicColor = { onSettings(settings.copy(dynamicColor = it)) },
             onAuthoringConfig = onAuthoringConfig,
             onBack = onClose,
+            onOpenDefinitions = {
+                onClose()
+                onOpenDefinitions()
+            },
+            activeDefinitionSignature = activeDefinitionSignature,
         )
     }
 }

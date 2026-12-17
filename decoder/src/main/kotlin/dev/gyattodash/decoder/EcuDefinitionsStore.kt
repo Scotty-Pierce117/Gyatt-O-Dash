@@ -72,23 +72,33 @@ class EcuDefinitionsStore(private val root: File) {
     }
 
     /** The visible definitions grouped family → signature → revisions. */
-    fun listGrouped(includeHidden: Boolean = false): List<FamilyGroup> {
-        val byFamily = definitions(includeHidden).groupBy { it.family }
-        return EcuFamily.values().mapNotNull { family ->
-            val inFamily = byFamily[family] ?: return@mapNotNull null
-            val signatures = inFamily
-                .groupBy { it.signature }
-                .entries
-                .sortedWith(compareBy({ it.key.lowercase() }, { it.key }))
-                .map { (signature, list) ->
-                    SignatureGroup(
-                        signature = signature,
-                        definitions = list.sortedWith(
-                            compareByDescending<EcuDefinition> { it.revision }.thenBy { it.id },
-                        ),
-                    )
-                }
-            FamilyGroup(family, signatures)
+    fun listGrouped(includeHidden: Boolean = false): List<FamilyGroup> =
+        group(definitions(includeHidden))
+
+    companion object {
+        /**
+         * Pure grouping for a caller that already holds the definition list (the
+         * UI loads the index once off the main thread): family → signature →
+         * newest revision first.
+         */
+        fun group(definitions: List<EcuDefinition>): List<FamilyGroup> {
+            val byFamily = definitions.groupBy { it.family }
+            return EcuFamily.values().mapNotNull { family ->
+                val inFamily = byFamily[family] ?: return@mapNotNull null
+                val signatures = inFamily
+                    .groupBy { it.signature }
+                    .entries
+                    .sortedWith(compareBy({ it.key.lowercase() }, { it.key }))
+                    .map { (signature, list) ->
+                        SignatureGroup(
+                            signature = signature,
+                            definitions = list.sortedWith(
+                                compareByDescending<EcuDefinition> { it.revision }.thenBy { it.id },
+                            ),
+                        )
+                    }
+                FamilyGroup(family, signatures)
+            }
         }
     }
 

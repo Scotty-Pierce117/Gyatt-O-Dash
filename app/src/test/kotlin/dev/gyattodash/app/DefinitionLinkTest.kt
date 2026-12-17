@@ -206,6 +206,45 @@ class DefinitionLinkTest {
     }
 
     @Test
+    fun `deleting a linked definition names the linked dashboards and they keep working`() {
+        val store = newStore()
+        val definitionId = installRusefi(store, revision = 2)
+        val first = (store.importText(fixtureText()) as ImportResult.Ok).entry
+        assertEquals(listOf(first.id), store.linkedDashboards(definitionId).map { it.id })
+
+        val snapshotBefore = store.bundleText(first.id)!!
+        val channelsBefore = Bundle.parse(snapshotBefore).channels
+        assertTrue(store.definitions.delete(definitionId))
+
+        // The definition is gone; the linked dashboard keeps its frozen snapshot
+        // and still opens, with only its link left pointing at the deleted id.
+        assertNull(store.definitions.definition(definitionId))
+        assertEquals(definitionId, store.entry(first.id)!!.definitionId)
+        val opened = store.open(first.id)
+        assertTrue(opened is OpenResult.Ready)
+        val bundle = (opened as OpenResult.Ready).bundle
+        assertEquals(channelsBefore, bundle.channels)
+        assertEquals(snapshotBefore, store.bundleText(first.id))
+    }
+
+    @Test
+    fun `the delete warning names linked dashboards and says they keep working`() {
+        val store = newStore()
+        val definitionId = installRusefi(store, revision = 1)
+        val entry = (store.importText(fixtureText()) as ImportResult.Ok).entry
+        val definition = store.definitions.definition(definitionId)!!
+
+        val warning = deleteWarning(definition, store.linkedDashboards(definitionId))
+        assertTrue(warning, warning.contains(fixtureSignature))
+        assertTrue(warning, warning.contains(entry.name))
+        assertTrue(warning, warning.contains("snapshots", ignoreCase = true))
+        assertTrue(warning, warning.contains("keep working", ignoreCase = true))
+
+        val unlinked = deleteWarning(definition, emptyList())
+        assertTrue(unlinked, !unlinked.contains(entry.name))
+    }
+
+    @Test
     fun `an older library index without link fields decodes as unlinked`() {
         val old = """
             {

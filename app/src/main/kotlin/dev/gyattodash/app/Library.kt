@@ -382,6 +382,14 @@ class LibraryStore(
     fun definitionLink(id: String): EntryDefinitionLink? = entry(id)?.definitionLink
 
     /**
+     * The dashboards linked to definition [definitionId]. Deleting a definition
+     * warns and names these; they keep their own frozen snapshots and keep
+     * working unchanged.
+     */
+    fun linkedDashboards(definitionId: String): List<LibraryEntry> =
+        entries().filter { it.definitionId == definitionId }
+
+    /**
      * Resolves a signature against the visible stored definitions. An exact
      * match wins over trimmed, which wins over case-insensitive; the newest
      * revision wins a signature, and a tie at that revision stays unlinked
