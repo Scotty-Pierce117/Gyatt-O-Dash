@@ -441,6 +441,7 @@ internal fun App(
         mutableStateOf(CrashLog.read(context)?.let(::crashBannerText))
     }
     var message by remember { mutableStateOf<String?>(null) }
+    var conversionNotice by remember { mutableStateOf<ConversionSummaryNotice?>(null) }
     var pendingUndo by remember { mutableStateOf<PendingUndo?>(null) }
     var crashLogEpoch by remember { mutableStateOf(0) }
     val scope = rememberCoroutineScope()
@@ -1238,6 +1239,10 @@ internal fun App(
                         refreshToken = crashLogEpoch,
                         onOpenDefinitions = { definitionsOpen = true },
                         activeDefinitionSignature = activeDefinition?.signature,
+                        unmappedWarningsEnabled = settings.unmappedWarningsEnabled,
+                        onUnmappedWarnings = {
+                            onSettings(settings.copy(unmappedWarningsEnabled = it))
+                        },
                     )
                 }
             }
@@ -1346,6 +1351,14 @@ internal fun App(
                     onEcuSignature = reportConnectedSignature,
                     onOpenDefinitions = { definitionsOpen = true },
                     activeDefinition = activeDefinition,
+                    storedDefinitions = definitionsById.values.toList(),
+                    onOpenConverted = { converted, summary ->
+                        entries = store.entries()
+                        openId = converted.id
+                        selectedTab = AppTab.Dashboards
+                        conversionNotice = ConversionSummaryNotice(converted.name, summary)
+                        scope.launch(Dispatchers.IO) { store.markOpened(converted.id) }
+                    },
                 )
             }
         }
@@ -1416,6 +1429,14 @@ internal fun App(
                 },
             )
         }
+    }
+
+    conversionNotice?.let { notice ->
+        ConversionSummaryDialog(
+            entryName = notice.entryName,
+            summary = notice.summary,
+            onDismiss = { conversionNotice = null },
+        )
     }
 
     // Orientation is a property of the dashboard being viewed, not of the app.

@@ -11,6 +11,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -18,6 +20,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -53,8 +56,12 @@ internal fun DefinitionDetailSheet(
     onDelete: () -> Unit,
     onUpdate: (DefinitionUpdate) -> Unit,
     onCancelUpdate: () -> Unit,
+    /** Edits a Derived definition's name (Spec #98 Ticket D: editable in the sheet). */
+    onRename: (String) -> Unit = {},
 ) {
     var confirmDelete by remember(definition.id) { mutableStateOf(false) }
+    var renaming by remember(definition.id) { mutableStateOf(false) }
+    var nameDraft by remember(definition.id) { mutableStateOf(definition.name) }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -80,6 +87,7 @@ internal fun DefinitionDetailSheet(
             )
             Spacer(Modifier.height(12.dp))
 
+            DetailField("Name", definition.name)
             DetailField("Family", definition.family.label)
             DetailField("Channels", "${definition.channelCount} channels")
             DetailField("Revision", "${definition.revision}")
@@ -136,6 +144,25 @@ internal fun DefinitionDetailSheet(
                     Text("Set active")
                 }
             }
+            if (definition.provenance == DefinitionProvenance.DERIVED) {
+                Spacer(Modifier.height(8.dp))
+                OutlinedButton(
+                    onClick = {
+                        nameDraft = definition.name
+                        renaming = true
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(20.dp),
+                ) {
+                    Icon(
+                        Icons.Filled.Edit,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text("Edit name")
+                }
+            }
             Spacer(Modifier.height(8.dp))
             if (definition.provenance == DefinitionProvenance.BUNDLED) {
                 OutlinedButton(
@@ -168,6 +195,36 @@ internal fun DefinitionDetailSheet(
                 }
             }
         }
+    }
+
+    if (renaming) {
+        AlertDialog(
+            onDismissRequest = { renaming = false },
+            title = { Text("Edit definition name") },
+            text = {
+                OutlinedTextField(
+                    value = nameDraft,
+                    onValueChange = { nameDraft = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    label = { Text("Name") },
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = nameDraft.trim().isNotEmpty(),
+                    onClick = {
+                        renaming = false
+                        onRename(nameDraft)
+                    },
+                ) { Text("Save") }
+            },
+            dismissButton = {
+                TextButton(onClick = { renaming = false }) { Text("Cancel") }
+            },
+            shape = RoundedCornerShape(28.dp),
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        )
     }
 
     if (confirmDelete) {

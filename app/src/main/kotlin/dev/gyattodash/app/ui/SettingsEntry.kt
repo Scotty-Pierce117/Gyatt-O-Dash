@@ -135,6 +135,9 @@ internal fun SettingsScreen(
     onOpenDefinitions: () -> Unit = {},
     /** The active definition's signature, when one is set. */
     activeDefinitionSignature: String? = null,
+    /** Unmapped-channel warnings (Spec #98 Ticket D), on unless turned off. */
+    unmappedWarningsEnabled: Boolean = true,
+    onUnmappedWarnings: (Boolean) -> Unit = {},
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -653,6 +656,26 @@ internal fun SettingsScreen(
                             painterResource(R.drawable.ic_chevron_right),
                             contentDescription = null,
                             modifier = Modifier.size(18.dp),
+                        )
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                "Unmapped channel warnings",
+                                style = MaterialTheme.typography.titleSmall,
+                            )
+                            Text(
+                                "Show the dashboard banner and palette badges when channels " +
+                                    "are missing from the active definition. Off disables them permanently.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Switch(
+                            checked = unmappedWarningsEnabled,
+                            onCheckedChange = onUnmappedWarnings,
                         )
                     }
                     Spacer(Modifier.height(8.dp))

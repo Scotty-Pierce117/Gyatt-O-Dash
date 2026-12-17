@@ -8,6 +8,7 @@ import dev.gyattodash.decoder.Bundle
 import dev.gyattodash.decoder.BundleException
 import dev.gyattodash.decoder.Bundles
 import dev.gyattodash.decoder.DashboardSummary
+import dev.gyattodash.decoder.DefinitionConversion
 import dev.gyattodash.decoder.DefinitionMatching
 import dev.gyattodash.decoder.DocumentException
 import dev.gyattodash.decoder.DocumentStore
@@ -30,6 +31,7 @@ import dev.gyattodash.decoder.writeAtomically
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import java.io.File
 import java.io.IOException
 import java.time.Instant
@@ -193,6 +195,28 @@ sealed interface RestoreResult {
     data class Ok(val entry: LibraryEntry) : RestoreResult
 
     data class Failed(val message: String) : RestoreResult
+}
+
+/** Preparing definition conversion (Spec #98 Ticket D): plan + suggested name, or why not. */
+sealed interface ConversionPlanResult {
+    data class Ok(
+        val plan: DefinitionConversion.ConversionPlan,
+        val suggestedName: String,
+        val entryName: String,
+        val target: EcuDefinition,
+    ) : ConversionPlanResult
+
+    data class Refused(val message: String) : ConversionPlanResult
+}
+
+/** Applying conversion: the new library entry plus its mapped/left/dropped summary, or why not. */
+sealed interface ConvertResult {
+    data class Ok(
+        val entry: LibraryEntry,
+        val summary: DefinitionConversion.ConversionSummary,
+    ) : ConvertResult
+
+    data class Failed(val message: String) : ConvertResult
 }
 
 /** What a trashed entry's metadata file carries (issue #84). */
@@ -659,6 +683,140 @@ class LibraryStore(
     fun load(entry: LibraryEntry): Bundle? = when (val opened = open(entry.id)) {
         is OpenResult.Ready -> opened.bundle
         is OpenResult.Unreadable -> null
+    }
+
+    // -- definition conversion (Spec #98, Ticket D) -----------------------------
+
+    private data class PreparedConversion(
+        val entry: LibraryEntry,
+        val target: EcuDefinition,
+        val dash: JsonObject,
+        val gauges: List<JsonObject>,
+        val plan: DefinitionConversion.ConversionPlan,
+        val suggestedName: String,
+    )
+
+    private sealed interface ConversionPrep {
+        data class Ready(val value: PreparedConversion) : ConversionPrep
+        data class Refused(val message: String) : ConversionPrep
+    }
+
+    private fun prepareConversion(entryId: String, activeDefinitionId: String?): ConversionPrep {
+        val entry = entry(entryId)
+            ?: return ConversionPrep.Refused("That dashboard is not in the library any more.")
+        val target = activeDefinition(activeDefinitionId)
+            ?: return ConversionPrep.Refused(ActiveDefinition.NONE_MESSAGE)
+        val docs = documentsFor(entryId)
+        val dash = docs.dashDocument(entryId)
+            ?: return ConversionPrep.Refused("This dashboard has no readable document to convert.")
+        val gauges = try {
+            docs.gaugeDocumentsChecked(entryId)
+        } catch (e: DocumentException) {
+            return ConversionPrep.Refused(
+                e.message ?: "This dashboard's gauge documents could not be read.",
+            )
+        } catch (e: Exception) {
+            return ConversionPrep.Refused(
+                "This dashboard's gauge documents could not be read: ${e.message}",
+            )
+        }
+        val snapshot = docs.storedManifest(entryId)
+            ?: return ConversionPrep.Refused(
+                "This dashboard has no readable channel snapshot to convert from.",
+            )
+        val plan = DefinitionConversion.plan(snapshot, target.channels, dash, gauges)
+        val suggested = DefinitionConversion.convertedName(entry.name, entries().map { it.name })
+        return ConversionPrep.Ready(
+            PreparedConversion(entry, target, dash, gauges, plan, suggested),
+        )
+    }
+
+    /**
+     * Prepares definition conversion for [entryId] against the active definition
+     * [activeDefinitionId]: the mapping plan and the collision-free
+     * `<Name> (converted)` suggestion. Reads only; the entry and its link are
+     * untouched.
+     */
+    fun conversionPlan(entryId: String, activeDefinitionId: String?): ConversionPlanResult =
+        when (val prep = prepareConversion(entryId, activeDefinitionId)) {
+            is ConversionPrep.Refused -> ConversionPlanResult.Refused(prep.message)
+            is ConversionPrep.Ready -> ConversionPlanResult.Ok(
+                plan = prep.value.plan,
+                suggestedName = prep.value.suggestedName,
+                entryName = prep.value.entry.name,
+                target = prep.value.target,
+            )
+        }
+
+    /**
+     * Applies [choices] and stages a **new** library entry against the active
+     * definition's frozen snapshot, named from [nameOverride] or the
+     * collision-free `<Name> (converted)` suggestion. The converted dash and
+     * gauges carry the mappings; left-unmapped bindings stay as written and
+     * skipped bindings are dropped. The original entry, its snapshot and its
+     * definition link are never modified.
+     */
+    fun convert(
+        entryId: String,
+        activeDefinitionId: String?,
+        choices: Map<String, DefinitionConversion.ConversionChoice>,
+        nameOverride: String? = null,
+    ): ConvertResult {
+        val prep = when (val prepared = prepareConversion(entryId, activeDefinitionId)) {
+            is ConversionPrep.Refused -> return ConvertResult.Failed(prepared.message)
+            is ConversionPrep.Ready -> prepared.value
+        }
+        val cleanOverride = nameOverride?.trim()?.takeIf { it.isNotEmpty() }
+        if (cleanOverride != null && cleanOverride.length > MAX_DASHBOARD_NAME_LENGTH) {
+            return ConvertResult.Failed(
+                "Names are limited to $MAX_DASHBOARD_NAME_LENGTH characters.",
+            )
+        }
+        val finalName = cleanOverride
+            ?: DefinitionConversion.convertedName(prep.entry.name, entries().map { it.name })
+        val outcome = DefinitionConversion.apply(prep.plan, prep.dash, prep.gauges, choices)
+        val convertedDash = JsonObject(outcome.dash + ("name" to JsonPrimitive(finalName)))
+        var createdId: String? = null
+        return try {
+            val created = documents.createConverted(
+                name = finalName,
+                definition = prep.target,
+                dash = convertedDash,
+                gauges = outcome.gauges,
+                orientation = prep.entry.orientation,
+                viewport = documents.viewportHint(entryId),
+            )
+            createdId = created.id
+            val link = EntryDefinitionLink(prep.target.id, prep.target.revision)
+            val entry = LibraryEntry(
+                id = created.id,
+                name = created.summary.name,
+                importedAt = Instant.now().toString(),
+                pages = created.summary.pages,
+                gauges = created.summary.gauges,
+                instances = created.summary.instances,
+                orientation = created.orientation,
+                aspect = prep.entry.aspect,
+                signature = prep.target.signature,
+                definitionId = link.definitionId,
+                definitionVersion = link.version,
+            )
+            synchronized(indexLock) {
+                val index = readIndex()
+                writeIndex(
+                    index.copy(
+                        entries = index.entries.filterNot { it.id == entry.id } + entry,
+                    ),
+                )
+            }
+            ConvertResult.Ok(entry, outcome.summary)
+        } catch (e: BundleException) {
+            createdId?.let { documents.entryDir(it).deleteRecursively() }
+            ConvertResult.Failed(e.message ?: "The dashboard could not be converted.")
+        } catch (e: Exception) {
+            createdId?.let { documents.entryDir(it).deleteRecursively() }
+            ConvertResult.Failed("The dashboard could not be converted: ${e.message}")
+        }
     }
 
     /**

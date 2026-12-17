@@ -332,6 +332,37 @@ class EcuDefinitionsStore(private val root: File) {
         }
     }
 
+    /**
+     * Edits a derived definition's display name (Spec #98 Ticket D: a Derived
+     * definition is editable in the detail sheet). Its family, signature,
+     * channels and id stay as they are; other provenances refuse edits here.
+     */
+    fun renameDerived(id: String, name: String): InstallResult {
+        val clean = name.trim()
+        if (clean.isEmpty()) return InstallResult.Refused("A definition needs a name.")
+        return synchronized(lock) {
+            try {
+                val index = readIndex()
+                val target = index.definitions.firstOrNull { it.id == id }
+                    ?: return InstallResult.Refused("That definition is not installed any more.")
+                if (target.provenance != DefinitionProvenance.DERIVED) {
+                    return InstallResult.Refused("Only derived definitions can be edited.")
+                }
+                val updated = target.copy(name = clean)
+                writeIndex(
+                    EcuDefinitionsIndex(
+                        index.definitions.map { if (it.id == id) updated else it },
+                    ),
+                )
+                InstallResult.Ok(updated)
+            } catch (e: Exception) {
+                InstallResult.Refused(
+                    "The definition could not be updated: ${e.message ?: "storage failed"}",
+                )
+            }
+        }
+    }
+
     // -- visibility and deletion ---------------------------------------------
 
     /** Hides a bundled definition (it stays in the index so seeding won't revive it). */

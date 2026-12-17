@@ -43,6 +43,12 @@ data class Settings(
      * (Ticket B) writes it, and authoring/conversion (Ticket C) reads it.
      */
     val activeDefinitionId: String? = null,
+    /**
+     * Unmapped-channel warnings (Spec #98, Ticket D): the dismissible dashboard
+     * banner and palette badges/warnings. On by default; turning it off hides
+     * them permanently across restarts.
+     */
+    val unmappedWarningsEnabled: Boolean = true,
 )
 
 /**
@@ -93,5 +99,9 @@ class SettingsStore(private val root: File) {
 
     fun setActiveDefinition(id: String?) {
         save(load().copy(activeDefinitionId = id?.trim()?.takeIf { it.isNotEmpty() }))
+    }
+
+    fun setUnmappedWarnings(enabled: Boolean) {
+        save(load().copy(unmappedWarningsEnabled = enabled))
     }
 }

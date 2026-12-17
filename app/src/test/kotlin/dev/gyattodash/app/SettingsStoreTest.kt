@@ -157,6 +157,34 @@ class SettingsStoreTest {
     }
 
     @Test
+    fun `unmapped warnings are on by default and the permanent off switch survives a restart`() {
+        val root = tmp.newFolder("unmapped-warnings")
+        assertEquals(true, SettingsStore(root).load().unmappedWarningsEnabled)
+
+        SettingsStore(root).setUnmappedWarnings(false)
+
+        assertEquals(false, SettingsStore(root).load().unmappedWarningsEnabled)
+        val text = File(root, "settings.json").readText()
+        assertTrue(
+            "the permanent off choice must be written: $text",
+            text.contains("\"unmappedWarningsEnabled\": false"),
+        )
+        // Other settings survive the toggle and it can be turned back on.
+        SettingsStore(root).setPollHz(5)
+        assertEquals(5, SettingsStore(root).load().pollHz)
+        assertEquals(false, SettingsStore(root).load().unmappedWarningsEnabled)
+        SettingsStore(root).setUnmappedWarnings(true)
+        assertEquals(true, SettingsStore(root).load().unmappedWarningsEnabled)
+    }
+
+    @Test
+    fun `an older settings file without the warnings field decodes it as on`() {
+        val root = tmp.newFolder("old-warnings-settings")
+        File(root, "settings.json").writeText("""{ "pollHz": 10 }""")
+        assertEquals(true, SettingsStore(root).load().unmappedWarningsEnabled)
+    }
+
+    @Test
     fun `a corrupt file falls back to the defaults`() {
         val root = tmp.newFolder("corrupt")
         File(root, "settings.json").writeText("{ this is not json")

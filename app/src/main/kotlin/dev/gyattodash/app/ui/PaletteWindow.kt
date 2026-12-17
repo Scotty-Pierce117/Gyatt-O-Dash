@@ -168,6 +168,7 @@ internal fun PaletteWindowScreen(
     store: LibraryStore,
     expansion: PaletteExpansion,
     activeDefinitionId: String? = null,
+    warningsEnabled: Boolean = true,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -201,6 +202,13 @@ internal fun PaletteWindowScreen(
     }
     val channels = remember(activeDefinition) {
         ActiveDefinition.channelList(activeDefinition)
+    }
+    val warningIds = remember(entries, activeDefinition, warningsEnabled) {
+        if (warningsEnabled) {
+            PaletteDefinitionWarnings.warningEntryIds(entries, activeDefinition)
+        } else {
+            emptySet()
+        }
     }
 
     fun refresh() {
@@ -542,6 +550,7 @@ internal fun PaletteWindowScreen(
                                     title = entry.name,
                                     detail = "Factory · ${entry.rendererId ?: "gauge"}",
                                     selected = selection.preview?.key == "entry:${entry.id}",
+                                    warning = if (entry.id in warningIds) "Missing" else null,
                                     onClick = { selectEntry(entry) },
                                     onLongClick = { actionsFor = entry },
                                 )
@@ -581,6 +590,7 @@ internal fun PaletteWindowScreen(
                             title = entry.name,
                             detail = entry.rendererId ?: "gauge",
                             selected = selection.preview?.key == "entry:${entry.id}",
+                            warning = if (entry.id in warningIds) "Missing" else null,
                             onClick = { selectEntry(entry) },
                             onLongClick = { actionsFor = entry },
                         )
@@ -714,6 +724,22 @@ internal fun PaletteWindowScreen(
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
+                                val missing = if (warningsEnabled) {
+                                    PaletteDefinitionWarnings.missingChannels(
+                                        shown.document,
+                                        activeDefinition,
+                                    )
+                                } else {
+                                    emptyList()
+                                }
+                                if (missing.isNotEmpty()) {
+                                    Text(
+                                        "Missing from the active definition: " +
+                                            "${missing.joinToString(", ")} — this gauge renders unbound.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.error,
+                                    )
+                                }
                             }
                         }
                         Spacer(Modifier.height(8.dp))
@@ -1143,6 +1169,7 @@ private fun PaletteRow(
     title: String,
     detail: String,
     selected: Boolean,
+    warning: String? = null,
     onClick: () -> Unit,
     onLongClick: (() -> Unit)? = null,
 ) {
@@ -1204,13 +1231,24 @@ private fun PaletteRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(modifier = Modifier.weight(1f)) {
-            Text(
-                title,
-                style = MaterialTheme.typography.bodyLarge,
-                color = contentColor,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    title,
+                    modifier = Modifier.weight(1f),
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = contentColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (warning != null) {
+                    Spacer(Modifier.width(6.dp))
+                    Badge(
+                        warning,
+                        MaterialTheme.colorScheme.errorContainer,
+                        MaterialTheme.colorScheme.onErrorContainer,
+                    )
+                }
+            }
             Text(
                 detail,
                 style = MaterialTheme.typography.bodySmall,

@@ -84,6 +84,7 @@ import dev.gyattodash.app.ui.captureThumbnail
 import dev.gyattodash.decoder.Backgrounds
 import dev.gyattodash.decoder.Bundle
 import dev.gyattodash.decoder.ChannelEntry
+import dev.gyattodash.decoder.DefinitionConversion
 import dev.gyattodash.decoder.DocumentStore
 import dev.gyattodash.decoder.EcuDefinition
 import dev.gyattodash.decoder.EditSession
@@ -159,6 +160,10 @@ fun DashboardScreen(
     onOpenDefinitions: () -> Unit = {},
     /** The one active ECU definition: remap list and live signature mismatch. */
     activeDefinition: EcuDefinition? = null,
+    /** Stored definitions, for the warning's derived-on-demand offer. */
+    storedDefinitions: List<EcuDefinition> = emptyList(),
+    /** Opens a newly converted entry and reports its conversion summary. */
+    onOpenConverted: (LibraryEntry, DefinitionConversion.ConversionSummary) -> Unit = { _, _ -> },
     /** Non-null while a pasted dashboard is staged for a read-only preview. */
     preview: StagedPreviewUi? = null,
 ) {
@@ -1095,6 +1100,20 @@ fun DashboardScreen(
                 pendingRemap = null
             },
             onDismiss = { pendingRemap = null },
+        )
+
+        DefinitionConversionHost(
+            modifier = Modifier.fillMaxSize(),
+            entry = entry,
+            bundle = bundle,
+            dash = dashDoc,
+            activeDefinition = activeDefinition,
+            storedDefinitions = storedDefinitions,
+            settings = settings,
+            onSettings = onSettings,
+            store = store,
+            previewMode = previewMode,
+            onOpenConverted = onOpenConverted,
         )
 
         // The never-silently-lose contract's deliberate-exit guard (issue #62):
@@ -2182,6 +2201,8 @@ private fun DashboardSettingsHost(
                 onOpenDefinitions()
             },
             activeDefinitionSignature = activeDefinitionSignature,
+            unmappedWarningsEnabled = settings.unmappedWarningsEnabled,
+            onUnmappedWarnings = { onSettings(settings.copy(unmappedWarningsEnabled = it)) },
         )
     }
 }

@@ -278,6 +278,31 @@ class EcuDefinitionsStoreTest {
     }
 
     @Test
+    fun `a derived definition is editable while other provenances refuse edits`() {
+        val store = newStore()
+        val manifest = ChannelManifest(blockSize = 8, entries = emptyList())
+        val derived = (store.deriveFromManifest(
+            signature = "Dash ECU 1.0",
+            manifest = manifest,
+            name = "Original name",
+        ) as EcuDefinitionsStore.InstallResult.Ok).definition
+        val renamed = store.renameDerived(derived.id, "  Track car  ")
+
+        assertTrue(renamed is EcuDefinitionsStore.InstallResult.Ok, "got $renamed")
+        val updated = (renamed as EcuDefinitionsStore.InstallResult.Ok).definition
+        assertEquals("Track car", updated.name)
+        assertEquals(EcuFamily.DERIVED, updated.family)
+        assertEquals(DefinitionProvenance.DERIVED, updated.provenance)
+        assertEquals("Dash ECU 1.0", updated.signature)
+        assertEquals("Track car", newStore().definition(derived.id)!!.name)
+
+        assertTrue(store.renameDerived(derived.id, " ") is EcuDefinitionsStore.InstallResult.Refused)
+        assertTrue(store.renameDerived("missing", "Name") is EcuDefinitionsStore.InstallResult.Refused)
+        val importedDef = imported(store, ms3Ini, fileName = "ms3.ini")
+        assertTrue(store.renameDerived(importedDef.id, "Nope") is EcuDefinitionsStore.InstallResult.Refused)
+    }
+
+    @Test
     fun `bundled definitions hide instead of delete and imported or derived ones delete`() {
         val store = newStore()
         store.seedBundled(mapOf("speeduino.ini" to speeduinoIni))

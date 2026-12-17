@@ -557,6 +557,58 @@ class DocumentStore(private val root: File) {
     }
 
     /**
+     * Creates a converted dashboard entry (Spec #98 Ticket D): a new entry
+     * carrying the supplied documents against [definition]'s frozen channels
+     * snapshot, with its source identity and the supplied orientation/viewport
+     * hints. It has no Baseline, exactly like a from-scratch entry, and the
+     * converted dash name is already written by the caller. The source entry is
+     * only read; a failed write removes the partial new entry.
+     */
+    fun createConverted(
+        name: String,
+        definition: EcuDefinition,
+        dash: JsonObject,
+        gauges: List<JsonObject>,
+        orientation: String = "sensor",
+        viewport: JsonElement? = null,
+    ): AuthoredEntry {
+        val id = firstFree(Manifests.slug(name))
+        val cleanOrientation = orientation.takeIf { it in ORIENTATIONS } ?: "sensor"
+        val hints = JsonObject(
+            buildMap {
+                put("source", definitionSource(definition))
+                viewport?.let { put("viewport", it) }
+                put("orientation", JsonPrimitive(cleanOrientation))
+            },
+        )
+        root.mkdirs()
+        entryDir(id).mkdirs()
+        gaugeDir(id).mkdirs()
+        try {
+            writeDocuments(id, dash, gauges)
+            writeAtomically(channelsFile(id), definitionChannels(definition))
+            writeAtomically(manifestFile(id), hints.toString())
+        } catch (e: Exception) {
+            entryDir(id).deleteRecursively()
+            throw e
+        }
+        return AuthoredEntry(
+            id = id,
+            summary = summary(id) ?: error("the converted documents just written could not be read"),
+            signature = definition.signature,
+            orientation = cleanOrientation,
+        )
+    }
+
+    /** The source entry's viewport hint, for carrying a converted entry's frame. */
+    fun viewportHint(id: String): JsonElement? =
+        (envelopeRoot(id) ?: manifestRoot(id))
+            ?.get("viewport")
+            ?.takeUnless { it is JsonNull }
+
+    private val ORIENTATIONS = setOf("landscape", "portrait", "sensor")
+
+    /**
      * The entry's stored channel manifest, whether it came from an imported
      * Baseline (or a legacy bundle) or a phone-authored clone: the source for
      * a Derived definition (Spec #98). Null when the entry has no readable

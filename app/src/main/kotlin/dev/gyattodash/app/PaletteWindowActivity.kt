@@ -40,6 +40,7 @@ class PaletteWindowActivity : ComponentActivity() {
                     store = store,
                     expansion = PaletteWindowSession.expansion,
                     activeDefinitionId = settings.activeDefinitionId,
+                    warningsEnabled = settings.unmappedWarningsEnabled,
                 )
             }
         }

@@ -536,6 +536,23 @@ internal fun DefinitionsFlow(
             onDelete = { deleteDefinition(detail) },
             onUpdate = startDetailUpdate,
             onCancelUpdate = { detailCancel?.set(true) },
+            onRename = { name ->
+                scope.launch {
+                    val result = withContext(Dispatchers.IO) {
+                        definitions.renameDerived(detail.id, name)
+                    }
+                    when (result) {
+                        is EcuDefinitionsStore.InstallResult.Ok -> {
+                            refreshTick++
+                            onDefinitionsChanged()
+                            message = "Renamed definition to \"${result.definition.name}\"."
+                        }
+                        is EcuDefinitionsStore.InstallResult.Refused -> {
+                            message = result.message
+                        }
+                    }
+                }
+            },
         )
     }
     pendingIni?.let { pending ->
