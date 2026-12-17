@@ -86,7 +86,6 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -785,6 +784,9 @@ internal fun AuthoringChatScreen(
         }
     }
 
+    val listState = rememberLazyListState()
+    var promptSendRevision by remember { mutableStateOf(0) }
+
     fun send() {
         val text = input.trim()
         if (text.isEmpty() || busy) return
@@ -822,6 +824,8 @@ internal fun AuthoringChatScreen(
             if (input.isBlank()) input = text
             if (pendingPhotos.isEmpty()) pendingPhotos = sentPhotos
             showLocalNotice("AI authoring is already in progress in another chat.")
+        } else {
+            promptSendRevision += 1
         }
     }
 
@@ -837,25 +841,8 @@ internal fun AuthoringChatScreen(
     }
 
     val messages = conversation?.messages.orEmpty()
-    val listState = rememberLazyListState()
-    val nearBottom by remember {
-        derivedStateOf {
-            val info = listState.layoutInfo
-            val last = info.visibleItemsInfo.lastOrNull()?.index ?: -1
-            info.totalItemsCount == 0 || last >= info.totalItemsCount - 2
-        }
-    }
     val showWelcome = messages.isEmpty() && !busy && streamingUserText == null
-    val itemCount = messages.size +
-        (if (streamingUserText != null) 1 else 0) +
-        (if (busy) 1 else 0) +
-        (if (ephemeralNotice != null) 1 else 0) +
-        (if (showWelcome) 1 else 0)
-    LaunchedEffect(itemCount, streamingText.length / 256) {
-        if (itemCount > 0 && nearBottom) {
-            listState.scrollToItem(itemCount - 1)
-        }
-    }
+    AuthoringChatAutoScroll(listState = listState, sendRevision = promptSendRevision)
 
     val activeStaged = staged
     val activeReadOnly = designCards.readOnlyStaged
