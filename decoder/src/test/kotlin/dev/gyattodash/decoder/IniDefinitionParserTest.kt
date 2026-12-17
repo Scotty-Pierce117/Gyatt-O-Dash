@@ -249,6 +249,41 @@ class IniDefinitionParserTest {
     }
 
     @Test
+    fun `tune constants that differ only in case from an expression channel are not self cycles`() {
+        // Real MS3 INIs declare `Stoich = { stoich }` and `lambda1 = { afr1 / stoich }`,
+        // where `stoich` is a [Constants] entry, not the output channel `Stoich`.
+        val parsed = IniDefinitionParser.parse(
+            minimal(
+                signature = "MS3 Format 0601.16P",
+                body = """
+                    ochBlockSize = 512
+                    status9 = bits, U08, 2, [0:0]
+                    lambda1 = { 14.7 / stoich }
+                    Stoich = { (status9 & 8) ? stoich_alt : stoich }
+                """.trimIndent(),
+            ) + """
+
+                [Constants]
+                stoich = scalar, S16, 433, "AFR", 0.1, 0
+                stoich_alt = scalar, S16, 818, "AFR", 0.1, 0
+            """.trimIndent(),
+        )
+        assertEquals(
+            listOf("status9", "lambda1", "Stoich"),
+            parsed.manifest.catalogue.map { it.name },
+        )
+        assertEquals(
+            Expr.Tern(
+                Expr.Bin("&", Expr.Var("status9"), Expr.Num(8.0)),
+                Expr.Var("stoich_alt"),
+                Expr.Var("stoich"),
+            ),
+            parsed.manifest.catalogue.first { it.name == "Stoich" }.expression,
+        )
+        assertEquals(emptyList(), parsed.skippedChannels)
+    }
+
+    @Test
     fun `malformed or unsupported input fails with named errors`() {
         val missingSignature = parseError(
             "[OutputChannels]\nochBlockSize = 8\nrpm = scalar, U16, 0\n",

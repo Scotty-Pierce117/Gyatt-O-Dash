@@ -63,6 +63,7 @@ object IniDefinitionParser {
     private val RAW_LINE = Regex("""^([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(scalar|bits)\s*,\s*(.*)$""")
     private val EXPR_LINE = Regex("""^([A-Za-z_][A-Za-z0-9_]*)\s*=\s*\{(.*)\}\s*(?:,\s*(.*))?$""")
     private val BITS_SPAN = Regex("""\[(\d+):(\d+)]""")
+    private val ASSIGNMENT_NAME = Regex("""^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=""")
 
     fun parse(text: String): ParsedIni {
         val signature = SIGNATURE.find(text)?.groupValues?.get(1)?.trim()
@@ -143,6 +144,27 @@ object IniDefinitionParser {
         val rawLower = rawChannels.keys.associateBy { it.lowercase() }
         val exprLower = expressions.values.associateBy { it.name.lowercase() }
 
+        // Tune constants live outside [OutputChannels]. Real MS3 INIs mix their
+        // case with output channels (`Stoich = { stoich }`), so an identifier
+        // that names a constant is a value read, not a channel dependency.
+        val constants = HashSet<String>()
+        for (sectionName in listOf("Constants", "PcVariables")) {
+            val body = extractSection(text, sectionName) ?: continue
+            for (line in body.lines()) {
+                ASSIGNMENT_NAME.find(line)?.groupValues?.get(1)?.let(constants::add)
+            }
+        }
+        val constantsLower = constants.mapTo(HashSet()) { it.lowercase() }
+
+        fun dependencyOf(variable: String): ExpressionSpec? {
+            val key = variable.lowercase()
+            if (key in rawLower) return null
+            if (variable in constants) return null
+            expressions[variable]?.let { return it }
+            if (key in constantsLower) return null
+            return exprLower[key]
+        }
+
         // Mark channels the v2 catalogue cannot carry, propagating the skip to
         // expressions that read a skipped expression.
         val skippedReasons = LinkedHashMap<String, String>()
@@ -158,9 +180,8 @@ object IniDefinitionParser {
                 val key = expr.name.lowercase()
                 if (key in skippedReasons) continue
                 for (variable in expr.variables) {
-                    val depKey = variable.lowercase()
-                    if (depKey in rawLower) continue
-                    if (depKey in exprLower && depKey in skippedReasons) {
+                    val dependency = dependencyOf(variable) ?: continue
+                    if (dependency.name.lowercase() in skippedReasons) {
                         skippedReasons[key] = "depends on skipped $variable"
                         changed = true
                         break
@@ -192,9 +213,7 @@ object IniDefinitionParser {
             state[key] = 1
             stack.add(key)
             for (variable in expr.variables) {
-                val depKey = variable.lowercase()
-                if (depKey in rawLower) continue
-                exprLower[depKey]?.let(::visit)
+                dependencyOf(variable)?.let(::visit)
             }
             stack.removeAt(stack.lastIndex)
             state[key] = 2
