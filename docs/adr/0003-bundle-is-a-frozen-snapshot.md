@@ -1,8 +1,12 @@
 # The bundle is a frozen, self-contained snapshot
 
+> **Amended by [ADR 0007](0007-ecu-definitions-on-the-phone.md):** the phone may now parse
+> and store ECU definitions for authoring; a bundle is still a frozen snapshot and remains
+> the decode contract, so a definition update never changes an existing dashboard.
+
 > **Superseded (policy half) by [ADR 0004 — the phone is a peer author](0004-the-phone-is-a-peer-author.md):**
 > the decode half below survives intact — the manifest and envelope stay frozen,
-> and no INI ever reaches the phone. What changed is authoring: importing thaws
+> and no INI reaches the decode path ([ADR 0007](0007-ecu-definitions-on-the-phone.md) now lets definitions be stored for authoring). What changed is authoring: importing thaws
 > `dash` and `gauges` into phone-owned documents, kept against the read-only
 > Baseline.
 

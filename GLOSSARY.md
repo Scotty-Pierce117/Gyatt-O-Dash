@@ -100,6 +100,14 @@ _Avoid_: painter, skin, widget type
 A named quantity the ECU publishes, such as `rpm` or `map`.
 _Avoid_: signal, value, parameter
 
+**ECU definition**:
+The first-class description of an ECU variant's **channels** — names, units, scales, offsets and the realtime envelope — with the **ECU family** it belongs to and its **signature**. It is what authoring validates against, what channel remap lists show and what conversion maps to; the phone parses it from an `.ini` (bundled, downloaded or imported) or derives it from a dashboard. A **bundle** still carries its own frozen **Manifest**, so a definition never changes how an existing dashboard decodes.
+_Avoid_: channels source, INI (as the entity), definition alone, tune
+
+**ECU family**:
+The firmware lineage an **ECU definition** belongs to: rusEFI, FOME (a rusEFI fork), Speeduino, MegaSquirt MS2, MegaSquirt MS3, or Derived for definitions created from a dashboard. Pickers group by family, then by **signature**.
+_Avoid_: vendor, brand, firmware version
+
 **Group**:
 A dashboard-level rule (Dec 2026) that owns one **channel** binding and the
 ascending thresholds — `low_crit`, `low_warn`, `warn`, `crit`, with per-boundary
@@ -117,45 +125,61 @@ _Avoid_: export, package, project
 **Baseline**:
 The imported **bundle** an entry keeps read-only: what its documents thawed
 from, the target of "reset", and the reference a re-import is offered against.
-A phone-authored dashboard has none — it clones a **Manifest** instead.
+A phone-authored dashboard has none — it clones the **active definition**'s
+**Manifest** instead.
 _Avoid_: original, snapshot, source of truth
 
 **Manifest**:
 The part of a **bundle** that says how this ECU's frames become **channels**.
-_Avoid_: definition, channel list, INI copy
+_Avoid_: channel list, INI copy, full definition
 
-**Channels source**:
-The imported entry whose **Manifest** and catalogue a phone-authored entry
-clones verbatim (ADR 0004). Only **Baseline**-bearing entries qualify; a
-from-scratch entry has none and is never offered as a source. Chosen when a
-pasted dashboard is validated or a new dashboard is created; the clone is a
-copy in the new entry's own storage, never a pointer, so deleting the source
-cannot break it.
-_Avoid_: donor bundle, channel donor, reference dash
+**Active definition**:
+The one **ECU definition** chosen in Settings → Definitions and applied globally: authoring, channel remap lists, the palette's channel list and **definition conversion** all use it. A dashboard never changes it on its own.
+_Avoid_: default definition, current source, selected INI
+
+**Definition conversion**:
+Turning a dashboard authored against one **ECU definition** into a copy authored against the **active definition**: **channels** match automatically by exact or case-insensitive name with near matches suggested, the rest are mapped or left unmapped in a per-channel sheet, and Accept stages a new entry against the active definition's frozen **Manifest**. The original entry is untouched and keeps its own definition; unmapped bindings stay as written and render unbound.
+_Avoid_: migration, upgrade, remap wizard
+
+**Derived definition**:
+An **ECU definition** created on demand from a dashboard's stored **Manifest** — family Derived, labelled from its **signature** — when no bundled, downloaded or imported definition matches. It is editable in the definitions detail sheet.
+_Avoid_: auto definition, inferred definition
+
+**Definition catalogue**:
+The curated list of installable **ECU definitions** in Settings → Definitions: open families fetched from upstream with one tap, proprietary MegaSquirt MS2/MS3 shown as links to their firmware packages for **Import .ini**, and Speeduino shipped with the app.
+_Avoid_: store, marketplace, downloads list
+
+**Definition acquisition**:
+How an **ECU definition** reaches the phone: bundled with the app (Speeduino), downloaded from the **definition catalogue**, imported as an `.ini`, derived from a dashboard, or fetched from a connected ECU's **signature** (rusEFI, FOME and Speeduino publish signature-addressed files; MegaSquirt MS2/MS3 link out to their firmware packages instead).
+_Avoid_: source of definitions, sync, definition sync
+
+**Unmapped channels warning**:
+The per-session notice that a dashboard or gauge binds **channels** the **active definition** lacks, shown after conversion has been offered: it lists the names, can be dismissed until the app restarts, and Settings can turn it off permanently.
+_Avoid_: binding error, missing channel error
 
 **Dashboard authoring**:
 The whole-dashboard authoring flow in the **AI tab** and **in-app authoring**:
 **Paste dashboard JSON** (from the AI tab overflow or a dedicated entry point) opens a full-screen editor
 capped at 4 MB, and an AI chat reply carrying a valid whole-dashboard bundle
 uses the same staging gate. Structural validation is source-independent and
-all-or-nothing (the first fault names its document); a valid set picks a
-**Channels source** from the **Baseline**-bearing entries (refusing with the
-ADR 0004 reason and an Import action when none exists); unresolved channel
-bindings (a bind whose primary and every fallback are absent from the
-source's manifest; a bind resolving through any name emits no warning) are
-warnings, not refusals; the set is staged outside the library index and
-opened read-only with **Accept** / **Discard**. **Accept** indexes a new
-phone-authored entry (name from the dash, or the editable name field on the
-Accept overlay when launched from chat; collision-free id, cloned manifest,
-no Baseline) and never overwrites an existing entry; **Discard** deletes the
-staged files and leaves the library unchanged.
+all-or-nothing (the first fault names its document); a valid set is validated
+against the **active definition** (requiring one, with an Add definitions
+action when none exists); unresolved channel bindings (a bind whose primary
+and every fallback are absent from that definition's **Manifest**; a bind
+resolving through any name emits no warning) are warnings, not refusals; the
+set is staged outside the library index and opened read-only with **Accept** /
+**Discard**. **Accept** indexes a new phone-authored entry (name from the
+dash, or the editable name field on the Accept overlay when launched from
+chat; collision-free id, cloned Manifest, no Baseline) and never overwrites
+an existing entry; **Discard** deletes the staged files and leaves the
+library unchanged.
 _Avoid_: dashboard import, AI dashboard, paste wizard, draft dashboard
 
 **Staged dashboard**:
 A structurally valid pasted or AI-authored dashboard written under the
 staging root while it is previewed: its dash, gauges, cloned **Manifest** and
 envelope hints. It is not a library entry and never appears in the library
-list or the **Channels source** list; **Accept** promotes it to an entry
+list; **Accept** promotes it to an entry
 (honouring an optional name override on the dash document and entry id) and
 **Discard** deletes it, and a store init sweeps any staging directory a crash
 left behind.
@@ -168,8 +192,9 @@ with no such sensor it stays unbound.
 _Avoid_: sensor channel, virtual channel, pseudo channel
 
 **Signature**:
-The string an ECU reports to identify the definition it speaks; a **bundle** records
-the one it was exported against.
+The string an ECU reports to identify the **ECU definition** it speaks; an
+**ECU definition** and a **bundle** both record it, and matching it is how the
+app links a dashboard, an imported `.ini` or a connected ECU to a definition.
 _Avoid_: version, firmware id
 
 **Transport**:
@@ -239,15 +264,15 @@ The self-contained, SKILL.md-style markdown document that lets an external codin
 _Avoid_: authoring pack, prompt chooser, prompt template, plugin
 
 **In-app authoring**:
-The **AI tab** of the shell (or the standalone `AuthoringActivity` wrapper opened by entry points such as the palette's **Revise with AI…**), both reading the same persisted conversation store. It opens on the **Author home** with **New chat**, **Revise existing…** (dashboards and palette gauges) and a newest-first history of saved **authoring conversations** (auto-titled from the first prompt, renameable, deletable with stored photos; deleting leaves library entries alone). Each conversation is one design lineage — target kind, linked entry and current design JSON — persisted on-device; old conversations reopen and continue with their stored photos and thinking. The chat sends the **authoring skill** as the lead prompt to the user's configured provider (BYO API key), streams replies with collapsible thinking, readable markdown/code and a Stop button, and accepts reference photos from the camera or Photo Picker (up to four, downscaled and EXIF-oriented, stored app-privately and included on requests to models that accept images). It extracts one `.ltgauge` gauge or one whole `.gdash` dashboard per reply, validates through the same gates as **Paste gauge JSON** / **Paste dashboard JSON**, and opens the **preview window** for a gauge (editable name, confirm "Add to library") or the staged read-only dashboard preview with **Accept** / **Discard** and an editable name after a **Channels source** pick is chosen. Nothing is written until confirm; each accept creates a new library entry, appends a notice and binds the conversation's lineage to that entry while keeping the conversation open for another iteration. Later turns auto-attach the stored current design so the model returns a complete revised document.
+The **AI tab** of the shell (or the standalone `AuthoringActivity` wrapper opened by entry points such as the palette's **Revise with AI…**), both reading the same persisted conversation store. It opens on the **Author home** with **New chat**, **Revise existing…** (dashboards and palette gauges) and a newest-first history of saved **authoring conversations** (auto-titled from the first prompt, renameable, deletable with stored photos; deleting leaves library entries alone). Each conversation is one design lineage — target kind, linked entry and current design JSON — persisted on-device; old conversations reopen and continue with their stored photos and thinking. The chat sends the **authoring skill** as the lead prompt to the user's configured provider (BYO API key), streams replies with collapsible thinking, readable markdown/code and a Stop button, and accepts reference photos from the camera or Photo Picker (up to four, downscaled and EXIF-oriented, stored app-privately and included on requests to models that accept images). It extracts one `.ltgauge` gauge or one whole `.gdash` dashboard per reply, validates through the same gates as **Paste gauge JSON** / **Paste dashboard JSON**, and opens the **preview window** for a gauge (editable name, confirm "Add to library") or the staged read-only dashboard preview with **Accept** / **Discard** and an editable name, validated against the **active definition**. Nothing is written until confirm; each accept creates a new library entry, appends a notice and binds the conversation's lineage to that entry while keeping the conversation open for another iteration. Later turns auto-attach the stored current design so the model returns a complete revised document.
 _Avoid_: AI chat popup, assistant sheet, prompt chooser
 
 **Design card**:
-The compact Material card and icon in **in-app authoring**'s chat that represents a valid assistant reply (a gauge or whole-dashboard document): a glyph, the document name and its Gauge or Dashboard kind, instead of the long raw JSON block inline. It is the single transcript representation for valid replies — live, background-completed or reopened — from lightweight persisted candidate metadata (kind + name) with a stored-reply fallback for old conversations; prose and refused replies get no card and streaming keeps its live bubble until completion. Prose and collapsible thinking remain visible; the raw JSON stays reachable through the preview's **Code** tab and copy/collapse. **Tap** opens the read-only preview: a gauge in the read-only **preview window**, or a dashboard reusing the conversation's linked usable **channels source** (else the source picker, else the ADR 0004 Import path) and then the read-only staged preview with Rendered / Code tabs, Back = Discard and no Accept / Discard. **Long-press** opens the **preview actions** sheet.
+The compact Material card and icon in **in-app authoring**'s chat that represents a valid assistant reply (a gauge or whole-dashboard document): a glyph, the document name and its Gauge or Dashboard kind, instead of the long raw JSON block inline. It is the single transcript representation for valid replies — live, background-completed or reopened — from lightweight persisted candidate metadata (kind + name) with a stored-reply fallback for old conversations; prose and refused replies get no card and streaming keeps its live bubble until completion. Prose and collapsible thinking remain visible; the raw JSON stays reachable through the preview's **Code** tab and copy/collapse. **Tap** opens the read-only preview: a gauge in the read-only **preview window**, or a dashboard staged against the **active definition** and then the read-only staged preview with Rendered / Code tabs, Back = Discard and no Accept / Discard. **Long-press** opens the **preview actions** sheet.
 _Avoid_: result card, artifact card, JSON card
 
 **Preview actions**:
-The non-destructive actions shared by gauge and staged dashboard preview surfaces and the **design card**'s long-press sheet: **Save to device** (system CreateDocument picker prefilled from the editable preview name with `.ltgauge` or `.gdash`, applying that name override), **Share** (system share sheet with the file/bundle or gauge JSON), the **Code** tab in a preview (raw JSON with copy/collapse), and **Save to library** (confirmation sheet with editable name, validates through the paste gate, creates a new entry, never overwrites, refreshes Dashboards and opens a saved dashboard; a dashboard without a usable linked **channels source** asks for one, or offers ADR 0004 Import when none exists; a gauge follows the existing add-to-palette flow and preserves lineage/notice). Both live and read-only staged dashboard previews carry the Rendered / Code tabs (default Rendered; Code shows the full raw `.gdash` JSON with copy/collapse over the still-composed preview) alongside the compact test-signal toggle and Save to device / Share. Whole-dashboard **Accept** / **Discard** and a gauge's **Add to library** remain their own preview contracts; a read-only historical preview keeps Back only in its chrome while Save to device, Share and Code stay available, and viewing never writes the library. The long-press sheet has exactly **Save to library**, **Save to device** and **Share**; Save to device and Share stay in chat, and a dashboard's long-press export keeps the stored bundle JSON (identity unchanged) when no name changes.
+The non-destructive actions shared by gauge and staged dashboard preview surfaces and the **design card**'s long-press sheet: **Save to device** (system CreateDocument picker prefilled from the editable preview name with `.ltgauge` or `.gdash`, applying that name override), **Share** (system share sheet with the file/bundle or gauge JSON), the **Code** tab in a preview (raw JSON with copy/collapse), and **Save to library** (confirmation sheet with editable name, validates through the paste gate, creates a new entry, never overwrites, refreshes Dashboards and opens a saved dashboard; a dashboard is validated against the **active definition**, asking to add one when none exists; a gauge follows the existing add-to-palette flow and preserves lineage/notice). Both live and read-only staged dashboard previews carry the Rendered / Code tabs (default Rendered; Code shows the full raw `.gdash` JSON with copy/collapse over the still-composed preview) alongside the compact test-signal toggle and Save to device / Share. Whole-dashboard **Accept** / **Discard** and a gauge's **Add to library** remain their own preview contracts; a read-only historical preview keeps Back only in its chrome while Save to device, Share and Code stay available, and viewing never writes the library. The long-press sheet has exactly **Save to library**, **Save to device** and **Share**; Save to device and Share stay in chat, and a dashboard's long-press export keeps the stored bundle JSON (identity unchanged) when no name changes.
 _Avoid_: export menu, share dialog, download actions
 
 **Authoring provider**:

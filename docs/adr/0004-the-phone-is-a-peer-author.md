@@ -1,5 +1,9 @@
 # The phone is a peer author
 
+> **Amended by [ADR 0007](0007-ecu-definitions-on-the-phone.md):** the phone may now parse
+> ECU definitions, and authoring validates against the **active definition** rather than a
+> per-dashboard channels source; the Baseline and document rules below stand.
+
 Importing a bundle no longer freezes it into place. A `.gdash` that lands on the
 phone is thawed into **documents** — a `DashFile` and its `GaugeFile`s, the same
 shapes the desktop's library stores — and the phone edits those. The imported

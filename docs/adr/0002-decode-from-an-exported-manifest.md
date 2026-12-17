@@ -1,5 +1,9 @@
 # Decode from an exported manifest
 
+> **Amended by [ADR 0007](0007-ecu-definitions-on-the-phone.md):** the phone may now parse
+> ECU definition `.ini` files for its definition store; decoding still reads the manifest
+> baked into the bundle, exactly as below.
+
 The phone turns realtime bytes into named **channels** with a Kotlin decoder driven by a
 manifest baked at export time: per channel `offset`, type, scale, translate, bit span,
 fallbacks, and expressions serialized as an AST. LibreTune already parses the INI and
