@@ -1,5 +1,18 @@
 # Handoff — ECU definitions (Spec #98)
 
+> **Status (2026-12-17): implemented and shipped in 0.17.x.** Spec #98 and tickets
+> #99–#102 are closed. The integration work merged to `main` in 0.17.0; post-delivery
+> fixes landed in 0.17.1 (parse tune constants without false `Stoich -> Stoich`
+> cycles), 0.17.2 (desktop alias-aware conversion mapping, INI preprocessor
+> branches, Latin-1 units, case-insensitive channel de-duplication), and 0.17.3
+> (`preview` static-shell placeholder no longer warned as unmapped). APKs and
+> SHA-256 sums live in `C:\Users\SPTuner\My Drive\Projects\Gyatt-O-Dash`; local
+> `main` has not been pushed or tagged. The sections below are the original
+> pre-implementation handoff, kept for the settled decisions and baseline code map
+> (now historical). Re-import `ms3pro.ini` after installing 0.17.2+ so the
+> corrected parser output (preprocessor branches, units, de-duplicated channels)
+> is stored.
+
 Written 2026-12-16 after the grilling session. Repo `Gyatt-O-Dash`, `main` at the commit
 that added this file (local; not pushed). **Design is settled; no implementation has
 started.**

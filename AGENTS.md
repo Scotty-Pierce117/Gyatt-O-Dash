@@ -114,9 +114,12 @@ is the incident that wrote each line:
   session cwd may be the LibreTune repo). The wayfinder map for the v3 effort
   is issue **#30**: the destination, the decisions index, and the open
   frontier live there; read it before starting anything.
-- **Current spec (2026-12-16): ECU definitions — Spec #98**, tickets #99–#102.
-  Decisions, glossary terms, ADRs 0007–0009 and a session handoff prompt live in
-  `docs/handoff/ecu-definitions.md`. Read that handoff before resuming work.
+- **ECU definitions — Spec #98, tickets #99–#102 — implemented in 0.17.x**
+  (closed 2026-12-17; see commits from `7681707` through `8e7b01c`). Settled
+  decisions, glossary terms, ADRs 0007–0009 and the historical handoff live in
+  `docs/handoff/ecu-definitions.md`. Recent post-release fixes (0.17.1–0.17.3)
+  cover MS3 `.ini` parsing and alias-aware conversion; read that handoff and the
+  git log before resuming definition work.
 - LibreTune is the sibling repo (`C:\Users\SPTuner\Documents\Projects\LibreTune`):
   the shared Rust model, the engine we vendor, and the desktop's own repo.
   Format-level changes build there first (`source_code/AGENTS.md` has its
