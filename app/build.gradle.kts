@@ -38,8 +38,8 @@ android {
         applicationId = "dev.gyattodash.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 58
-        versionName = "0.17.3"
+        versionCode = 59
+        versionName = "0.17.4"
     }
 
     signingConfigs {
