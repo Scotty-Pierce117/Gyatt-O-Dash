@@ -17,6 +17,9 @@ import kotlinx.serialization.json.contentOrNull
  * Mapping rules:
  * - exact channel names auto-map first;
  * - otherwise case-insensitive names auto-map;
+ * - otherwise the desktop alias table maps canonical and ECU-specific names
+ *   (`oilPressure`/`oil_pressure`, `afr`/`afr1`, `battery`/`batteryVoltage`,
+ *   `speed`/`vss1`, `clt`/`coolant`, ...) onto the target's channel;
  * - a name match whose units/scale/offset differ is **flagged for manual
  *   confirmation** rather than auto-applied;
  * - everything else gets near-match suggestions ordered deterministically by
@@ -37,7 +40,7 @@ object DefinitionConversion {
 
     private val NUMBER_EPSILON = 1e-9
 
-    enum class MatchKind { EXACT, CASE_INSENSITIVE }
+    enum class MatchKind { EXACT, CASE_INSENSITIVE, ALIAS }
 
     data class AutoMatch(
         val source: String,
@@ -157,7 +160,12 @@ object DefinitionConversion {
         for (name in boundChannels(dash, gauges)) {
             val exact = targetNames.firstOrNull { it == name }
             val caseInsensitive = if (exact == null) targetByLower[name.lowercase()]?.name else null
-            val matchName = exact ?: caseInsensitive
+            val alias = if (exact == null && caseInsensitive == null) {
+                ChannelAliases.targetFor(name, targetNames)
+            } else {
+                null
+            }
+            val matchName = exact ?: caseInsensitive ?: alias
             if (matchName == null) {
                 unmatched.add(
                     Unmatched(
@@ -175,15 +183,16 @@ object DefinitionConversion {
                 null
             }
             if (diff == null) {
+                val kind = when {
+                    exact != null -> MatchKind.EXACT
+                    caseInsensitive != null -> MatchKind.CASE_INSENSITIVE
+                    else -> MatchKind.ALIAS
+                }
                 auto.add(
                     AutoMatch(
                         source = name,
                         target = matchName,
-                        kind = if (exact != null) {
-                            MatchKind.EXACT
-                        } else {
-                            MatchKind.CASE_INSENSITIVE
-                        },
+                        kind = kind,
                     ),
                 )
             } else {

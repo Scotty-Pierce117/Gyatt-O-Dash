@@ -147,12 +147,12 @@ class DefinitionConversionTest {
         val source = manifest(
             channel("rpm", "RPM", 1.65),
             channel("map", "kPa", 0.1),
-            channel("coolant", "°C", 1.1),
+            channel("tempOld", "°C", 1.1),
         )
         val target = manifest(
             channel("rpm", "RPM", 1.65),
             channel("manifoldAbsolutePressure", "kPa", 0.1),
-            channel("clt", "°C", 1.1),
+            channel("tempNew", "°C", 1.1),
         )
         val dash = obj(
             """
@@ -165,7 +165,7 @@ class DefinitionConversionTest {
                 ]}
               ],
               "groups": [
-                {"id":"grp","channel":"coolant","fallbacks":["clt"],"warn":100,"crit":110,"members":[]}
+                {"id":"grp","channel":"tempOld","fallbacks":["tempOld"],"warn":100,"crit":110,"members":[]}
               ]
             }
             """.trimIndent()
@@ -186,7 +186,7 @@ class DefinitionConversionTest {
                 }
                 """.trimIndent()
             ),
-            gauge("coolant", """"fallbacks":["coolant"],"inputs":{"aux":{"channel":"map"}},"""),
+            gauge("tempOld", """"fallbacks":["tempOld"],"inputs":{"aux":{"channel":"map"}},"""),
         )
 
         val plan = DefinitionConversion.plan(source, target, dash, gauges)
@@ -196,7 +196,7 @@ class DefinitionConversionTest {
             gauges,
             mapOf(
                 "map" to DefinitionConversion.ConversionChoice.Mapped("manifoldAbsolutePressure"),
-                "coolant" to DefinitionConversion.ConversionChoice.Skipped,
+                "tempOld" to DefinitionConversion.ConversionChoice.Skipped,
             ),
         )
 
@@ -216,7 +216,7 @@ class DefinitionConversionTest {
             .jsonObject["items"]!!.let { it as kotlinx.serialization.json.JsonArray }[0].jsonObject
         assertEquals("rpm", pageItem["channel_override"]!!.jsonPrimitive.content)
 
-        // Skipped coolant: the primary binding key is dropped (not written as an
+        // Skipped tempOld: the primary binding key is dropped (not written as an
         // empty string), its fallback is removed, and the group is dropped.
         val secondGauge = outcome.gauges[1].jsonObject
         val secondData = secondGauge["data"]!!.jsonObject
@@ -228,7 +228,6 @@ class DefinitionConversionTest {
         assertEquals(
             listOf(
                 DefinitionConversion.MappedChannel("rpm", "rpm", automatic = true),
-                DefinitionConversion.MappedChannel("clt", "clt", automatic = true),
                 DefinitionConversion.MappedChannel(
                     "map",
                     "manifoldAbsolutePressure",
@@ -238,7 +237,7 @@ class DefinitionConversionTest {
             outcome.summary.mapped,
         )
         assertEquals(listOf("MANIFOLD"), outcome.summary.leftUnmapped)
-        assertEquals(listOf("coolant"), outcome.summary.dropped)
+        assertEquals(listOf("tempOld"), outcome.summary.dropped)
     }
 
     @Test
@@ -459,6 +458,55 @@ class DefinitionConversionTest {
         assertEquals(64, capped.length)
         assertTrue(capped.endsWith(" (converted)"))
         assertEquals("Dashboard (converted)", DefinitionConversion.convertedName("  ", emptyList()))
+    }
+
+    @Test
+    fun `desktop channel aliases auto-map canonical and ECU-specific names onto target channels`() {
+        val source = manifest(
+            channel("oilPressure"),
+            channel("afr", "AFR", 0.1),
+            channel("battery", "v", 0.1),
+            channel("clt", "deg C", 1.0),
+            channel("manifoldPressure", "kPa", 0.1),
+        )
+        val target = manifest(
+            channel("oil_pressure"),
+            channel("afr1", "AFR", 0.1),
+            channel("batteryVoltage", "v", 0.1),
+            channel("coolant", "deg C", 1.0),
+            channel("map", "kPa", 0.1),
+        )
+        val dash = obj("""{"schema_version":2,"name":"Dash","pages":[]}""")
+        val gauges = listOf(
+            gauge(
+                "oilPressure",
+                """"fallbacks":["afr","battery","clt","manifoldPressure"],""",
+            ),
+        )
+
+        val plan = DefinitionConversion.plan(source, target, dash, gauges)
+
+        assertEquals(
+            listOf(
+                "oilPressure" to "oil_pressure",
+                "afr" to "afr1",
+                "battery" to "batteryVoltage",
+                "clt" to "coolant",
+                "manifoldPressure" to "map",
+            ),
+            plan.autoMatched.map { it.source to it.target },
+        )
+        assertTrue(plan.autoMatched.all { it.kind == DefinitionConversion.MatchKind.ALIAS })
+        assertTrue(plan.unmatched.isEmpty())
+
+        val outcome = DefinitionConversion.apply(plan, dash, gauges, emptyMap())
+        val data = outcome.gauges.single().jsonObject["data"]!!.jsonObject
+        assertEquals("oil_pressure", data["channel"]!!.jsonPrimitive.content)
+        assertEquals(
+            listOf("afr1", "batteryVoltage", "coolant", "map"),
+            (data["fallbacks"] as kotlinx.serialization.json.JsonArray).map { it.jsonPrimitive.content },
+        )
+        assertTrue(outcome.summary.mapped.all { it.automatic })
     }
 
     @Test

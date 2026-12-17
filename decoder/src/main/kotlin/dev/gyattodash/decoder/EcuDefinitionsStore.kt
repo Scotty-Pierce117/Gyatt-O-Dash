@@ -232,7 +232,7 @@ class EcuDefinitionsStore(private val root: File) {
         revision: Int = 1,
         name: String? = null,
     ): InstallResult = importIni(
-        text = bytes.decodeToString(),
+        text = IniDefinitionParser.decodeBytes(bytes),
         fileName = fileName,
         familyOverride = familyOverride,
         licence = licence,
@@ -260,7 +260,7 @@ class EcuDefinitionsStore(private val root: File) {
         }
         if (revision <= 0) return InstallResult.Refused("Definition revision must be positive.")
         val (parsed, family) = when (
-            val parsedIni = parseForInstall(bytes.decodeToString(), familyOverride) { ini ->
+            val parsedIni = parseForInstall(IniDefinitionParser.decodeBytes(bytes), familyOverride) { ini ->
                 "Could not detect the ECU family from signature \"${ini.signature}\"; " +
                     "choose a family to save it."
             }

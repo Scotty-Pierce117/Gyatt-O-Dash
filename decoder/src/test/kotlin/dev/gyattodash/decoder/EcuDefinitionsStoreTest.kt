@@ -90,6 +90,26 @@ class EcuDefinitionsStoreTest {
     }
 
     @Test
+    fun `importBytes decodes legacy Latin-1 degree units in an MS3 ini`() {
+        val store = newStore()
+        val text = ini(
+            signature = "MS3 Format 0601.16P",
+            blockSize = 512,
+            endianness = "big",
+            body = "coolant = scalar, S16, 22, \"°F\", 0.1, 0",
+        )
+
+        val result = store.importBytes(
+            bytes = text.toByteArray(Charsets.ISO_8859_1),
+            fileName = "ms3pro.ini",
+        )
+
+        assertTrue(result is EcuDefinitionsStore.InstallResult.Ok, "got $result")
+        val definition = (result as EcuDefinitionsStore.InstallResult.Ok).definition
+        assertEquals("°F", definition.channels.catalogue.single().units)
+    }
+
+    @Test
     fun `bundled speeduino seeds once, persists, and never overwrites`() {
         val store = newStore()
         val report = store.seedBundled(mapOf("speeduino.ini" to speeduinoIni))

@@ -1,5 +1,8 @@
 package dev.gyattodash.decoder
 
+import java.nio.ByteBuffer
+import java.nio.charset.CodingErrorAction
+
 /** Named reasons the pure `.ini` parser refuses a definition. */
 enum class IniParseError {
     MISSING_SIGNATURE,
@@ -65,21 +68,42 @@ object IniDefinitionParser {
     private val BITS_SPAN = Regex("""\[(\d+):(\d+)]""")
     private val ASSIGNMENT_NAME = Regex("""^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=""")
 
-    fun parse(text: String): ParsedIni {
-        val signature = SIGNATURE.find(text)?.groupValues?.get(1)?.trim()
+    /**
+     * Decodes `.ini` bytes as UTF-8 when valid, falling back to ISO-8859-1 for
+     * legacy Windows/TunerStudio files (degree signs are byte 0xB0 there) and
+     * stripping a UTF-8 BOM. Never produces replacement characters for a real
+     * unit string.
+     */
+    fun decodeBytes(bytes: ByteArray): String {
+        if (bytes.isEmpty()) return ""
+        val decoded = try {
+            Charsets.UTF_8.newDecoder()
+                .onMalformedInput(CodingErrorAction.REPORT)
+                .onUnmappableCharacter(CodingErrorAction.REPORT)
+                .decode(ByteBuffer.wrap(bytes))
+                .toString()
+        } catch (_: Exception) {
+            String(bytes, Charsets.ISO_8859_1)
+        }
+        return decoded.removePrefix("\uFEFF")
+    }
+
+    fun parse(text: String, symbols: Set<String> = emptySet()): ParsedIni {
+        val source = preprocess(text, symbols)
+        val signature = SIGNATURE.find(source)?.groupValues?.get(1)?.trim()
             ?.takeIf { it.isNotEmpty() }
             ?: throw IniDefinitionException(
                 IniParseError.MISSING_SIGNATURE,
                 "The definition has no [MegaTune] signature line.",
             )
 
-        val section = extractSection(text, "OutputChannels")
+        val section = extractSection(source, "OutputChannels")
             ?: throw IniDefinitionException(
                 IniParseError.MISSING_OUTPUT_CHANNELS,
                 "The definition has no [OutputChannels] section.",
             )
 
-        val byteOrder = ENDIANNESS.find(text)?.groupValues?.get(1)?.lowercase()?.let { raw ->
+        val byteOrder = ENDIANNESS.find(source)?.groupValues?.get(1)?.lowercase()?.let { raw ->
             when (raw) {
                 "little" -> ByteOrder.little
                 "big" -> ByteOrder.big
@@ -90,7 +114,7 @@ object IniDefinitionParser {
             }
         } ?: ByteOrder.little
 
-        val blockSize = BLOCK_SIZE.find(text)?.groupValues?.get(1)?.toIntOrNull()
+        val blockSize = BLOCK_SIZE.find(source)?.groupValues?.get(1)?.toIntOrNull()
             ?.takeIf { it > 0 }
             ?: throw IniDefinitionException(
                 IniParseError.MISSING_BLOCK_SIZE,
@@ -149,7 +173,7 @@ object IniDefinitionParser {
         // that names a constant is a value read, not a channel dependency.
         val constants = HashSet<String>()
         for (sectionName in listOf("Constants", "PcVariables")) {
-            val body = extractSection(text, sectionName) ?: continue
+            val body = extractSection(source, sectionName) ?: continue
             for (line in body.lines()) {
                 ASSIGNMENT_NAME.find(line)?.groupValues?.get(1)?.let(constants::add)
             }
@@ -221,8 +245,14 @@ object IniDefinitionParser {
         }
         for (expr in expressions.values) visit(expr)
 
+        // Channel names match case-insensitively (bundle contract), and real MS3
+        // INIs contain e.g. raw `TPSdot` plus a `tpsDOT = { TPSdot }` alias or
+        // `egoV2`/`egov2`. Keep one entry per lower-case name, raw first.
+        val rawList = rawChannels.values.distinctBy { it.name.lowercase() }
+        val seenNames = rawList.mapTo(HashSet()) { it.name.lowercase() }
         val expressionEntries = ordered
             .filter { it.name.lowercase() !in skippedReasons }
+            .filter { seenNames.add(it.name.lowercase()) }
             .map { spec ->
                 ChannelEntry(
                     name = spec.name,
@@ -231,7 +261,7 @@ object IniDefinitionParser {
                     units = spec.units,
                 )
             }
-        val catalogue = rawChannels.values.toList() + expressionEntries
+        val catalogue = rawList + expressionEntries
         val skipped = expressions.values
             .filter { it.name.lowercase() in skippedReasons }
             .map { it.name }
@@ -330,6 +360,89 @@ object IniDefinitionParser {
         if (clean.startsWith("\"")) clean = clean.substring(1)
         if (clean.endsWith("\"")) clean = clean.dropLast(1)
         return clean.trim()
+    }
+
+    private data class ConditionalFrame(
+        val parentActive: Boolean,
+        var taken: Boolean,
+        var active: Boolean,
+    )
+
+    /**
+     * Applies the INI preprocessor's `#if`/`#elif`/`#else`/`#endif`,
+     * `#set` and `#unset` lines before any section is read. Real MS3Pro/Speeduino
+     * files guard whole channels with `#if CELSIUS` (metric vs imperial) and
+     * `#if LAMBDA` / `#if NARROW_BAND_EGO`; parsing both arms and keeping the
+     * last one gave duplicate channels and the wrong branch. [symbols] seeds
+     * symbols the way TunerStudio's project settings do for `CELSIUS`.
+     */
+    private fun preprocess(text: String, symbols: Set<String>): String {
+        val activeSymbols = HashSet(symbols)
+        val stack = ArrayList<ConditionalFrame>()
+        var active = true
+        val out = ArrayList<String>()
+        for (rawLine in text.lines()) {
+            val trimmed = rawLine.trimStart()
+            if (trimmed.startsWith("#")) {
+                val directive = trimmed.substring(1).substringBefore(';').trim()
+                val keyword = directive.substringBefore(' ').trim().lowercase()
+                val argument = directive.substringAfter(' ', "").trim()
+                when (keyword) {
+                    "if" -> {
+                        val condition = evaluateCondition(argument, activeSymbols)
+                        val frame = ConditionalFrame(active, condition, active && condition)
+                        stack.add(frame)
+                        active = frame.active
+                    }
+                    "elif" -> {
+                        val frame = stack.lastOrNull()
+                        if (frame != null) {
+                            val condition = !frame.taken && evaluateCondition(argument, activeSymbols)
+                            if (condition) frame.taken = true
+                            frame.active = frame.parentActive && condition
+                            active = frame.active
+                        }
+                    }
+                    "else" -> {
+                        val frame = stack.lastOrNull()
+                        if (frame != null) {
+                            frame.active = frame.parentActive && !frame.taken
+                            frame.taken = true
+                            active = frame.active
+                        }
+                    }
+                    "endif" -> {
+                        if (stack.isNotEmpty()) stack.removeAt(stack.lastIndex)
+                        active = stack.lastOrNull()?.active ?: true
+                    }
+                    "set" -> if (active) {
+                        argument.substringBefore(' ').trim()
+                            .takeIf { it.isNotEmpty() }
+                            ?.let(activeSymbols::add)
+                    }
+                    "unset" -> if (active) {
+                        argument.substringBefore(' ').trim()
+                            .takeIf { it.isNotEmpty() }
+                            ?.let(activeSymbols::remove)
+                    }
+                }
+                continue
+            }
+            if (active) out.add(rawLine)
+        }
+        return out.joinToString("\n")
+    }
+
+    private fun evaluateCondition(expression: String, symbols: Set<String>): Boolean {
+        var clean = expression.trim()
+        if (clean.isEmpty()) return false
+        var negate = false
+        while (clean.startsWith("!")) {
+            negate = !negate
+            clean = clean.drop(1).trim()
+        }
+        val value = clean in symbols
+        return if (negate) !value else value
     }
 
     private fun extractSection(text: String, name: String): String? {

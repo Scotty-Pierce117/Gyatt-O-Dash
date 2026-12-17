@@ -284,6 +284,80 @@ class IniDefinitionParserTest {
     }
 
     @Test
+    fun `preprocessor selects the active conditional branch instead of leaking every arm`() {
+        val ini = """
+            [MegaTune]
+                signature = "MS3 Format 0601.16P"
+
+            [OutputChannels]
+                ochBlockSize = 512
+            #if CELSIUS
+                coolant = scalar, S16, 0, "°C", 0.05555, -320
+            #else
+                coolant = scalar, S16, 0, "°F", 0.1, 0
+            #endif
+            #if NARROW_BAND_EGO
+                afrtgt1 = scalar, U08, 2, "Volts", 0.00489, 0
+            #elif LAMBDA
+                afrtgt1raw = scalar, U08, 2, "Lambda", 0.1, 0
+            #else
+                afrtgt1 = scalar, U08, 2, "AFR", 0.1, 0
+            #endif
+        """.trimIndent()
+
+        val imperial = IniDefinitionParser.parse(ini)
+        assertEquals(listOf("coolant", "afrtgt1"), imperial.manifest.catalogue.map { it.name })
+        assertEquals("°F", imperial.manifest.catalogue[0].units)
+        assertEquals(0.1, imperial.manifest.catalogue[0].scale)
+        assertEquals("AFR", imperial.manifest.catalogue[1].units)
+
+        val metric = IniDefinitionParser.parse(ini, symbols = setOf("CELSIUS"))
+        assertEquals("°C", metric.manifest.catalogue[0].units)
+        assertEquals(0.05555, metric.manifest.catalogue[0].scale)
+
+        val lambda = IniDefinitionParser.parse(ini, symbols = setOf("LAMBDA"))
+        assertEquals(listOf("coolant", "afrtgt1raw"), lambda.manifest.catalogue.map { it.name })
+        assertEquals("Lambda", lambda.manifest.catalogue[1].units)
+    }
+
+    @Test
+    fun `case-only duplicate channel names keep one raw entry so the catalogue matches the bundle contract`() {
+        val parsed = IniDefinitionParser.parse(
+            minimal(
+                signature = "MS3 Format 0601.16P",
+                body = """
+                    ochBlockSize = 512
+                    TPSdot = scalar, S16, 0, "%/s", 0.1, 0
+                    tpsDOT = { TPSdot }
+                    egoV2 = scalar, S16, 2, "V", 0.01, 0
+                    egov2 = scalar, U16, 4, "V", 0.00489, 0
+                """.trimIndent(),
+            ),
+        )
+
+        assertEquals(listOf("TPSdot", "egoV2"), parsed.manifest.catalogue.map { it.name })
+        assertEquals(
+            parsed.manifest.catalogue.size,
+            parsed.manifest.catalogue.map { it.name.lowercase() }.distinct().size,
+        )
+        assertEquals("TPSdot", parsed.manifest.catalogue.first { it.name.equals("tpsdot", ignoreCase = true) }.name)
+    }
+
+    @Test
+    fun `decodeBytes reads legacy Latin-1 degree units without replacement characters`() {
+        val text = "[MegaTune]\n" +
+            "signature = \"MS3 Format 0601.16P\"\n" +
+            "[OutputChannels]\n" +
+            "ochBlockSize = 8\n" +
+            "coolant = scalar, S16, 0, \"°F\", 0.1, 0\n"
+        val bytes = text.toByteArray(Charsets.ISO_8859_1)
+
+        val parsed = IniDefinitionParser.parse(IniDefinitionParser.decodeBytes(bytes))
+
+        assertEquals("°F", parsed.manifest.catalogue.single().units)
+    }
+
+    @Test
     fun `malformed or unsupported input fails with named errors`() {
         val missingSignature = parseError(
             "[OutputChannels]\nochBlockSize = 8\nrpm = scalar, U16, 0\n",

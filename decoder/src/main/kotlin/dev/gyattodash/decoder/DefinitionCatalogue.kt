@@ -235,7 +235,7 @@ object DefinitionDownloads {
         }
 
         val parsed = try {
-            IniDefinitionParser.parse(bytes.decodeToString())
+            IniDefinitionParser.parse(IniDefinitionParser.decodeBytes(bytes))
         } catch (e: IniDefinitionException) {
             return finish(
                 CatalogueDownloadState.Failed(

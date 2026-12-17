@@ -253,7 +253,11 @@ private fun ConversionPlanBody(
                     )
                     Spacer(Modifier.width(6.dp))
                     Text(
-                        if (match.kind == DefinitionConversion.MatchKind.EXACT) "exact" else "case-insensitive",
+                        when (match.kind) {
+                            DefinitionConversion.MatchKind.EXACT -> "exact"
+                            DefinitionConversion.MatchKind.CASE_INSENSITIVE -> "case-insensitive"
+                            DefinitionConversion.MatchKind.ALIAS -> "alias"
+                        },
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

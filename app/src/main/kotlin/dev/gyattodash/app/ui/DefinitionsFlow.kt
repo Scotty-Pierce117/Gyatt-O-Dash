@@ -204,7 +204,7 @@ internal fun DefinitionsFlow(
                             out.toByteArray()
                         }
                         val name = iniFileName(context, uri)
-                        val text = bytes.decodeToString()
+                        val text = dev.gyattodash.decoder.IniDefinitionParser.decodeBytes(bytes)
                         val all = definitions.definitions(includeHidden = true)
                         PendingIni(name, text, DefinitionImport.review(text, all, expected), expected)
                     }
