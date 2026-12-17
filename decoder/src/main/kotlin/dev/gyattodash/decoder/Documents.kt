@@ -631,14 +631,9 @@ class DocumentStore(private val root: File) {
         classDiscriminator = "k"
     }
 
-    private val channelsJson = Json {
-        ignoreUnknownKeys = true
-        classDiscriminator = "k"
-    }
-
     /** The definition's channels serialized as an entry's `channels` block. */
     private fun definitionChannels(definition: EcuDefinition): String =
-        channelsJson.encodeToString(ChannelManifest.serializer(), definition.channels)
+        manifestJson.encodeToString(ChannelManifest.serializer(), definition.channels)
 
     /** The definition's source identity copied into a clone's `manifest.json`. */
     private fun definitionSource(definition: EcuDefinition): JsonObject = JsonObject(

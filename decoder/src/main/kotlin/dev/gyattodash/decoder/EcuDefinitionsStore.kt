@@ -192,16 +192,15 @@ class EcuDefinitionsStore(private val root: File) {
         name: String? = null,
     ): InstallResult {
         if (revision <= 0) return InstallResult.Refused("Definition revision must be positive.")
-        val parsed = try {
-            IniDefinitionParser.parse(text)
-        } catch (e: IniDefinitionException) {
-            return InstallResult.Refused(e.message ?: "The definition could not be parsed.")
+        val (parsed, family) = when (
+            val parsedIni = parseForInstall(text, familyOverride) { ini ->
+                "Could not detect the ECU family from signature \"${ini.signature}\"; " +
+                    "choose a family to import it."
+            }
+        ) {
+            is ParsedInstall.Refused -> return parsedIni.result
+            is ParsedInstall.Ok -> parsedIni.parsed to parsedIni.family
         }
-        val family = familyOverride ?: parsed.family
-            ?: return InstallResult.Refused(
-                "Could not detect the ECU family from signature \"${parsed.signature}\"; " +
-                    "choose a family to import it.",
-            )
         val cleanName = name?.trim()?.takeIf { it.isNotEmpty() }
             ?: fileName?.let(::fileStem)?.takeIf { it.isNotEmpty() }
             ?: parsed.signature
@@ -260,16 +259,15 @@ class EcuDefinitionsStore(private val root: File) {
             return InstallResult.Refused("A downloaded definition needs its licence.")
         }
         if (revision <= 0) return InstallResult.Refused("Definition revision must be positive.")
-        val parsed = try {
-            IniDefinitionParser.parse(bytes.decodeToString())
-        } catch (e: IniDefinitionException) {
-            return InstallResult.Refused(e.message ?: "The definition could not be parsed.")
+        val (parsed, family) = when (
+            val parsedIni = parseForInstall(bytes.decodeToString(), familyOverride) { ini ->
+                "Could not detect the ECU family from signature \"${ini.signature}\"; " +
+                    "choose a family to save it."
+            }
+        ) {
+            is ParsedInstall.Refused -> return parsedIni.result
+            is ParsedInstall.Ok -> parsedIni.parsed to parsedIni.family
         }
-        val family = familyOverride ?: parsed.family
-            ?: return InstallResult.Refused(
-                "Could not detect the ECU family from signature \"${parsed.signature}\"; " +
-                    "choose a family to save it.",
-            )
         val cleanName = name?.trim()?.takeIf { it.isNotEmpty() } ?: parsed.signature
         val baseId = "downloaded-${family.name.lowercase()}-${parsed.signature}-r$revision"
         return append(baseId) { id ->
@@ -366,29 +364,12 @@ class EcuDefinitionsStore(private val root: File) {
     // -- visibility and deletion ---------------------------------------------
 
     /** Hides a bundled definition (it stays in the index so seeding won't revive it). */
-    fun hide(id: String): Boolean = synchronized(lock) {
-        val index = try {
-            readIndex()
-        } catch (e: Exception) {
-            return false
-        }
-        val target = index.definitions.firstOrNull { it.id == id } ?: return false
-        if (target.provenance != DefinitionProvenance.BUNDLED) return false
-        if (target.hidden) return true
-        try {
-            writeIndex(
-                EcuDefinitionsIndex(
-                    index.definitions.map { if (it.id == id) it.copy(hidden = true) else it },
-                ),
-            )
-            true
-        } catch (e: IOException) {
-            false
-        }
-    }
+    fun hide(id: String): Boolean = setHidden(id, hidden = true)
 
     /** Restores a hidden bundled definition to the visible listings. */
-    fun unhide(id: String): Boolean = synchronized(lock) {
+    fun unhide(id: String): Boolean = setHidden(id, hidden = false)
+
+    private fun setHidden(id: String, hidden: Boolean): Boolean = synchronized(lock) {
         val index = try {
             readIndex()
         } catch (e: Exception) {
@@ -396,11 +377,11 @@ class EcuDefinitionsStore(private val root: File) {
         }
         val target = index.definitions.firstOrNull { it.id == id } ?: return false
         if (target.provenance != DefinitionProvenance.BUNDLED) return false
-        if (!target.hidden) return true
+        if (target.hidden == hidden) return true
         try {
             writeIndex(
                 EcuDefinitionsIndex(
-                    index.definitions.map { if (it.id == id) it.copy(hidden = false) else it },
+                    index.definitions.map { if (it.id == id) it.copy(hidden = hidden) else it },
                 ),
             )
             true
@@ -429,6 +410,28 @@ class EcuDefinitionsStore(private val root: File) {
     }
 
     // -- internals ------------------------------------------------------------
+
+    private sealed interface ParsedInstall {
+        data class Ok(val parsed: ParsedIni, val family: EcuFamily) : ParsedInstall
+        data class Refused(val result: InstallResult) : ParsedInstall
+    }
+
+    private fun parseForInstall(
+        text: String,
+        familyOverride: EcuFamily?,
+        unknownFamilyMessage: (ParsedIni) -> String,
+    ): ParsedInstall {
+        val parsed = try {
+            IniDefinitionParser.parse(text)
+        } catch (e: IniDefinitionException) {
+            return ParsedInstall.Refused(
+                InstallResult.Refused(e.message ?: "The definition could not be parsed."),
+            )
+        }
+        val family = familyOverride ?: parsed.family
+            ?: return ParsedInstall.Refused(InstallResult.Refused(unknownFamilyMessage(parsed)))
+        return ParsedInstall.Ok(parsed, family)
+    }
 
     private fun append(baseId: String, make: (String) -> EcuDefinition): InstallResult =
         synchronized(lock) {
@@ -483,7 +486,7 @@ class EcuDefinitionsStore(private val root: File) {
         fileName.substringAfterLast('/').substringAfterLast('\\').removeSuffix(".ini")
 
     private fun bundledLicence(family: EcuFamily): String? = when (family) {
-        EcuFamily.SPEEDUINO -> "GPL-2.0"
+        EcuFamily.SPEEDUINO -> DefinitionLicences.forFamily(family)
         else -> null
     }
 }

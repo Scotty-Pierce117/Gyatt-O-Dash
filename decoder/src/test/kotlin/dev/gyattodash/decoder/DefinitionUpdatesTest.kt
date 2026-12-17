@@ -128,7 +128,7 @@ class DefinitionUpdatesTest {
         val updates = store()
         val rusefi = stored("rus1", "rusEFI master.2026.12.16.proteus_f4.3987388026", revision = 1)
         val fetcher = FakeFetcher(
-            DefinitionFetchResult.Ok(manifestJson.toByteArray(Charsets.UTF_8), DefinitionUpdates.MANIFEST_URL),
+            DefinitionFetchResult.Ok(manifestJson.toByteArray(Charsets.UTF_8), DefinitionCatalogue.MANIFEST_URL),
         )
 
         val result = DefinitionUpdates.refresh(
@@ -161,7 +161,7 @@ class DefinitionUpdatesTest {
         val rusefi = stored("rus1", "rusEFI master.2026.12.16.proteus_f4.3987388026", revision = 1)
         val good = DefinitionUpdates.refresh(
             fetcher = FakeFetcher(
-                DefinitionFetchResult.Ok(manifestJson.toByteArray(Charsets.UTF_8), DefinitionUpdates.MANIFEST_URL),
+                DefinitionFetchResult.Ok(manifestJson.toByteArray(Charsets.UTF_8), DefinitionCatalogue.MANIFEST_URL),
             ),
             store = updates,
             stored = listOf(rusefi),
@@ -207,7 +207,7 @@ class DefinitionUpdatesTest {
         val failed = assertIs<UpdateRefreshResult.Failed>(
             DefinitionUpdates.refresh(
                 fetcher = FakeFetcher(
-                    DefinitionFetchResult.Ok("not json".toByteArray(), DefinitionUpdates.MANIFEST_URL),
+                    DefinitionFetchResult.Ok("not json".toByteArray(), DefinitionCatalogue.MANIFEST_URL),
                 ),
                 store = updates,
                 stored = emptyList(),
@@ -218,6 +218,71 @@ class DefinitionUpdatesTest {
         assertTrue(failed.message.contains("not valid JSON"), failed.message)
         assertEquals("2026-12-17T12:00:00Z", failed.status.lastCheckedAt)
         assertEquals(before, File(tmp, "definitions/updates.json").readText())
+    }
+
+    @Test
+    fun `a hidden bundled definition with a hosted update is restored into the visible list`() {
+        val defs = EcuDefinitionsStore(tmp.resolve("definitions"))
+        val ini = """
+            [MegaTune]
+                signature = "speeduino 202501"
+
+            [OutputChannels]
+                ochBlockSize = 16
+                rpm = scalar, U16, 0, "RPM", 1, 0
+        """.trimIndent()
+        defs.seedBundled(mapOf("speeduino.ini" to ini))
+        val bundled = defs.definitions().single()
+        assertTrue(defs.hide(bundled.id))
+        assertTrue(defs.definitions().isEmpty())
+
+        val manifestText = """
+            {
+              "schema_version": 1,
+              "definitions": [
+                {
+                  "family": "Speeduino",
+                  "signature": "speeduino 202501",
+                  "revision": 2,
+                  "url": "https://example.com/speeduino-r2.ini",
+                  "licence": "GPL-2.0"
+                }
+              ]
+            }
+        """.trimIndent()
+        val manifest = DefinitionManifest.parse(manifestText)
+        val status = DefinitionUpdates.status(manifest, "now", defs.definitions(includeHidden = true))
+        assertNotNull(DefinitionUpdates.rowUpdate(bundled.copy(hidden = false), status))
+
+        val restored = DefinitionUpdates.restoreHidden(status, defs)
+        assertEquals(listOf(bundled.id), restored)
+        val visible = defs.definitions()
+        assertEquals(listOf(bundled.id), visible.map { it.id })
+        assertFalse(visible.single().hidden)
+        assertNotNull(DefinitionUpdates.rowUpdate(visible.single(), status))
+    }
+
+    @Test
+    fun `a hidden bundled definition stays hidden without a hosted update`() {
+        val defs = EcuDefinitionsStore(tmp.resolve("definitions"))
+        val ini = """
+            [MegaTune]
+                signature = "speeduino 202501"
+
+            [OutputChannels]
+                ochBlockSize = 16
+                rpm = scalar, U16, 0, "RPM", 1, 0
+        """.trimIndent()
+        defs.seedBundled(mapOf("speeduino.ini" to ini))
+        val bundled = defs.definitions().single()
+        assertTrue(defs.hide(bundled.id))
+
+        val manifest = DefinitionManifest.parse(manifestJson)
+        val status = DefinitionUpdates.status(manifest, "now", defs.definitions(includeHidden = true))
+        assertNull(DefinitionUpdates.rowUpdate(bundled, status))
+        assertTrue(DefinitionUpdates.restoreHidden(status, defs).isEmpty())
+        assertTrue(defs.definitions().isEmpty())
+        assertTrue(defs.definition(bundled.id)!!.hidden)
     }
 
     @Test

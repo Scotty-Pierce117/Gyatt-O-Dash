@@ -390,8 +390,24 @@ sealed interface UpdateRefreshResult {
  */
 object DefinitionUpdates {
 
-    /** Convenience alias so callers have one documented manifest location. */
-    const val MANIFEST_URL = DefinitionCatalogue.MANIFEST_URL
+    /**
+     * Restores hidden bundled definitions that have an available hosted
+     * update so the update badge and the visible, actionable row agree
+     * (Spec #98: bundled definitions hide, restored by update). Returns the
+     * restored definition ids.
+     */
+    fun restoreHidden(status: DefinitionUpdateStatus, store: EcuDefinitionsStore): List<String> {
+        val updatedIds = status.updates.mapNotNull { it.installedDefinitionId }.toSet()
+        if (updatedIds.isEmpty()) return emptyList()
+        val restored = ArrayList<String>()
+        for (definition in store.definitions(includeHidden = true)) {
+            if (!definition.hidden) continue
+            if (definition.provenance != DefinitionProvenance.BUNDLED) continue
+            if (definition.id !in updatedIds) continue
+            if (store.unhide(definition.id)) restored.add(definition.id)
+        }
+        return restored
+    }
 
     fun status(
         manifest: DefinitionManifest?,
@@ -438,7 +454,7 @@ object DefinitionUpdates {
      */
     fun refresh(
         fetcher: DefinitionFetcher,
-        url: String = MANIFEST_URL,
+        url: String = DefinitionCatalogue.MANIFEST_URL,
         store: DefinitionUpdateStore,
         stored: List<EcuDefinition>,
         now: String = java.time.Instant.now().toString(),

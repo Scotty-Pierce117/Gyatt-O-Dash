@@ -396,46 +396,12 @@ class DashboardConnection(
 
     /**
      * Asks the ECU for its signature: the framed query first (new-comms), then
-     * the bare `r` byte this INI's queryCommand starts with (legacy).
+     * the bare `r` byte this INI's queryCommand starts with (legacy). Shared
+     * with [SignatureProbe] so the manual Settings → Definitions read uses the
+     * identical handshake.
      */
-    private suspend fun handshake(readBuffer: ByteArray): String? {
-        val lenient = Ms3.Parser()
-
-        link.write(Ms3.frame(QUERY_PAYLOAD))
-        val framedDeadline = System.currentTimeMillis() + 1_200
-        while (System.currentTimeMillis() < framedDeadline) {
-            val read = link.read(readBuffer, 100)
-            if (read <= 0) continue
-            for (payload in lenient.feed(readBuffer, read)) {
-                asciiOf(payload)?.let { return it }
-            }
-        }
-
-        link.write(byteArrayOf(0x72))
-        val legacyDeadline = System.currentTimeMillis() + 1_200
-        var collected = ByteArray(0)
-        while (System.currentTimeMillis() < legacyDeadline) {
-            val read = link.read(readBuffer, 100)
-            if (read <= 0) continue
-            collected += readBuffer.copyOf(read)
-            asciiOf(collected)?.let { return it }
-        }
-        return null
-    }
-
-    private fun asciiOf(bytes: ByteArray): String? {
-        val text = bytes
-            .filter { it.toInt() in 32..126 }
-            .toByteArray()
-            .decodeToString()
-            .trim()
-        return text.takeIf { it.length >= 6 && it.any { c -> c.isLetter() } }
-    }
-
-    private companion object {
-        /** `r <canid> 0x0f 00 00 00 0x14` — the MS3 queryCommand. */
-        val QUERY_PAYLOAD = byteArrayOf(0x72, 0x00, 0x0f, 0x00, 0x00, 0x00, 0x14)
-    }
+    private suspend fun handshake(readBuffer: ByteArray): String? =
+        SignatureHandshake.read(link, readBuffer)
 }
 
 

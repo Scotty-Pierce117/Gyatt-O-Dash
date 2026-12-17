@@ -26,6 +26,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import dev.gyattodash.app.transport.TransportSignatureReader
 import dev.gyattodash.decoder.CatalogueDownloadState
 import dev.gyattodash.decoder.ConnectedAcquisition
 import dev.gyattodash.decoder.DefinitionAcquisition
@@ -48,6 +49,18 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 private const val MAX_INI_BYTES = 4 * 1024 * 1024
+
+/** One in-flight definition install (detail update or connected fetch). */
+private class DefinitionInstallSlot {
+    var state by mutableStateOf<CatalogueDownloadState?>(null)
+    var cancel by mutableStateOf<AtomicBoolean?>(null)
+}
+
+private data class LoadedDefinitions(
+    val definitions: List<EcuDefinition>,
+    val error: Throwable?,
+    val status: DefinitionUpdateStatus,
+)
 
 private fun iniFileName(context: Context, uri: Uri): String {
     val fromProvider = runCatching {
@@ -100,10 +113,11 @@ internal fun DefinitionsFlow(
     var message by remember { mutableStateOf<String?>(null) }
     var detailId by remember { mutableStateOf<String?>(null) }
     var linkedDashboards by remember { mutableStateOf<List<LibraryEntry>>(emptyList()) }
-    var detailUpdateState by remember { mutableStateOf<CatalogueDownloadState?>(null) }
-    var detailCancel by remember { mutableStateOf<AtomicBoolean?>(null) }
-    var connectedDownload by remember { mutableStateOf<CatalogueDownloadState?>(null) }
-    var connectedCancel by remember { mutableStateOf<AtomicBoolean?>(null) }
+    val detailInstall = remember { DefinitionInstallSlot() }
+    val connectedInstall = remember { DefinitionInstallSlot() }
+    var connectedReadBusy by remember { mutableStateOf(false) }
+    var connectedReadError by remember { mutableStateOf<String?>(null) }
+    var manualSignature by remember { mutableStateOf<String?>(null) }
     var pendingIni by remember { mutableStateOf<PendingIni?>(null) }
     var importBusy by remember { mutableStateOf(false) }
     var importError by remember { mutableStateOf<String?>(null) }
@@ -112,21 +126,35 @@ internal fun DefinitionsFlow(
 
     LaunchedEffect(refreshTick) {
         val loaded = withContext(Dispatchers.IO) {
-            val all = runCatching { definitions.definitions(includeHidden = true) }
+            val allResult = runCatching { definitions.definitions(includeHidden = true) }
             val snapshot = updateStore.load()
-            Triple(all.getOrNull(), all.exceptionOrNull(), snapshot)
+            var list = allResult.getOrNull().orEmpty()
+            var status = DefinitionUpdates.status(
+                manifest = snapshot?.manifest,
+                lastCheckedAt = snapshot?.lastCheckedAt,
+                stored = list,
+            )
+            // Spec #98: a bundled definition hidden earlier is restored by an
+            // available hosted update so its badge has a visible, actionable row.
+            val restored = DefinitionUpdates.restoreHidden(status, definitions)
+            if (restored.isNotEmpty()) {
+                list = allResult.getOrNull().orEmpty().map { definition ->
+                    if (definition.id in restored) definition.copy(hidden = false) else definition
+                }
+                status = DefinitionUpdates.status(
+                    manifest = snapshot?.manifest,
+                    lastCheckedAt = snapshot?.lastCheckedAt,
+                    stored = list,
+                )
+            }
+            LoadedDefinitions(list, allResult.exceptionOrNull(), status)
         }
-        val definitionsList = loaded.first.orEmpty()
-        allDefs = definitionsList
+        allDefs = loaded.definitions
         defsLoaded = true
-        loaded.second?.let { failure ->
+        loaded.error?.let { failure ->
             message = failure.message ?: "The ECU definition index could not be read."
         }
-        updateStatus = DefinitionUpdates.status(
-            manifest = loaded.third?.manifest,
-            lastCheckedAt = loaded.third?.lastCheckedAt,
-            stored = definitionsList,
-        )
+        updateStatus = loaded.status
     }
 
     LaunchedEffect(message) {
@@ -137,8 +165,8 @@ internal fun DefinitionsFlow(
 
     LaunchedEffect(detailId) {
         val id = detailId ?: return@LaunchedEffect
-        detailUpdateState = null
-        detailCancel = null
+        detailInstall.state = null
+        detailInstall.cancel = null
         linkedDashboards = withContext(Dispatchers.IO) {
             runCatching { store.linkedDashboards(id) }.getOrDefault(emptyList())
         }
@@ -220,9 +248,30 @@ internal fun DefinitionsFlow(
                 refreshing = false
                 when (result) {
                     is UpdateRefreshResult.Ok -> {
-                        updateStatus = result.status
+                        // A refresh may make a hidden bundled definition
+                        // updatable: restore it and reload the visible list.
+                        val reloaded = withContext(Dispatchers.IO) {
+                            val restored = DefinitionUpdates.restoreHidden(result.status, definitions)
+                            if (restored.isEmpty()) {
+                                null
+                            } else {
+                                val all = runCatching { definitions.definitions(includeHidden = true) }
+                                    .getOrDefault(emptyList())
+                                all to updateStore.load()?.manifest
+                            }
+                        }
+                        if (reloaded != null) {
+                            allDefs = reloaded.first
+                            updateStatus = DefinitionUpdates.status(
+                                manifest = reloaded.second,
+                                lastCheckedAt = result.status.lastCheckedAt,
+                                stored = reloaded.first,
+                            )
+                        } else {
+                            updateStatus = result.status
+                        }
                         refreshError = null
-                        message = result.status.label
+                        message = updateStatus.label
                     }
                     is UpdateRefreshResult.Failed -> {
                         updateStatus = result.status
@@ -233,155 +282,185 @@ internal fun DefinitionsFlow(
         }
     }
 
-    val hideDefinition: (EcuDefinition) -> Unit = { definition ->
+    fun mutateDefinition(
+        definition: EcuDefinition,
+        action: (String) -> Boolean,
+        successMessage: String,
+        failureMessage: String,
+    ) {
         scope.launch {
-            val hidden = withContext(Dispatchers.IO) {
-                runCatching { definitions.hide(definition.id) }.getOrDefault(false)
+            val changed = withContext(Dispatchers.IO) {
+                runCatching { action(definition.id) }.getOrDefault(false)
             }
-            if (hidden) {
-                if (settings.activeDefinitionId == definition.id) onSettings(settings.copy(activeDefinitionId = null))
+            if (changed) {
+                if (settings.activeDefinitionId == definition.id) {
+                    onSettings(settings.copy(activeDefinitionId = null))
+                }
                 detailId = null
                 refreshTick++
                 onDefinitionsChanged()
-                message = "Hidden ${definition.signature}."
+                message = successMessage
             } else {
-                message = "The definition could not be hidden."
+                message = failureMessage
             }
         }
     }
 
+    val hideDefinition: (EcuDefinition) -> Unit = { definition ->
+        mutateDefinition(
+            definition = definition,
+            action = definitions::hide,
+            successMessage = "Hidden ${definition.signature}.",
+            failureMessage = "The definition could not be hidden.",
+        )
+    }
+
     val deleteDefinition: (EcuDefinition) -> Unit = { definition ->
+        mutateDefinition(
+            definition = definition,
+            action = definitions::delete,
+            successMessage = "Deleted ${definition.signature}.",
+            failureMessage = "The definition could not be deleted.",
+        )
+    }
+
+    fun startInstall(
+        slot: DefinitionInstallSlot,
+        sourceUrl: String,
+        family: EcuFamily,
+        licence: String,
+        revision: Int,
+        expectedSignature: String?,
+        sha256: String?,
+        installedMessage: (CatalogueDownloadState.Installed) -> String,
+        cancelledMessage: String,
+    ) {
+        val token = AtomicBoolean(false)
+        slot.cancel = token
+        slot.state = CatalogueDownloadState.Downloading(0, null)
         scope.launch {
-            val deleted = withContext(Dispatchers.IO) {
-                runCatching { definitions.delete(definition.id) }.getOrDefault(false)
+            val result = withContext(Dispatchers.IO) {
+                DefinitionDownloads.install(
+                    sourceUrl = sourceUrl,
+                    family = family,
+                    licence = licence,
+                    revision = revision,
+                    expectedSignature = expectedSignature,
+                    sha256 = sha256,
+                    fetcher = fetcher,
+                    store = definitions,
+                    onState = { next ->
+                        scope.launch {
+                            val current = slot.state
+                            if (current == null ||
+                                current is CatalogueDownloadState.Downloading ||
+                                current is CatalogueDownloadState.Verifying
+                            ) {
+                                slot.state = next
+                            }
+                        }
+                    },
+                    isCancelled = { token.get() },
+                )
             }
-            if (deleted) {
-                if (settings.activeDefinitionId == definition.id) onSettings(settings.copy(activeDefinitionId = null))
-                detailId = null
-                refreshTick++
-                onDefinitionsChanged()
-                message = "Deleted ${definition.signature}."
-            } else {
-                message = "The definition could not be deleted."
+            slot.state = result
+            slot.cancel = null
+            when (result) {
+                is CatalogueDownloadState.Installed -> {
+                    refreshTick++
+                    onDefinitionsChanged()
+                    message = installedMessage(result)
+                }
+                is CatalogueDownloadState.Failed -> message = result.message
+                CatalogueDownloadState.Cancelled -> message = cancelledMessage
+                else -> Unit
             }
         }
     }
 
     val startDetailUpdate: (DefinitionUpdate) -> Unit = { update ->
-        val token = AtomicBoolean(false)
-        detailCancel = token
-        detailUpdateState = CatalogueDownloadState.Downloading(0, null)
-        scope.launch {
-            val result = withContext(Dispatchers.IO) {
-                DefinitionDownloads.install(
-                    sourceUrl = update.url,
-                    family = update.family,
-                    licence = update.licence,
-                    revision = update.revision,
-                    expectedSignature = update.signature,
-                    sha256 = update.sha256,
-                    fetcher = fetcher,
-                    store = definitions,
-                    onState = { next ->
-                        scope.launch {
-                            val current = detailUpdateState
-                            if (current == null ||
-                                current is CatalogueDownloadState.Downloading ||
-                                current is CatalogueDownloadState.Verifying
-                            ) {
-                                detailUpdateState = next
-                            }
-                        }
-                    },
-                    isCancelled = { token.get() },
-                )
-            }
-            detailUpdateState = result
-            detailCancel = null
-            when (result) {
-                is CatalogueDownloadState.Installed -> {
-                    refreshTick++
-                    onDefinitionsChanged()
-                    message = if (result.alreadyInstalled) {
-                        "Already installed: ${result.signature}"
-                    } else {
-                        "Installed ${result.signature} (revision ${result.revision})."
-                    }
+        startInstall(
+            slot = detailInstall,
+            sourceUrl = update.url,
+            family = update.family,
+            licence = update.licence,
+            revision = update.revision,
+            expectedSignature = update.signature,
+            sha256 = update.sha256,
+            installedMessage = { result ->
+                if (result.alreadyInstalled) {
+                    "Already installed: ${result.signature}"
+                } else {
+                    "Installed ${result.signature} (revision ${result.revision})."
                 }
-                is CatalogueDownloadState.Failed -> message = result.message
-                CatalogueDownloadState.Cancelled -> message = "Update cancelled."
-                else -> Unit
-            }
-        }
+            },
+            cancelledMessage = "Update cancelled.",
+        )
     }
 
     val startConnectedFetch: (String, UpstreamIni) -> Unit = { signature, source ->
-        val token = AtomicBoolean(false)
-        connectedCancel = token
-        connectedDownload = CatalogueDownloadState.Downloading(0, null)
-        scope.launch {
-            val result = withContext(Dispatchers.IO) {
-                DefinitionDownloads.install(
-                    sourceUrl = source.url,
-                    family = source.family,
-                    licence = source.licence,
-                    revision = 1,
-                    expectedSignature = signature,
-                    sha256 = null,
-                    fetcher = fetcher,
-                    store = definitions,
-                    onState = { next ->
-                        scope.launch {
-                            val current = connectedDownload
-                            if (current == null ||
-                                current is CatalogueDownloadState.Downloading ||
-                                current is CatalogueDownloadState.Verifying
-                            ) {
-                                connectedDownload = next
-                            }
-                        }
-                    },
-                    isCancelled = { token.get() },
-                )
-            }
-            connectedDownload = result
-            connectedCancel = null
-            when (result) {
-                is CatalogueDownloadState.Installed -> {
-                    refreshTick++
-                    onDefinitionsChanged()
-                    message = if (result.alreadyInstalled) {
-                        "Already installed: ${result.signature}"
-                    } else {
-                        "Added ${result.signature} (revision ${result.revision})."
-                    }
+        startInstall(
+            slot = connectedInstall,
+            sourceUrl = source.url,
+            family = source.family,
+            licence = source.licence,
+            revision = 1,
+            expectedSignature = signature,
+            sha256 = null,
+            installedMessage = { result ->
+                if (result.alreadyInstalled) {
+                    "Already installed: ${result.signature}"
+                } else {
+                    "Added ${result.signature} (revision ${result.revision})."
                 }
-                is CatalogueDownloadState.Failed -> message = result.message
-                CatalogueDownloadState.Cancelled -> message = "Download cancelled."
-                else -> Unit
-            }
-        }
+            },
+            cancelledMessage = "Download cancelled.",
+        )
     }
 
     val useConnected: () -> Unit = {
-        val sig = connectedSignature?.trim()?.takeIf { it.isNotEmpty() }
-        if (sig == null) {
-            message = "No connected ECU has reported a signature yet. Open a dashboard and connect first."
-        } else {
+        if (!connectedReadBusy) {
+            connectedReadBusy = true
+            connectedReadError = null
             scope.launch {
-                val all = withContext(Dispatchers.IO) {
-                    runCatching { definitions.definitions(includeHidden = true) }.getOrDefault(emptyList())
+                val allResult = withContext(Dispatchers.IO) {
+                    runCatching { definitions.definitions(includeHidden = true) }
                 }
+                val all = allResult.getOrNull()
+                if (all == null) {
+                    val text = allResult.exceptionOrNull()?.message
+                        ?: "The ECU definitions could not be read."
+                    connectedReadBusy = false
+                    connectedReadError = text
+                    message = text
+                    return@launch
+                }
+                val reader = TransportSignatureReader(
+                    context = context,
+                    bluetoothAddress = settings.bluetoothAddress,
+                    bluetoothName = settings.bluetoothName,
+                )
+                val outcome = withContext(Dispatchers.IO) {
+                    ConnectedEcuAction.use(
+                        linkedSignature = connectedSignature,
+                        definitions = all,
+                        activeDefinitionId = settings.activeDefinitionId,
+                        read = { reader.read() },
+                    )
+                }
+                connectedReadBusy = false
                 allDefs = all
-                val decision = DefinitionAcquisition.decide(sig, all, settings.activeDefinitionId)
-                message = when {
-                    decision.matchesActive -> "Connected ECU matches the active definition."
-                    decision.switchTarget != null ->
-                        "A matching definition is installed; use Switch to matching definition."
-                    decision.ambiguousCandidates.isNotEmpty() ->
-                        "Several stored definitions share this signature; choose one."
-                    decision.canAdd -> "No stored definition matches; add it from the connected ECU card."
-                    else -> "Connected ECU signature recorded."
+                when (outcome) {
+                    is ConnectedUseOutcome.Resolved -> {
+                        connectedReadError = null
+                        manualSignature = outcome.signature
+                        message = ConnectedEcuAction.message(outcome.decision)
+                    }
+                    is ConnectedUseOutcome.Failed -> {
+                        connectedReadError = outcome.message
+                        manualSignature = null
+                        message = outcome.message
+                    }
                 }
             }
         }
@@ -483,8 +562,12 @@ internal fun DefinitionsFlow(
                 } else {
                     val visible = remember(allDefs) { allDefs.filterNot { it.hidden } }
                     val groups = remember(visible) { EcuDefinitionsStore.group(visible) }
-                    val decision = remember(connectedSignature, allDefs, settings.activeDefinitionId) {
-                        connectedSignature?.trim()?.takeIf { it.isNotEmpty() }?.let { sig ->
+                    val shownSignature = connectedSignature
+                        ?.trim()
+                        ?.takeIf { it.isNotEmpty() }
+                        ?: manualSignature
+                    val decision = remember(shownSignature, allDefs, settings.activeDefinitionId) {
+                        shownSignature?.let { sig ->
                             DefinitionAcquisition.decide(sig, allDefs, settings.activeDefinitionId)
                         }
                     }
@@ -494,9 +577,11 @@ internal fun DefinitionsFlow(
                         updateStatus = updateStatus,
                         refreshing = refreshing,
                         refreshError = refreshError,
-                        connectedSignature = connectedSignature,
+                        connectedSignature = shownSignature,
                         connectedDecision = if (defsLoaded) decision else null,
-                        connectedDownload = connectedDownload,
+                        connectedDownload = connectedInstall.state,
+                        connectedReadBusy = connectedReadBusy,
+                        connectedReadError = connectedReadError,
                         actions = DefinitionsActions(
                             onBack = onBack,
                             onAdd = { showAdd = true },
@@ -511,7 +596,7 @@ internal fun DefinitionsFlow(
                             },
                             onOpenUrl = openUrl,
                             onImportIni = launchImport,
-                            onCancelConnected = { connectedCancel?.set(true) },
+                            onCancelConnected = { connectedInstall.cancel?.set(true) },
                         ),
                     )
                 }
@@ -525,7 +610,7 @@ internal fun DefinitionsFlow(
             definition = detail,
             active = detail.id == settings.activeDefinitionId,
             update = DefinitionUpdates.rowUpdate(detail, updateStatus),
-            updateState = detailUpdateState,
+            updateState = detailInstall.state,
             linkedDashboards = linkedDashboards,
             onDismiss = { detailId = null },
             onSetActive = {
@@ -535,7 +620,7 @@ internal fun DefinitionsFlow(
             onHide = { hideDefinition(detail) },
             onDelete = { deleteDefinition(detail) },
             onUpdate = startDetailUpdate,
-            onCancelUpdate = { detailCancel?.set(true) },
+            onCancelUpdate = { detailInstall.cancel?.set(true) },
             onRename = { name ->
                 scope.launch {
                     val result = withContext(Dispatchers.IO) {

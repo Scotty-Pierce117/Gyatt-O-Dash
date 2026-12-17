@@ -128,12 +128,10 @@ object DefinitionAcquisition {
         signature: String,
         definitions: List<EcuDefinition>,
         activeDefinitionId: String?,
-        activeDefinition: EcuDefinition? = definitions.firstOrNull { it.id == activeDefinitionId },
     ): ConnectedDecision {
         val clean = signature.trim()
         val family = DefinitionMatching.detectFamily(clean)
-        val active = activeDefinition
-            ?: activeDefinitionId?.let { id -> definitions.firstOrNull { it.id == id } }
+        val active = activeDefinitionId?.let { id -> definitions.firstOrNull { it.id == id } }
         val matchesActive = active != null &&
             clean.isNotEmpty() &&
             DefinitionMatching.sameSignature(active.signature, clean)

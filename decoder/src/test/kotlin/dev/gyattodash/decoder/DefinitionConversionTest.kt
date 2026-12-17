@@ -216,16 +216,19 @@ class DefinitionConversionTest {
             .jsonObject["items"]!!.let { it as kotlinx.serialization.json.JsonArray }[0].jsonObject
         assertEquals("rpm", pageItem["channel_override"]!!.jsonPrimitive.content)
 
-        // Skipped coolant: primary becomes unbound, fallbacks removed, and the group is dropped.
+        // Skipped coolant: the primary binding key is dropped (not written as an
+        // empty string), its fallback is removed, and the group is dropped.
         val secondGauge = outcome.gauges[1].jsonObject
         val secondData = secondGauge["data"]!!.jsonObject
-        assertEquals("", secondData["channel"]!!.jsonPrimitive.content)
+        assertFalse(secondData.containsKey("channel"))
         assertFalse(secondData.containsKey("fallbacks"))
+        assertFalse(secondGauge.toString().contains("\"channel\":\"\""))
         assertTrue(outcome.dash["groups"].let { it as kotlinx.serialization.json.JsonArray }.isEmpty())
 
         assertEquals(
             listOf(
                 DefinitionConversion.MappedChannel("rpm", "rpm", automatic = true),
+                DefinitionConversion.MappedChannel("clt", "clt", automatic = true),
                 DefinitionConversion.MappedChannel(
                     "map",
                     "manifoldAbsolutePressure",
@@ -234,8 +237,171 @@ class DefinitionConversionTest {
             ),
             outcome.summary.mapped,
         )
-        assertEquals(emptyList(), outcome.summary.leftUnmapped)
+        assertEquals(listOf("MANIFOLD"), outcome.summary.leftUnmapped)
         assertEquals(listOf("coolant"), outcome.summary.dropped)
+    }
+
+    @Test
+    fun `fallback-only bindings auto-map case-insensitively and rewrite every fallback occurrence`() {
+        val source = manifest(channel("rpm"), channel("map", "kPa", 0.1))
+        val target = manifest(channel("rpm"), channel("MAP", "kPa", 0.1))
+        val dash = obj(
+            """
+            {
+              "schema_version": 2,
+              "name": "Dash",
+              "groups": [
+                {"id":"grp","channel":"rpm","fallbacks":["map"],"warn":100,"crit":110,"members":[]}
+              ]
+            }
+            """.trimIndent(),
+        )
+        val gauges = listOf(
+            gauge(
+                "rpm",
+                """"fallbacks":["map"],"inputs":{"aux":{"channel":"rpm","fallbacks":["map"],"range":{"min":0,"max":1}}},""",
+            ),
+        )
+
+        val plan = DefinitionConversion.plan(source, target, dash, gauges)
+
+        assertEquals(
+            listOf("rpm", "map"),
+            plan.autoMatched.map { it.source },
+        )
+        val mapMatch = plan.autoMatched.first { it.source == "map" }
+        assertEquals(DefinitionConversion.MatchKind.CASE_INSENSITIVE, mapMatch.kind)
+        assertTrue(plan.unmatched.isEmpty())
+
+        val outcome = DefinitionConversion.apply(plan, dash, gauges, emptyMap())
+        val data = outcome.gauges.single().jsonObject["data"]!!.jsonObject
+        assertEquals(
+            listOf("MAP"),
+            (data["fallbacks"] as kotlinx.serialization.json.JsonArray).map { it.jsonPrimitive.content },
+        )
+        val input = data["inputs"]!!.jsonObject["aux"]!!.jsonObject
+        assertEquals(
+            listOf("MAP"),
+            (input["fallbacks"] as kotlinx.serialization.json.JsonArray).map { it.jsonPrimitive.content },
+        )
+        val group = (outcome.dash["groups"] as kotlinx.serialization.json.JsonArray)[0].jsonObject
+        assertEquals(
+            listOf("MAP"),
+            (group["fallbacks"] as kotlinx.serialization.json.JsonArray).map { it.jsonPrimitive.content },
+        )
+        assertEquals(
+            listOf("rpm" to "rpm", "map" to "MAP"),
+            outcome.summary.mapped.map { it.source to it.target },
+        )
+    }
+
+    @Test
+    fun `fallback-only aliases are suggested, mapped, left unmapped or skipped by choice`() {
+        val source = manifest(channel("rpm"), channel("oldCoolant", "C", 1.1), channel("oldMap", "kPa", 0.1))
+        val target = manifest(channel("rpm"), channel("coolant", "C", 1.1), channel("map", "kPa", 0.1))
+        val dash = obj("""{"schema_version":2,"name":"Dash","pages":[]}""")
+        val gauges = listOf(
+            gauge(
+                "rpm",
+                """"fallbacks":["oldCoolant","oldMap","auxAlias"],"inputs":{"aux":{"channel":"rpm","fallbacks":["oldAlias"]}},""",
+            ),
+        )
+
+        val plan = DefinitionConversion.plan(source, target, dash, gauges)
+
+        assertEquals(
+            listOf("oldCoolant", "oldMap", "auxAlias", "oldAlias"),
+            plan.unmatched.map { it.source },
+        )
+        val coolantRow = plan.unmatched.first { it.source == "oldCoolant" }
+        assertEquals("coolant", coolantRow.suggestions.first())
+        assertFalse(coolantRow.requiresConfirmation)
+        val auxAliasRow = plan.unmatched.first { it.source == "auxAlias" }
+        assertNotNull(auxAliasRow.suggestions.firstOrNull())
+
+        // oldCoolant is mapped to coolant, oldMap is skipped, auxAlias is left
+        // unmapped (stays as written), oldAlias is mapped through the input's
+        // fallback list.
+        val outcome = DefinitionConversion.apply(
+            plan,
+            dash,
+            gauges,
+            mapOf(
+                "oldCoolant" to DefinitionConversion.ConversionChoice.Mapped("coolant"),
+                "oldMap" to DefinitionConversion.ConversionChoice.Skipped,
+                "oldAlias" to DefinitionConversion.ConversionChoice.Mapped("map"),
+            ),
+        )
+        val data = outcome.gauges.single().jsonObject["data"]!!.jsonObject
+        assertEquals(
+            listOf("coolant", "auxAlias"),
+            (data["fallbacks"] as kotlinx.serialization.json.JsonArray).map { it.jsonPrimitive.content },
+        )
+        val input = data["inputs"]!!.jsonObject["aux"]!!.jsonObject
+        assertEquals(
+            listOf("map"),
+            (input["fallbacks"] as kotlinx.serialization.json.JsonArray).map { it.jsonPrimitive.content },
+        )
+        assertEquals(
+            listOf("oldCoolant" to "coolant", "oldAlias" to "map"),
+            outcome.summary.mapped.filterNot { it.automatic }.map { it.source to it.target },
+        )
+        assertEquals(listOf("auxAlias"), outcome.summary.leftUnmapped)
+        assertEquals(listOf("oldMap"), outcome.summary.dropped)
+    }
+
+    @Test
+    fun `unit or scale differences on a fallback-only match still require confirmation`() {
+        val source = manifest(channel("map", "kPa", 0.1), channel("coolant", "C", 1.0))
+        val target = manifest(channel("MAP", "PSI", 0.1), channel("coolant", "C", 1.0))
+        val dash = obj("""{"schema_version":2,"name":"Dash","pages":[]}""")
+        val gauges = listOf(gauge("coolant", """"fallbacks":["map"],"""))
+
+        val plan = DefinitionConversion.plan(source, target, dash, gauges)
+
+        assertEquals(listOf("coolant"), plan.autoMatched.map { it.source })
+        val row = plan.unmatched.single()
+        assertEquals("map", row.source)
+        assertTrue(row.requiresConfirmation)
+        assertEquals("MAP", row.flaggedTarget)
+        assertEquals("MAP", row.suggestions.first())
+        assertTrue(row.diff!!.unitsDiffer)
+    }
+
+    @Test
+    fun `skipping a primary input binding removes its channel key and writes no empty string`() {
+        val source = manifest(channel("map"))
+        val target = manifest(channel("rpm"))
+        val dash = obj("""{"schema_version":2,"name":"Dash","pages":[]}""")
+        val gauges = listOf(
+            obj(
+                """
+                {
+                  "schema_version": 2,
+                  "id": "g1",
+                  "name": "Gauge",
+                  "data": {
+                    "channel": "map",
+                    "inputs": {"aux": {"channel": "map", "range": {"min": 0, "max": 1}}},
+                    "range": {"min": 0, "max": 100}
+                  }
+                }
+                """.trimIndent(),
+            ),
+        )
+        val plan = DefinitionConversion.plan(source, target, dash, gauges)
+        val outcome = DefinitionConversion.apply(
+            plan,
+            dash,
+            gauges,
+            mapOf("map" to DefinitionConversion.ConversionChoice.Skipped),
+        )
+
+        val data = outcome.gauges.single().jsonObject["data"]!!.jsonObject
+        assertFalse(data.containsKey("channel"))
+        assertFalse(data["inputs"]!!.jsonObject["aux"]!!.jsonObject.containsKey("channel"))
+        assertFalse(outcome.gauges.single().toString().contains("\"channel\":\"\""))
+        assertEquals(listOf("map"), outcome.summary.dropped)
     }
 
     @Test
@@ -249,9 +415,9 @@ class DefinitionConversionTest {
 
         assertEquals(gauges, outcome.gauges)
         assertEquals(emptyList(), outcome.summary.mapped)
-        assertEquals(listOf("oldRpm"), outcome.summary.leftUnmapped)
+        assertEquals(listOf("oldRpm", "OLD_RPM"), outcome.summary.leftUnmapped)
         assertEquals(emptyList(), outcome.summary.dropped)
-        assertNotNull(plan.unmatched.single().suggestions.firstOrNull())
+        assertNotNull(plan.unmatched.first().suggestions.firstOrNull())
     }
 
     @Test

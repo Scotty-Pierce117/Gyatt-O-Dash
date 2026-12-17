@@ -112,6 +112,8 @@ internal fun DefinitionsListScreen(
     connectedSignature: String?,
     connectedDecision: ConnectedDecision?,
     connectedDownload: CatalogueDownloadState?,
+    connectedReadBusy: Boolean,
+    connectedReadError: String?,
     actions: DefinitionsActions,
 ) {
     LazyColumn(
@@ -124,6 +126,8 @@ internal fun DefinitionsListScreen(
                 signature = connectedSignature,
                 decision = connectedDecision,
                 downloadState = connectedDownload,
+                readBusy = connectedReadBusy,
+                readError = connectedReadError,
                 actions = actions,
             )
         }
@@ -245,6 +249,8 @@ private fun ConnectedEcuCard(
     signature: String?,
     decision: ConnectedDecision?,
     downloadState: CatalogueDownloadState?,
+    readBusy: Boolean,
+    readError: String?,
     actions: DefinitionsActions,
 ) {
     Surface(
@@ -268,12 +274,12 @@ private fun ConnectedEcuCard(
             Spacer(Modifier.height(8.dp))
             if (signature == null) {
                 Text(
-                    "Connect a dashboard to an ECU to read its reported signature here.",
+                    "Connect a dashboard to an ECU, or use the manual read below to read its " +
+                        "reported signature.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Spacer(Modifier.height(10.dp))
-                OutlinedButton(onClick = actions.onUseConnected) { Text("Use connected ECU") }
             } else {
                 Text(
                     signature,
@@ -304,7 +310,26 @@ private fun ConnectedEcuCard(
                     ConnectedMismatchBody(decision, downloadState, actions)
                 }
                 Spacer(Modifier.height(10.dp))
-                OutlinedButton(onClick = actions.onUseConnected) { Text("Use connected ECU") }
+            }
+            OutlinedButton(
+                onClick = actions.onUseConnected,
+                enabled = !readBusy,
+            ) {
+                if (readBusy) {
+                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                    Spacer(Modifier.width(6.dp))
+                    Text("Reading ECU…")
+                } else {
+                    Text("Use connected ECU")
+                }
+            }
+            if (readError != null) {
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    readError,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
             }
         }
     }

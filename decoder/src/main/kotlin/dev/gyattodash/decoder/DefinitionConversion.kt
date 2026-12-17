@@ -369,15 +369,24 @@ object DefinitionConversion {
             if (DeviceChannel.of(clean) != null) return
             if (seen.add(clean.lowercase())) out.add(clean)
         }
+        fun addFallbacks(element: JsonElement?) {
+            (element as? JsonArray)?.forEach { fallback ->
+                add((fallback as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull)
+            }
+        }
+        fun addBind(container: JsonObject) {
+            add(container.string("channel"))
+            addFallbacks(container["fallbacks"])
+        }
         for (gauge in gauges) {
             val data = gauge["data"] as? JsonObject ?: continue
-            add(data.string("channel"))
+            addBind(data)
             (data["inputs"] as? JsonObject)?.values?.forEach { input ->
-                add((input as? JsonObject)?.string("channel"))
+                (input as? JsonObject)?.let(::addBind)
             }
         }
         (dash["groups"] as? JsonArray)?.forEach { element ->
-            add((element as? JsonObject)?.string("channel"))
+            (element as? JsonObject)?.let(::addBind)
         }
         (dash["pages"] as? JsonArray)?.forEach { pageElement ->
             val page = pageElement as? JsonObject ?: return@forEach
@@ -406,7 +415,10 @@ object DefinitionConversion {
         val out = LinkedHashMap<String, JsonElement>()
         for ((key, value) in container) {
             when (key) {
-                "channel" -> out[key] = rewritePrimary(value, actions)
+                "channel" -> {
+                    val rewritten = rewritePrimary(value, actions)
+                    if (rewritten != null) out[key] = rewritten
+                }
                 "fallbacks" -> {
                     val rewritten = rewriteFallbacks(value, actions)
                     if (rewritten.keep) out[key] = rewritten.element
@@ -435,11 +447,12 @@ object DefinitionConversion {
         return JsonObject(out)
     }
 
-    private fun rewritePrimary(value: JsonElement, actions: Map<String, Action>): JsonElement {
+    /** The rewritten primary channel, or null when a Skip drops the binding. */
+    private fun rewritePrimary(value: JsonElement, actions: Map<String, Action>): JsonElement? {
         val text = (value as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull ?: return value
         return when (val action = actions[text.trim().lowercase()]) {
             is Action.Replace -> JsonPrimitive(action.target)
-            Action.Drop -> JsonPrimitive("")
+            Action.Drop -> null
             null -> value
         }
     }

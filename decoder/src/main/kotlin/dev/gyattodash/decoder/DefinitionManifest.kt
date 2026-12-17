@@ -28,20 +28,26 @@ data class DefinitionManifestEntry(
     val sha256: String? = null,
 )
 
-/** One hosted entry that is newer than — or absent from — what the phone stores. */
+/**
+ * One hosted entry that is newer than — or absent from — what the phone stores.
+ * It carries the manifest [entry] itself so the hosted fields are not copied
+ * into a second shape that could drift.
+ */
 data class DefinitionUpdate(
-    val family: EcuFamily,
-    val signature: String,
-    val revision: Int,
-    val url: String,
-    val licence: String,
-    /** Optional lower-case hex SHA-256 of the `.ini` at [url]. */
-    val sha256: String? = null,
+    val entry: DefinitionManifestEntry,
     /** The newest installed revision of this signature, or null when none is installed. */
     val installedRevision: Int?,
     /** The id of that installed definition, or null when none is installed. */
     val installedDefinitionId: String?,
-)
+) {
+    val family: EcuFamily get() = entry.family
+    val signature: String get() = entry.signature
+    val revision: Int get() = entry.revision
+    val url: String get() = entry.url
+    val licence: String get() = entry.licence
+    /** Optional lower-case hex SHA-256 of the `.ini` at [url]. */
+    val sha256: String? get() = entry.sha256
+}
 
 /**
  * The hosted update manifest (Spec #98, Ticket A item 6):
@@ -81,12 +87,7 @@ data class DefinitionManifest(
                 null
             } else {
                 DefinitionUpdate(
-                    family = hosted.family,
-                    signature = hosted.signature,
-                    revision = hosted.revision,
-                    url = hosted.url,
-                    licence = hosted.licence,
-                    sha256 = hosted.sha256,
+                    entry = hosted,
                     installedRevision = newest?.revision,
                     installedDefinitionId = newest?.id,
                 )

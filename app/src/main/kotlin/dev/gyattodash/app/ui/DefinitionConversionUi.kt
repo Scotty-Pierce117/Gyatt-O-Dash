@@ -60,7 +60,6 @@ internal fun DefinitionConversionHost(
     activeDefinition: EcuDefinition?,
     storedDefinitions: List<EcuDefinition>,
     settings: Settings,
-    onSettings: (Settings) -> Unit,
     store: LibraryStore,
     previewMode: Boolean,
     onOpenConverted: (LibraryEntry, DefinitionConversion.ConversionSummary) -> Unit,
@@ -206,30 +205,23 @@ internal fun DefinitionConversionHost(
                                     if (!deriving) {
                                         deriving = true
                                         scope.launch {
-                                            val result = withContext(Dispatchers.IO) {
-                                                store.deriveDefinition(entry.id)
+                                            val outcome = withContext(Dispatchers.IO) {
+                                                DefinitionConversionActions.createDerivedFromDashboard(
+                                                    entryId = entry.id,
+                                                    store = store,
+                                                    settings = settings,
+                                                )
                                             }
                                             deriving = false
-                                            when (result) {
-                                                is dev.gyattodash.decoder.EcuDefinitionsStore.InstallResult.Ok -> {
-                                                    val created = result.definition
-                                                    onSettings(
-                                                        settings.copy(activeDefinitionId = created.id),
-                                                    )
-                                                    Toast.makeText(
-                                                        context,
-                                                        "Created definition ${created.name}.",
-                                                        Toast.LENGTH_SHORT,
-                                                    ).show()
-                                                }
-                                                is dev.gyattodash.decoder.EcuDefinitionsStore.InstallResult.Refused -> {
-                                                    Toast.makeText(
-                                                        context,
-                                                        result.message,
-                                                        Toast.LENGTH_LONG,
-                                                    ).show()
-                                                }
-                                            }
+                                            Toast.makeText(
+                                                context,
+                                                outcome.message,
+                                                if (outcome.definition != null) {
+                                                    Toast.LENGTH_SHORT
+                                                } else {
+                                                    Toast.LENGTH_LONG
+                                                },
+                                            ).show()
                                         }
                                     }
                                 },

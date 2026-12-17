@@ -10,6 +10,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
@@ -86,13 +87,13 @@ class DefinitionConversionStoreTest {
         return sourceDef.id to imported
     }
 
-    private fun gaugeData(newEntry: LibraryStore, id: String): Map<String, String> {
+    private fun gaugeData(newEntry: LibraryStore, id: String): Map<String, String?> {
         val bundle = Bundle.parse(newEntry.bundleText(id)!!)
         return bundle.gaugesJson.associate { text ->
             val gauge = Json.parseToJsonElement(text).jsonObject
             val gaugeId = gauge["id"]!!.jsonPrimitive.content
             val data = gauge["data"]!!.jsonObject
-            gaugeId to data["channel"]!!.jsonPrimitive.content
+            gaugeId to (data["channel"] as? JsonPrimitive)?.contentOrNull
         }
     }
 
@@ -182,7 +183,11 @@ class DefinitionConversionStoreTest {
         assertEquals("rpmvalue", data["fixture-tach"])
         assertEquals("MAPValue", data["fixture-boost"])
         assertEquals("VETrim", data["fixture-trim"])
-        assertEquals("", data["fixture-sd-lamp"])
+        assertNull(data["fixture-sd-lamp"])
+        assertTrue(
+            "a skipped primary binding must be dropped, not written as an empty string",
+            convertedBundle.gaugesJson.none { it.contains("\"channel\":\"\"") },
+        )
         assertEquals("wbo0_hasFault", data["fixture-wb-fault-lamp"])
         assertEquals("VBatt", data["fixture-battery-lamp"])
         // Left-unmapped bindings render unbound against the active definition.
@@ -221,6 +226,40 @@ class DefinitionConversionStoreTest {
         assertEquals("format-fixture-converted-2", second.entry.id)
         assertEquals("Format Fixture (converted 2)", second.entry.name)
         assertEquals("Format Fixture (converted)", store.entry("format-fixture-converted")!!.name)
+    }
+
+    @Test
+    fun `creating a derived definition from the dashboard warning never changes the active definition`() {
+        val store = newStore()
+        // No stored definition matches this signature, so the warning offers
+        // Create definition from this dashboard.
+        val imported = store.importText(fixtureText()) as ImportResult.Ok
+        assertNull(imported.entry.definitionId)
+        val captured = store.definitions.importIni(
+            ini("speeduino 202501", blockSize = 16, body = "rpm = scalar, U16, 0, \"RPM\", 1, 0"),
+            fileName = "speeduino.ini",
+        ) as EcuDefinitionsStore.InstallResult.Ok
+        val active = captured.definition
+        val settingsBefore = Settings(activeDefinitionId = active.id)
+        assertTrue(
+            DefinitionWarnings.canDeriveFromDashboard(
+                imported.entry,
+                store.definitions.definitions(includeHidden = true),
+            ),
+        )
+
+        val outcome = DefinitionConversionActions.createDerivedFromDashboard(
+            entryId = imported.entry.id,
+            store = store,
+            settings = settingsBefore,
+        )
+
+        assertNotNull(outcome.definition)
+        assertEquals(EcuFamily.DERIVED, outcome.definition!!.family)
+        assertEquals(fixtureSignature, outcome.definition!!.signature)
+        assertEquals(active.id, outcome.settings.activeDefinitionId)
+        assertTrue(outcome.message.contains("Created definition"))
+        assertTrue(outcome.message.contains("Settings"))
     }
 
     @Test

@@ -63,6 +63,10 @@ data class LibraryEntry(
     /** The link exposed for display, or null when the entry is unlinked. */
     val definitionLink: EntryDefinitionLink?
         get() = definitionId?.let { id -> definitionVersion?.let { EntryDefinitionLink(id, it) } }
+
+    /** Records [link]'s definition id and version on the entry without copying its fields by hand. */
+    fun withLink(link: EntryDefinitionLink?): LibraryEntry =
+        copy(definitionId = link?.definitionId, definitionVersion = link?.version)
 }
 
 @Serializable
@@ -450,10 +454,7 @@ class LibraryStore(
                     entry
                 } else {
                     linked++
-                    entry.copy(
-                        definitionId = link.definitionId,
-                        definitionVersion = link.version,
-                    )
+                    entry.withLink(link)
                 }
             }
         }
@@ -550,20 +551,11 @@ class LibraryStore(
                 instances = created.summary.instances,
                 orientation = created.orientation,
                 signature = created.signature,
-                definitionId = link.definitionId,
-                definitionVersion = link.version,
-            )
-            synchronized(indexLock) {
-                val index = readIndex()
-                // On a library with no index yet, readIndex() rebuilds from the
-                // documents and may already see this new entry; replace by id
-                // rather than duplicating it.
-                writeIndex(
-                    index.copy(
-                        entries = index.entries.filterNot { it.id == entry.id } + entry,
-                    ),
-                )
-            }
+            ).withLink(link)
+            // On a library with no index yet, readIndex() rebuilds from the
+            // documents and may already see this new entry; replace by id
+            // rather than duplicating it.
+            indexNewEntry(entry)
             CreateResult.Ok(entry)
         } catch (e: BundleException) {
             CreateResult.Failed(e.message ?: "The dashboard could not be created.")
@@ -607,9 +599,7 @@ class LibraryStore(
                 instances = staged.summary.instances,
                 orientation = staged.orientation,
                 signature = staged.signature,
-                definitionId = link.definitionId,
-                definitionVersion = link.version,
-            )
+            ).withLink(link)
             StageResult.Ok(StagedDashboard(stagedId, entry, link, warnings))
         } catch (e: BundleException) {
             documents.discardStaged(stagedId)
@@ -649,19 +639,10 @@ class LibraryStore(
                 instances = accepted.summary.instances,
                 orientation = accepted.orientation,
                 signature = accepted.signature,
-                definitionId = link.definitionId,
-                definitionVersion = link.version,
-            )
-            synchronized(indexLock) {
-                val index = readIndex()
-                // A first authored entry in an index-less library may already
-                // have been rebuilt from its documents; replace by id.
-                writeIndex(
-                    index.copy(
-                        entries = index.entries.filterNot { it.id == entry.id } + entry,
-                    ),
-                )
-            }
+            ).withLink(link)
+            // A first authored entry in an index-less library may already have
+            // been rebuilt from its documents; replace by id.
+            indexNewEntry(entry)
             thumbFile(staged.stagedId).delete()
             exportFile(staged.stagedId).delete()
             AcceptResult.Ok(entry)
@@ -798,17 +779,8 @@ class LibraryStore(
                 orientation = created.orientation,
                 aspect = prep.entry.aspect,
                 signature = prep.target.signature,
-                definitionId = link.definitionId,
-                definitionVersion = link.version,
-            )
-            synchronized(indexLock) {
-                val index = readIndex()
-                writeIndex(
-                    index.copy(
-                        entries = index.entries.filterNot { it.id == entry.id } + entry,
-                    ),
-                )
-            }
+            ).withLink(link)
+            indexNewEntry(entry)
             ConvertResult.Ok(entry, outcome.summary)
         } catch (e: BundleException) {
             createdId?.let { documents.entryDir(it).deleteRecursively() }
@@ -1871,9 +1843,7 @@ class LibraryStore(
                         instances = installed.summary.instances,
                         orientation = pending.orientation,
                         signature = pending.signature,
-                        definitionId = link?.definitionId,
-                        definitionVersion = link?.version,
-                    )
+                    ).withLink(link)
                     synchronized(indexLock) {
                         val index = readIndex()
                         writeIndex(index.copy(entries = index.entries + entry))
@@ -1911,9 +1881,19 @@ class LibraryStore(
             orientation = previous?.orientation ?: orientationHint,
             aspect = previous?.aspect,
             signature = signature,
-            definitionId = link?.definitionId,
-            definitionVersion = link?.version,
-        )
+        ).withLink(link)
+    }
+
+    /** Adds a newly created entry to the index, replacing any rebuilt copy of it. */
+    private fun indexNewEntry(entry: LibraryEntry) {
+        synchronized(indexLock) {
+            val index = readIndex()
+            writeIndex(
+                index.copy(
+                    entries = index.entries.filterNot { it.id == entry.id } + entry,
+                ),
+            )
+        }
     }
 
     /** Records an install on top of the old entry and drops its cached render. */
@@ -2001,9 +1981,7 @@ class LibraryStore(
             // The frame-aspect override is the phone-side loss this rebuild
             // accepts.
             signature = facts?.signature,
-            definitionId = link?.definitionId,
-            definitionVersion = link?.version,
-        )
+        ).withLink(link)
     }
 
     private fun writeIndex(index: LibraryIndex) {

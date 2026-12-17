@@ -1110,7 +1110,6 @@ fun DashboardScreen(
             activeDefinition = activeDefinition,
             storedDefinitions = storedDefinitions,
             settings = settings,
-            onSettings = onSettings,
             store = store,
             previewMode = previewMode,
             onOpenConverted = onOpenConverted,

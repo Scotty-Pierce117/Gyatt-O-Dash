@@ -101,8 +101,8 @@ class DefinitionCatalogueTest {
             assertTrue(entry.licence.contains("GPL"), "${entry.licence}")
             assertTrue(entry.licence != DefinitionAcquisition.LICENCE_PROPRIETARY)
         }
-        assertTrue(DefinitionUpdates.MANIFEST_URL.contains("raw.githubusercontent.com"))
-        assertTrue(DefinitionUpdates.MANIFEST_URL.endsWith("/docs/definitions/manifest.json"))
+        assertTrue(DefinitionCatalogue.MANIFEST_URL.contains("raw.githubusercontent.com"))
+        assertTrue(DefinitionCatalogue.MANIFEST_URL.endsWith("/docs/definitions/manifest.json"))
     }
 
     @Test

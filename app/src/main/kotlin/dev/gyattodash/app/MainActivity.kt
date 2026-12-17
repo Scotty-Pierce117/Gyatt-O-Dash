@@ -786,6 +786,9 @@ internal fun App(
         if (closingId == closing) {
             closingId = null
             openId = null
+            // The dashboard's link is gone with the surface: a signature it
+            // reported is no longer a live connected ECU.
+            reportConnectedSignature(null)
             selectedTab = AppTab.Dashboards
             closeReveal = true
             // The surface may have cached a thumbnail while it was open.
