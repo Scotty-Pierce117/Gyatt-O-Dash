@@ -138,7 +138,7 @@ The one **ECU definition** chosen in Settings → Definitions and applied global
 _Avoid_: default definition, current source, selected INI
 
 **Definition conversion**:
-Turning a dashboard authored against one **ECU definition** into a copy authored against the **active definition**: **channels** match automatically by exact or case-insensitive name with near matches suggested, the rest are mapped or left unmapped in a per-channel sheet, and Accept stages a new entry against the active definition's frozen **Manifest**. The original entry is untouched and keeps its own definition; unmapped bindings stay as written and render unbound.
+Turning a dashboard authored against one **ECU definition** into a copy authored against the **active definition**: **channels** match automatically by exact or case-insensitive name or through the desktop alias table (such as `oilPressure` → `oil_pressure`), unit and scale differences are flagged for confirmation, near matches are suggested, the rest are mapped or left unmapped in a per-channel sheet, and Accept stages a new entry against the active definition's frozen **Manifest**. The original entry is untouched and keeps its own definition; unmapped bindings stay as written and render unbound.
 _Avoid_: migration, upgrade, remap wizard
 
 **Derived definition**:

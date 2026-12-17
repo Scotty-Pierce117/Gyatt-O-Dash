@@ -60,10 +60,12 @@ instance, and drive either the engine's test signal or values pushed from Kotlin
 ## Material Symbols icons
 
 The curated vector drawables under `app/src/main/res/drawable/ic_*.xml`
-(`dashboard`, `auto_awesome`, `save`, `photo_camera`, `stop`, `content_copy`,
-`attach_file`, `history`, `file_upload`, `undo`, `redo`, `grid`, `background`,
-`reset`, `add`, `share`, `chevron_right`, `tune`, `refresh`, `download`,
-`delete`, `close`, `check`, `info`, `open_in_new`, `visibility_off`) are path data from Google's
+(`ic_add`, `ic_aspect`, `ic_attach_file`, `ic_auto_awesome`, `ic_background`,
+`ic_bluetooth`, `ic_check`, `ic_chevron_right`, `ic_close`, `ic_content_copy`,
+`ic_dashboard`, `ic_delete`, `ic_download`, `ic_grid`, `ic_history`, `ic_info`,
+`ic_open_in_new`, `ic_photo_camera`, `ic_redo`, `ic_refresh`, `ic_reset`,
+`ic_rotate_screen`, `ic_save`, `ic_share`, `ic_stop`, `ic_tune`, `ic_undo`,
+`ic_upload`, `ic_usb`, `ic_visibility_off`) are path data from Google's
 [Material Symbols](https://fonts.google.com/icons), licensed under the Apache
 License, Version 2.0; `ic_align.xml` is a simple original nine-point grid
 drawn for the Align action. They are checked in as small XML drawables instead

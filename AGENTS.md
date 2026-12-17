@@ -9,8 +9,8 @@ canonical in `GLOSSARY.md` — use its terms, never the _Avoid_ list.
 
 | Path | What lives there |
 |---|---|
-| `decoder/` | Pure-JVM Kotlin: the document store, the edit session, the gauge library, bundle parse/validation, export. No Android dependency — **this is the test surface**; every contract gets its test here. |
-| `app/` | The Android app: the WebView host glue, the edit overlay, the gauge editor, the Edit bubble, the transports (`transport/`, USB + Bluetooth SPP behind one `DashboardConnection` seam). |
+| `decoder/` | Pure-JVM Kotlin: the document store, the edit session, the gauge library, the ECU definition parser/store/conversion, bundle parse/validation, export. No Android dependency — **this is the test surface**; every contract gets its test here. |
+| `app/` | The Android app: the WebView host glue, the edit overlay, the gauge editor, the Edit bubble, Settings → Definitions, the in-app authoring surfaces, and the transports (`transport/`, USB + Bluetooth SPP behind one `DashboardConnection` seam). |
 | `app/src/main/assets/host.js` | The phone's host: mounts the vendored engine, owns the bridge (`bindingSignature` rebuild facts, `setLayouts` geometry-only pushes). |
 | `app/src/main/assets/gauge-core.js` | **Vendored build artifact, not source.** Rebuilt from LibreTune by `tools/build-gauge-core.ps1`; never hand-edited. `NOTICE.md` records the vendored commit. |
 | `docs/spec/bundle-v2.md` | The `.gdash` wire format — the whole contract with the desktop. |

@@ -314,11 +314,14 @@ The phone is a peer author, not a frozen-snapshot viewer. Importing thaws a bund
 into **documents** — a `DashFile` plus its `GaugeFile`s, verbatim v2 documents, so
 thawing is lossless — and keeps the imported file read-only as the entry's
 **Baseline** (the reset target). Edits write documents; the manifest and envelope
-stay frozen exactly as ADR 0003's decode half demands: a new gauge binds only what
-the bundle's `catalogue` publishes or a device channel supplies. ADR 0007 amends the
-no-INI rule: the phone now stores first-class **ECU definitions** (parsed from INI or
-derived from a dashboard's manifest) for authoring, remapping and conversion, while
-decoding never parses INI and still reads the bundle's frozen manifest.
+stay frozen exactly as ADR 0003's decode half demands: decoding still reads the
+bundle's frozen manifest, and a gauge binding a channel the bundle's `catalogue`
+does not publish (and no device channel supplies) renders unbound. ADR 0007 amends
+the no-INI rule: the phone stores first-class **ECU definitions** (parsed from INI
+or derived from a dashboard's manifest), and one **active definition** (ADR 0008)
+supplies the channel list for authoring, the editors, the palette and definition
+conversion, while decoding never parses INI and still reads the bundle's frozen
+manifest.
 
 A phone export re-bundles: its documents plus the Baseline's `channels` block, with
 `entries` recomputed as the dash's new closure from `catalogue` entries (the closure
@@ -368,8 +371,7 @@ GDASH_VECTORS_DIR=../Gyatt-O-Dash/docs/spec/fixtures/frames \
 
 ## Fixture
 
-`fixtures/format-fixture.gdash` is committed and regenerable (after the app rename
-step; until then the committed file is still the v1 `format-fixture.gydash`):
+`fixtures/format-fixture.gdash` is committed and regenerable:
 
 ```bash
 node docs/spec/fixtures/build-fixture.mjs <path-to-open-INI>
@@ -380,8 +382,7 @@ not ours to redistribute. It exercises: a signed type with a fractional scale, a
 float32 with translate, a bitfield channel, a threshold lamp, a boolean-expression lamp,
 an arithmetic expression channel, and expression ordering. Its `block_size` (2268) and
 `byte_order` (little) come from that INI; an MS3 export would carry 512 and big-endian.
-The v2 regeneration adds the `catalogue` (from the same INI) and the new identity
-fields.
+It carries the `catalogue` (from the same INI) and the v2 identity fields.
 
 `fixtures/groups-demo.gdash` is the second committed fixture, for the dash-level
 `groups` model. Its `dash` and `gauges` are LibreTune's
