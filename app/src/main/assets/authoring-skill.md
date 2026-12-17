@@ -512,8 +512,8 @@ nothing else.
   must be absent or `<= 2`.
 - `dash` is one `DashFile` object; `gauges` is the array of every `GaugeFile`
   the dash places. `channels` must be present but is a **placeholder**: the
-  app ignores its contents and clones the channels source the user picks in
-  the app. `{}` is fine.
+  app ignores its contents and clones the active ECU definition chosen in the
+  app. `{}` is fine.
 - `viewport.aspect` is the page frame's width ÷ height. The default frame is
   **19.5:9 landscape** (`2.1667`); use `9:19.5` (`0.4615`) with
   `orientation: "portrait"` for a portrait dash. `orientation` is
@@ -635,9 +635,9 @@ clearer).
 
 ### Channels and ids
 
-- Names are matched **case-insensitively** against the channels source the app
-  clones (its `entries` + `catalogue`). The user chooses that source in the
-  app; your bundle's `channels` block is ignored.
+- Names are matched **case-insensitively** against the active ECU definition the
+  app clones (its `entries` + `catalogue`). The user chooses that definition in
+  the app; your bundle's `channels` block is ignored.
 - Bind a common name in `data.channel` and list other plausible ECU names in
   `data.fallbacks` (for example `coolant` / `clt` / `CLT`, `oilPressure` /
   `oilPress`, `map` / `MAP` / `boost`, `rpm` / `RPMValue` / `RPM`,

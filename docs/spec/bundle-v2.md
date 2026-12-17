@@ -314,8 +314,10 @@ into **documents** — a `DashFile` plus its `GaugeFile`s, verbatim v2 documents
 thawing is lossless — and keeps the imported file read-only as the entry's
 **Baseline** (the reset target). Edits write documents; the manifest and envelope
 stay frozen exactly as ADR 0003's decode half demands: a new gauge binds only what
-the bundle's `catalogue` publishes or a device channel supplies, and no INI ever
-reaches the phone.
+the bundle's `catalogue` publishes or a device channel supplies. ADR 0007 amends the
+no-INI rule: the phone now stores first-class **ECU definitions** (parsed from INI or
+derived from a dashboard's manifest) for authoring, remapping and conversion, while
+decoding never parses INI and still reads the bundle's frozen manifest.
 
 A phone export re-bundles: its documents plus the Baseline's `channels` block, with
 `entries` recomputed as the dash's new closure from `catalogue` entries (the closure
@@ -326,12 +328,14 @@ device sensor does. An unedited entry reproduces the Baseline's `entries` exactl
 order included. `format_version` stays `2`;
 `exporter.app` carries the writing app's name. LibreTune reads a phone export by
 lifting `dash` and `gauges` verbatim into its library and regenerating the manifest
-from its own INI. A from-scratch phone dashboard has no Baseline: it clones another
-entry's manifest + catalogue as its channels source. The block is **copied** into
-the entry's own storage, never referenced, so deleting the donor cannot break it;
-its exports carry the donor's `source` and `viewport`, and its own `dashboard_id`.
-An empty authored dashboard (one page, no gauges) is valid — its closure is empty,
-because zero gauges reach nothing.
+from its own INI. A from-scratch phone dashboard has no Baseline: it clones the
+**active ECU definition**'s manifest + catalogue (ADR 0008). The block is **copied**
+into the entry's own storage, never referenced, so deleting the definition cannot
+break it; its exports carry the definition's `source` and `viewport`, and its own
+`dashboard_id`. The entry records the linked definition id + version for display and
+conversion; the frozen snapshot remains the decode contract. An empty authored
+dashboard (one page, no gauges) is valid — its closure is empty, because zero gauges
+reach nothing.
 
 ## Golden vectors
 
