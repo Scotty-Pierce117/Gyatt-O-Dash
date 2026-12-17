@@ -33,10 +33,10 @@ class DocumentException(message: String) : Exception(message)
  * document when it lands, and "reset to bundle" reads the Baseline instead.
  *
  * A **from-scratch** dashboard (one the phone authored) has no Baseline: it
- * takes its decode contract from a donor entry instead, cloned verbatim into
- * `dashboards/<id>/channels.json` with the donor's `source`/`viewport` beside
- * it in `manifest.json`. The copy is self-contained, so deleting the donor
- * cannot break the entry.
+ * takes its decode contract from the **active ECU definition** instead, cloned
+ * into `dashboards/<id>/channels.json` with the definition's source identity
+ * beside it in `manifest.json`. The copy is self-contained, so deleting the
+ * definition cannot break the entry.
  *
  * Everything here is plain JSON and `File` handling so it tests on the JVM
  * exactly the way [LibraryStore] does — the Android-facing store delegates to
@@ -57,17 +57,17 @@ class DocumentStore(private val root: File) {
     fun baselineFile(id: String): File = File(root, "$id.baseline.gdash")
 
     /**
-     * A **from-scratch** entry's cloned `channels` block (ADR 0004). It takes
-     * the place of a Baseline: the same decode contract, copied verbatim from
-     * a donor entry rather than imported from a desktop export. An entry has
-     * either this or a Baseline, never both.
+     * A **from-scratch** entry's cloned `channels` block (ADR 0004, ADR 0008).
+     * It takes the place of a Baseline: the same decode contract, copied from
+     * the active ECU definition rather than imported from a desktop export.
+     * An entry has either this or a Baseline, never both.
      */
     fun channelsFile(id: String): File = File(entryDir(id), "channels.json")
 
     /**
-     * The envelope-level hints a from-scratch entry borrows with its channels
-     * block: `source` (the INI the channels describe) and `viewport`. Written
-     * beside the clone so export needs no donor at all.
+     * The envelope-level hints a from-scratch entry carries with its channels
+     * block: `source` (the definition's signature identity) and `viewport`.
+     * Written beside the clone so export needs no definition at all.
      */
     fun manifestFile(id: String): File = File(entryDir(id), "manifest.json")
 
@@ -501,41 +501,45 @@ class DocumentStore(private val root: File) {
     data class AuthoredEntry(
         val id: String,
         val summary: DashboardSummary,
-        /** The donor's recorded INI signature, shown like an import's would be. */
+        /** The active definition's signature, shown like an import's would be. */
         val signature: String?,
-        /** The donor's orientation hint; `sensor` when it had none. */
+        /** The entry's orientation hint; `sensor` for a fresh phone-authored entry. */
         val orientation: String,
     )
 
     /**
      * Creates a dashboard that never saw a desktop export (ADR 0004:
-     * "From-scratch dashes clone a manifest").
+     * "From-scratch dashes clone a manifest"; ADR 0008: the active definition
+     * is the one source).
      *
      * The documents are a minimal valid `DashFile` — one empty page, no gauge
-     * documents — and the donor's `channels` block is cloned **verbatim** into
-     * [channelsFile]. It is a copy, never a pointer: deleting the donor leaves
-     * this entry self-contained. There is deliberately **no Baseline**, so
-     * nothing offers "Reset to Baseline" and the export re-bundles against the
-     * clone instead.
+     * documents — and [definition]'s channels block is cloned into
+     * [channelsFile]. It is a copy, never a pointer: deleting the definition
+     * leaves this entry self-contained. There is deliberately **no Baseline**,
+     * so nothing offers "Reset to Baseline" and the export re-bundles against
+     * the clone instead.
      *
-     * `source` and `viewport` travel with the clone in [manifestFile]; they
-     * describe the INI the channels came from, not the donor's dashboard.
-     * Orientation takes the donor's hint, exactly as a fresh import would —
-     * `sensor` when the donor carried none.
-     *
-     * @throws BundleException when the donor has no Baseline or no channels.
+     * `source` travels with the clone in [manifestFile]; the definition
+     * carries no dashboard viewport or orientation, so a fresh entry starts
+     * `sensor` and the phone's reference frame.
      */
-    fun createAuthored(name: String, donorId: String): AuthoredEntry {
-        val donor = donorContract(donorId)
+    fun createAuthored(name: String, definition: EcuDefinition): AuthoredEntry {
         val id = firstFree(Manifests.slug(name))
+        val orientation = "sensor"
+        val hints = JsonObject(
+            buildMap {
+                put("source", definitionSource(definition))
+                put("orientation", JsonPrimitive(orientation))
+            },
+        )
 
         root.mkdirs()
         entryDir(id).mkdirs()
         gaugeDir(id).mkdirs()
         try {
             writeAtomically(dashFile(id), Manifests.minimalDash(name).toString())
-            writeAtomically(channelsFile(id), donor.channels)
-            writeAtomically(manifestFile(id), donor.hints.toString())
+            writeAtomically(channelsFile(id), definitionChannels(definition))
+            writeAtomically(manifestFile(id), hints.toString())
         } catch (e: Exception) {
             // A half-written entry is worse than none: it would burn the id and
             // show an entry with no decode contract. The id was free, so the
@@ -547,14 +551,10 @@ class DocumentStore(private val root: File) {
         return AuthoredEntry(
             id = id,
             summary = summary(id) ?: error("the authored documents just written could not be read"),
-            signature = donor.signature,
-            orientation = donor.orientation,
+            signature = definition.signature,
+            orientation = orientation,
         )
     }
-
-    /** The donor's decoded channel manifest, for the paste binding check. */
-    fun donorManifest(donorId: String): ChannelManifest =
-        manifestJson.decodeFromString(donorContract(donorId).channels)
 
     /**
      * The entry's stored channel manifest, whether it came from an imported
@@ -579,44 +579,22 @@ class DocumentStore(private val root: File) {
         classDiscriminator = "k"
     }
 
-    /** What a from-scratch entry borrows from its donor, and only that. */
-    private class DonorContract(
-        val channels: String,
-        val hints: JsonObject,
-        val signature: String?,
-        val orientation: String,
-    )
-
-    /**
-     * The donor is an imported entry: its Baseline is the one place the decode
-     * contract is known to be complete (a from-scratch entry has no Baseline
-     * and is not offered as a source).
-     */
-    private fun donorContract(donorId: String): DonorContract {
-        val text = baselineFile(donorId).takeIf { it.isFile }?.readText()
-            ?: throw BundleException(
-                "That dashboard has no Baseline, so it has no channels to copy. " +
-                    "Import a .gdash bundle first.",
-            )
-        val root = parse(text) as? JsonObject
-            ?: throw BundleException("That dashboard's Baseline is not a bundle this app can read.")
-        val channels = Manifests.channelsBlock(text)
-            ?: (root["channels"] as? JsonObject)?.toString()
-            ?: throw BundleException("That dashboard's Baseline has no channels block.")
-        val signature = ((root["source"] as? JsonObject)?.get("ini_signature") as? JsonPrimitive)
-            ?.contentOrNull
-        // The same hint a fresh import of this bundle would start from.
-        val orientation = (root["orientation"] as? JsonPrimitive)
-            ?.content
-            ?.takeIf { it in setOf("landscape", "portrait", "sensor") }
-            ?: "sensor"
-        val hints = buildMap<String, JsonElement> {
-            root["source"]?.let { put("source", it) }
-            root["viewport"]?.let { put("viewport", it) }
-            put("orientation", JsonPrimitive(orientation))
-        }
-        return DonorContract(channels, JsonObject(hints), signature, orientation)
+    private val channelsJson = Json {
+        ignoreUnknownKeys = true
+        classDiscriminator = "k"
     }
+
+    /** The definition's channels serialized as an entry's `channels` block. */
+    private fun definitionChannels(definition: EcuDefinition): String =
+        channelsJson.encodeToString(ChannelManifest.serializer(), definition.channels)
+
+    /** The definition's source identity copied into a clone's `manifest.json`. */
+    private fun definitionSource(definition: EcuDefinition): JsonObject = JsonObject(
+        buildMap {
+            put("ini_file", JsonPrimitive(definition.name))
+            put("ini_signature", JsonPrimitive(definition.signature))
+        },
+    )
 
     // -- staged whole-dashboard authoring (issue #73) ---------------------------
 
@@ -659,23 +637,22 @@ class DocumentStore(private val root: File) {
 
     /**
      * Writes a structurally valid pasted dashboard into staging, cloning the
-     * donor's `channels` block byte for byte and its source/signature hints,
-     * taking the pasted bundle's `viewport` and `orientation` when it carried
-     * them (falling back to the donor's). Nothing is indexed. A failed write
-     * removes its own staging directory, exactly as [createAuthored] does.
+     * active ECU definition's `channels` block and source identity, taking the
+     * pasted bundle's `viewport` and `orientation` when it carried them
+     * (defaulting to `sensor` and the phone frame). Nothing is indexed. A
+     * failed write removes its own staging directory, exactly as
+     * [createAuthored] does.
      */
     fun stagePasted(
         stagedId: String,
         dashboard: PastedDashboard,
-        donorId: String,
+        definition: EcuDefinition,
     ): StagedEntry {
-        val donor = donorContract(donorId)
-        val effectiveViewport = dashboard.viewport ?: donor.hints["viewport"]
-        val effectiveOrientation = dashboard.orientation ?: donor.orientation
+        val effectiveOrientation = dashboard.orientation ?: "sensor"
         val manifest = JsonObject(
             buildMap {
-                donor.hints["source"]?.let { put("source", it) }
-                effectiveViewport?.let { put("viewport", it) }
+                put("source", definitionSource(definition))
+                dashboard.viewport?.let { put("viewport", it) }
                 put("orientation", JsonPrimitive(effectiveOrientation))
             },
         )
@@ -684,7 +661,7 @@ class DocumentStore(private val root: File) {
         staging.gaugeDir(stagedId).mkdirs()
         try {
             writeAtomically(staging.dashFile(stagedId), dashboard.dash.toString())
-            writeAtomically(staging.channelsFile(stagedId), donor.channels)
+            writeAtomically(staging.channelsFile(stagedId), definitionChannels(definition))
             writeAtomically(staging.manifestFile(stagedId), manifest.toString())
             for (gauge in dashboard.gauges) {
                 val gaugeId = GaugeFiles.id(gauge)
@@ -700,7 +677,7 @@ class DocumentStore(private val root: File) {
         return StagedEntry(
             stagedId = stagedId,
             summary = summary,
-            signature = donor.signature,
+            signature = definition.signature,
             orientation = effectiveOrientation,
         )
     }
@@ -1864,9 +1841,10 @@ class DocumentStore(private val root: File) {
      * as `dash`/`gauges`, and `entries` recomputed as the documents' closure.
      *
      * A from-scratch entry re-bundles against its cloned contract instead: the
-     * same channels block, the donor's `source`/`viewport`, its own
-     * `dashboard_id`, and a closure drawn from the clone's catalogue. An empty
-     * authored dash exports an empty closure — zero gauges reach nothing.
+     * same channels block, the active definition's signature source, the
+     * entry's own `dashboard_id`, and a closure drawn from the clone's
+     * catalogue. An empty authored dash exports an empty closure — zero gauges
+     * reach nothing.
      *
      * A binding neither the catalogue nor the device channels supply is
      * skipped from the closure and reported by [exportBundle], never fatal;
@@ -1903,8 +1881,8 @@ class DocumentStore(private val root: File) {
 
     /**
      * Exports a staged (not yet accepted) whole-dashboard preview (#73, Spec
-     * #93): the staged dash/gauges against the cloned channels source, with an
-     * optional preview [nameOverride] applied to the exported dash and a
+     * #93): the staged dash/gauges against the cloned active-definition
+     * channels block, with an optional preview [nameOverride] applied to the exported dash and a
      * derived, non-staging `dashboard_id` ([Manifests.slug]) so the preview's
      * temporary `staged-…` id never leaks into a shared/saved bundle. Nothing
      * on disk is mutated and the returned text is validated through

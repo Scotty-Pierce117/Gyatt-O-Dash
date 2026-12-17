@@ -72,6 +72,7 @@ import dev.gyattodash.decoder.ConnectedDecision
 import dev.gyattodash.decoder.DefinitionAcquisition
 import dev.gyattodash.decoder.DefinitionFetcher
 import dev.gyattodash.decoder.DefinitionUpdateStore
+import dev.gyattodash.decoder.EcuDefinition
 import dev.gyattodash.decoder.LlmProviderConfig
 import java.io.File
 import kotlinx.coroutines.Dispatchers
@@ -87,6 +88,9 @@ class MainActivity : ComponentActivity() {
     /** A dashboard-open request from a standalone AuthoringActivity design card (onNewIntent safe). */
     private val openEntryRequest = mutableStateOf<String?>(null)
 
+    /** A Settings → Definitions request from a standalone authoring prompt. */
+    private val openDefinitionsRequest = mutableStateOf(false)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableGyattEdgeToEdge()
@@ -97,6 +101,10 @@ class MainActivity : ComponentActivity() {
         intent?.getStringExtra(EXTRA_OPEN_DASHBOARD)?.takeIf { it.isNotBlank() }?.let { id ->
             openEntryRequest.value = id
             intent.removeExtra(EXTRA_OPEN_DASHBOARD)
+        }
+        if (intent?.getBooleanExtra(EXTRA_OPEN_DEFINITIONS, false) == true) {
+            openDefinitionsRequest.value = true
+            intent.removeExtra(EXTRA_OPEN_DEFINITIONS)
         }
         val store = LibraryStore(this)
         // ADR 0004's one-time upgrade: every frozen <id>.gdash +
@@ -180,6 +188,7 @@ class MainActivity : ComponentActivity() {
                     authoringState = authoringState,
                     openPasteRequest = openPasteRequest,
                     openEntryRequest = openEntryRequest,
+                    openDefinitionsRequest = openDefinitionsRequest,
                 )
             }
         }
@@ -196,11 +205,16 @@ class MainActivity : ComponentActivity() {
             openEntryRequest.value = id
             intent.removeExtra(EXTRA_OPEN_DASHBOARD)
         }
+        if (intent.getBooleanExtra(EXTRA_OPEN_DEFINITIONS, false)) {
+            openDefinitionsRequest.value = true
+            intent.removeExtra(EXTRA_OPEN_DEFINITIONS)
+        }
     }
 
     companion object {
         private const val EXTRA_OPEN_PASTE = "dev.gyattodash.app.OPEN_PASTE_DASHBOARD"
         private const val EXTRA_OPEN_DASHBOARD = "dev.gyattodash.app.OPEN_DASHBOARD"
+        private const val EXTRA_OPEN_DEFINITIONS = "dev.gyattodash.app.OPEN_DEFINITIONS"
 
         /** Opens MainActivity directly on the full-screen Paste dashboard JSON flow. */
         fun pasteIntent(context: Context): Intent = Intent(context, MainActivity::class.java).apply {
@@ -213,6 +227,13 @@ class MainActivity : ComponentActivity() {
             Intent(context, MainActivity::class.java).apply {
                 addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
                 putExtra(EXTRA_OPEN_DASHBOARD, entryId)
+            }
+
+        /** Opens MainActivity on Settings → Definitions (from a standalone authoring prompt). */
+        fun definitionsIntent(context: Context): Intent =
+            Intent(context, MainActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                putExtra(EXTRA_OPEN_DEFINITIONS, true)
             }
     }
 }
@@ -362,6 +383,7 @@ internal fun App(
     authoringState: AuthoringHostState,
     openPasteRequest: MutableState<Boolean> = remember { mutableStateOf(false) },
     openEntryRequest: MutableState<String?> = remember { mutableStateOf(null) },
+    openDefinitionsRequest: MutableState<Boolean> = remember { mutableStateOf(false) },
     definitionFetcher: DefinitionFetcher = remember { UrlConnectionDefinitionFetcher() },
 ) {
     var entries by remember { mutableStateOf(store.entries()) }
@@ -431,7 +453,8 @@ internal fun App(
     var definitionsRevision by remember { mutableStateOf(0) }
     var definitionsAutoAdd by remember { mutableStateOf<String?>(null) }
     var connectedSignature by remember { mutableStateOf<String?>(null) }
-    var activeDefinitionSignature by remember { mutableStateOf<String?>(null) }
+    var definitionsById by remember { mutableStateOf<Map<String, EcuDefinition>>(emptyMap()) }
+    var activeDefinition by remember { mutableStateOf<EcuDefinition?>(null) }
     var mismatchDecision by remember { mutableStateOf<ConnectedDecision?>(null) }
     val lifecycleOwner = LocalLifecycleOwner.current
     var appResumed by remember {
@@ -455,11 +478,13 @@ internal fun App(
         if (selectedTab == AppTab.AI) aiVisited = true
     }
     LaunchedEffect(settings.activeDefinitionId, definitionsRevision) {
-        activeDefinitionSignature = withContext(Dispatchers.IO) {
-            settings.activeDefinitionId?.let { id ->
-                runCatching { store.definitions.definition(id) }.getOrNull()?.signature
-            }
+        val loaded = withContext(Dispatchers.IO) {
+            val all = runCatching { store.definitions.definitions(includeHidden = true) }
+                .getOrDefault(emptyList())
+            all to ActiveDefinition.resolve(settings.activeDefinitionId, all)
         }
+        definitionsById = loaded.first.associateBy { it.id }
+        activeDefinition = loaded.second
     }
     LaunchedEffect(connectedSignature, settings.activeDefinitionId, definitionsRevision) {
         val signature = connectedSignature?.trim()?.takeIf { it.isNotEmpty() }
@@ -499,6 +524,12 @@ internal fun App(
             pasteOpen = true
             pasteError = null
             openPasteRequest.value = false
+        }
+    }
+    LaunchedEffect(openDefinitionsRequest.value) {
+        if (openDefinitionsRequest.value) {
+            definitionsOpen = true
+            openDefinitionsRequest.value = false
         }
     }
     LaunchedEffect(openEntryRequest.value) {
@@ -735,9 +766,6 @@ internal fun App(
     }
 
     val open = openId?.let { id -> entries.firstOrNull { it.id == id } }
-    // ADR 0004: a from-scratch dashboard clones an imported entry's contract,
-    // so only entries with a Baseline are offered as a channels source.
-    val channelSources = remember(entries) { store.channelSources() }
 
     // Fade the closing scrim over the still-live dashboard, then clear the
     // dashboard composition atomically and let the reveal effect fade the
@@ -1027,7 +1055,8 @@ internal fun App(
                 ) {
                     LibraryScreen(
                         entries = entries,
-                        channelSources = channelSources,
+                        definitionsById = definitionsById,
+                        activeDefinition = activeDefinition,
                         crashBanner = crashBanner,
                         onDismissCrashBanner = {
                             crashBanner = null
@@ -1054,10 +1083,10 @@ internal fun App(
                                 ),
                             )
                         },
-                        onCreateDashboard = { name, channelSourceId ->
+                        onCreateDashboard = { name ->
                             scope.launch {
                                 val result = withContext(Dispatchers.IO) {
-                                    store.create(name, channelSourceId)
+                                    store.create(name, settings.activeDefinitionId)
                                 }
                                 entries = store.entries()
                                 message = when (result) {
@@ -1066,6 +1095,7 @@ internal fun App(
                                 }
                             }
                         },
+                        onOpenDefinitions = { definitionsOpen = true },
                         onOpen = { entry ->
                             openId = entry.id
                             selectedTab = AppTab.Dashboards
@@ -1181,6 +1211,7 @@ internal fun App(
                                 openId = entryId
                                 scope.launch(Dispatchers.IO) { store.markOpened(entryId) }
                             },
+                            onOpenDefinitions = { definitionsOpen = true },
                         )
                     }
                 }
@@ -1206,7 +1237,7 @@ internal fun App(
                         },
                         refreshToken = crashLogEpoch,
                         onOpenDefinitions = { definitionsOpen = true },
-                        activeDefinitionSignature = activeDefinitionSignature,
+                        activeDefinitionSignature = activeDefinition?.signature,
                     )
                 }
             }
@@ -1240,22 +1271,23 @@ internal fun App(
                     onDiscard = discardStaged,
                     onSaveToDevice = saveStagedPreview,
                     onShare = shareStagedPreview,
+                    activeDefinition = activeDefinition,
                 )
             }
         } else if (pasteOpen) {
             PasteDashboardScreen(
                 text = pasteText,
                 onTextChange = { pasteText = it },
-                sources = channelSources,
+                activeDefinition = activeDefinition,
                 error = pasteError,
                 busy = pasteBusy,
                 onError = { pasteError = it },
-                onStage = { text, channelSourceId ->
+                onStage = { text ->
                     pasteBusy = true
                     pasteError = null
                     scope.launch {
                         val result = withContext(Dispatchers.IO) {
-                            store.stagePasted(text, channelSourceId)
+                            store.stagePasted(text, settings.activeDefinitionId)
                         }
                         pasteBusy = false
                         when (result) {
@@ -1270,11 +1302,7 @@ internal fun App(
                         }
                     }
                 },
-                onImport = {
-                    picker.launch(
-                        arrayOf("application/json", "application/octet-stream", "text/plain", "*/*"),
-                    )
-                },
+                onOpenDefinitions = { definitionsOpen = true },
                 onBack = {
                     pasteOpen = false
                     pasteError = null
@@ -1317,7 +1345,7 @@ internal fun App(
                     },
                     onEcuSignature = reportConnectedSignature,
                     onOpenDefinitions = { definitionsOpen = true },
-                    activeDefinitionSignature = activeDefinitionSignature,
+                    activeDefinition = activeDefinition,
                 )
             }
         }

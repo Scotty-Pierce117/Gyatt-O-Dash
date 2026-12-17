@@ -11,7 +11,7 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
 
-/** One channel a pasted dashboard binds that its channels source does not publish. */
+/** One channel a pasted dashboard binds that the active ECU definition does not publish. */
 data class UnresolvedBinding(
     /** The gauge or group that asked for it (e.g. `Oil pressure` or `Group "coolant"`). */
     val subject: String,
@@ -32,14 +32,14 @@ data class PastedDashboard(
 /**
  * Whole-dashboard authoring's pure reader (issue #73): paste a `.gdash` v2
  * bundle authored by an LLM, validate the set structurally and all-or-nothing,
- * then (against the chosen channels source) report unresolved channel bindings
+ * then (against the active ECU definition) report unresolved channel bindings
  * as non-blocking warnings.
  *
  * The pasted bundle's `channels` block is a placeholder and is ignored here:
- * the entry clones the chosen source's channels block at stage time. Structural
- * validation is therefore **source-independent** — a bundle that passes can be
- * previewed against any Baseline-bearing source, and a fault refuses before a
- * single file is written.
+ * the entry clones the active definition's channels block at stage time.
+ * Structural validation is therefore **definition-independent** — a bundle
+ * that passes can be previewed against the active definition, and a fault
+ * refuses before a single file is written.
  */
 object PastedDashboards {
 
@@ -50,10 +50,6 @@ object PastedDashboards {
     const val MAX_PAGES: Int = 20
     const val MAX_GAUGES: Int = 200
     const val MAX_INSTANCES: Int = 500
-
-    /** The ADR 0004 refusal when there is no imported source to clone a contract from. */
-    const val NO_SOURCE_MESSAGE: String =
-        "Import a .gdash first - a phone-authored dashboard needs a decode contract."
 
     const val TOO_LARGE: String =
         "That dashboard is larger than 4 MB — not a dashboard bundle."
@@ -313,7 +309,7 @@ object PastedDashboards {
         assetsProblem(dash["assets"], "Dashboard")?.let { return Check.Refused(it) }
 
         // A viewport or orientation that is absent (or carries no usable
-        // aspect) falls back to the donor's hints when the set is staged.
+        // aspect) falls back to the phone's defaults when the set is staged.
         val viewport = (obj["viewport"] as? JsonObject)?.takeIf {
             Frames.aspectOf(it) != null
         }

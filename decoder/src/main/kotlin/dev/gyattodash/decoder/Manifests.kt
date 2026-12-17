@@ -1,24 +1,20 @@
 package dev.gyattodash.decoder
 
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
 /**
- * The pieces a **from-scratch** dashboard needs from a donor bundle
- * (ADR 0004: "From-scratch dashes clone a manifest").
+ * The pieces a **from-scratch** dashboard needs (ADR 0004: "From-scratch
+ * dashes clone a manifest"; ADR 0008: the active definition is the one
+ * source).
  *
  * A phone-authored dash never saw a desktop export, so it has no Baseline to
- * re-bundle against. It borrows another entry's decode contract instead — the
- * `channels` block cloned **verbatim**, plus the `source`/`viewport` hints the
- * export copies — and owns everything else: its documents are the dashboard.
- *
- * Pure string/JSON work, so the JVM tests cover the clone byte for byte.
+ * re-bundle against. It clones the active ECU definition's decode contract
+ * instead — the `channels` block plus the definition's source identity — and
+ * owns everything else: its documents are the dashboard.
  */
 internal object Manifests {
-
-    private val json = Json { ignoreUnknownKeys = true }
 
     /** The identity pattern [Bundle.parse] enforces, as a slug's target. */
     private const val MAX_ID_LENGTH = 64
@@ -66,105 +62,4 @@ internal object Manifests {
             ),
         ),
     )
-
-    /**
-     * The **exact text** of a bundle's top-level `channels` value.
-     *
-     * A JSON round trip would re-order keys and re-format numbers; cloning the
-     * slice keeps the donor's decode contract byte for byte. The slice is
-     * checked by parsing it before it is returned, and a bundle whose key is
-     * written in an unreadable way (`"\u0063hannels"`) falls through to the
-     * caller's re-serialization.
-     */
-    fun channelsBlock(bundleText: String): String? {
-        var i = 0
-        fun skipWs() {
-            while (i < bundleText.length && bundleText[i].isWhitespace()) i++
-        }
-
-        skipWs()
-        if (i >= bundleText.length || bundleText[i] != '{') return null
-        i++
-        while (i < bundleText.length) {
-            skipWs()
-            if (i >= bundleText.length) return null
-            if (bundleText[i] == '}') return null
-            if (bundleText[i] != '"') return null
-            val keyEnd = skipString(bundleText, i) ?: return null
-            val key = bundleText.substring(i + 1, keyEnd - 1)
-            i = keyEnd
-            skipWs()
-            if (i >= bundleText.length || bundleText[i] != ':') return null
-            i++
-            skipWs()
-            if (i >= bundleText.length) return null
-            val valueStart = i
-            val valueEnd = when (bundleText[i]) {
-                '{', '[' -> skipComposite(bundleText, i) ?: return null
-                '"' -> skipString(bundleText, i) ?: return null
-                else -> skipScalar(bundleText, i)
-            }
-            if (key == "channels") {
-                val slice = bundleText.substring(valueStart, valueEnd)
-                val parsed = runCatching { json.parseToJsonElement(slice) as? JsonObject }
-                    .getOrNull()
-                return if (parsed != null) slice else null
-            }
-            i = valueEnd
-            skipWs()
-            if (i < bundleText.length && bundleText[i] == ',') i++
-        }
-        return null
-    }
-
-    /** Returns the index just past the closing quote, or null when unterminated. */
-    private fun skipString(text: String, start: Int): Int? {
-        var i = start
-        if (i >= text.length || text[i] != '"') return null
-        i++
-        while (i < text.length) {
-            when (text[i]) {
-                '\\' -> i += 2
-                '"' -> return i + 1
-                else -> i++
-            }
-        }
-        return null
-    }
-
-    /** Returns the index just past a balanced object/array, or null. */
-    private fun skipComposite(text: String, start: Int): Int? {
-        var i = start
-        var depth = 0
-        while (i < text.length) {
-            when (text[i]) {
-                '"' -> i = skipString(text, i) ?: return null
-                '{', '[' -> {
-                    depth++
-                    i++
-                }
-                '}', ']' -> {
-                    depth--
-                    i++
-                    if (depth == 0) return i
-                }
-                else -> i++
-            }
-        }
-        return null
-    }
-
-    /** A number, true/false or null: everything up to the next structural comma. */
-    private fun skipScalar(text: String, start: Int): Int {
-        var i = start
-        while (i < text.length &&
-            text[i] != ',' &&
-            text[i] != '}' &&
-            text[i] != ']' &&
-            !text[i].isWhitespace()
-        ) {
-            i++
-        }
-        return i
-    }
 }

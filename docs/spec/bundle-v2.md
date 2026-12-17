@@ -1,7 +1,7 @@
 # `.gdash` v2 — the bundle format
 
 **Status:** decided ([Pin the .gdash bundle v2 spec](https://github.com/Scotty-Pierce117/Gyatt-O-Dash/issues/18)).
-**Producer:** LibreTune — [.gdash v2 exporter rename (clean break)](https://github.com/Scotty-Pierce117/LibreTune/issues/63), [Exporter v2: full channel catalogue](https://github.com/Scotty-Pierce117/LibreTune/issues/64). **The phone too** — it re-bundles its authored documents with the Baseline's preserved manifest ([ADR 0004](../adr/0004-the-phone-is-a-peer-author.md)).
+**Producer:** LibreTune — [.gdash v2 exporter rename (clean break)](https://github.com/Scotty-Pierce117/LibreTune/issues/63), [Exporter v2: full channel catalogue](https://github.com/Scotty-Pierce117/LibreTune/issues/64). **The phone too** — it re-bundles its authored documents with the Baseline's preserved manifest, or the active ECU definition's cloned manifest for a from-scratch dashboard ([ADR 0004](../adr/0004-the-phone-is-a-peer-author.md), [ADR 0008](../adr/0008-one-active-ecu-definition.md)).
 **Consumer:** the Android app — [Read .gdash v2 on the phone (clean-break rename)](https://github.com/Scotty-Pierce117/Gyatt-O-Dash/issues/21), [Decoder: bundle catalogue + remap-aware poll slices](https://github.com/Scotty-Pierce117/Gyatt-O-Dash/issues/24). **LibreTune as well** — it lifts `dash` and `gauges` verbatim from a phone export into its library.
 **Fixture:** [`fixtures/format-fixture.gdash`](fixtures/format-fixture.gdash), built by [`fixtures/build-fixture.mjs`](fixtures/build-fixture.mjs).
 
@@ -92,7 +92,7 @@ mid-flight, which the runbook forbids.
 | `exported_at` | ISO-8601 UTC. Advisory: used for "newer bundle?" prompts and logs, never for correctness. |
 | `exporter` | `{app, version}` of whatever wrote the file. Shown in import errors and the app's about screen. |
 | `source.ini_file` | Basename only, for humans. Never a path. |
-| `source.ini_signature` | The definition signature the channels were extracted from. Compared at connect time. |
+| `source.ini_signature` | The definition signature the channels were extracted from. Recorded on the entry for definition linking; the chrome's live mismatch compares the connected ECU with the active definition. |
 | `viewport.aspect` | Width ÷ height of the dashboard's **page frame**, e.g. `2.1667` for 19.5:9 landscape — the Galaxy S26 Ultra reference device (`docs/spec/devices.md`). Every page is a fixed normalized `0..1` canvas of this aspect ([ADR 0005](../adr/0005-the-page-is-a-fixed-canvas.md)); the app maps the whole frame to its real window (`fill` stretches, `fit` letterboxes). It never clamps the window or changes the stored layout. |
 | `viewport.safe_insets` | Fractions of width/height to keep clear (notch, rounded corners). All `0` when unknown. **A preview hint only** — the app applies the real `WindowInsets` at runtime. |
 | `orientation` | `"landscape" \| "portrait" \| "sensor"`. A hint the user can override per dashboard. |
@@ -299,8 +299,9 @@ clear](https://github.com/Scotty-Pierce117/Gyatt-O-Dash/issues/23) and recorded 
    time. The phone's own settings (frame rate, orientation, last-opened position)
    always survive.
 5. Render a first-page thumbnail at import and cache it.
-6. Record `source.ini_signature`; at connect time a mismatch **warns and allows override**,
-   naming both signatures.
+6. Record `source.ini_signature` and link the entry to a matching stored ECU definition for
+   display; at connect time a mismatch between the connected ECU and the active definition
+   **warns and allows override**, naming both signatures.
 7. `catalogue` may be absent (a hand-trimmed bundle) or ignored (a reader that doesn't
    remap); the dash must render from `entries` alone.
 
@@ -331,11 +332,11 @@ lifting `dash` and `gauges` verbatim into its library and regenerating the manif
 from its own INI. A from-scratch phone dashboard has no Baseline: it clones the
 **active ECU definition**'s manifest + catalogue (ADR 0008). The block is **copied**
 into the entry's own storage, never referenced, so deleting the definition cannot
-break it; its exports carry the definition's `source` and `viewport`, and its own
-`dashboard_id`. The entry records the linked definition id + version for display and
-conversion; the frozen snapshot remains the decode contract. An empty authored
-dashboard (one page, no gauges) is valid — its closure is empty, because zero gauges
-reach nothing.
+break it; its exports carry the definition's source identity (name and signature), the
+phone's default frame, and its own `dashboard_id`. The entry records the linked
+definition id + version for display and conversion; the frozen snapshot remains the
+decode contract. An empty authored dashboard (one page, no gauges) is valid — its
+closure is empty, because zero gauges reach nothing.
 
 ## Golden vectors
 

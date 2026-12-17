@@ -1,5 +1,6 @@
 package dev.gyattodash.app
 
+import dev.gyattodash.decoder.EcuDefinitionsStore
 import dev.gyattodash.decoder.GaugeFiles
 import dev.gyattodash.decoder.GaugeLibrary
 import dev.gyattodash.decoder.PastedDashboards
@@ -31,6 +32,12 @@ class AuthoringPackTest {
 
     @get:Rule
     val tmp = TemporaryFolder()
+
+    private fun activeDefinitionId(store: LibraryStore, entryId: String): String {
+        val result = store.deriveDefinition(entryId)
+        assertTrue("derived definition failed: $result", result is EcuDefinitionsStore.InstallResult.Ok)
+        return (result as EcuDefinitionsStore.InstallResult.Ok).definition.id
+    }
 
     private fun assetText(): String {
         val file = File(
@@ -327,13 +334,14 @@ class AuthoringPackTest {
         val zone = (member["motion_overrides"]!!.jsonObject["elements"] as JsonObject)["zone"] as JsonObject
         assertEquals(180.0, zone["fade_ms"]!!.jsonPrimitive.content.toDouble(), 0.0)
 
-        // The app accepts it end-to-end against an imported Baseline-bearing source.
+        // The app accepts it end-to-end against the active ECU definition.
         val store = LibraryStore(tmp.newFolder("cluster-library"))
         val fixture = File(System.getProperty("gdash.fixtures") ?: "../docs/spec/fixtures")
             .resolve("format-fixture.gdash")
             .readText()
         val donor = (store.importText(fixture) as ImportResult.Ok).entry
-        val staged = store.stagePasted(text, donor.id)
+        val activeId = activeDefinitionId(store, donor.id)
+        val staged = store.stagePasted(text, activeId)
         assertTrue(
             "the cluster example did not stage: ${(staged as? StageResult.Refused)?.message}",
             staged is StageResult.Ok,
@@ -401,13 +409,14 @@ class AuthoringPackTest {
             assertNotNull("the group member styles $state", stateStyle[state])
         }
 
-        // The app accepts it end-to-end against an imported Baseline-bearing source.
+        // The app accepts it end-to-end against the active ECU definition.
         val store = LibraryStore(tmp.newFolder("dashboard-library"))
         val fixture = File(System.getProperty("gdash.fixtures") ?: "../docs/spec/fixtures")
             .resolve("format-fixture.gdash")
             .readText()
         val donor = (store.importText(fixture) as ImportResult.Ok).entry
-        val staged = store.stagePasted(text, donor.id)
+        val activeId = activeDefinitionId(store, donor.id)
+        val staged = store.stagePasted(text, activeId)
         assertTrue(
             "the example did not stage: ${(staged as? StageResult.Refused)?.message}",
             staged is StageResult.Ok,

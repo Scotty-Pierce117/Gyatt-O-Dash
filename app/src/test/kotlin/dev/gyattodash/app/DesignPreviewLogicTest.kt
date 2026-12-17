@@ -1,6 +1,9 @@
 package dev.gyattodash.app
 
 import dev.gyattodash.app.transport.LinkState
+import dev.gyattodash.decoder.ChannelManifest
+import dev.gyattodash.decoder.EcuDefinition
+import dev.gyattodash.decoder.EcuFamily
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -181,13 +184,13 @@ class DesignPreviewLogicTest {
         )
     }
 
-    private fun entry(id: String, name: String, baseline: Boolean = true) = LibraryEntry(
-        id = id,
-        name = name,
-        importedAt = "2026-12-16T00:00:00Z",
-        pages = 1,
-        gauges = 0,
-        signature = if (baseline) "speeduino" else null,
+    private fun activeDefinition() = EcuDefinition(
+        id = "speeduino-def",
+        family = EcuFamily.SPEEDUINO,
+        name = "speeduino",
+        signature = "speeduino 202501",
+        revision = 2,
+        channels = ChannelManifest(blockSize = 44, entries = emptyList()),
     )
 
     private val gaugeReply = """
@@ -306,99 +309,60 @@ class DesignPreviewLogicTest {
     }
 
     @Test
-    fun `tap preview reuses linked dashboard channels or asks for a source and gauge opens read-only`() {
-        val linked = entry("imported", "Imported Dash", baseline = true)
-        val phoneAuthored = entry("authored", "Phone Dash", baseline = false)
-        val other = entry("other", "Other Dash", baseline = true)
+    fun `tap preview stages dashboards against the active definition and blocks with a prompt when none is set`() {
+        val definition = activeDefinition()
 
-        // Gauge cards open the read-only preview window with the extracted JSON.
+        // Gauge cards open the read-only preview window with the extracted JSON,
+        // independent of the active definition.
         val gauge = DesignCardFlow.tapRequest(
             reply = gaugeReply,
             candidate = gaugeCandidate,
-            target = ConversationTarget(),
-            channelSources = listOf(linked, other),
+            activeDefinition = null,
         )
         assertTrue(gauge is DesignTapRequest.GaugePreview)
         assertEquals("Oil Pressure", (gauge as DesignTapRequest.GaugePreview).document.name)
         assertTrue(gauge.document.json.contains("\"schema_version\": 2"))
 
-        // A linked Baseline-bearing dashboard source is reused automatically.
-        val linkedTarget = ConversationTarget(
-            kind = ConversationTargetKind.DASHBOARD,
-            linkedEntryId = linked.id,
-            linkedName = linked.name,
-        )
+        // A dashboard stages against the active definition; no source picker.
         val staged = DesignCardFlow.tapRequest(
             reply = dashboardReply,
             candidate = dashboardCandidate,
-            target = linkedTarget,
-            channelSources = listOf(linked, other),
+            activeDefinition = definition,
         )
         assertTrue(staged is DesignTapRequest.DashboardStage)
-        assertEquals("imported", (staged as DesignTapRequest.DashboardStage).channelSourceId)
-        assertEquals("Track Dash", staged.document.name)
+        assertEquals("Track Dash", (staged as DesignTapRequest.DashboardStage).document.name)
 
-        // A phone-authored (Baseline-less) linked entry is not usable: pick a source.
-        val authoredTarget = linkedTarget.copy(linkedEntryId = phoneAuthored.id)
-        val choose = DesignCardFlow.tapRequest(
-            reply = dashboardReply,
-            candidate = dashboardCandidate,
-            target = authoredTarget,
-            channelSources = listOf(linked, other),
-        )
-        assertTrue(choose is DesignTapRequest.DashboardChooseSource)
-        assertEquals(
-            listOf(linked, other),
-            (choose as DesignTapRequest.DashboardChooseSource).channelSources,
-        )
-        val single = DesignCardFlow.tapRequest(
-            reply = dashboardReply,
-            candidate = dashboardCandidate,
-            target = ConversationTarget(),
-            channelSources = listOf(linked),
-        )
-        assertTrue(single is DesignTapRequest.DashboardChooseSource)
-        assertEquals(listOf(linked), (single as DesignTapRequest.DashboardChooseSource).channelSources)
-
-        // No Baseline-bearing source at all raises the ADR 0004 Import path.
+        // No active definition blocks with the add/choose prompt.
         val none = DesignCardFlow.tapRequest(
             reply = dashboardReply,
             candidate = dashboardCandidate,
-            target = ConversationTarget(),
-            channelSources = emptyList(),
+            activeDefinition = null,
         )
-        assertTrue(none is DesignTapRequest.DashboardImportSource)
+        assertTrue(none is DesignTapRequest.DashboardBlocked)
         assertEquals(
-            dev.gyattodash.decoder.PastedDashboards.NO_SOURCE_MESSAGE,
-            (none as DesignTapRequest.DashboardImportSource).message,
+            ActiveDefinition.NONE_MESSAGE,
+            (none as DesignTapRequest.DashboardBlocked).message,
         )
 
         // Refused/prose replies have no preview request.
-        assertTrue(DesignCardFlow.tapRequest("Just prose", null, linkedTarget, listOf(linked)) == null)
+        assertTrue(DesignCardFlow.tapRequest("Just prose", null, definition) == null)
         assertTrue(
             DesignCardFlow.tapRequest(
                 "```json\n{\"bad\":true}\n```",
                 ConversationCandidate(ConversationTargetKind.GAUGE, "Bad"),
-                linkedTarget,
-                listOf(linked),
+                definition,
             ) == null,
         )
     }
 
     @Test
     fun `save to library decisions keep names capped create new entries and preserve lineage notices`() {
-        val linked = entry("imported", "Imported Dash", baseline = true)
-        val linkedTarget = ConversationTarget(
-            kind = ConversationTargetKind.DASHBOARD,
-            linkedEntryId = linked.id,
-            linkedName = linked.name,
-        )
+        val definition = activeDefinition()
 
         val gaugeSave = DesignCardFlow.saveRequest(
             reply = gaugeReply,
             candidate = gaugeCandidate,
-            target = ConversationTarget(),
-            channelSources = listOf(linked),
+            activeDefinition = null,
         )
         assertTrue(gaugeSave is DesignSaveRequest.Gauge)
         assertEquals(
@@ -425,18 +389,16 @@ class DesignPreviewLogicTest {
             DesignLibrarySave.notice(ConversationTargetKind.GAUGE, "Oil Pressure"),
         )
 
-        // Dashboard with a usable linked source needs no source picker.
-        val linkedSave = DesignCardFlow.saveRequest(
+        // Dashboard save uses the active definition: no picker, label shown.
+        val activeSave = DesignCardFlow.saveRequest(
             reply = dashboardReply,
             candidate = dashboardCandidate,
-            target = linkedTarget,
-            channelSources = listOf(linked),
+            activeDefinition = definition,
         )
-        assertTrue(linkedSave is DesignSaveRequest.Dashboard)
-        val dashboard = linkedSave as DesignSaveRequest.Dashboard
-        assertEquals("imported", dashboard.channelSourceId)
-        assertTrue(dashboard.channelSources.isEmpty())
-        assertTrue(dashboard.importMessage == null)
+        assertTrue(activeSave is DesignSaveRequest.Dashboard)
+        val dashboard = activeSave as DesignSaveRequest.Dashboard
+        assertEquals(definition.label, dashboard.activeDefinitionLabel)
+        assertTrue(dashboard.blockedMessage == null)
         assertEquals("Weekend", DesignLibrarySave.effectiveName(dashboard, "  Weekend  "))
         assertEquals("Track Dash", DesignLibrarySave.effectiveName(dashboard, "   "))
         assertEquals(
@@ -444,29 +406,14 @@ class DesignPreviewLogicTest {
             DesignLibrarySave.notice(ConversationTargetKind.DASHBOARD, "Weekend"),
         )
 
-        // No usable linked source offers the picker; none offers Import instead.
-        val chooseSave = DesignCardFlow.saveRequest(
+        // No active definition blocks the dashboard save with the prompt.
+        val blockedSave = DesignCardFlow.saveRequest(
             reply = dashboardReply,
             candidate = dashboardCandidate,
-            target = ConversationTarget(),
-            channelSources = listOf(linked),
+            activeDefinition = null,
         ) as DesignSaveRequest.Dashboard
-        assertTrue(chooseSave.channelSourceId == null)
-        assertEquals(listOf(linked), chooseSave.channelSources)
-        assertTrue(chooseSave.importMessage == null)
-
-        val emptySave = DesignCardFlow.saveRequest(
-            reply = dashboardReply,
-            candidate = dashboardCandidate,
-            target = ConversationTarget(),
-            channelSources = emptyList(),
-        ) as DesignSaveRequest.Dashboard
-        assertTrue(emptySave.channelSourceId == null)
-        assertTrue(emptySave.channelSources.isEmpty())
-        assertEquals(
-            dev.gyattodash.decoder.PastedDashboards.NO_SOURCE_MESSAGE,
-            emptySave.importMessage,
-        )
+        assertTrue(blockedSave.activeDefinitionLabel == null)
+        assertEquals(ActiveDefinition.NONE_MESSAGE, blockedSave.blockedMessage)
     }
 
     @Test

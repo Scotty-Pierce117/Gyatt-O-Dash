@@ -6,9 +6,9 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
@@ -17,9 +17,9 @@ import kotlinx.serialization.json.jsonPrimitive
 
 /**
  * The staging lifecycle for whole-dashboard authoring (issue #73) at the file
- * seam: staging writes the pasted documents and clones the donor's channels
- * verbatim, accept promotes them under a collision-free slug, discard deletes
- * them, and the orphan sweep clears a crashed preview.
+ * seam: staging writes the pasted documents and clones the active ECU
+ * definition's channels, accept promotes them under a collision-free slug,
+ * discard deletes them, and the orphan sweep clears a crashed preview.
  */
 class StagedPasteTest {
 
@@ -32,14 +32,25 @@ class StagedPasteTest {
 
     private fun fixtureText(): String = fixtureFile().readText()
 
+    private fun fixture(): Bundle = Bundle.parse(fixtureText())
+
+    private fun activeDefinition(): EcuDefinition {
+        val fixture = fixture()
+        return EcuDefinition(
+            id = "bundled-demo",
+            family = EcuFamily.RUSEFI,
+            name = "demo",
+            signature = fixture.iniSignature!!,
+            revision = 1,
+            provenance = DefinitionProvenance.BUNDLED,
+            channels = fixture.channels,
+            channelCount = fixture.channels.catalogue.size,
+        )
+    }
+
     private fun root(text: String): JsonObject = Json.parseToJsonElement(text).jsonObject
 
-    private fun importedStore(): Pair<DocumentStore, Bundle> {
-        val store = DocumentStore(tmp.resolve("library"))
-        val fixture = Bundle.parse(fixtureText())
-        store.thaw(fixture, fixtureFile().readBytes(), patchesJson = null)
-        return store to fixture
-    }
+    private fun newStore(): DocumentStore = DocumentStore(tmp.resolve("library"))
 
     private fun pastedBundle(orientation: String? = "portrait", viewportAspect: Double? = 1.5): String {
         val viewport = viewportAspect?.let {
@@ -76,18 +87,19 @@ class StagedPasteTest {
         (this[key] as? JsonPrimitive)?.contentOrNull
 
     @Test
-    fun `staging writes pasted documents and clones the donor channels and hints`() {
-        val (store, fixture) = importedStore()
+    fun `staging writes pasted documents and clones the active definition channels and source`() {
+        val store = newStore()
+        val definition = activeDefinition()
         val stagedId = store.newStagedId()
-        val staged = store.stagePasted(stagedId, parsed(), fixture.dashboardId)
+        val staged = store.stagePasted(stagedId, parsed(), definition)
 
         assertEquals(stagedId, staged.stagedId)
         assertEquals("Pasted Cruiser", staged.summary.name)
         assertEquals(1, staged.summary.pages)
         assertEquals(1, staged.summary.gauges)
         assertEquals(1, staged.summary.instances)
-        assertEquals(fixture.iniSignature, staged.signature)
-        // The pasted bundle's own orientation/viewport win over the donor's.
+        assertEquals(definition.signature, staged.signature)
+        // The pasted bundle's own orientation/viewport win over the defaults.
         assertEquals("portrait", staged.orientation)
 
         val stagedDir = store.stagedEntryDir(stagedId)
@@ -97,46 +109,56 @@ class StagedPasteTest {
         assertEquals(1, File(stagedDir, "gauges").listFiles()!!.size)
         assertTrue(File(stagedDir, "gauges/g1.json").isFile)
 
-        // The channels block is the donor's raw slice, byte for byte.
-        val clone = File(stagedDir, "channels.json").readText()
-        assertTrue(fixtureText().contains(clone))
+        // The channels block is the definition's manifest decoded equal.
+        val manifestJson = Json { ignoreUnknownKeys = true; classDiscriminator = "k" }
+        val clone = manifestJson.decodeFromString(
+            ChannelManifest.serializer(),
+            File(stagedDir, "channels.json").readText(),
+        )
+        assertEquals(activeDefinition().channels, clone)
         val manifest = root(File(stagedDir, "manifest.json").readText())
         assertEquals(1.5, manifest["viewport"]!!.jsonObject["aspect"]!!.jsonPrimitive.content.toDouble())
         assertEquals("portrait", manifest.string("orientation"))
-        assertEquals(root(fixtureText())["source"], manifest["source"])
+        assertEquals(
+            definition.signature,
+            manifest["source"]!!.jsonObject.string("ini_signature"),
+        )
         assertTrue(store.isStaged(stagedId))
     }
 
     @Test
-    fun `staging falls back to the donor orientation and viewport when absent`() {
-        val (store, fixture) = importedStore()
+    fun `staging defaults missing orientation and viewport to sensor and the phone frame`() {
+        val store = newStore()
+        val definition = activeDefinition()
         val stagedId = store.newStagedId()
         val staged = store.stagePasted(
             stagedId,
             parsed(pastedBundle(orientation = null, viewportAspect = null)),
-            fixture.dashboardId,
+            definition,
         )
-        assertEquals("landscape", staged.orientation)
+        assertEquals("sensor", staged.orientation)
         val manifest = root(File(store.stagedEntryDir(stagedId), "manifest.json").readText())
-        assertEquals(
-            2.1667,
-            manifest["viewport"]!!.jsonObject["aspect"]!!.jsonPrimitive.content.toDouble(),
-            1e-9,
-        )
-        assertEquals("landscape", manifest.string("orientation"))
+        assertNull(manifest["viewport"])
+        assertEquals("sensor", manifest.string("orientation"))
+
+        val accepted = store.acceptStaged(stagedId)
+        val exported = Bundle.parse(store.exportText(accepted.id, "0.5.12"))
+        assertEquals("sensor", exported.orientation)
+        assertEquals(Frames.LANDSCAPE, store.frameAspect(accepted.id), 1e-9)
     }
 
     @Test
     fun `accept promotes the staged set under a slug and removes staging`() {
-        val (store, fixture) = importedStore()
+        val store = newStore()
+        val definition = activeDefinition()
         val stagedId = store.newStagedId()
-        store.stagePasted(stagedId, parsed(), fixture.dashboardId)
+        store.stagePasted(stagedId, parsed(), definition)
 
         val accepted = store.acceptStaged(stagedId)
         assertEquals("pasted-cruiser", accepted.id)
         assertEquals("Pasted Cruiser", accepted.summary.name)
         assertEquals("portrait", accepted.orientation)
-        assertEquals(fixture.iniSignature, accepted.signature)
+        assertEquals(definition.signature, accepted.signature)
         assertFalse(store.isStaged(stagedId))
         assertFalse(store.stagedEntryDir(stagedId).exists())
         assertTrue(store.hasDocuments(accepted.id))
@@ -148,15 +170,16 @@ class StagedPasteTest {
 
         // A second accept collides on the slug and suffixes -2.
         val second = store.newStagedId()
-        store.stagePasted(second, parsed(), fixture.dashboardId)
+        store.stagePasted(second, parsed(), definition)
         assertEquals("pasted-cruiser-2", store.acceptStaged(second).id)
     }
 
     @Test
     fun `accept applies an optional name override to the dash document and entry slug`() {
-        val (store, fixture) = importedStore()
+        val store = newStore()
+        val definition = activeDefinition()
         val stagedId = store.newStagedId()
-        store.stagePasted(stagedId, parsed(), fixture.dashboardId)
+        store.stagePasted(stagedId, parsed(), definition)
 
         val accepted = store.acceptStaged(stagedId, "  Track Monster  ")
         assertEquals("track-monster", accepted.id)
@@ -165,12 +188,12 @@ class StagedPasteTest {
         val dash = store.dashDocument(accepted.id)!!
         assertEquals("Track Monster", dash.string("name"))
         assertEquals(1, store.gaugeDocuments(accepted.id).size)
-        assertEquals(fixture.iniSignature, accepted.signature)
+        assertEquals(definition.signature, accepted.signature)
         assertFalse(store.isStaged(stagedId))
 
         // A blank override falls back to the dashboard document's own name.
         val second = store.newStagedId()
-        store.stagePasted(second, parsed(), fixture.dashboardId)
+        store.stagePasted(second, parsed(), definition)
         val defaulted = store.acceptStaged(second, "   ")
         assertEquals("pasted-cruiser", defaulted.id)
         assertEquals("Pasted Cruiser", defaulted.summary.name)
@@ -178,9 +201,10 @@ class StagedPasteTest {
 
     @Test
     fun `discard deletes the staged files and sweep clears orphans`() {
-        val (store, fixture) = importedStore()
+        val store = newStore()
+        val definition = activeDefinition()
         val stagedId = store.newStagedId()
-        store.stagePasted(stagedId, parsed(), fixture.dashboardId)
+        store.stagePasted(stagedId, parsed(), definition)
         assertTrue(store.isStaged(stagedId))
 
         assertTrue(store.discardStaged(stagedId))
@@ -188,7 +212,7 @@ class StagedPasteTest {
         assertFalse(store.isStaged(stagedId))
 
         val orphan = store.newStagedId()
-        store.stagePasted(orphan, parsed(), fixture.dashboardId)
+        store.stagePasted(orphan, parsed(), definition)
         assertEquals(1, store.sweepStaging())
         assertFalse(store.stagedEntryDir(orphan).exists())
         assertFalse(store.isStaged(orphan))
@@ -196,7 +220,8 @@ class StagedPasteTest {
 
     @Test
     fun `the same gauge on two pages stages and accepts as two instances`() {
-        val (store, fixture) = importedStore()
+        val store = newStore()
+        val definition = activeDefinition()
         val sharedGaugeText = """
             {
               "kind":"gdash","format_version":2,"min_reader":2,"dashboard_id":"ignored",
@@ -219,7 +244,7 @@ class StagedPasteTest {
             }
         """.trimIndent()
         val stagedId = store.newStagedId()
-        val staged = store.stagePasted(stagedId, parsed(sharedGaugeText), fixture.dashboardId)
+        val staged = store.stagePasted(stagedId, parsed(sharedGaugeText), definition)
         assertEquals(1, staged.summary.gauges)
         assertEquals(2, staged.summary.instances)
         assertEquals(2, staged.summary.pages)
@@ -233,7 +258,8 @@ class StagedPasteTest {
 
     @Test
     fun `a failed staging write removes its own directory`() {
-        val (store, fixture) = importedStore()
+        val store = newStore()
+        val definition = activeDefinition()
         val stagedId = store.newStagedId()
         val brokenDash = root(pastedBundle()).let { root ->
             // Valid to construct, but the gauge has no id so staging fails mid-write.
@@ -247,7 +273,7 @@ class StagedPasteTest {
             )
         }
         assertFailsWith<Exception> {
-            store.stagePasted(stagedId, brokenDash, fixture.dashboardId)
+            store.stagePasted(stagedId, brokenDash, definition)
         }
         assertFalse(store.stagedEntryDir(stagedId).exists())
     }

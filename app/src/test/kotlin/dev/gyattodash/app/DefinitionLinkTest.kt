@@ -156,10 +156,10 @@ class DefinitionLinkTest {
         assertEquals(EntryDefinitionLink(definitionId, 3), imported.definitionLink)
         assertEquals(fixtureSignature, imported.signature)
 
-        val created = (store.create("Linked Dash", imported.id) as CreateResult.Ok).entry
+        val created = (store.create("Linked Dash", definitionId) as CreateResult.Ok).entry
         assertEquals(EntryDefinitionLink(definitionId, 3), created.definitionLink)
 
-        val staged = (store.stagePasted(pastedBundle(), imported.id) as StageResult.Ok).staged
+        val staged = (store.stagePasted(pastedBundle(), definitionId) as StageResult.Ok).staged
         assertEquals(EntryDefinitionLink(definitionId, 3), staged.entry.definitionLink)
         assertEquals(EntryDefinitionLink(definitionId, 3), store.entry(imported.id)!!.definitionLink)
 

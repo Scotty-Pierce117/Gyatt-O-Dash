@@ -422,8 +422,15 @@ class GaugePaletteTest {
     @Test
     fun `a zero-gauge authored dash becomes fillable and exports its new gauge`() {
         val store = thawedLibrary()
-        val donor = Bundle.parse(fixtureFile().readText())
-        val authored = store.createAuthored("Phone Dash", donor.dashboardId)
+        val fixture = Bundle.parse(fixtureFile().readText())
+        val definition = EcuDefinition(
+            id = "bundled-demo",
+            family = EcuFamily.RUSEFI,
+            name = "demo",
+            signature = fixture.iniSignature!!,
+            channels = fixture.channels,
+        )
+        val authored = store.createAuthored("Phone Dash", definition)
         assertEquals(0, store.gaugeDocuments(authored.id).size)
 
         val opened = store.openSession(authored.id)

@@ -97,7 +97,7 @@ internal fun TransientGaugeEditor(
             channels = channels,
             current = gauge.channel,
             deviceNote = if (channels.isEmpty()) {
-                "No channel catalogue is available for this dashboard."
+                "No channel catalogue is available for the active ECU definition."
             } else {
                 null
             },

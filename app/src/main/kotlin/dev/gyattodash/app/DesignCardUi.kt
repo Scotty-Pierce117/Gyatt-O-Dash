@@ -190,10 +190,9 @@ private fun DesignCardActionSheet(
 private fun DesignSaveToLibrarySheet(
     sheet: DesignSaveSheetState,
     onNameChange: (String) -> Unit,
-    onSelectChannelSource: (String) -> Unit,
     onDismiss: () -> Unit,
     onConfirm: () -> Unit,
-    onImport: () -> Unit,
+    onOpenDefinitions: () -> Unit,
 ) {
     val kindLabel = if (sheet.document.kind == ConversationTargetKind.DASHBOARD) {
         "Dashboard"
@@ -204,6 +203,7 @@ private fun DesignSaveToLibrarySheet(
         is DesignSaveRequest.Gauge -> request.defaultName
         is DesignSaveRequest.Dashboard -> request.defaultName
     }
+    val blocked = (sheet.request as? DesignSaveRequest.Dashboard)?.blockedMessage != null
     ModalBottomSheet(
         onDismissRequest = { if (!sheet.busy) onDismiss() },
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -235,48 +235,25 @@ private fun DesignSaveToLibrarySheet(
                 supportingText = { Text("Leave blank to use \"$fallbackName\".") },
             )
             val request = sheet.request
-            if (request is DesignSaveRequest.Dashboard && request.channelSourceId == null) {
-                if (request.importMessage != null) {
+            if (request is DesignSaveRequest.Dashboard) {
+                val blockedMessage = request.blockedMessage
+                if (blockedMessage != null) {
                     Spacer(Modifier.height(10.dp))
-                    Surface(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = MaterialTheme.shapes.medium,
-                        color = MaterialTheme.colorScheme.errorContainer,
-                        contentColor = MaterialTheme.colorScheme.onErrorContainer,
-                    ) {
-                        Text(
-                            request.importMessage,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    Button(onClick = onImport, enabled = !sheet.busy) { Text("Import") }
-                } else {
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        "Channels source",
-                        style = MaterialTheme.typography.titleSmall,
+                    ActiveDefinitionNotice(
+                        message = blockedMessage,
+                        enabled = !sheet.busy,
+                        onOpenDefinitions = onOpenDefinitions,
                     )
-                    Spacer(Modifier.height(6.dp))
-                    for (entry in request.channelSources) {
-                        SourceRow(
-                            entry = entry,
-                            selected = entry.id == sheet.selectedChannelSourceId,
-                            onClick = {
-                                if (!sheet.busy) onSelectChannelSource(entry.id)
-                            },
-                        )
-                        Spacer(Modifier.height(6.dp))
-                    }
+                } else {
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        request.activeDefinitionLabel?.let {
+                            "Uses the active ECU definition: $it."
+                        } ?: "Uses the active ECU definition.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
-            } else if (request is DesignSaveRequest.Dashboard) {
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    "Uses this conversation's linked channels source.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
             }
             sheet.message?.let { message ->
                 Spacer(Modifier.height(8.dp))
@@ -298,7 +275,7 @@ private fun DesignSaveToLibrarySheet(
             ) {
                 TextButton(onClick = onDismiss, enabled = !sheet.busy) { Text("Cancel") }
                 Spacer(Modifier.width(8.dp))
-                Button(onClick = onConfirm, enabled = !sheet.busy) {
+                Button(onClick = onConfirm, enabled = !sheet.busy && !blocked) {
                     if (sheet.busy) {
                         CircularProgressIndicator(
                             modifier = Modifier.size(16.dp),
@@ -315,7 +292,7 @@ private fun DesignSaveToLibrarySheet(
     }
 }
 
-/** The design-card overlays: long-press sheet, save confirmation and source picker. */
+/** The design-card overlays: long-press sheet, save confirmation and blocked prompt. */
 @Composable
 internal fun DesignCardOverlays(controller: DesignCardController) {
     val deviceSaver = rememberLauncherForActivityResult(
@@ -331,18 +308,6 @@ internal fun DesignCardOverlays(controller: DesignCardController) {
             }
         }
     }
-    val importMimeTypes = arrayOf(
-        "application/json",
-        "application/octet-stream",
-        "text/plain",
-        "*/*",
-    )
-    val tapImport = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument(),
-    ) { uri -> controller.onTapPickerImport(uri) }
-    val saveImport = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument(),
-    ) { uri -> controller.onSaveSheetImport(uri) }
 
     controller.actionSheetMessage?.let { message ->
         val card = remember(message.id, message.content, message.candidate) {
@@ -368,21 +333,17 @@ internal fun DesignCardOverlays(controller: DesignCardController) {
         DesignSaveToLibrarySheet(
             sheet = sheet,
             onNameChange = { controller.onSaveSheetNameChange(it) },
-            onSelectChannelSource = { controller.onSaveSheetChannelSourceSelected(it) },
             onDismiss = { controller.dismissSaveSheet() },
             onConfirm = { controller.confirmSaveToLibrary() },
-            onImport = { saveImport.launch(importMimeTypes) },
+            onOpenDefinitions = { controller.openDefinitions() },
         )
     }
 
-    controller.tapSourcePicker?.let { picker ->
-        DashboardSourcePickerDialog(
-            channelSources = picker.channelSources,
-            busy = picker.busy,
-            message = picker.message,
-            onStage = { channelSourceId -> controller.onTapPickerStage(channelSourceId) },
-            onImport = { tapImport.launch(importMimeTypes) },
-            onDismiss = { controller.dismissTapPicker() },
+    controller.blockedPrompt?.let { message ->
+        ActiveDefinitionPromptDialog(
+            message = message,
+            onOpenDefinitions = { controller.openDefinitions() },
+            onDismiss = { controller.dismissBlockedPrompt() },
         )
     }
 }

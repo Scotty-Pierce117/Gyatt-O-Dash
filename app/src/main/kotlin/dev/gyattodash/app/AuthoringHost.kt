@@ -165,6 +165,8 @@ internal fun AuthoringHost(
     onLibraryChanged: () -> Unit = {},
     /** A staged dashboard was accepted: open the new entry on the Dashboards tab. */
     onOpenDashboard: (String) -> Unit = {},
+    /** Opens Settings → Definitions from a no-active-definition prompt. */
+    onOpenDefinitions: () -> Unit = {},
 ) {
     val skill = state.skillPrompt
     if (skill == null) {
@@ -255,6 +257,7 @@ internal fun AuthoringHost(
                     onPasteDashboard = onPasteDashboard,
                     onLibraryChanged = onLibraryChanged,
                     onOpenDashboard = onOpenDashboard,
+                    onOpenDefinitions = onOpenDefinitions,
                 )
             }
         }

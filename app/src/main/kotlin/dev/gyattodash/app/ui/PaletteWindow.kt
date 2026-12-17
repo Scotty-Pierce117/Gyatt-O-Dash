@@ -98,7 +98,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.webkit.WebViewAssetLoader
-import dev.gyattodash.decoder.ChannelEntry
+import dev.gyattodash.decoder.EcuDefinition
 import dev.gyattodash.decoder.GaugeFamilies
 import dev.gyattodash.decoder.GaugeFiles
 import dev.gyattodash.decoder.GaugeLibrary
@@ -167,6 +167,7 @@ internal fun routePaletteAddOption(
 internal fun PaletteWindowScreen(
     store: LibraryStore,
     expansion: PaletteExpansion,
+    activeDefinitionId: String? = null,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -191,18 +192,15 @@ internal fun PaletteWindowScreen(
     // The pre-place editor's transient draft (issue #72): edits land here only,
     // and are committed to the preview selection when the sheet returns.
     var editing by remember { mutableStateOf<PaletteEditSession?>(null) }
-    var channels by remember { mutableStateOf<List<ChannelEntry>>(emptyList()) }
+    var activeDefinition by remember { mutableStateOf<EcuDefinition?>(null) }
 
-    LaunchedEffect(Unit) {
-        channels = withContext(Dispatchers.IO) {
-            runCatching {
-                val last = store.lastUsed() ?: return@runCatching emptyList()
-                when (val opened = store.open(last.id)) {
-                    is OpenResult.Ready -> opened.bundle.channels.catalogue
-                    is OpenResult.Unreadable -> emptyList()
-                }
-            }.getOrDefault(emptyList())
+    LaunchedEffect(activeDefinitionId) {
+        activeDefinition = withContext(Dispatchers.IO) {
+            runCatching { store.activeDefinition(activeDefinitionId) }.getOrNull()
         }
+    }
+    val channels = remember(activeDefinition) {
+        ActiveDefinition.channelList(activeDefinition)
     }
 
     fun refresh() {

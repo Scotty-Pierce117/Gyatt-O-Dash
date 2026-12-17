@@ -39,6 +39,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.gyattodash.decoder.Bundle
+import dev.gyattodash.decoder.EcuDefinition
 import dev.gyattodash.decoder.LlmProviderConfig
 import dev.gyattodash.decoder.UnresolvedBinding
 import kotlinx.coroutines.launch
@@ -79,6 +80,7 @@ internal fun StagedDashboardPreviewHost(
     onDiscard: () -> Unit,
     onSaveToDevice: (() -> Unit)? = null,
     onShare: (() -> Unit)? = null,
+    activeDefinition: EcuDefinition? = null,
 ) {
     val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
@@ -105,6 +107,7 @@ internal fun StagedDashboardPreviewHost(
             authoringConfig = authoringConfig,
             onAuthoringConfig = onAuthoringConfig,
             onBack = onDiscard,
+            activeDefinition = activeDefinition,
             preview = StagedPreviewUi(
                 warnings = warnings,
                 busy = busy,
@@ -293,6 +296,7 @@ internal fun ReadOnlyStagedDashboardPreview(
     onSaveToDevice: () -> Unit,
     onShare: () -> Unit,
     onBack: () -> Unit,
+    activeDefinition: EcuDefinition? = null,
 ) {
     val stagedId = state.staged.stagedId
     val opened = remember(stagedId) { store.open(stagedId) }
@@ -318,5 +322,6 @@ internal fun ReadOnlyStagedDashboardPreview(
         onDiscard = onBack,
         onSaveToDevice = onSaveToDevice,
         onShare = onShare,
+        activeDefinition = activeDefinition,
     )
 }

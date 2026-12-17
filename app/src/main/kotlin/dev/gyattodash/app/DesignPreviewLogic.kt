@@ -1,10 +1,10 @@
 package dev.gyattodash.app
 
 import dev.gyattodash.app.transport.LinkState
+import dev.gyattodash.decoder.EcuDefinition
 import dev.gyattodash.decoder.GaugeExtraction
 import dev.gyattodash.decoder.GaugeFiles
 import dev.gyattodash.decoder.GaugeLibrary
-import dev.gyattodash.decoder.PastedDashboards
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -245,7 +245,7 @@ object FirstPaintGate {
 
 /** What the chat should do with a completed live authoring candidate. */
 enum class ChatAutoOpenDecision {
-    /** Launch the preview/source picker now. */
+    /** Launch the preview window or stage the dashboard candidate now. */
     OpenNow,
 
     /** Keep composing the committed chat row; launch after the next frame(s). */
@@ -406,34 +406,15 @@ object DesignCardDocuments {
     }
 }
 
-/** How a dashboard design resolves its **channels source** for view/save. */
-sealed interface DesignSourceDecision {
-    data class UseLinked(val channelSourceId: String) : DesignSourceDecision
-
-    data class Choose(val channelSources: List<LibraryEntry>) : DesignSourceDecision
-
-    data class ImportRequired(
-        val message: String = PastedDashboards.NO_SOURCE_MESSAGE,
-    ) : DesignSourceDecision
-}
-
 /** What a card tap should open. */
 sealed interface DesignTapRequest {
     data class GaugePreview(val document: DesignDocument) : DesignTapRequest
 
-    data class DashboardStage(
-        val document: DesignDocument,
-        val channelSourceId: String,
-    ) : DesignTapRequest
+    data class DashboardStage(val document: DesignDocument) : DesignTapRequest
 
-    data class DashboardChooseSource(
+    data class DashboardBlocked(
         val document: DesignDocument,
-        val channelSources: List<LibraryEntry>,
-    ) : DesignTapRequest
-
-    data class DashboardImportSource(
-        val document: DesignDocument,
-        val message: String,
+        val message: String = ActiveDefinition.NONE_MESSAGE,
     ) : DesignTapRequest
 }
 
@@ -447,88 +428,62 @@ sealed interface DesignSaveRequest {
     data class Dashboard(
         val document: DesignDocument,
         val defaultName: String,
-        /** A usable linked Baseline-bearing channels source: saves without a picker. */
-        val channelSourceId: String? = null,
-        /** Offered by the picker when [channelSourceId] is null and this is non-empty. */
-        val channelSources: List<LibraryEntry> = emptyList(),
-        /** ADR 0004 Import wording when no source exists at all. */
-        val importMessage: String? = null,
+        /** The active ECU definition's label when one is ready, else null. */
+        val activeDefinitionLabel: String? = null,
+        /** The Add/choose-definitions prompt when no active definition exists. */
+        val blockedMessage: String? = null,
     ) : DesignSaveRequest
 }
 
 /**
- * Pure **design card preview/save decisions** (Ticket C). A gauge opens the
- * read-only preview window directly. A dashboard reuses the conversation's
- * linked Baseline-bearing channels source when it is still usable; otherwise
- * it asks for one, or surfaces the ADR 0004 Import path when the library has
- * none. Saving to the library uses the same source decision but always creates
+ * Pure **design card preview/save decisions** (Ticket C, ADR 0008). A gauge
+ * opens the read-only preview window directly, independent of the active
+ * definition. A dashboard stages read-only against the active ECU definition
+ * when one exists, or is blocked with the add/choose-definition prompt. Saving
+ * to the library uses the same active-definition decision and always creates
  * a new entry.
  */
 object DesignCardFlow {
-    fun dashboardSource(
-        target: ConversationTarget,
-        channelSources: List<LibraryEntry>,
-    ): DesignSourceDecision {
-        val linkedId = target.linkedEntryId?.trim()?.takeIf { it.isNotEmpty() }
-        val linked = linkedId?.let { id -> channelSources.firstOrNull { it.id == id } }
-        if (linked != null) return DesignSourceDecision.UseLinked(linked.id)
-        return if (channelSources.isEmpty()) {
-            DesignSourceDecision.ImportRequired()
-        } else {
-            DesignSourceDecision.Choose(channelSources)
-        }
-    }
-
     fun tapRequest(
         reply: String,
         candidate: ConversationCandidate?,
-        target: ConversationTarget,
-        channelSources: List<LibraryEntry>,
+        activeDefinition: EcuDefinition?,
     ): DesignTapRequest? {
         val document = DesignCardDocuments.resolve(reply, candidate) ?: return null
-        return tapRequest(document, target, channelSources)
+        return tapRequest(document, activeDefinition)
     }
 
     fun tapRequest(
         document: DesignDocument,
-        target: ConversationTarget,
-        channelSources: List<LibraryEntry>,
+        activeDefinition: EcuDefinition?,
     ): DesignTapRequest = when (document.kind) {
         ConversationTargetKind.GAUGE -> DesignTapRequest.GaugePreview(document)
-        ConversationTargetKind.DASHBOARD -> when (
-            val decision = dashboardSource(target, channelSources)
-        ) {
-            is DesignSourceDecision.UseLinked ->
-                DesignTapRequest.DashboardStage(document, decision.channelSourceId)
-            is DesignSourceDecision.Choose ->
-                DesignTapRequest.DashboardChooseSource(document, decision.channelSources)
-            is DesignSourceDecision.ImportRequired ->
-                DesignTapRequest.DashboardImportSource(document, decision.message)
+        ConversationTargetKind.DASHBOARD -> if (activeDefinition != null) {
+            DesignTapRequest.DashboardStage(document)
+        } else {
+            DesignTapRequest.DashboardBlocked(document, ActiveDefinition.NONE_MESSAGE)
         }
         ConversationTargetKind.UNSET -> DesignTapRequest.GaugePreview(document)
     }
 
     fun tapRequest(
         message: ConversationMessage,
-        target: ConversationTarget,
-        channelSources: List<LibraryEntry>,
+        activeDefinition: EcuDefinition?,
     ): DesignTapRequest? =
-        tapRequest(message.content, message.candidate, target, channelSources)
+        tapRequest(message.content, message.candidate, activeDefinition)
 
     fun saveRequest(
         reply: String,
         candidate: ConversationCandidate?,
-        target: ConversationTarget,
-        channelSources: List<LibraryEntry>,
+        activeDefinition: EcuDefinition?,
     ): DesignSaveRequest? {
         val document = DesignCardDocuments.resolve(reply, candidate) ?: return null
-        return saveRequest(document, target, channelSources)
+        return saveRequest(document, activeDefinition)
     }
 
     fun saveRequest(
         document: DesignDocument,
-        target: ConversationTarget,
-        channelSources: List<LibraryEntry>,
+        activeDefinition: EcuDefinition?,
     ): DesignSaveRequest = when (document.kind) {
         ConversationTargetKind.GAUGE -> DesignSaveRequest.Gauge(
             document = document,
@@ -538,24 +493,20 @@ object DesignCardFlow {
                 default = "Gauge",
             ),
         )
-        ConversationTargetKind.DASHBOARD -> {
-            val base = DesignSaveRequest.Dashboard(
-                document = document,
-                defaultName = AuthoringConversations.suggestedName(
-                    candidateName = document.name,
-                    fallback = null,
-                    default = "Dashboard",
-                ),
-            )
-            when (val decision = dashboardSource(target, channelSources)) {
-                is DesignSourceDecision.UseLinked ->
-                    base.copy(channelSourceId = decision.channelSourceId)
-                is DesignSourceDecision.Choose ->
-                    base.copy(channelSources = decision.channelSources)
-                is DesignSourceDecision.ImportRequired ->
-                    base.copy(importMessage = decision.message)
-            }
-        }
+        ConversationTargetKind.DASHBOARD -> DesignSaveRequest.Dashboard(
+            document = document,
+            defaultName = AuthoringConversations.suggestedName(
+                candidateName = document.name,
+                fallback = null,
+                default = "Dashboard",
+            ),
+            activeDefinitionLabel = activeDefinition?.label,
+            blockedMessage = if (activeDefinition == null) {
+                ActiveDefinition.NONE_MESSAGE
+            } else {
+                null
+            },
+        )
         ConversationTargetKind.UNSET -> DesignSaveRequest.Gauge(
             document = document,
             defaultName = document.name,
@@ -564,10 +515,9 @@ object DesignCardFlow {
 
     fun saveRequest(
         message: ConversationMessage,
-        target: ConversationTarget,
-        channelSources: List<LibraryEntry>,
+        activeDefinition: EcuDefinition?,
     ): DesignSaveRequest? =
-        saveRequest(message.content, message.candidate, target, channelSources)
+        saveRequest(message.content, message.candidate, activeDefinition)
 }
 
 /** Naming and notice decisions shared by the card's Save-to-library action. */

@@ -8,6 +8,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import dev.gyattodash.decoder.EcuDefinition
 import dev.gyattodash.decoder.GaugeLibrary
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -24,21 +25,10 @@ internal data class ReadOnlyStagedPreviewState(
 internal data class DesignSaveSheetState(
     val document: DesignDocument,
     val request: DesignSaveRequest,
-    val target: ConversationTarget,
     val enteredName: String,
-    val selectedChannelSourceId: String? = null,
     val busy: Boolean = false,
     val message: String? = null,
     val messageIsError: Boolean = true,
-)
-
-/** The tap-preview channels-source picker state for a historical dashboard. */
-internal data class DesignTapSourcePickerState(
-    val document: DesignDocument,
-    val target: ConversationTarget,
-    val channelSources: List<LibraryEntry>,
-    val busy: Boolean = false,
-    val message: String? = null,
 )
 
 /** One pending CreateDocument launch for the card's non-destructive export. */
@@ -71,18 +61,20 @@ private sealed interface DashboardLibrarySaveOutcome {
 }
 
 /**
- * State and actions behind the AI chat's **design cards** (Spec #93):
- * tap → read-only preview; long-press → Save to library / Save to device /
- * Share. All extraction and validation run on [Dispatchers.IO]; viewing never
- * writes a library entry and cleans its staged preview on Back.
+ * State and actions behind the AI chat's **design cards** (Spec #93): tap →
+ * read-only preview; long-press → Save to library / Save to device / Share.
+ * All extraction and validation run on [Dispatchers.IO]; dashboard actions
+ * validate and stage against the one active ECU definition (Spec #98 Ticket C).
+ * Viewing never writes a library entry and cleans its staged preview on Back.
  */
 internal class DesignCardController(
     private val context: Context,
     private val scope: CoroutineScope,
     private val store: LibraryStore,
     private val conversations: AuthoringConversations,
+    private val activeDefinitionId: () -> String?,
+    private val onOpenDefinitions: () -> Unit,
     private val conversationId: () -> String?,
-    private val target: () -> ConversationTarget,
     private val onConversationUpdated: (Conversation) -> Unit,
     private val onNotice: (String) -> Unit,
     private val onLibraryChanged: () -> Unit,
@@ -94,7 +86,8 @@ internal class DesignCardController(
     var saveSheet by mutableStateOf<DesignSaveSheetState?>(null)
         private set
 
-    var tapSourcePicker by mutableStateOf<DesignTapSourcePickerState?>(null)
+    /** The add/choose-definition prompt when a dashboard card is blocked. */
+    var blockedPrompt by mutableStateOf<String?>(null)
         private set
 
     var readOnlyStaged by mutableStateOf<ReadOnlyStagedPreviewState?>(null)
@@ -116,6 +109,10 @@ internal class DesignCardController(
     private var saveLaunchId = 0L
     private var tapOpening = false
 
+    private suspend fun currentActiveDefinition(): EcuDefinition? = withContext(Dispatchers.IO) {
+        runCatching { store.activeDefinition(activeDefinitionId()) }.getOrNull()
+    }
+
     fun longPress(message: ConversationMessage) {
         actionSheetMessage = message
     }
@@ -124,10 +121,20 @@ internal class DesignCardController(
         actionSheetMessage = null
     }
 
+    fun openDefinitions() {
+        if (saveSheet?.busy == true) return
+        blockedPrompt = null
+        saveSheet = null
+        onOpenDefinitions()
+    }
+
+    fun dismissBlockedPrompt() {
+        blockedPrompt = null
+    }
+
     fun tap(message: ConversationMessage) {
         if (tapOpening || readOnlyStaged != null) return
         tapOpening = true
-        val targetSnapshot = target()
         scope.launch {
             try {
                 val document = withContext(Dispatchers.IO) {
@@ -137,14 +144,12 @@ internal class DesignCardController(
                     onNotice("This design could not be opened.")
                     return@launch
                 }
-                val sources = if (document.kind == ConversationTargetKind.DASHBOARD) {
-                    withContext(Dispatchers.IO) {
-                        runCatching { store.channelSources() }.getOrDefault(emptyList())
-                    }
+                val active = if (document.kind == ConversationTargetKind.DASHBOARD) {
+                    currentActiveDefinition()
                 } else {
-                    emptyList()
+                    null
                 }
-                when (val request = DesignCardFlow.tapRequest(document, targetSnapshot, sources)) {
+                when (val request = DesignCardFlow.tapRequest(document, active)) {
                     is DesignTapRequest.GaugePreview -> {
                         runCatching {
                             context.startActivity(
@@ -159,21 +164,10 @@ internal class DesignCardController(
                         }
                     }
                     is DesignTapRequest.DashboardStage -> {
-                        stageReadOnlyPreview(request.document, request.channelSourceId)
+                        stageReadOnlyPreview(request.document)
                     }
-                    is DesignTapRequest.DashboardChooseSource -> {
-                        tapSourcePicker = DesignTapSourcePickerState(
-                            document = request.document,
-                            target = targetSnapshot,
-                            channelSources = request.channelSources,
-                        )
-                    }
-                    is DesignTapRequest.DashboardImportSource -> {
-                        tapSourcePicker = DesignTapSourcePickerState(
-                            document = request.document,
-                            target = targetSnapshot,
-                            channelSources = emptyList(),
-                        )
+                    is DesignTapRequest.DashboardBlocked -> {
+                        blockedPrompt = request.message
                     }
                 }
             } finally {
@@ -182,18 +176,15 @@ internal class DesignCardController(
         }
     }
 
-    private suspend fun stageReadOnlyPreview(
-        document: DesignDocument,
-        channelSourceId: String,
-    ): Boolean {
+    private suspend fun stageReadOnlyPreview(document: DesignDocument): Boolean {
         val result = withContext(Dispatchers.IO) {
-            runCatching { store.stagePasted(document.json, channelSourceId) }.getOrElse { error ->
+            runCatching { store.stagePasted(document.json, activeDefinitionId()) }.getOrElse { error ->
                 StageResult.Refused(error.message ?: "The dashboard could not be staged.")
             }
         }
         return when (result) {
             is StageResult.Ok -> {
-                tapSourcePicker = null
+                blockedPrompt = null
                 readOnlyMessage = null
                 readOnlyMessageIsError = true
                 readOnlyBusy = false
@@ -201,57 +192,13 @@ internal class DesignCardController(
                 true
             }
             is StageResult.Refused -> {
-                val picker = tapSourcePicker
-                if (picker != null) {
-                    tapSourcePicker = picker.copy(busy = false, message = result.message)
+                if (result.message == ActiveDefinition.NONE_MESSAGE) {
+                    blockedPrompt = result.message
                 } else {
                     onNotice(result.message)
                 }
                 false
             }
-        }
-    }
-
-    fun onTapPickerStage(channelSourceId: String) {
-        val picker = tapSourcePicker ?: return
-        if (picker.busy) return
-        tapSourcePicker = picker.copy(busy = true, message = null)
-        scope.launch {
-            stageReadOnlyPreview(picker.document, channelSourceId)
-        }
-    }
-
-    fun dismissTapPicker() {
-        val picker = tapSourcePicker ?: return
-        if (picker.busy) return
-        tapSourcePicker = null
-    }
-
-    fun onTapPickerImport(uri: Uri?) {
-        if (uri == null) return
-        val picker = tapSourcePicker ?: return
-        if (picker.busy) return
-        tapSourcePicker = picker.copy(busy = true, message = null)
-        scope.launch {
-            val result = withContext(Dispatchers.IO) {
-                runCatching { store.import(uri, context.contentResolver) }.getOrNull()
-            }
-            val sources = withContext(Dispatchers.IO) {
-                runCatching { store.channelSources() }.getOrDefault(emptyList())
-            }
-            val current = tapSourcePicker ?: return@launch
-            val message = when (result) {
-                is ImportResult.Ok -> null
-                is ImportResult.Failed -> result.message
-                is ImportResult.NeedsDecision ->
-                    "That dashboard is already installed and can be used as a channels source."
-                null -> "The dashboard could not be imported."
-            }
-            tapSourcePicker = current.copy(
-                channelSources = sources,
-                busy = false,
-                message = message,
-            )
         }
     }
 
@@ -346,7 +293,6 @@ internal class DesignCardController(
     fun chooseSaveToLibrary() {
         val message = actionSheetMessage ?: return
         actionSheetMessage = null
-        val targetSnapshot = target()
         scope.launch {
             val document = withContext(Dispatchers.IO) {
                 DesignCardDocuments.resolve(message.content, message.candidate)
@@ -355,15 +301,12 @@ internal class DesignCardController(
                 onNotice("This design could not be read.")
                 return@launch
             }
-            val sources = withContext(Dispatchers.IO) {
-                runCatching { store.channelSources() }.getOrDefault(emptyList())
+            val active = if (document.kind == ConversationTargetKind.DASHBOARD) {
+                currentActiveDefinition()
+            } else {
+                null
             }
-            val request = DesignCardFlow.saveRequest(document, targetSnapshot, sources)
-            val linkedSource = (request as? DesignSaveRequest.Dashboard)?.channelSourceId
-            val firstSource = (request as? DesignSaveRequest.Dashboard)
-                ?.channelSources
-                ?.firstOrNull()
-                ?.id
+            val request = DesignCardFlow.saveRequest(document, active)
             val defaultName = when (request) {
                 is DesignSaveRequest.Gauge -> request.defaultName
                 is DesignSaveRequest.Dashboard -> request.defaultName
@@ -371,9 +314,7 @@ internal class DesignCardController(
             saveSheet = DesignSaveSheetState(
                 document = document,
                 request = request,
-                target = targetSnapshot,
                 enteredName = defaultName,
-                selectedChannelSourceId = linkedSource ?: firstSource,
             )
         }
     }
@@ -384,64 +325,10 @@ internal class DesignCardController(
         saveSheet = sheet.copy(enteredName = value, message = null)
     }
 
-    fun onSaveSheetChannelSourceSelected(id: String) {
-        val sheet = saveSheet ?: return
-        if (sheet.busy) return
-        saveSheet = sheet.copy(selectedChannelSourceId = id, message = null)
-    }
-
     fun dismissSaveSheet() {
         val sheet = saveSheet ?: return
         if (sheet.busy) return
         saveSheet = null
-    }
-
-    fun onSaveSheetImport(uri: Uri?) {
-        if (uri == null) return
-        val sheet = saveSheet ?: return
-        if (sheet.busy) return
-        saveSheet = sheet.copy(busy = true, message = null, messageIsError = true)
-        scope.launch {
-            val result = withContext(Dispatchers.IO) {
-                runCatching { store.import(uri, context.contentResolver) }.getOrNull()
-            }
-            val sources = withContext(Dispatchers.IO) {
-                runCatching { store.channelSources() }.getOrDefault(emptyList())
-            }
-            val current = saveSheet ?: return@launch
-            val request = current.request
-            if (request !is DesignSaveRequest.Dashboard) {
-                saveSheet = current.copy(busy = false)
-                return@launch
-            }
-            val recomputed = DesignCardFlow.saveRequest(
-                request.document,
-                current.target,
-                sources,
-            ) as DesignSaveRequest.Dashboard
-            val preferred = when (result) {
-                is ImportResult.Ok -> result.entry.id
-                is ImportResult.NeedsDecision -> result.pending.id
-                else -> current.selectedChannelSourceId
-            }
-            val selected = recomputed.channelSourceId
-                ?: recomputed.channelSources.firstOrNull { it.id == preferred }?.id
-                ?: recomputed.channelSources.firstOrNull()?.id
-            val message = when (result) {
-                is ImportResult.Ok -> null
-                is ImportResult.Failed -> result.message
-                is ImportResult.NeedsDecision ->
-                    "That dashboard is already installed and can be used as a channels source."
-                null -> "The dashboard could not be imported."
-            }
-            saveSheet = current.copy(
-                request = recomputed,
-                selectedChannelSourceId = selected,
-                busy = false,
-                message = message,
-                messageIsError = result is ImportResult.Failed || result == null,
-            )
-        }
     }
 
     fun confirmSaveToLibrary() {
@@ -521,10 +408,9 @@ internal class DesignCardController(
         request: DesignSaveRequest.Dashboard,
         name: String,
     ) {
-        val channelSourceId = request.channelSourceId ?: sheet.selectedChannelSourceId
-        if (channelSourceId == null) {
+        if (request.blockedMessage != null) {
             saveSheet = sheet.copy(
-                message = request.importMessage ?: "Choose a channels source.",
+                message = request.blockedMessage,
                 messageIsError = true,
             )
             return
@@ -533,7 +419,7 @@ internal class DesignCardController(
         saveSheet = sheet.copy(busy = true, message = null, messageIsError = true)
         scope.launch {
             val result = withContext(Dispatchers.IO) {
-                when (val staged = store.stagePasted(request.document.json, channelSourceId)) {
+                when (val staged = store.stagePasted(request.document.json, activeDefinitionId())) {
                     is StageResult.Refused -> DashboardLibrarySaveOutcome.Refused(staged.message)
                     is StageResult.Ok -> {
                         when (val accepted = store.acceptStaged(staged.staged, name)) {
@@ -734,7 +620,7 @@ internal class DesignCardController(
     fun dispose() {
         actionSheetMessage = null
         saveSheet = null
-        tapSourcePicker = null
+        blockedPrompt = null
         val current = readOnlyStaged
         readOnlyStaged = null
         if (current != null) {
@@ -750,15 +636,17 @@ internal fun rememberDesignCardController(
     scope: CoroutineScope,
     store: LibraryStore,
     conversations: AuthoringConversations,
+    activeDefinitionId: () -> String?,
+    onOpenDefinitions: () -> Unit,
     conversationId: () -> String?,
-    target: () -> ConversationTarget,
     onConversationUpdated: (Conversation) -> Unit,
     onNotice: (String) -> Unit,
     onLibraryChanged: () -> Unit,
     onOpenDashboard: (String) -> Unit,
 ): DesignCardController {
+    val latestActiveDefinitionId = rememberUpdatedState(activeDefinitionId)
+    val latestOnOpenDefinitions = rememberUpdatedState(onOpenDefinitions)
     val latestConversationId = rememberUpdatedState(conversationId)
-    val latestTarget = rememberUpdatedState(target)
     val latestConversationUpdated = rememberUpdatedState(onConversationUpdated)
     val latestNotice = rememberUpdatedState(onNotice)
     val latestLibraryChanged = rememberUpdatedState(onLibraryChanged)
@@ -769,8 +657,9 @@ internal fun rememberDesignCardController(
             scope = scope,
             store = store,
             conversations = conversations,
+            activeDefinitionId = { latestActiveDefinitionId.value() },
+            onOpenDefinitions = { latestOnOpenDefinitions.value() },
             conversationId = { latestConversationId.value() },
-            target = { latestTarget.value() },
             onConversationUpdated = { latestConversationUpdated.value(it) },
             onNotice = { latestNotice.value(it) },
             onLibraryChanged = { latestLibraryChanged.value() },

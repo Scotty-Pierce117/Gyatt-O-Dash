@@ -1,5 +1,8 @@
 package dev.gyattodash.app
 
+import dev.gyattodash.decoder.ChannelManifest
+import dev.gyattodash.decoder.EcuDefinition
+import dev.gyattodash.decoder.EcuFamily
 import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -27,6 +30,7 @@ class ShellLogicTest {
         gauges: Int = 2,
         instances: Int = 3,
         signature: String? = null,
+        definitionId: String? = null,
     ) = LibraryEntry(
         id = id,
         name = name,
@@ -35,6 +39,20 @@ class ShellLogicTest {
         gauges = gauges,
         instances = instances,
         signature = signature,
+        definitionId = definitionId,
+        definitionVersion = definitionId?.let { 1 },
+    )
+
+    private fun definition(
+        id: String,
+        family: EcuFamily = EcuFamily.MS3,
+        signature: String = "MS3 Format 0601.16P",
+    ) = EcuDefinition(
+        id = id,
+        family = family,
+        name = id,
+        signature = signature,
+        channels = ChannelManifest(blockSize = 32, entries = emptyList()),
     )
 
     @Test
@@ -87,35 +105,47 @@ class ShellLogicTest {
 
     @Test
     fun `search filters case-insensitively and blank shows all`() {
+        val ms3 = definition("ms3-def")
         val entries = listOf(
-            entry("a", "Track Day", signature = "MS3 1.5.2"),
+            entry("a", "Track Day", signature = "MS3 1.5.2", definitionId = ms3.id),
             entry("b", "Daily Driver", pages = 3, gauges = 12, instances = 15),
             entry("c", "Rally", signature = "rusEFI"),
         )
-        assertEquals(entries, filterDashboards(entries, ""))
-        assertEquals(entries, filterDashboards(entries, "   "))
-        assertEquals(listOf("a"), filterDashboards(entries, "track").map { it.id })
-        assertEquals(listOf("c"), filterDashboards(entries, "RUSEFI").map { it.id })
-        assertEquals("metadata counts are searchable", listOf("b"), filterDashboards(entries, "15 instances").map { it.id })
-        assertEquals(listOf("a"), filterDashboards(entries, "ms3 1.5").map { it.id })
-        assertTrue(filterDashboards(entries, "nothing").isEmpty())
+        val definitions = mapOf(ms3.id to ms3)
+        assertEquals(entries, filterDashboards(entries, "", definitions))
+        assertEquals(entries, filterDashboards(entries, "   ", definitions))
+        assertEquals(listOf("a"), filterDashboards(entries, "track", definitions).map { it.id })
+        assertEquals(listOf("c"), filterDashboards(entries, "RUSEFI", definitions).map { it.id })
+        assertEquals("family labels are searchable", listOf("a"), filterDashboards(entries, "MegaSquirt MS3", definitions).map { it.id })
+        assertEquals("metadata counts are searchable", listOf("b"), filterDashboards(entries, "15 instances", definitions).map { it.id })
+        assertEquals(listOf("a"), filterDashboards(entries, "ms3 1.5", definitions).map { it.id })
+        assertTrue(filterDashboards(entries, "nothing", definitions).isEmpty())
     }
 
     @Test
-    fun `dashboard metadata folds signature into counts and omits it when absent`() {
+    fun `dashboard metadata shows the linked definition family and signature instead of a bare INI signature`() {
+        val ms3 = definition("ms3-def")
         assertEquals(
-            "2 pages · 4 gauges · 6 instances · INI MS3 1.5.2",
-            dashboardMeta(entry("a", "A", 2, 4, 6, "MS3 1.5.2")),
+            "2 pages · 4 gauges · 6 instances · MegaSquirt MS3 · MS3 Format 0601.16P",
+            dashboardMeta(
+                entry("a", "A", 2, 4, 6, "MS3 Format 0601.16P", definitionId = ms3.id),
+                ms3,
+            ),
+        )
+        // An unlinked entry keeps its recorded signature without the retired INI prefix.
+        assertEquals(
+            "1 page · 1 gauge · 0 instances · MS3 1.5.2",
+            dashboardMeta(entry("b", "B", 1, 1, 0, "MS3 1.5.2")),
         )
         assertEquals(
             "1 page · 1 gauge · 0 instances",
-            dashboardMeta(entry("b", "B", 1, 1, 0, null)),
+            dashboardMeta(entry("c", "C", 1, 1, 0, null)),
         )
         assertEquals(
             "1 page · 1 gauge · 1 instance",
-            dashboardMeta(entry("c", "C", 1, 1, 1, "   ")),
+            dashboardMeta(entry("d", "D", 1, 1, 1, "   ")),
         )
-        assertFalse(dashboardMeta(entry("d", "D", 1, 1, 1, null)).contains("INI"))
+        assertFalse(dashboardMeta(entry("e", "E", 1, 1, 1, null)).contains("INI"))
     }
 
     @Test

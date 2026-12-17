@@ -85,6 +85,7 @@ import dev.gyattodash.decoder.Backgrounds
 import dev.gyattodash.decoder.Bundle
 import dev.gyattodash.decoder.ChannelEntry
 import dev.gyattodash.decoder.DocumentStore
+import dev.gyattodash.decoder.EcuDefinition
 import dev.gyattodash.decoder.EditSession
 import dev.gyattodash.decoder.GaugeEdits
 import dev.gyattodash.decoder.GaugeLibrary
@@ -156,7 +157,8 @@ fun DashboardScreen(
     onEcuSignature: (String?) -> Unit = {},
     /** Opens Settings → Definitions over the live dashboard (connected ECU stays linked). */
     onOpenDefinitions: () -> Unit = {},
-    activeDefinitionSignature: String? = null,
+    /** The one active ECU definition: remap list and live signature mismatch. */
+    activeDefinition: EcuDefinition? = null,
     /** Non-null while a pasted dashboard is staged for a read-only preview. */
     preview: StagedPreviewUi? = null,
 ) {
@@ -242,7 +244,7 @@ fun DashboardScreen(
         sessionGauges.gaugeInfo().forEach { (id, info) -> byId[id] = info }
         byId
     }
-    val catalogue = bundle?.channels?.catalogue.orEmpty()
+    val catalogue = remember(activeDefinition) { ActiveDefinition.channelList(activeDefinition) }
     // A from-scratch dashboard has no Baseline: nothing to reset to (ADR 0004).
     val hasBaseline = remember(entry.id) { store.hasBaseline(entry.id) }
     // The count is a bundle fact, recorded by the library at import.
@@ -799,7 +801,7 @@ fun DashboardScreen(
             baselineAspect = baselineAspect,
             testSignalOn = testSignalOn,
             linkState = linkState,
-            bundle = bundle,
+            activeDefinition = activeDefinition,
             supervisor = supervisor,
             btAddress = btAddress,
             usbAttached = usbAttached,
@@ -885,7 +887,7 @@ fun DashboardScreen(
             onSettings = onSettings,
             onAuthoringConfig = onAuthoringConfig,
             onOpenDefinitions = onOpenDefinitions,
-            activeDefinitionSignature = activeDefinitionSignature,
+            activeDefinitionSignature = activeDefinition?.signature,
             onClose = { session = session.copy(settingsOpen = false) },
         )
 
@@ -1938,7 +1940,7 @@ private fun BoxScope.DashboardChromeHost(
     baselineAspect: Double,
     testSignalOn: Boolean,
     linkState: LinkState,
-    bundle: Bundle?,
+    activeDefinition: EcuDefinition?,
     supervisor: LinkSupervisor?,
     btAddress: String?,
     usbAttached: Boolean,
@@ -1979,7 +1981,7 @@ private fun BoxScope.DashboardChromeHost(
             baselineAspect = baselineAspect,
             testSignalOn = testSignalOn,
             linkState = linkState,
-            expectedSignature = bundle?.iniSignature,
+            expectedSignature = activeDefinition?.signature,
             supervisorReady = supervisor != null,
             running = supervisor?.isRunning == true,
             bluetoothActive = btAddress != null,
@@ -2095,7 +2097,7 @@ private fun BoxScope.DashboardStagedPreview(preview: StagedPreviewUi?) {
                     stagedPreview.warnings,
                 )
                 Text(
-                    warnings ?: "All channel bindings resolve against this source.",
+                    warnings ?: "All channel bindings resolve against the active ECU definition.",
                     style = MaterialTheme.typography.bodySmall,
                     color = if (warnings == null) {
                         MaterialTheme.colorScheme.onSurfaceVariant

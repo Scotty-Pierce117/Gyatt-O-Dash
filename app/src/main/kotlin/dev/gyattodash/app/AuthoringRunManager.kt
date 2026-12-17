@@ -22,7 +22,7 @@ import kotlinx.coroutines.withContext
 /** A validated gauge candidate awaiting the preview/accept step. */
 internal data class PendingGauge(val gaugeJson: String, val prefillName: String)
 
-/** A validated dashboard candidate awaiting a channels source. */
+/** A validated dashboard candidate awaiting staging against the active ECU definition. */
 internal data class PendingDashboard(val dashboardJson: String, val suggestedName: String)
 
 /** Pure foreground-service snapshot copy; never includes provider/key/model details. */
@@ -39,10 +39,11 @@ internal object AuthoringNotificationCopy {
 /** Pure UI policy for presenting a completed candidate safely. */
 internal object AuthoringResultPresentation {
     /**
-     * Auto-opening the preview/source picker is only allowed when the chat is
-     * visible, the Activity is resumed, and this composition observed the run
-     * live (foreground completion). Background completions and fresh reattaches
-     * leave the candidate pending for an explicit card action.
+     * Auto-opening the preview window or staging a dashboard candidate is only
+     * allowed when the chat is visible, the Activity is resumed, and this
+     * composition observed the run live (foreground completion). Background
+     * completions and fresh reattaches leave the candidate pending for an
+     * explicit card action.
      */
     fun shouldAutoOpen(active: Boolean, resumed: Boolean, observedLiveRun: Boolean): Boolean =
         active && resumed && observedLiveRun
@@ -384,7 +385,7 @@ internal class AuthoringRunManager(
             }
             is AuthoringChat.SendResult.CandidateDashboard -> {
                 notices += "Validated dashboard \"${finalResult.suggestedName}\". " +
-                    "Choose a channels source to preview it."
+                    "Opening the preview — Accept to add it, or Discard to cancel."
                 candidateDashboard = PendingDashboard(
                     dashboardJson = finalResult.dashboardJson,
                     suggestedName = finalResult.suggestedName,

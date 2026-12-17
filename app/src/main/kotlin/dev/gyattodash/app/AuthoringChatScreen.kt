@@ -111,9 +111,9 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.gyattodash.decoder.EcuDefinition
 import dev.gyattodash.decoder.GaugeLibrary
 import dev.gyattodash.decoder.HttpTransport
-import dev.gyattodash.decoder.PastedDashboards
 import dev.gyattodash.decoder.UrlConnectionTransport
 import java.io.File
 import kotlinx.coroutines.Dispatchers
@@ -155,6 +155,8 @@ internal fun AuthoringChatScreen(
     onLibraryChanged: () -> Unit = {},
     /** A staged dashboard was accepted: open the new entry on the Dashboards tab. */
     onOpenDashboard: (String) -> Unit = {},
+    /** Opens Settings → Definitions from a no-active-definition prompt. */
+    onOpenDefinitions: () -> Unit = {},
 ) {
     var chatMenuOpen by remember { mutableStateOf(false) }
     val context = LocalContext.current
@@ -229,11 +231,13 @@ internal fun AuthoringChatScreen(
     var thinkingSeconds by remember { mutableStateOf(0) }
 
     var pendingGauge by remember { mutableStateOf<PendingGauge?>(null) }
-    var pendingDashboard by remember { mutableStateOf<PendingDashboard?>(null) }
-    var sourcePickerOpen by remember { mutableStateOf(false) }
-    var sourceBusy by remember { mutableStateOf(false) }
-    var sourceMessage by remember { mutableStateOf<String?>(null) }
-    var channelSources by remember { mutableStateOf<List<LibraryEntry>>(emptyList()) }
+    var definitionPrompt by remember { mutableStateOf<String?>(null) }
+    var activeDefinition by remember { mutableStateOf<EcuDefinition?>(null) }
+    LaunchedEffect(settings.activeDefinitionId) {
+        activeDefinition = withContext(Dispatchers.IO) {
+            runCatching { store.activeDefinition(settings.activeDefinitionId) }.getOrNull()
+        }
+    }
 
     var staged by remember { mutableStateOf<StagedDashboard?>(null) }
     var stagedRawJson by remember { mutableStateOf("") }
@@ -278,8 +282,9 @@ internal fun AuthoringChatScreen(
         scope = scope,
         store = store,
         conversations = conversations,
+        activeDefinitionId = { settings.activeDefinitionId },
+        onOpenDefinitions = onOpenDefinitions,
         conversationId = { activeId },
-        target = { target },
         onConversationUpdated = { updated ->
             conversation = updated
             target = updated.target
@@ -369,29 +374,6 @@ internal fun AuthoringChatScreen(
         }.onFailure {
             cameraTempFile = null
             showLocalNotice("There is no camera app to take a photo: ${it.message}")
-        }
-    }
-
-    val dashImportLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument(),
-    ) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
-        sourceBusy = true
-        sourceMessage = null
-        scope.launch {
-            val result = withContext(Dispatchers.IO) {
-                store.import(uri, context.contentResolver)
-            }
-            channelSources = withContext(Dispatchers.IO) {
-                runCatching { store.channelSources() }.getOrDefault(emptyList())
-            }
-            sourceBusy = false
-            when (result) {
-                is ImportResult.Ok -> sourceMessage = null
-                is ImportResult.Failed -> sourceMessage = result.message
-                is ImportResult.NeedsDecision ->
-                    sourceMessage = "That dashboard is already installed and can be used as a channels source."
-            }
         }
     }
 
@@ -498,14 +480,28 @@ internal fun AuthoringChatScreen(
         }
     }
 
-    fun openSourcePicker(candidate: PendingDashboard) {
-        pendingDashboard = candidate
-        sourcePickerOpen = true
-        sourceMessage = null
-        channelSources = emptyList()
+    fun openDashboardCandidate(candidate: PendingDashboard) {
         scope.launch {
-            channelSources = withContext(Dispatchers.IO) {
-                runCatching { store.channelSources() }.getOrDefault(emptyList())
+            val result = withContext(Dispatchers.IO) {
+                store.stagePasted(candidate.dashboardJson, settings.activeDefinitionId)
+            }
+            when (result) {
+                is StageResult.Ok -> {
+                    staged = result.staged
+                    stagedRawJson = candidate.dashboardJson
+                    stagedName = candidate.suggestedName
+                        .ifBlank { result.staged.entry.name }
+                    stagedMessage = null
+                    stagedMessageIsError = true
+                    pendingStagedSave = null
+                }
+                is StageResult.Refused -> {
+                    if (result.message == ActiveDefinition.NONE_MESSAGE) {
+                        definitionPrompt = result.message
+                    } else {
+                        appendNotice(result.message)
+                    }
+                }
             }
         }
     }
@@ -526,7 +522,6 @@ internal fun AuthoringChatScreen(
             stagedMessage = null
             stagedMessageIsError = true
             pendingStagedSave = null
-            pendingDashboard = null
             val updated = withContext(Dispatchers.IO) {
                 val id = conversationAtStaged ?: return@withContext null
                 runCatching {
@@ -669,7 +664,6 @@ internal fun AuthoringChatScreen(
                     stagedMessage = null
                     stagedMessageIsError = true
                     pendingStagedSave = null
-                    pendingDashboard = null
                     if (updated != null) {
                         conversation = updated
                         target = updated.target
@@ -783,7 +777,7 @@ internal fun AuthoringChatScreen(
                     }
                     if (done.candidateDashboard != null) {
                         val candidate = runManager.takeDashboardCandidate(run.id)
-                        if (candidate != null) openSourcePicker(candidate)
+                        if (candidate != null) openDashboardCandidate(candidate)
                     }
                     return@LaunchedEffect
                 }
@@ -926,7 +920,7 @@ internal fun AuthoringChatScreen(
             onSettings = onSettings,
             authoringConfig = authoringConfig,
             onAuthoringConfig = onAuthoringConfig,
-            rawJson = stagedRawJson.ifBlank { pendingDashboard?.dashboardJson.orEmpty() },
+            rawJson = stagedRawJson,
             headerName = previewName,
             readOnly = false,
             busy = stagedBusy,
@@ -939,6 +933,7 @@ internal fun AuthoringChatScreen(
             onDiscard = { discardStagedPreview() },
             onSaveToDevice = { saveStagedPreview() },
             onShare = { shareStagedPreview() },
+            activeDefinition = activeDefinition,
         )
         return
     }
@@ -956,6 +951,7 @@ internal fun AuthoringChatScreen(
             onSaveToDevice = { designCards.saveReadOnlyStagedToDevice() },
             onShare = { designCards.shareReadOnlyStaged() },
             onBack = { designCards.discardReadOnlyStaged() },
+            activeDefinition = activeDefinition,
         )
         return
     }
@@ -1328,49 +1324,15 @@ internal fun AuthoringChatScreen(
         }
     }
 
-    if (sourcePickerOpen) {
-        val candidate = pendingDashboard
-        if (candidate != null) {
-            DashboardSourcePickerDialog(
-                channelSources = channelSources,
-                busy = sourceBusy,
-                message = sourceMessage,
-                onStage = { channelSourceId ->
-                    sourceBusy = true
-                    sourceMessage = null
-                    scope.launch {
-                        val result = withContext(Dispatchers.IO) {
-                            store.stagePasted(candidate.dashboardJson, channelSourceId)
-                        }
-                        sourceBusy = false
-                        when (result) {
-                            is StageResult.Ok -> {
-                                staged = result.staged
-                                stagedRawJson = candidate.dashboardJson
-                                stagedName = candidate.suggestedName
-                                    .ifBlank { result.staged.entry.name }
-                                stagedMessage = null
-                                stagedMessageIsError = true
-                                pendingStagedSave = null
-                                sourcePickerOpen = false
-                                pendingDashboard = null
-                            }
-                            is StageResult.Refused -> sourceMessage = result.message
-                        }
-                    }
-                },
-                onImport = {
-                    dashImportLauncher.launch(
-                        arrayOf("application/json", "application/octet-stream", "text/plain", "*/*"),
-                    )
-                },
-                onDismiss = {
-                    sourcePickerOpen = false
-                    sourceMessage = null
-                    pendingDashboard = null
-                },
-            )
-        }
+    definitionPrompt?.let { message ->
+        ActiveDefinitionPromptDialog(
+            message = message,
+            onOpenDefinitions = {
+                definitionPrompt = null
+                onOpenDefinitions()
+            },
+            onDismiss = { definitionPrompt = null },
+        )
     }
 
     DesignCardOverlays(designCards)
@@ -1928,116 +1890,4 @@ private fun NoticeBubble(text: String) {
             )
         }
     }
-}
-
-@Composable
-internal fun DashboardSourcePickerDialog(
-    channelSources: List<LibraryEntry>,
-    busy: Boolean,
-    message: String?,
-    onStage: (String) -> Unit,
-    onImport: () -> Unit,
-    onDismiss: () -> Unit,
-) {
-    var selectedId by remember(channelSources) { mutableStateOf(channelSources.firstOrNull()?.id) }
-    val choice = DashboardPasteUi.sourceChoice(channelSources)
-    AlertDialog(
-        onDismissRequest = { if (!busy) onDismiss() },
-        title = { Text("Channels source") },
-        text = {
-            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-                when (choice) {
-                    is DashboardPasteUi.SourceChoice.None -> {
-                        RevealOnMount {
-                            Column {
-                                Surface(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    shape = MaterialTheme.shapes.medium,
-                                    color = MaterialTheme.colorScheme.errorContainer,
-                                    contentColor = MaterialTheme.colorScheme.onErrorContainer,
-                                ) {
-                                    Text(
-                                        PastedDashboards.NO_SOURCE_MESSAGE,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                                        style = MaterialTheme.typography.bodySmall,
-                                    )
-                                }
-                                Spacer(Modifier.height(8.dp))
-                                Button(onClick = onImport, enabled = !busy) { Text("Import") }
-                            }
-                        }
-                    }
-                    is DashboardPasteUi.SourceChoice.Single -> {
-                        SourceRow(choice.entry, selected = true, onClick = {})
-                        Spacer(Modifier.height(8.dp))
-                        Button(
-                            enabled = !busy,
-                            onClick = { onStage(choice.entry.id) },
-                        ) { Text(if (busy) "Staging…" else "Preview") }
-                    }
-                    is DashboardPasteUi.SourceChoice.Many -> {
-                        choice.entries.forEach { entry ->
-                            SourceRow(
-                                entry = entry,
-                                selected = entry.id == selectedId,
-                                onClick = { selectedId = entry.id },
-                            )
-                        }
-                        Spacer(Modifier.height(8.dp))
-                        Button(
-                            enabled = !busy && selectedId != null,
-                            onClick = { selectedId?.let(onStage) },
-                        ) { Text(if (busy) "Staging…" else "Preview") }
-                    }
-                }
-                AnimatedVisibility(
-                    visible = choice is DashboardPasteUi.SourceChoice.None && busy,
-                    enter = fadeIn(tween(durationMillis = 160)),
-                    exit = fadeOut(tween(durationMillis = 100)),
-                ) {
-                    Text(
-                        "Importing…",
-                        modifier = Modifier.padding(top = 6.dp),
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                }
-                var lastMessage by remember { mutableStateOf<String?>(null) }
-                if (message != null) lastMessage = message
-                AnimatedVisibility(
-                    visible = message != null,
-                    enter = fadeIn(tween(durationMillis = 160)) + expandVertically(
-                        animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
-                    ),
-                    exit = fadeOut(tween(durationMillis = 100)) + shrinkVertically(
-                        animationSpec = tween(durationMillis = 160, easing = FastOutLinearInEasing),
-                    ),
-                ) {
-                    lastMessage?.let { text ->
-                        Surface(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(top = 8.dp),
-                            shape = MaterialTheme.shapes.medium,
-                            color = MaterialTheme.colorScheme.errorContainer,
-                            contentColor = MaterialTheme.colorScheme.onErrorContainer,
-                        ) {
-                            Text(
-                                text,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                                style = MaterialTheme.typography.bodySmall,
-                            )
-                        }
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss, enabled = !busy) { Text("Cancel") }
-        },
-        shape = MaterialTheme.shapes.extraLarge,
-        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-        titleContentColor = MaterialTheme.colorScheme.onSurface,
-        textContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-        tonalElevation = 6.dp,
-    )
 }

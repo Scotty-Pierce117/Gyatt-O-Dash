@@ -85,6 +85,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.gyattodash.decoder.EcuDefinition
 import java.io.File
 
 /**
@@ -95,15 +96,17 @@ import java.io.File
  * sheet with Share / Save to file / Duplicate / Rename / Delete, and a full
  * end-to-start swipe deletes through the durable-trash store with an Undo
  * snackbar owned by the shell. The FAB in the shell opens the New dashboard
- * bottom sheet (name + channels source), replacing the old New / Log / Author
- * top-bar buttons — authoring tools now live in the AI tab.
+ * bottom sheet (name + active ECU definition), replacing the old New / Log /
+ * Author top-bar buttons — authoring tools now live in the AI tab.
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun LibraryScreen(
     entries: List<LibraryEntry>,
-    /** Imported entries a new dashboard can clone its channels from. */
-    channelSources: List<LibraryEntry>,
+    /** Stored definitions by id, for each row's linked family · signature. */
+    definitionsById: Map<String, EcuDefinition> = emptyMap(),
+    /** The one active definition; a new dashboard clones it. */
+    activeDefinition: EcuDefinition? = null,
     crashBanner: String?,
     onDismissCrashBanner: () -> Unit,
     exportError: String?,
@@ -115,7 +118,8 @@ fun LibraryScreen(
     onChooseReimport: (ReimportChoice) -> Unit,
     onDismissReimport: () -> Unit,
     onImport: () -> Unit,
-    onCreateDashboard: (name: String, channelSourceId: String) -> Unit,
+    onCreateDashboard: (name: String) -> Unit,
+    onOpenDefinitions: () -> Unit = {},
     onOpen: (LibraryEntry) -> Unit,
     onExport: (LibraryEntry) -> Unit,
     onShare: (LibraryEntry) -> Unit,
@@ -144,7 +148,9 @@ fun LibraryScreen(
         newDashboardOpen ||
         pendingImport != null ||
         exportError != null
-    val visible = remember(entries, query) { filterDashboards(entries, query) }
+    val visible = remember(entries, query, definitionsById) {
+        filterDashboards(entries, query, definitionsById)
+    }
 
     // ADR 0004: a re-import never replaces silently. Nothing is installed
     // until this is answered; dismissing it installs nothing at all.
@@ -305,6 +311,7 @@ fun LibraryScreen(
                         ) {
                             DashboardRow(
                                 entry = entry,
+                                definition = definitionsById[entry.definitionId],
                                 thumbnailFor = thumbnailFor,
                                 gesturesEnabled = !modalOpen,
                                 onOpen = { onOpen(entry) },
@@ -401,12 +408,12 @@ fun LibraryScreen(
 
     if (newDashboardOpen) {
         NewDashboardSheet(
-            channelSources = channelSources,
+            activeDefinition = activeDefinition,
             onDismiss = { onNewDashboardOpenChange(false) },
-            onImport = onImport,
-            onCreate = { name, channelSourceId ->
+            onOpenDefinitions = onOpenDefinitions,
+            onCreate = { name ->
                 onNewDashboardOpenChange(false)
-                onCreateDashboard(name, channelSourceId)
+                onCreateDashboard(name)
             },
         )
     }
@@ -442,6 +449,7 @@ private fun CrashBanner(text: String, onDismiss: () -> Unit) {
 @Composable
 private fun DashboardRow(
     entry: LibraryEntry,
+    definition: EcuDefinition?,
     thumbnailFor: (String) -> File?,
     gesturesEnabled: Boolean,
     onOpen: () -> Unit,
@@ -522,7 +530,7 @@ private fun DashboardRow(
                     )
                     Spacer(Modifier.height(3.dp))
                     Text(
-                        dashboardMeta(entry),
+                        dashboardMeta(entry, definition),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
@@ -565,28 +573,26 @@ private fun SheetAction(
 }
 
 /**
- * ADR 0004's "From-scratch dashes clone a manifest": a phone-authored
- * dashboard takes its channel contract from an imported entry. The sheet is
- * a Material 3 bottom sheet opened by the shell's New dashboard FAB; with no
- * imported entry it explains why and offers Import instead of a dead Create.
+ * ADR 0004's "From-scratch dashes clone a manifest" and ADR 0008's one active
+ * definition: a phone-authored dashboard takes its channel contract from the
+ * active ECU definition. The sheet is a Material 3 bottom sheet opened by the
+ * shell's New dashboard FAB; with no active definition it explains why and
+ * offers Add definitions instead of a dead Create.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun NewDashboardSheet(
-    channelSources: List<LibraryEntry>,
+    activeDefinition: EcuDefinition?,
     onDismiss: () -> Unit,
-    onImport: () -> Unit,
-    onCreate: (name: String, channelSourceId: String) -> Unit,
+    onOpenDefinitions: () -> Unit,
+    onCreate: (name: String) -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var name by remember { mutableStateOf("") }
-    var channelSourceId by remember(channelSources) {
-        mutableStateOf(channelSources.firstOrNull()?.id)
-    }
     val cleanName = name.trim()
     val canCreate = cleanName.isNotEmpty() &&
         cleanName.length <= MAX_DASHBOARD_NAME_LENGTH &&
-        channelSourceId != null
+        activeDefinition != null
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -602,23 +608,20 @@ private fun NewDashboardSheet(
         ) {
             Text("New dashboard", style = MaterialTheme.typography.headlineSmall)
             Spacer(Modifier.height(10.dp))
-            if (channelSources.isEmpty()) {
+            if (activeDefinition == null) {
                 Text(
-                    "A new dashboard needs a channels source. Import a .gdash bundle " +
-                        "from LibreTune first — the new dashboard copies its channels " +
-                        "(the decode contract) and its catalogue.",
+                    "A new dashboard needs an active ECU definition. Add or choose one " +
+                        "in Settings → Definitions first — the new dashboard copies its " +
+                        "channels (the decode contract) and its catalogue.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Spacer(Modifier.height(16.dp))
-                Button(onClick = onImport) {
-                    Icon(
-                        painterResource(R.drawable.ic_upload),
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text("Import")
+                Button(onClick = {
+                    onDismiss()
+                    onOpenDefinitions()
+                }) {
+                    Text("Add definitions")
                 }
                 Spacer(Modifier.height(4.dp))
                 TextButton(onClick = onDismiss) { Text("Cancel") }
@@ -637,37 +640,31 @@ private fun NewDashboardSheet(
                 )
                 Spacer(Modifier.height(12.dp))
                 Text(
-                    "Channels source",
+                    "Active ECU definition",
                     style = MaterialTheme.typography.titleSmall,
                 )
+                Spacer(Modifier.height(4.dp))
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = MaterialTheme.shapes.medium,
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                ) {
+                    Text(
+                        activeDefinition.label,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        style = MaterialTheme.typography.bodyMedium,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Spacer(Modifier.height(6.dp))
                 Text(
-                    "The new dashboard copies this dashboard's channels and catalogue. " +
+                    "The new dashboard copies this definition's channels and catalogue. " +
                         "Compass and G-meter channels are always available.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                Spacer(Modifier.height(4.dp))
-                channelSources.forEach { source ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { channelSourceId = source.id }
-                            .padding(vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        RadioButton(
-                            selected = source.id == channelSourceId,
-                            onClick = { channelSourceId = source.id },
-                        )
-                        Text(
-                            source.name,
-                            modifier = Modifier.padding(start = 6.dp),
-                            style = MaterialTheme.typography.bodyLarge,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
                 Spacer(Modifier.height(8.dp))
                 Text(
                     "The dashboard starts as one empty page.",
@@ -684,7 +681,7 @@ private fun NewDashboardSheet(
                     Spacer(Modifier.width(8.dp))
                     Button(
                         enabled = canCreate,
-                        onClick = { channelSourceId?.let { onCreate(cleanName, it) } },
+                        onClick = { onCreate(cleanName) },
                     ) {
                         Text("Create")
                     }
@@ -863,8 +860,7 @@ private fun EmptyState(onImport: () -> Unit) {
         Spacer(Modifier.height(8.dp))
         Text(
             "Import a .gdash bundle from LibreTune, or tap New dashboard to start from " +
-                "an imported dashboard's channels source. Dashboards display data and " +
-                "never write to the ECU.",
+                "the active ECU definition. Dashboards display data and never write to the ECU.",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

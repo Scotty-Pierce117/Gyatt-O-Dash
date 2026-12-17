@@ -654,16 +654,22 @@ internal fun linkLabel(
     is LinkState.Live -> {
         val base = "${state.hz.toInt()} Hz · ${state.mode} · ${state.frames} frames"
         val gap = if (state.maxGapMs > 250) " · gap ${state.maxGapMs} ms" else ""
-        val mismatch = if (signatureMismatch(state.signature, expectedSignature)) " · different INI" else ""
+        val mismatch = if (signatureMismatch(state.signature, expectedSignature)) {
+            " · different definition"
+        } else {
+            ""
+        }
         base + gap + mismatch
     }
     is LinkState.Failed -> "link failed"
 }
 
 /**
- * The bundle records the definition it was exported against. A mismatch is a
- * warning, never a refusal — the offsets are usually identical across firmware
- * revisions of the same family, and a dark dash at the roadside is worse.
+ * The chrome compares the connected ECU's reported signature with the one
+ * active ECU definition (ADR 0008), not the dashboard's frozen snapshot. A
+ * mismatch is a warning, never a refusal — the offsets are usually identical
+ * across firmware revisions of the same family, and a dark dash at the
+ * roadside is worse.
  */
 private fun signatureMismatch(actual: String?, expected: String?): Boolean {
     if (actual.isNullOrBlank() || expected.isNullOrBlank()) return false

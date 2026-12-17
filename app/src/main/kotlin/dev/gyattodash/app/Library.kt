@@ -12,6 +12,7 @@ import dev.gyattodash.decoder.DefinitionMatching
 import dev.gyattodash.decoder.DocumentException
 import dev.gyattodash.decoder.DocumentStore
 import dev.gyattodash.decoder.DocumentStore.MigrationReport
+import dev.gyattodash.decoder.EcuDefinition
 import dev.gyattodash.decoder.EcuDefinitionsStore
 import dev.gyattodash.decoder.EditSession
 import dev.gyattodash.decoder.EntryDefinitionLink
@@ -120,13 +121,14 @@ sealed interface CreateResult {
  * One pasted whole-dashboard bundle waiting in staging for Accept or Discard
  * (issue #73). Nothing is indexed yet: [entry] is the transient [LibraryEntry]
  * the dashboard screen renders read-only, and [warnings] are the channel
- * bindings the chosen source's catalogue does not resolve (never a refusal).
+ * bindings the active ECU definition's manifest does not resolve (never a
+ * refusal).
  */
 data class StagedDashboard(
     val stagedId: String,
     val entry: LibraryEntry,
-    /** Legacy name for the chosen channels source id; kept for compatibility. */
-    val donorId: String,
+    /** The active definition cloned into staging; accept records this link. */
+    val definitionLink: EntryDefinitionLink,
     val warnings: List<UnresolvedBinding>,
 )
 
@@ -490,26 +492,31 @@ class LibraryStore(
     }
 
     /**
-     * The entries a **new** dashboard can take its decode contract from: those
-     * with a Baseline. A from-scratch entry has no Baseline, so it is not
-     * offered as a source (ADR 0004: the contract comes from an imported
-     * bundle's manifest + catalogue).
+     * Resolves [id] to a visible stored ECU definition, or null when no
+     * definition is active (unset, missing or hidden).
      */
-    fun channelSources(): List<LibraryEntry> = entries().filter { documents.hasBaseline(it.id) }
+    fun activeDefinition(id: String?): EcuDefinition? {
+        val clean = id?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val stored = runCatching { definitions.definition(clean) }.getOrNull() ?: return null
+        return ActiveDefinition.resolve(clean, listOf(stored))
+    }
 
     /**
-     * Creates a phone-authored dashboard that clones [donorId]'s decode
-     * contract (ADR 0004; [donorId] is the legacy parameter name for the
-     * chosen channels source). The id is a collision-free slug of the name;
-     * the documents are one empty page and no gauges; there is no Baseline,
-     * so export re-bundles against the clone. Nothing here renders.
+     * Creates a phone-authored dashboard that clones [activeDefinitionId]'s
+     * channels and manifest (ADR 0004, ADR 0008). The id is a
+     * collision-free slug of the name; the documents are one empty page and
+     * no gauges; there is no Baseline, so export re-bundles against the clone.
+     * The entry records the active definition id + revision for display and
+     * conversion. With no active definition, refuses with the prompt.
      */
-    fun create(name: String, donorId: String): CreateResult {
+    fun create(name: String, activeDefinitionId: String?): CreateResult {
         val clean = name.trim()
         if (clean.isEmpty()) return CreateResult.Failed("Give the dashboard a name.")
+        val definition = activeDefinition(activeDefinitionId)
+            ?: return CreateResult.Failed(ActiveDefinition.NONE_MESSAGE)
         return try {
-            val created = documents.createAuthored(clean, donorId)
-            val link = resolveLink(created.signature)
+            val created = documents.createAuthored(clean, definition)
+            val link = EntryDefinitionLink(definition.id, definition.revision)
             val entry = LibraryEntry(
                 id = created.id,
                 name = created.summary.name,
@@ -517,17 +524,21 @@ class LibraryStore(
                 pages = created.summary.pages,
                 gauges = created.summary.gauges,
                 instances = created.summary.instances,
-                // The donor's hint, exactly as importing its bundle would set
-                // it; sensor when the donor carried none. The user owns it from
-                // the first open.
                 orientation = created.orientation,
                 signature = created.signature,
-                definitionId = link?.definitionId,
-                definitionVersion = link?.version,
+                definitionId = link.definitionId,
+                definitionVersion = link.version,
             )
             synchronized(indexLock) {
                 val index = readIndex()
-                writeIndex(index.copy(entries = index.entries + entry))
+                // On a library with no index yet, readIndex() rebuilds from the
+                // documents and may already see this new entry; replace by id
+                // rather than duplicating it.
+                writeIndex(
+                    index.copy(
+                        entries = index.entries.filterNot { it.id == entry.id } + entry,
+                    ),
+                )
             }
             CreateResult.Ok(entry)
         } catch (e: BundleException) {
@@ -540,30 +551,29 @@ class LibraryStore(
     // -- whole-dashboard authoring (issue #73) ----------------------------------
 
     /**
-     * Structurally validates [text], checks the chosen channels source's
-     * Baseline and stages the pasted documents under the staging root — no
-     * index entry yet ([donorId] is the legacy parameter name for that
-     * source's id). The returned [StagedDashboard] carries the transient
-     * [LibraryEntry] for the read-only preview and the non-blocking binding
-     * warnings against the chosen source's manifest. A refusal names the
-     * failing document and leaves the library and staging untouched.
+     * Structurally validates [text] and stages the pasted documents against
+     * the active ECU definition ([activeDefinitionId]) under the staging root
+     * — no index entry yet. The returned [StagedDashboard] carries the
+     * transient [LibraryEntry] for the read-only preview and the non-blocking
+     * binding warnings against that definition's manifest. With no active
+     * definition, refuses with the prompt; a refusal names the failing
+     * document and leaves the library and staging untouched.
      */
-    fun stagePasted(text: String, donorId: String): StageResult {
+    fun stagePasted(text: String, activeDefinitionId: String?): StageResult {
         val dashboard = when (val checked = PastedDashboards.validate(text)) {
             is PastedDashboards.Check.Refused -> return StageResult.Refused(checked.message)
             is PastedDashboards.Check.Ok -> checked.dashboard
         }
-        if (!documents.hasBaseline(donorId)) {
-            return StageResult.Refused(PastedDashboards.NO_SOURCE_MESSAGE)
-        }
+        val definition = activeDefinition(activeDefinitionId)
+            ?: return StageResult.Refused(ActiveDefinition.NONE_MESSAGE)
         val stagedId = documents.newStagedId()
         return try {
-            val staged = documents.stagePasted(stagedId, dashboard, donorId)
+            val staged = documents.stagePasted(stagedId, dashboard, definition)
             val warnings = PastedDashboards.bindingWarnings(
-                documents.donorManifest(donorId),
+                definition.channels,
                 dashboard,
             )
-            val link = resolveLink(staged.signature)
+            val link = EntryDefinitionLink(definition.id, definition.revision)
             val entry = LibraryEntry(
                 id = stagedId,
                 name = staged.summary.name,
@@ -573,10 +583,10 @@ class LibraryStore(
                 instances = staged.summary.instances,
                 orientation = staged.orientation,
                 signature = staged.signature,
-                definitionId = link?.definitionId,
-                definitionVersion = link?.version,
+                definitionId = link.definitionId,
+                definitionVersion = link.version,
             )
-            StageResult.Ok(StagedDashboard(stagedId, entry, donorId, warnings))
+            StageResult.Ok(StagedDashboard(stagedId, entry, link, warnings))
         } catch (e: BundleException) {
             documents.discardStaged(stagedId)
             StageResult.Refused(e.message ?: "The dashboard could not be staged.")
@@ -589,7 +599,8 @@ class LibraryStore(
     /**
      * Indexes a staged dashboard as a new phone-authored entry: name from
      * `dash.name`, collision-free id from its slug, orientation/viewport from
-     * the pasted bundle (donor fallback), signature from the donor, and no
+     * the pasted bundle (phone defaults when absent), signature from the
+     * active definition cloned at stage time, its recorded link, and no
      * Baseline. The staged files move under the entry's own
      * directory and staging is cleaned up. A non-blank [nameOverride] (the
      * authoring Accept screen's name field) renames the accepted dash document
@@ -604,7 +615,7 @@ class LibraryStore(
         }
         return try {
             val accepted = documents.acceptStaged(staged.stagedId, cleanOverride)
-            val link = resolveLink(accepted.signature)
+            val link = staged.definitionLink
             val entry = LibraryEntry(
                 id = accepted.id,
                 name = accepted.summary.name,
@@ -614,12 +625,18 @@ class LibraryStore(
                 instances = accepted.summary.instances,
                 orientation = accepted.orientation,
                 signature = accepted.signature,
-                definitionId = link?.definitionId,
-                definitionVersion = link?.version,
+                definitionId = link.definitionId,
+                definitionVersion = link.version,
             )
             synchronized(indexLock) {
                 val index = readIndex()
-                writeIndex(index.copy(entries = index.entries + entry))
+                // A first authored entry in an index-less library may already
+                // have been rebuilt from its documents; replace by id.
+                writeIndex(
+                    index.copy(
+                        entries = index.entries.filterNot { it.id == entry.id } + entry,
+                    ),
+                )
             }
             thumbFile(staged.stagedId).delete()
             exportFile(staged.stagedId).delete()
@@ -1412,8 +1429,8 @@ class LibraryStore(
 
     /**
      * Exports a staged whole-dashboard preview's bundle without accepting it
-     * (Spec #93). Uses the cloned channels source, validates the composed
-     * bundle, reports unresolved bindings, and never leaks the `staged-…` id
+     * (Spec #93). Uses the cloned active-definition channels block, validates
+     * the composed bundle, reports unresolved bindings, and never leaks the `staged-…` id
      * as `dashboard_id` (the exported id is the slug of the effective name).
      * A non-blank [nameOverride] applies the preview's editable name (max
      * [MAX_DASHBOARD_NAME_LENGTH] characters, same as accept/rename) to the

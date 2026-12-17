@@ -5,6 +5,8 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import dev.gyattodash.decoder.Bundle
+import dev.gyattodash.decoder.EcuDefinitionsStore
+import dev.gyattodash.decoder.EntryDefinitionLink
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -44,6 +46,13 @@ class LibraryStoreTest {
     private fun newStore(): LibraryStore {
         library = tmp.newFolder("library")
         return LibraryStore(library)
+    }
+
+    /** Installs a definition derived from [entryId]'s manifest and returns its id. */
+    private fun activeDefinitionFor(store: LibraryStore, entryId: String): String {
+        val result = store.deriveDefinition(entryId)
+        assertTrue("expected a derived definition, got $result", result is EcuDefinitionsStore.InstallResult.Ok)
+        return (result as EcuDefinitionsStore.InstallResult.Ok).definition.id
     }
 
     @Test
@@ -325,16 +334,12 @@ class LibraryStoreTest {
     }
 
     @Test
-    fun `creating a from-scratch dashboard clones the donor's channels and starts empty`() {
+    fun `creating a from-scratch dashboard clones the active definition channels and starts empty`() {
         val store = newStore()
         val donor = (store.importText(fixtureText()) as ImportResult.Ok).entry
-        assertEquals(
-            "a fresh library offers only the imported entry",
-            listOf(donor.id),
-            store.channelSources().map { it.id },
-        )
+        val definitionId = activeDefinitionFor(store, donor.id)
 
-        val result = store.create("Phone Dash", donor.id)
+        val result = store.create("Phone Dash", definitionId)
         assertTrue(result is CreateResult.Ok)
         val entry = (result as CreateResult.Ok).entry
 
@@ -344,9 +349,11 @@ class LibraryStoreTest {
         assertEquals(1, entry.pages)
         assertEquals(0, entry.gauges)
         assertEquals(0, entry.instances)
-        // A fresh import of the donor bundle would start landscape too.
-        assertEquals("landscape", entry.orientation)
+        // A definition carries no dashboard hint; a fresh entry starts sensor.
+        assertEquals("sensor", entry.orientation)
         assertEquals(donor.signature, entry.signature)
+        // The entry records the active definition link it cloned.
+        assertEquals(EntryDefinitionLink(definitionId, 1), entry.definitionLink)
 
         // ADR 0004: no Baseline; the clone is the decode contract.
         assertFalse(store.hasBaseline(entry.id))
@@ -358,15 +365,14 @@ class LibraryStoreTest {
         assertEquals(2, store.entries().size)
         assertNotNull(store.load(entry))
         assertTrue(store.bundleText(entry.id)!!.contains("\"channels\""))
-        // A from-scratch entry has no Baseline, so it is not a channels source.
-        assertEquals(listOf(donor.id), store.channelSources().map { it.id })
     }
 
     @Test
     fun `a created dashboard exports and imports cleanly into a fresh library`() {
         val store = newStore()
         val donor = (store.importText(fixtureText()) as ImportResult.Ok).entry
-        val created = (store.create("Phone Dash", donor.id) as CreateResult.Ok).entry
+        val definitionId = activeDefinitionFor(store, donor.id)
+        val created = (store.create("Phone Dash", definitionId) as CreateResult.Ok).entry
 
         val file = store.export(created.id).file
         val bundle = Bundle.parse(file.readText())
@@ -387,23 +393,56 @@ class LibraryStoreTest {
     }
 
     @Test
-    fun `creating refuses a blank name and a donor without a baseline`() {
+    fun `creating refuses a blank name and requires an active definition`() {
         val store = newStore()
         val donor = (store.importText(fixtureText()) as ImportResult.Ok).entry
-        assertTrue(store.create("   ", donor.id) is CreateResult.Failed)
+        val definitionId = activeDefinitionFor(store, donor.id)
+        assertTrue(store.create("   ", definitionId) is CreateResult.Failed)
 
-        val created = (store.create("First", donor.id) as CreateResult.Ok).entry
-        val refused = store.create("Second", created.id)
+        assertTrue(store.create("First", definitionId) is CreateResult.Ok)
+        val refused = store.create("Second", null)
         assertTrue(refused is CreateResult.Failed)
-        assertTrue((refused as CreateResult.Failed).message.contains("Baseline"))
+        assertEquals(ActiveDefinition.NONE_MESSAGE, (refused as CreateResult.Failed).message)
+        // An entry id is not a definition id: a stale/missing active id refuses too.
+        val wrong = store.create("Second", donor.id)
+        assertTrue(wrong is CreateResult.Failed)
+        assertEquals(ActiveDefinition.NONE_MESSAGE, (wrong as CreateResult.Failed).message)
         assertEquals(2, store.entries().size)
     }
 
     @Test
-    fun `an empty library offers no channels source`() {
+    fun `creating clones a stored definition with no imported dashboard in the library`() {
         val store = newStore()
-        assertEquals(0, store.entries().size)
-        assertTrue(store.channelSources().isEmpty())
+        val ini = """
+            [MegaTune]
+                signature = "rusEFI 2025062409.2025.06.26.epicECU.2089451084"
+
+            [OutputChannels]
+                ochBlockSize = 32
+                rpm = scalar, U16, 0, "RPM", 1, 0
+        """.trimIndent()
+        val installed = store.definitions.importIni(ini, fileName = "demo.ini")
+        assertTrue("expected installed definition, got $installed", installed is EcuDefinitionsStore.InstallResult.Ok)
+        val definition = (installed as EcuDefinitionsStore.InstallResult.Ok).definition
+        assertTrue(store.entries().isEmpty())
+
+        val result = store.create("Phone Dash", definition.id)
+        assertTrue("expected created, got $result", result is CreateResult.Ok)
+        val entry = (result as CreateResult.Ok).entry
+        assertEquals(definition.signature, entry.signature)
+        assertEquals(EntryDefinitionLink(definition.id, definition.revision), entry.definitionLink)
+        assertEquals(listOf(entry.id), store.entries().map { it.id })
+        assertNotNull(store.load(entry))
+    }
+
+    @Test
+    fun `creating with no active definition refuses and writes nothing`() {
+        val store = newStore()
+        val refused = store.create("Phone Dash", null)
+        assertTrue(refused is CreateResult.Failed)
+        assertEquals(ActiveDefinition.NONE_MESSAGE, (refused as CreateResult.Failed).message)
+        assertTrue(store.entries().isEmpty())
+        assertFalse(library.resolve("phone-dash").exists())
     }
 
     @Test
@@ -425,7 +464,8 @@ class LibraryStoreTest {
     fun `opening another dashboard moves the last-used mark`() {
         val store = newStore()
         val donor = (store.importText(fixtureText()) as ImportResult.Ok).entry
-        val created = (store.create("Phone Dash", donor.id) as CreateResult.Ok).entry
+        val definitionId = activeDefinitionFor(store, donor.id)
+        val created = (store.create("Phone Dash", definitionId) as CreateResult.Ok).entry
 
         store.markOpened(donor.id)
         assertEquals(donor.id, store.lastUsed()?.id)
@@ -781,7 +821,8 @@ class LibraryStoreTest {
     fun `the library re-sorts by name after a rename, from-scratch entries included`() {
         val store = newStore()
         val imported = (store.importText(fixtureText()) as ImportResult.Ok).entry
-        val created = (store.create("Zeppelin", imported.id) as CreateResult.Ok).entry
+        val definitionId = activeDefinitionFor(store, imported.id)
+        val created = (store.create("Zeppelin", definitionId) as CreateResult.Ok).entry
         assertEquals(
             listOf("Format Fixture", "Zeppelin"),
             store.entries().map { it.name },
@@ -838,7 +879,8 @@ class LibraryStoreTest {
     fun `concurrent index writers never drop each other's updates`() {
         val store = newStore()
         val entry = (store.importText(fixtureText()) as ImportResult.Ok).entry
-        val second = (store.create("Second", entry.id) as CreateResult.Ok).entry
+        val definitionId = activeDefinitionFor(store, entry.id)
+        val second = (store.create("Second", definitionId) as CreateResult.Ok).entry
 
         val workers = 5
         val iterations = 80
@@ -1013,7 +1055,8 @@ class LibraryStoreTest {
     fun `duplicate of an authored entry clones channels and manifest with no baseline`() {
         val store = newStore()
         val donor = (store.importText(fixtureText()) as ImportResult.Ok).entry
-        val created = (store.create("Phone Dash", donor.id) as CreateResult.Ok).entry
+        val definitionId = activeDefinitionFor(store, donor.id)
+        val created = (store.create("Phone Dash", definitionId) as CreateResult.Ok).entry
 
         val result = store.duplicate(created.id)
         assertTrue("expected a copy, got $result", result is DuplicateResult.Ok)
@@ -1143,7 +1186,8 @@ class LibraryStoreTest {
     fun `delete and restore of an authored entry keeps its cloned channels and manifest`() {
         val store = newStore()
         val donor = (store.importText(fixtureText()) as ImportResult.Ok).entry
-        val created = (store.create("Phone Dash", donor.id) as CreateResult.Ok).entry
+        val definitionId = activeDefinitionFor(store, donor.id)
+        val created = (store.create("Phone Dash", definitionId) as CreateResult.Ok).entry
         val channelsBefore = library.resolve("${created.id}/channels.json").readBytes()
         val manifestBefore = library.resolve("${created.id}/manifest.json").readBytes()
 

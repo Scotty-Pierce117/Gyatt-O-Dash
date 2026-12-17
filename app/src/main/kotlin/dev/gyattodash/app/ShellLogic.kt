@@ -1,5 +1,6 @@
 package dev.gyattodash.app
 
+import dev.gyattodash.decoder.EcuDefinition
 import java.io.File
 import java.util.Locale
 
@@ -66,25 +67,41 @@ fun tabTransitionDirection(from: AppTab, to: AppTab): Int = when {
 fun tabBackTarget(selectedTab: AppTab): AppTab? =
     if (selectedTab == AppTab.Dashboards) null else AppTab.Dashboards
 
-/** Gmail-style live filter: case-insensitive name, counts or signature. */
-fun filterDashboards(entries: List<LibraryEntry>, query: String): List<LibraryEntry> {
+/**
+ * Gmail-style live filter: case-insensitive name, counts, linked definition
+ * family/signature or bare signature. [definitions] maps stored definition id
+ * to the linked definition for display.
+ */
+fun filterDashboards(
+    entries: List<LibraryEntry>,
+    query: String,
+    definitions: Map<String, EcuDefinition> = emptyMap(),
+): List<LibraryEntry> {
     val needle = query.trim().lowercase()
     if (needle.isEmpty()) return entries
     return entries.filter { entry ->
+        val linked = definitions[entry.definitionId]
         entry.name.lowercase().contains(needle) ||
             entry.signature?.lowercase()?.contains(needle) == true ||
-            dashboardMeta(entry).lowercase().contains(needle)
+            linked?.label?.lowercase()?.contains(needle) == true ||
+            dashboardMeta(entry, linked).lowercase().contains(needle)
     }
 }
 
-/** "N pages · N gauges · M instances · INI <signature>" (signature optional). */
-fun dashboardMeta(entry: LibraryEntry): String {
+/**
+ * "N pages · N gauges · M instances · <family> · <signature>" — the linked
+ * ECU definition's identity replaces the bare INI signature. An unlinked entry
+ * keeps its recorded signature without the retired prefix.
+ */
+fun dashboardMeta(entry: LibraryEntry, definition: EcuDefinition? = null): String {
     val parts = mutableListOf(
         countLabel(entry.pages, "page"),
         countLabel(entry.gauges, "gauge"),
         countLabel(entry.instances, "instance"),
     )
-    entry.signature?.trim()?.takeIf { it.isNotEmpty() }?.let { parts += "INI $it" }
+    val identity = definition?.label
+        ?: entry.signature?.trim()?.takeIf { it.isNotEmpty() }
+    identity?.let { parts += it }
     return parts.joinToString(" · ")
 }
 

@@ -50,7 +50,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -73,6 +72,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.gyattodash.decoder.EcuDefinition
 import dev.gyattodash.decoder.PastedDashboard
 import dev.gyattodash.decoder.PastedDashboards
 
@@ -80,35 +80,27 @@ import dev.gyattodash.decoder.PastedDashboards
  * The dedicated full-screen **Paste dashboard JSON** screen (issue #73),
  * entered from the library's Author area. It is a screen, not a dialog: a
  * monospace scrollable editor capped at 4 MB with Paste (clipboard) and
- * Continue, then the source-independent structural validation and — once the
- * set validates — the **Channels source** picker among Baseline-bearing
- * entries, refusing with the ADR 0004 reason and an Import action when none
- * exists. Previewing stages the set; Compose wiring here stays thin.
+ * Continue, then definition-independent structural validation and — once the
+ * set validates — staging against the active ECU definition, prompting to add
+ * or choose one when none exists. Compose wiring here stays thin.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PasteDashboardScreen(
     text: String,
     onTextChange: (String) -> Unit,
-    sources: List<LibraryEntry>,
+    activeDefinition: EcuDefinition?,
     error: String?,
     busy: Boolean,
     onError: (String?) -> Unit,
-    onStage: (text: String, donorId: String) -> Unit,
-    onImport: () -> Unit,
+    onStage: (text: String) -> Unit,
+    onOpenDefinitions: () -> Unit,
     onBack: () -> Unit,
 ) {
     val clipboard = LocalClipboardManager.current
     var localError by remember { mutableStateOf<String?>(null) }
     var validated by remember { mutableStateOf<PastedDashboard?>(null) }
-    var selectedSourceId by remember { mutableStateOf<String?>(null) }
     var editorFocused by remember { mutableStateOf(false) }
-
-    LaunchedEffect(sources) {
-        if (selectedSourceId == null || sources.none { it.id == selectedSourceId }) {
-            selectedSourceId = sources.firstOrNull()?.id
-        }
-    }
 
     fun acceptText(next: String): Boolean {
         if (next.toByteArray(Charsets.UTF_8).size > PastedDashboards.MAX_BYTES) {
@@ -193,7 +185,7 @@ fun PasteDashboardScreen(
         ) {
             Text(
                 "Paste a complete .gdash v2 bundle from an LLM (dash, gauges and groups). " +
-                    "Its channels block is ignored — you pick the channels source next.",
+                    "Its channels block is ignored — it is validated against the active ECU definition.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -405,90 +397,40 @@ fun PasteDashboardScreen(
                         .weight(1f, fill = false)
                         .verticalScroll(rememberScrollState()),
                 ) {
-                    Text("Channels source", style = MaterialTheme.typography.titleSmall)
-                    Spacer(Modifier.height(4.dp))
-                    when (val choice = DashboardPasteUi.sourceChoice(sources)) {
-                        is DashboardPasteUi.SourceChoice.None -> {
-                            RevealOnMount {
-                                Surface(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    shape = MaterialTheme.shapes.large,
-                                    color = MaterialTheme.colorScheme.errorContainer,
-                                    contentColor = MaterialTheme.colorScheme.onErrorContainer,
-                                ) {
-                                    Column(modifier = Modifier.padding(12.dp)) {
-                                        Row(verticalAlignment = Alignment.Top) {
-                                            Icon(
-                                                Icons.Filled.Info,
-                                                contentDescription = null,
-                                                modifier = Modifier.size(18.dp),
-                                            )
-                                            Spacer(Modifier.width(8.dp))
-                                            Text(
-                                                PastedDashboards.NO_SOURCE_MESSAGE,
-                                                style = MaterialTheme.typography.bodySmall,
-                                                modifier = Modifier.weight(1f),
-                                            )
-                                        }
-                                        Spacer(Modifier.height(8.dp))
-                                        Button(onClick = onImport) {
-                                            Icon(
-                                                painterResource(R.drawable.ic_upload),
-                                                contentDescription = null,
-                                                modifier = Modifier.size(16.dp),
-                                            )
-                                            Spacer(Modifier.width(6.dp))
-                                            Text("Import")
-                                        }
-                                    }
-                                }
-                            }
+                    if (activeDefinition == null) {
+                        RevealOnMount {
+                            ActiveDefinitionNotice(onOpenDefinitions = onOpenDefinitions)
                         }
-                        is DashboardPasteUi.SourceChoice.Single -> {
-                            SourceRow(
-                                entry = choice.entry,
-                                selected = true,
-                                onClick = { selectedSourceId = choice.entry.id },
+                    } else {
+                        Text("Active ECU definition", style = MaterialTheme.typography.titleSmall)
+                        Spacer(Modifier.height(4.dp))
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = MaterialTheme.shapes.medium,
+                            color = MaterialTheme.colorScheme.secondaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                        ) {
+                            Text(
+                                activeDefinition.label,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                style = MaterialTheme.typography.bodyMedium,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
                             )
-                            Spacer(Modifier.height(8.dp))
-                            Button(
-                                enabled = !busy,
-                                onClick = { onStage(text, choice.entry.id) },
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Icon(
-                                    Icons.Filled.PlayArrow,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                                Spacer(Modifier.width(6.dp))
-                                Text("Preview")
-                            }
                         }
-                        is DashboardPasteUi.SourceChoice.Many -> {
-                            choice.entries.forEach { entry ->
-                                SourceRow(
-                                    entry = entry,
-                                    selected = entry.id == selectedSourceId,
-                                    onClick = { selectedSourceId = entry.id },
-                                )
-                            }
-                            Spacer(Modifier.height(8.dp))
-                            Button(
-                                enabled = !busy && selectedSourceId != null,
-                                onClick = {
-                                    selectedSourceId?.let { donorId -> onStage(text, donorId) }
-                                },
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Icon(
-                                    Icons.Filled.PlayArrow,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                                Spacer(Modifier.width(6.dp))
-                                Text("Preview")
-                            }
+                        Spacer(Modifier.height(8.dp))
+                        Button(
+                            enabled = !busy,
+                            onClick = { onStage(text) },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Icon(
+                                Icons.Filled.PlayArrow,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text("Preview")
                         }
                     }
                 }
@@ -499,105 +441,3 @@ fun PasteDashboardScreen(
 
 private fun PastedDashboard.pagesLabel(): String =
     if (gauges.size == 1) "1 gauge" else "${gauges.size} gauges"
-
-@Composable
-internal fun SourceRow(
-    entry: LibraryEntry,
-    selected: Boolean,
-    onClick: () -> Unit,
-) {
-    RevealOnMount {
-        val signature = entry.signature?.trim()?.takeIf { it.isNotEmpty() }
-        val container by animateColorAsState(
-            targetValue = if (selected) {
-                MaterialTheme.colorScheme.secondaryContainer
-            } else {
-                MaterialTheme.colorScheme.surfaceContainerLow
-            },
-            animationSpec = tween(durationMillis = 180),
-            label = "sourceRowContainer",
-        )
-        val contentColor by animateColorAsState(
-            targetValue = if (selected) {
-                MaterialTheme.colorScheme.onSecondaryContainer
-            } else {
-                MaterialTheme.colorScheme.onSurface
-            },
-            animationSpec = tween(durationMillis = 180),
-            label = "sourceRowContent",
-        )
-        val borderColor by animateColorAsState(
-            targetValue = if (selected) {
-                MaterialTheme.colorScheme.primary
-            } else {
-                Color.Transparent
-            },
-            animationSpec = tween(durationMillis = 180),
-            label = "sourceRowBorder",
-        )
-        val borderWidth by animateDpAsState(
-            targetValue = if (selected) 1.dp else 0.dp,
-            animationSpec = tween(durationMillis = 180),
-            label = "sourceRowBorderWidth",
-        )
-        val scale by animateFloatAsState(
-            targetValue = if (selected) 1.01f else 1f,
-            animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
-            label = "sourceRowScale",
-        )
-        Surface(
-            onClick = onClick,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(vertical = 3.dp)
-                .graphicsLayer {
-                    scaleX = scale
-                    scaleY = scale
-                },
-            shape = MaterialTheme.shapes.medium,
-            color = container,
-            contentColor = contentColor,
-            border = BorderStroke(borderWidth, borderColor),
-        ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                RadioButton(selected = selected, onClick = null)
-                Spacer(Modifier.width(4.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        entry.name,
-                        style = MaterialTheme.typography.bodyLarge,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    if (signature != null) {
-                        Spacer(Modifier.height(2.dp))
-                        Surface(
-                            shape = RoundedCornerShape(999.dp),
-                            color = if (selected) {
-                                MaterialTheme.colorScheme.surface.copy(alpha = 0.16f)
-                            } else {
-                                MaterialTheme.colorScheme.surfaceContainerHigh
-                            },
-                            contentColor = if (selected) {
-                                MaterialTheme.colorScheme.onSecondaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            },
-                        ) {
-                            Text(
-                                "INI · $signature",
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                                style = MaterialTheme.typography.labelSmall,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
-}

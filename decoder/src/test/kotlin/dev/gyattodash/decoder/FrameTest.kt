@@ -58,6 +58,17 @@ class FrameTest {
     private fun viewport(aspect: kotlinx.serialization.json.JsonElement): JsonObject =
         JsonObject(mapOf("aspect" to aspect))
 
+    private fun activeDefinition(): EcuDefinition {
+        val bundle = Bundle.parse(fixtureText())
+        return EcuDefinition(
+            id = "bundled-demo",
+            family = EcuFamily.RUSEFI,
+            name = "demo",
+            signature = bundle.iniSignature!!,
+            channels = bundle.channels,
+        )
+    }
+
     // -- extraction --------------------------------------------------------------
 
     @Test
@@ -71,14 +82,14 @@ class FrameTest {
     @Test
     fun `an authored entry takes its frame from the cloned manifest`() {
         val store = newStore()
-        val donorId = thaw(store, fixtureText())
-        val authored = store.createAuthored("My Phone Dash", donorId)
+        val authored = store.createAuthored("My Phone Dash", activeDefinition())
 
-        // The donor's viewport travels in manifest.json (ADR 0004 stage 4).
-        near(2.1667, store.frameAspect(authored.id))
+        // A definition carries no dashboard viewport; a fresh authored entry
+        // starts sensor and derives the reference landscape frame.
+        near(Frames.LANDSCAPE, store.frameAspect(authored.id))
 
         // The manifest is the authored entry's own record, not a pointer: a
-        // changed aspect is read from it without the donor.
+        // changed aspect is read from it without any definition.
         val manifest = Json.parseToJsonElement(store.manifestFile(authored.id).readText())
             .jsonObject
         val rewritten = JsonObject(
@@ -148,9 +159,9 @@ class FrameTest {
     @Test
     fun `an authored entry without a viewport derives from its stored orientation`() {
         val store = newStore()
-        val donorId = thaw(store, variant(orientation = "portrait", viewport = null))
-        val authored = store.createAuthored("Portrait Phone Dash", donorId)
+        val authored = store.createAuthored("Phone Dash", activeDefinition())
 
-        near(Frames.PORTRAIT, store.frameAspect(authored.id))
+        near(Frames.LANDSCAPE, store.frameAspect(authored.id))
+        near(Frames.PORTRAIT, store.frameAspect(authored.id, orientationHint = "portrait"))
     }
 }

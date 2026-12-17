@@ -28,6 +28,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -87,6 +88,13 @@ class AuthoringActivity : ComponentActivity() {
         setContent {
             var settings by remember { mutableStateOf(initialSettings) }
             var authoringConfig by remember { mutableStateOf(configStore.load()) }
+            // Settings → Definitions may be reached from a standalone prompt
+            // (MainActivity), so refresh the active definition on return.
+            LifecycleResumeEffect(settingsStore) {
+                val current = settingsStore.load()
+                if (current != settings) settings = current
+                onPauseOrDispose { }
+            }
             val context = LocalContext.current
             val scope = rememberCoroutineScope()
             var pendingSkillText by remember { mutableStateOf<String?>(null) }
@@ -201,6 +209,17 @@ class AuthoringActivity : ComponentActivity() {
                             Toast.makeText(
                                 context,
                                 "There is no dashboard screen to open: ${it.message}",
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                        }
+                    },
+                    onOpenDefinitions = {
+                        runCatching {
+                            startActivity(MainActivity.definitionsIntent(context))
+                        }.onFailure {
+                            Toast.makeText(
+                                context,
+                                "There is no definitions screen to open: ${it.message}",
                                 Toast.LENGTH_SHORT,
                             ).show()
                         }
