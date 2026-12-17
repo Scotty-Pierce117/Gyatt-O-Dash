@@ -196,6 +196,7 @@ class DefinitionWarningsTest {
         val fallbackResolved = gauge("bogus", """"fallbacks":["MAP"],""")
         val missing = gauge("oilPressure", """"fallbacks":["oilPress"],"inputs":{"temp":{"channel":"clt"}},""")
         val device = gauge("compassHeading")
+        val preview = gauge("preview")
         val blank = gauge("")
 
         assertEquals(emptyList<String>(), PaletteDefinitionWarnings.missingChannels(resolved, active))
@@ -205,6 +206,7 @@ class DefinitionWarningsTest {
             PaletteDefinitionWarnings.missingChannels(missing, active),
         )
         assertEquals(emptyList<String>(), PaletteDefinitionWarnings.missingChannels(device, active))
+        assertEquals(emptyList<String>(), PaletteDefinitionWarnings.missingChannels(preview, active))
         assertEquals(emptyList<String>(), PaletteDefinitionWarnings.missingChannels(blank, active))
         // Without an active definition there is nothing to compare against.
         assertEquals(emptyList<String>(), PaletteDefinitionWarnings.missingChannels(missing, null))

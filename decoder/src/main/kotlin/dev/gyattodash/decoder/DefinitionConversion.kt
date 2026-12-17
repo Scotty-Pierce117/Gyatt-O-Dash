@@ -320,7 +320,7 @@ object DefinitionConversion {
         )
         return warnings
             .map { it.channel.trim() }
-            .filter { it.isNotEmpty() && DeviceChannel.of(it) == null }
+            .filter { it.isNotEmpty() && DeviceChannel.of(it) == null && !PreviewChannel.matches(it) }
             .distinctBy { it.lowercase() }
     }
 
@@ -376,6 +376,7 @@ object DefinitionConversion {
         fun add(raw: String?) {
             val clean = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return
             if (DeviceChannel.of(clean) != null) return
+            if (PreviewChannel.matches(clean)) return
             if (seen.add(clean.lowercase())) out.add(clean)
         }
         fun addFallbacks(element: JsonElement?) {

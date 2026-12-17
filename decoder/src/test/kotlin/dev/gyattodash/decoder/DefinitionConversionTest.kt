@@ -135,6 +135,7 @@ class DefinitionConversionTest {
             listOf(
                 gauge("compassHeading"),
                 gauge(""),
+                gauge("preview"),
                 gauge("RPM", """"fallbacks":["rpm"], "inputs":{"aux":{"channel":"rpm"}},"""),
             ),
         )
@@ -515,6 +516,7 @@ class DefinitionConversionTest {
         val dash = obj("""{"schema_version":2,"name":"Dash","pages":[]}""")
         val gauges = listOf(
             gauge("rpm"),
+            gauge("preview"),
             gauge("missing", """"fallbacks":["alsoMissing"],"""),
             gauge("old", """"fallbacks":["rpm"],"""),
             gauge("compassHeading"),

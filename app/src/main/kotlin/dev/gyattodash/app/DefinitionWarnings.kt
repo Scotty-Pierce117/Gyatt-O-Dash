@@ -4,6 +4,7 @@ import dev.gyattodash.decoder.DefinitionMatching
 import dev.gyattodash.decoder.DeviceChannel
 import dev.gyattodash.decoder.EcuDefinition
 import dev.gyattodash.decoder.GaugeLibrary
+import dev.gyattodash.decoder.PreviewChannel
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -135,6 +136,7 @@ object PaletteDefinitionWarnings {
 
         fun bind(container: JsonObject, fallbacks: List<String>?) {
             val primary = text(container["channel"]) ?: return
+            if (PreviewChannel.matches(primary)) return
             val candidates = listOf(primary) + fallbacks.orEmpty()
             if (candidates.any { DeviceChannel.of(it) != null }) return
             if (candidates.any { it.lowercase() in known }) return

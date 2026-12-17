@@ -349,6 +349,7 @@ object PastedDashboards {
 
         fun bind(subject: String, primaryRaw: String?, fallbacks: List<String>) {
             val primary = primaryRaw?.trim()?.takeIf { it.isNotEmpty() } ?: return
+            if (PreviewChannel.matches(primary)) return
             val candidates = listOf(primary) + fallbacks
             if (candidates.any { it.lowercase() in known }) return
             warnings.putIfAbsent(

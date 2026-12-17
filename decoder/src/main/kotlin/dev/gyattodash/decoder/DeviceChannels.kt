@@ -40,6 +40,20 @@ enum class DeviceChannel(vararg val names: String) {
     }
 }
 
+/**
+ * The documented dummy binding for purely static shell/painter gauges
+ * (`docs/authoring-skill.md`: bind to `preview` with range `0..1`). An ECU
+ * definition never publishes it, and the desktop exporter leaves it unresolved
+ * without blocking export; it is not a real channel and must never be reported
+ * as an unmapped channel or offered for conversion mapping.
+ */
+object PreviewChannel {
+    const val NAME: String = "preview"
+
+    fun matches(name: String?): Boolean =
+        name?.trim()?.equals(NAME, ignoreCase = true) == true
+}
+
 private val json = Json { ignoreUnknownKeys = true }
 
 /**
