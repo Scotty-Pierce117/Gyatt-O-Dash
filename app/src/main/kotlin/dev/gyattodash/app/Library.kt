@@ -8,10 +8,13 @@ import dev.gyattodash.decoder.Bundle
 import dev.gyattodash.decoder.BundleException
 import dev.gyattodash.decoder.Bundles
 import dev.gyattodash.decoder.DashboardSummary
+import dev.gyattodash.decoder.DefinitionMatching
 import dev.gyattodash.decoder.DocumentException
 import dev.gyattodash.decoder.DocumentStore
 import dev.gyattodash.decoder.DocumentStore.MigrationReport
+import dev.gyattodash.decoder.EcuDefinitionsStore
 import dev.gyattodash.decoder.EditSession
+import dev.gyattodash.decoder.EntryDefinitionLink
 import dev.gyattodash.decoder.ExportException
 import dev.gyattodash.decoder.Exports
 import dev.gyattodash.decoder.GaugeEdits
@@ -19,6 +22,7 @@ import dev.gyattodash.decoder.GaugeFiles
 import dev.gyattodash.decoder.GaugeLibrary
 import dev.gyattodash.decoder.GroupEdits
 import dev.gyattodash.decoder.PastedDashboards
+import dev.gyattodash.decoder.SignatureMatch
 import dev.gyattodash.decoder.Thresholds
 import dev.gyattodash.decoder.UnresolvedBinding
 import dev.gyattodash.decoder.writeAtomically
@@ -48,7 +52,15 @@ data class LibraryEntry(
      */
     val aspect: Double? = null,
     val signature: String? = null,
-)
+    /** Linked ECU definition id (Spec #98, Ticket A item 5); null = unlinked. */
+    val definitionId: String? = null,
+    /** The linked definition's revision when the link was recorded. */
+    val definitionVersion: Int? = null,
+) {
+    /** The link exposed for display, or null when the entry is unlinked. */
+    val definitionLink: EntryDefinitionLink?
+        get() = definitionId?.let { id -> definitionVersion?.let { EntryDefinitionLink(id, it) } }
+}
 
 @Serializable
 private data class LibraryIndex(
@@ -273,6 +285,13 @@ class LibraryStore(
      * palette for an entry.
      */
     private val gaugeRoot: File = File(root.absoluteFile.parentFile ?: root, "gauges"),
+    /**
+     * The ECU definition store (Spec #98) beside the dashboards root; entries
+     * resolve their definition link against the definitions stored here.
+     */
+    val definitions: EcuDefinitionsStore = EcuDefinitionsStore(
+        File(root.absoluteFile.parentFile ?: root, "definitions"),
+    ),
 ) {
 
     constructor(context: Context) : this(
@@ -359,6 +378,57 @@ class LibraryStore(
 
     fun entry(id: String): LibraryEntry? = readIndex().entries.firstOrNull { it.id == id }
 
+    /** The entry's recorded definition link for display, or null when unlinked. */
+    fun definitionLink(id: String): EntryDefinitionLink? = entry(id)?.definitionLink
+
+    /**
+     * Resolves a signature against the visible stored definitions. An exact
+     * match wins over trimmed, which wins over case-insensitive; the newest
+     * revision wins a signature, and a tie at that revision stays unlinked
+     * rather than picking silently.
+     */
+    private fun resolveLink(signature: String?): EntryDefinitionLink? {
+        val clean = signature?.takeIf { it.isNotBlank() } ?: return null
+        val stored = runCatching { definitions.definitions() }.getOrDefault(emptyList())
+        return when (val matched = DefinitionMatching.match(clean, stored)) {
+            is SignatureMatch.Match ->
+                EntryDefinitionLink(matched.definition.id, matched.definition.revision)
+            is SignatureMatch.Ambiguous, SignatureMatch.None -> null
+        }
+    }
+
+    /**
+     * Links existing unlinked entries to a stored definition by signature
+     * (Spec #98, Ticket A item 5): exact/trimmed/case-insensitive matching,
+     * newest revision, ambiguous revisions left unlinked, no stored match left
+     * unlinked. Existing links are never rewritten, and the entry's frozen
+     * snapshot is untouched. Returns the number of entries newly linked.
+     */
+    fun migrateDefinitionLinks(): Int = synchronized(indexLock) {
+        val index = readIndex()
+        var linked = 0
+        val updated = index.entries.map { entry ->
+            if (entry.definitionId != null) {
+                entry
+            } else {
+                val link = resolveLink(entry.signature)
+                if (link == null) {
+                    entry
+                } else {
+                    linked++
+                    entry.copy(
+                        definitionId = link.definitionId,
+                        definitionVersion = link.version,
+                    )
+                }
+            }
+        }
+        if (linked > 0) {
+            writeIndex(index.copy(entries = updated))
+        }
+        linked
+    }
+
     /** Whether the entry has an imported Baseline ("Reset to Baseline" applies). */
     fun hasBaseline(id: String): Boolean =
         if (documents.isStaged(id)) false else documents.hasBaseline(id)
@@ -431,6 +501,7 @@ class LibraryStore(
         if (clean.isEmpty()) return CreateResult.Failed("Give the dashboard a name.")
         return try {
             val created = documents.createAuthored(clean, donorId)
+            val link = resolveLink(created.signature)
             val entry = LibraryEntry(
                 id = created.id,
                 name = created.summary.name,
@@ -443,6 +514,8 @@ class LibraryStore(
                 // the first open.
                 orientation = created.orientation,
                 signature = created.signature,
+                definitionId = link?.definitionId,
+                definitionVersion = link?.version,
             )
             synchronized(indexLock) {
                 val index = readIndex()
@@ -482,6 +555,7 @@ class LibraryStore(
                 documents.donorManifest(donorId),
                 dashboard,
             )
+            val link = resolveLink(staged.signature)
             val entry = LibraryEntry(
                 id = stagedId,
                 name = staged.summary.name,
@@ -491,6 +565,8 @@ class LibraryStore(
                 instances = staged.summary.instances,
                 orientation = staged.orientation,
                 signature = staged.signature,
+                definitionId = link?.definitionId,
+                definitionVersion = link?.version,
             )
             StageResult.Ok(StagedDashboard(stagedId, entry, donorId, warnings))
         } catch (e: BundleException) {
@@ -520,6 +596,7 @@ class LibraryStore(
         }
         return try {
             val accepted = documents.acceptStaged(staged.stagedId, cleanOverride)
+            val link = resolveLink(accepted.signature)
             val entry = LibraryEntry(
                 id = accepted.id,
                 name = accepted.summary.name,
@@ -529,6 +606,8 @@ class LibraryStore(
                 instances = accepted.summary.instances,
                 orientation = accepted.orientation,
                 signature = accepted.signature,
+                definitionId = link?.definitionId,
+                definitionVersion = link?.version,
             )
             synchronized(indexLock) {
                 val index = readIndex()
@@ -555,6 +634,26 @@ class LibraryStore(
     fun load(entry: LibraryEntry): Bundle? = when (val opened = open(entry.id)) {
         is OpenResult.Ready -> opened.bundle
         is OpenResult.Unreadable -> null
+    }
+
+    /**
+     * Derives a Derived definition (family Derived, labelled from its
+     * signature) from dashboard [entryId]'s stored manifest (Spec #98). The
+     * dashboard's own snapshot is never changed.
+     */
+    fun deriveDefinition(entryId: String): EcuDefinitionsStore.InstallResult {
+        val entry = entry(entryId)
+            ?: return EcuDefinitionsStore.InstallResult.Refused(
+                "That dashboard is not in the library any more.",
+            )
+        val manifest = documentsFor(entryId).storedManifest(entryId)
+            ?: return EcuDefinitionsStore.InstallResult.Refused(
+                "This dashboard has no readable channel manifest to derive a definition from.",
+            )
+        return definitions.deriveFromManifest(
+            signature = entry.signature.orEmpty(),
+            manifest = manifest,
+        )
     }
 
     /**
@@ -1579,6 +1678,7 @@ class LibraryStore(
                     val installed = documents.reimportKeepBoth(pending.id, pending.text)
                     // A separate entry is new, so it takes the bundle's hint
                     // rather than the original's settings.
+                    val link = resolveLink(pending.signature)
                     val entry = LibraryEntry(
                         id = installed.id,
                         name = installed.summary.name,
@@ -1588,6 +1688,8 @@ class LibraryStore(
                         instances = installed.summary.instances,
                         orientation = pending.orientation,
                         signature = pending.signature,
+                        definitionId = link?.definitionId,
+                        definitionVersion = link?.version,
                     )
                     synchronized(indexLock) {
                         val index = readIndex()
@@ -1614,17 +1716,22 @@ class LibraryStore(
         orientationHint: String,
         signature: String?,
         previous: LibraryEntry?,
-    ): LibraryEntry = LibraryEntry(
-        id = id,
-        name = summary.name,
-        importedAt = Instant.now().toString(),
-        pages = summary.pages,
-        gauges = summary.gauges,
-        instances = summary.instances,
-        orientation = previous?.orientation ?: orientationHint,
-        aspect = previous?.aspect,
-        signature = signature,
-    )
+    ): LibraryEntry {
+        val link = resolveLink(signature)
+        return LibraryEntry(
+            id = id,
+            name = summary.name,
+            importedAt = Instant.now().toString(),
+            pages = summary.pages,
+            gauges = summary.gauges,
+            instances = summary.instances,
+            orientation = previous?.orientation ?: orientationHint,
+            aspect = previous?.aspect,
+            signature = signature,
+            definitionId = link?.definitionId,
+            definitionVersion = link?.version,
+        )
+    }
 
     /** Records an install on top of the old entry and drops its cached render. */
     private fun replaceInIndex(index: LibraryIndex, entry: LibraryEntry) {
@@ -1695,6 +1802,7 @@ class LibraryStore(
             ?: documents.baselineFile(id).takeIf { it.isFile }
             ?: documents.legacyBundleFile(id))
             .lastModified()
+        val link = resolveLink(facts?.signature)
         return LibraryEntry(
             id = id,
             name = summary.name,
@@ -1710,6 +1818,8 @@ class LibraryStore(
             // The frame-aspect override is the phone-side loss this rebuild
             // accepts.
             signature = facts?.signature,
+            definitionId = link?.definitionId,
+            definitionVersion = link?.version,
         )
     }
 

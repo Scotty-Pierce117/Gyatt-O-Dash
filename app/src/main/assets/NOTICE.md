@@ -1,5 +1,18 @@
 # Vendored assets
 
+## Bundled ECU definition
+
+`definitions/speeduino.ini` is Speeduino's TunerStudio ECU definition, shipped
+for the bundled Speeduino family (ADR 0009). It is taken from
+[speeduino/speeduino](https://github.com/speeduino/speeduino) at commit
+`e4a5c4b40f7a9ad12e35f8fba6adf3320c6370d6` (`reference/speeduino.ini`).
+**Licence:** GPL-2.0, compatible with this repository's GPL-2.0-only licence.
+rusEFI and FOME definitions are fetched from upstream at runtime and
+MegaSquirt MS2/MS3 definitions are imported from the user's own copy; they are
+not bundled in the APK.
+
+## Gauge engine
+
 `gauge-core.js` is a build artifact, not source. It is the whole
 [`@libretune/gauge-core`](https://github.com/Scotty-Pierce117/LibreTune/tree/main/source_code/packages/gauge-core)
 engine bundled into one IIFE:

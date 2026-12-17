@@ -37,6 +37,12 @@ data class Settings(
      * Once per adapter, not once per session: pairing a different puck warns again.
      */
     val bluetoothWarned: List<String> = emptyList(),
+    /**
+     * The one active ECU definition (Spec #98, Ticket A item 3), by its stable
+     * definition id; `null` = no active definition yet. Settings → Definitions
+     * (Ticket B) writes it, and authoring/conversion (Ticket C) reads it.
+     */
+    val activeDefinitionId: String? = null,
 )
 
 /**
@@ -83,5 +89,9 @@ class SettingsStore(private val root: File) {
 
     fun setDynamicColor(on: Boolean) {
         save(load().copy(dynamicColor = on))
+    }
+
+    fun setActiveDefinition(id: String?) {
+        save(load().copy(activeDefinitionId = id?.trim()?.takeIf { it.isNotEmpty() }))
     }
 }

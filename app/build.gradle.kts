@@ -131,6 +131,10 @@ tasks.withType<Test>().configureEach {
         "authoring.skill.doc",
         rootProject.file("docs/authoring-skill.md").absolutePath,
     )
+    systemProperty(
+        "ecudefs.assets",
+        rootProject.file("app/src/main/assets/definitions").absolutePath,
+    )
 }
 
 

@@ -556,6 +556,24 @@ class DocumentStore(private val root: File) {
     fun donorManifest(donorId: String): ChannelManifest =
         manifestJson.decodeFromString(donorContract(donorId).channels)
 
+    /**
+     * The entry's stored channel manifest, whether it came from an imported
+     * Baseline (or a legacy bundle) or a phone-authored clone: the source for
+     * a Derived definition (Spec #98). Null when the entry has no readable
+     * contract.
+     */
+    fun storedManifest(id: String): ChannelManifest? {
+        val bundleText = baselineFile(id).takeIf { it.isFile }?.readText()
+            ?: legacyBundleFile(id).takeIf { it.isFile }?.readText()
+        if (bundleText != null) {
+            val root = parseObjectOrNull(bundleText) ?: return null
+            val channels = (root["channels"] as? JsonObject)?.toString() ?: return null
+            return runCatching { manifestJson.decodeFromString<ChannelManifest>(channels) }.getOrNull()
+        }
+        val clone = channelsFile(id).takeIf { it.isFile }?.readText() ?: return null
+        return runCatching { manifestJson.decodeFromString<ChannelManifest>(clone) }.getOrNull()
+    }
+
     private val manifestJson = Json {
         ignoreUnknownKeys = true
         classDiscriminator = "k"

@@ -119,6 +119,22 @@ class MainActivity : ComponentActivity() {
         seeded?.refused?.forEach { (id, why) ->
             Diag.event("palette", "factory gauge $id refused: $why")
         }
+        // Spec #98: seed the bundled Speeduino definition (fill-missing only)
+        // and link existing unlinked dashboards to matching stored definitions.
+        runCatching { BundledDefinitions.seed(this, store.definitions) }
+            .onFailure { Diag.event("definitions", "bundled definition seeding failed: $it") }
+            .getOrNull()
+            ?.let { report ->
+                report.added.forEach { id -> Diag.event("definitions", "seeded bundled definition $id") }
+                report.refused.forEach { (name, why) ->
+                    Diag.event("definitions", "bundled definition $name refused: $why")
+                }
+            }
+        runCatching { store.migrateDefinitionLinks() }
+            .onFailure { Diag.event("definitions", "definition link migration failed: $it") }
+            .getOrNull()
+            ?.takeIf { it > 0 }
+            ?.let { count -> Diag.event("definitions", "linked $count dashboard(s) to stored definitions") }
         val settingsStore = SettingsStore(this)
         val initialSettings = settingsStore.load()
         applyGyattWindowBackground(initialSettings.dynamicColor)

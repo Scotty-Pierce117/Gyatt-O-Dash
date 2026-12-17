@@ -130,6 +130,33 @@ class SettingsStoreTest {
     }
 
     @Test
+    fun `the active definition id defaults to none and survives a restart`() {
+        val root = tmp.newFolder("active-definition")
+        assertEquals(null, SettingsStore(root).load().activeDefinitionId)
+
+        val store = SettingsStore(root)
+        store.setActiveDefinition("bundled-speeduino")
+        store.setPollHz(10)
+
+        val reloaded = SettingsStore(root).load()
+        assertEquals("bundled-speeduino", reloaded.activeDefinitionId)
+        assertEquals(10, reloaded.pollHz)
+
+        // Clearing writes the explicit null choice (encodeDefaults keeps it).
+        store.setActiveDefinition(null)
+        assertNull(SettingsStore(root).load().activeDefinitionId)
+        val text = File(root, "settings.json").readText()
+        assertTrue("cleared active id must be written: $text", text.contains("\"activeDefinitionId\": null"))
+    }
+
+    @Test
+    fun `an older settings file without an active definition decodes as none`() {
+        val root = tmp.newFolder("old-settings")
+        File(root, "settings.json").writeText("""{ "pollHz": 10 }""")
+        assertNull(SettingsStore(root).load().activeDefinitionId)
+    }
+
+    @Test
     fun `a corrupt file falls back to the defaults`() {
         val root = tmp.newFolder("corrupt")
         File(root, "settings.json").writeText("{ this is not json")
