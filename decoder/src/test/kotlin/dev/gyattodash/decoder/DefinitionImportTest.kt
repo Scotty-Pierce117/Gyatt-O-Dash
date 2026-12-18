@@ -182,6 +182,45 @@ class DefinitionImportTest {
     }
 
     @Test
+    fun `an explicit signature mismatch override imports only when requested`() {
+        val store = newStore()
+        val text = ini("MS2Extra 3.4.4")
+        val expected = "MS3 Format 0601.16P"
+
+        val review = reviewOf(DefinitionImport.review(text, emptyList(), expectedSignature = expected))
+        assertTrue(review.signatureMismatch)
+        assertFalse(review.canImport)
+
+        val refused = DefinitionImport.import(
+            store,
+            text,
+            fileName = "ms2.ini",
+            expectedSignature = expected,
+        )
+        val why = assertIs<EcuDefinitionsStore.InstallResult.Refused>(refused)
+        assertEquals(
+            "The definition's signature \"MS2Extra 3.4.4\" does not match the " +
+                "connected ECU's signature \"MS3 Format 0601.16P\".",
+            why.message,
+        )
+        assertTrue(store.definitions().isEmpty())
+
+        val imported = DefinitionImport.import(
+            store,
+            text,
+            fileName = "ms2.ini",
+            expectedSignature = expected,
+            allowSignatureMismatch = true,
+        )
+        val definition = assertIs<EcuDefinitionsStore.InstallResult.Ok>(imported).definition
+        assertEquals("MS2Extra 3.4.4", definition.signature)
+        assertEquals(EcuFamily.MS2, definition.family)
+        assertEquals(DefinitionAcquisition.LICENCE_PROPRIETARY, definition.licence)
+        assertEquals(DefinitionProvenance.IMPORTED, definition.provenance)
+        assertEquals(1, store.definitions().size)
+    }
+
+    @Test
     fun `a malformed ini is refused with its parser message`() {
         val store = newStore()
         val broken = "[MegaTune]\nsignature = \"x\"\n"

@@ -19,12 +19,6 @@ sealed interface CatalogueEntryKind {
         val sha256: String? = null,
         val revision: Int = 1,
     ) : CatalogueEntryKind
-
-    /** A proprietary family: the app links out to the firmware page only. */
-    data class ExternalLink(
-        val url: String,
-        val note: String,
-    ) : CatalogueEntryKind
 }
 
 /** One installable (or link-out) definition in the definition catalogue. */
@@ -68,9 +62,9 @@ sealed interface CatalogueDownloadState {
 
 /**
  * The curated definition catalogue (Spec #98, Ticket B item 4; ADR 0009):
- * one-tap downloads for the open families from upstream, external firmware
- * links for the proprietary MegaSquirt families, and never a bundled or hosted
- * MS2/MS3 file.
+ * one-tap downloads for the open families from upstream, and never a bundled
+ * or hosted MS2/MS3 file (proprietary MegaSquirt definitions go through the
+ * definition wizard from the user's own firmware package).
  */
 object DefinitionCatalogue {
 
@@ -83,11 +77,6 @@ object DefinitionCatalogue {
         "https://raw.githubusercontent.com/FOME-Tech/fome-fw/master/firmware/tunerstudio/generated/fome_proteus_f4.ini"
     const val SPEEDUINO_INI_URL =
         "https://raw.githubusercontent.com/speeduino/speeduino/master/reference/speeduino.ini"
-
-    const val MS2_FIRMWARE_URL =
-        "https://www.msextra.com/download/ms2-extra-3-4-4-release-firmware/"
-    const val MS3_FIRMWARE_URL =
-        "https://www.msextra.com/download/ms3-1-6-2-release-firmware/"
 
     /** The hosted update manifest, served raw from GitHub (see docs/definitions). */
     const val MANIFEST_URL =
@@ -133,32 +122,6 @@ object DefinitionCatalogue {
             kind = CatalogueEntryKind.Download(
                 url = SPEEDUINO_INI_URL,
                 revision = 1,
-            ),
-        ),
-        CatalogueEntry(
-            key = "ms2",
-            family = EcuFamily.MS2,
-            title = "MegaSquirt MS2",
-            description = "MegaSquirt MS2/Extra definitions are proprietary and not distributed " +
-                "with or hosted by this app. Open the firmware package page, download the " +
-                "release matching your ECU, and import its .ini from your own copy.",
-            licence = DefinitionAcquisition.LICENCE_PROPRIETARY,
-            kind = CatalogueEntryKind.ExternalLink(
-                url = MS2_FIRMWARE_URL,
-                note = "Firmware package page (external). Import its .ini after downloading.",
-            ),
-        ),
-        CatalogueEntry(
-            key = "ms3",
-            family = EcuFamily.MS3,
-            title = "MegaSquirt MS3",
-            description = "MegaSquirt MS3 definitions are proprietary and not distributed " +
-                "with or hosted by this app. Open the firmware package page, download the " +
-                "release matching your ECU, and import its .ini from your own copy.",
-            licence = DefinitionAcquisition.LICENCE_PROPRIETARY,
-            kind = CatalogueEntryKind.ExternalLink(
-                url = MS3_FIRMWARE_URL,
-                note = "Firmware package page (external). Import its .ini after downloading.",
             ),
         ),
     )

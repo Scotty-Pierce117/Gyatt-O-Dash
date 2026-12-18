@@ -411,4 +411,47 @@ class IniDefinitionParserTest {
             IniParseError.EXPRESSION_CYCLE,
         )
     }
+
+    @Test
+    fun `peekSignature reads the trimmed signature without parsing channels`() {
+        val headerOnly = """
+            [MegaTune]
+                signature = "  MS3 Format 0601.16P  "
+            [OutputChannels]
+                this is not a valid channel line
+        """.trimIndent()
+
+        assertEquals("MS3 Format 0601.16P", IniDefinitionParser.peekSignature(headerOnly))
+        assertEquals(
+            "MS3 Format 0601.16P",
+            IniDefinitionParser.parse(fixtureFile("ms3-style.ini").readText()).signature,
+        )
+        assertEquals(
+            IniDefinitionParser.parse(fixtureFile("ms3-style.ini").readText()).signature,
+            IniDefinitionParser.peekSignature(fixtureFile("ms3-style.ini").readText()),
+        )
+        assertEquals(
+            "rusEFI 2025062409.2025.06.26.epicECU.2089451084",
+            IniDefinitionParser.peekSignature(fixtureFile("demo.ini").readText()),
+        )
+    }
+
+    @Test
+    fun `peekSignature respects the preprocessor and returns null when absent or blank`() {
+        assertNull(IniDefinitionParser.peekSignature(""))
+        assertNull(IniDefinitionParser.peekSignature("[MegaTune]\n; nothing\n"))
+        assertNull(IniDefinitionParser.peekSignature("[MegaTune]\nsignature = \"\"\n"))
+        assertNull(IniDefinitionParser.peekSignature("[MegaTune]\nsignature = \"   \"\n"))
+        assertNull(IniDefinitionParser.peekSignature("[MegaTune]\nsignature = "))
+
+        val conditional = """
+            [MegaTune]
+            #if CELSIUS
+                signature = "MS3 Format metric"
+            #else
+                signature = "MS3 Format imperial"
+            #endif
+        """.trimIndent()
+        assertEquals("MS3 Format imperial", IniDefinitionParser.peekSignature(conditional))
+    }
 }

@@ -88,10 +88,23 @@ object IniDefinitionParser {
         return decoded.removePrefix("\uFEFF")
     }
 
+    /**
+     * Reads the declared `[MegaTune]` signature without parsing channels.
+     * Runs the same preprocessor and signature extraction as [parse], returning
+     * null when the signature is absent, blank, or the text cannot be
+     * preprocessed.
+     */
+    fun peekSignature(text: String): String? {
+        val source = runCatching { preprocess(text, emptySet()) }.getOrNull() ?: return null
+        return extractSignature(source)
+    }
+
+    private fun extractSignature(source: String): String? =
+        SIGNATURE.find(source)?.groupValues?.get(1)?.trim()?.takeIf { it.isNotEmpty() }
+
     fun parse(text: String, symbols: Set<String> = emptySet()): ParsedIni {
         val source = preprocess(text, symbols)
-        val signature = SIGNATURE.find(source)?.groupValues?.get(1)?.trim()
-            ?.takeIf { it.isNotEmpty() }
+        val signature = extractSignature(source)
             ?: throw IniDefinitionException(
                 IniParseError.MISSING_SIGNATURE,
                 "The definition has no [MegaTune] signature line.",

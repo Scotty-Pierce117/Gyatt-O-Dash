@@ -19,8 +19,8 @@ sealed interface ConnectedAcquisition {
     /** rusEFI, FOME or Speeduino publishes the `.ini` at a signature-addressed URL. */
     data class Upstream(val source: UpstreamIni) : ConnectedAcquisition
 
-    /** MegaSquirt MS2/MS3 is proprietary: open the firmware page and import the user's own `.ini`. */
-    data class FirmwarePage(val family: EcuFamily, val url: String) : ConnectedAcquisition
+    /** MegaSquirt MS2/MS3 is proprietary: route to the definition wizard for the user's own firmware package. */
+    data class FirmwarePage(val family: EcuFamily) : ConnectedAcquisition
 
     /** No upstream file is published: import the user's own `.ini`. */
     data class ManualImport(val family: EcuFamily?) : ConnectedAcquisition
@@ -62,7 +62,6 @@ object DefinitionAcquisition {
     const val RUSEFI_ONLINE_BASE = "https://rusefi.com/online/ini/rusefi"
     const val FOME_RAW_BASE = "https://raw.githubusercontent.com/FOME-Tech/fome-fw"
     const val SPEEDUINO_RAW_BASE = "https://raw.githubusercontent.com/speeduino/speeduino"
-    const val MSEXTRA_DOWNLOADS_URL = "https://www.msextra.com/downloads/"
 
     const val LICENCE_RUSEFI = "GPL-3.0-or-later"
     const val LICENCE_FOME = "GPL-3.0-or-later"
@@ -146,7 +145,7 @@ object DefinitionAcquisition {
                 when {
                     upstream != null -> ConnectedAcquisition.Upstream(upstream)
                     family == EcuFamily.MS2 || family == EcuFamily.MS3 ->
-                        ConnectedAcquisition.FirmwarePage(family, MSEXTRA_DOWNLOADS_URL)
+                        ConnectedAcquisition.FirmwarePage(family)
                     else -> ConnectedAcquisition.ManualImport(family)
                 }
             }

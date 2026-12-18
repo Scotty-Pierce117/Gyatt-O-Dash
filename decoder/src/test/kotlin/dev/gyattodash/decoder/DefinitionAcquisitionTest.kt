@@ -150,7 +150,7 @@ class DefinitionAcquisitionTest {
     }
 
     @Test
-    fun `an unstored MegaSquirt signature opens the firmware page for a user import`() {
+    fun `an unstored MegaSquirt signature routes to the definition wizard with its family`() {
         val ms3 = "MS3 Format 0601.16P"
         val active = stored("bundled-speeduino", speeduinoSignature, family = EcuFamily.SPEEDUINO)
         val decision = DefinitionAcquisition.decide(ms3, listOf(active), active.id)
@@ -160,7 +160,6 @@ class DefinitionAcquisitionTest {
         assertTrue(decision.canAdd)
         val acquisition = assertIs<ConnectedAcquisition.FirmwarePage>(decision.acquisition)
         assertEquals(EcuFamily.MS3, acquisition.family)
-        assertEquals(DefinitionAcquisition.MSEXTRA_DOWNLOADS_URL, acquisition.url)
 
         val ms2Decision = DefinitionAcquisition.decide("MS2Extra 3.4.4", listOf(active), active.id)
         val ms2 = assertIs<ConnectedAcquisition.FirmwarePage>(ms2Decision.acquisition)

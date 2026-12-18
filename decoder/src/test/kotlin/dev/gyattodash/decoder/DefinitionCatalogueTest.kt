@@ -77,29 +77,21 @@ class DefinitionCatalogueTest {
     )
 
     @Test
-    fun `the catalogue offers open downloads and proprietary firmware links only`() {
+    fun `the catalogue offers open-family downloads only and never hosts MegaSquirt`() {
         val entries = DefinitionCatalogue.entries
-        val downloads = entries.mapNotNull { entry ->
-            (entry.kind as? CatalogueEntryKind.Download)?.let { entry.family to it }
-        }
-        val links = entries.mapNotNull { entry ->
-            (entry.kind as? CatalogueEntryKind.ExternalLink)?.let { entry.family to it }
-        }
-
+        assertTrue(entries.all { it.kind is CatalogueEntryKind.Download })
         assertEquals(
             setOf(EcuFamily.RUSEFI, EcuFamily.FOME, EcuFamily.SPEEDUINO),
-            downloads.map { it.first }.toSet(),
+            entries.map { it.family }.toSet(),
         )
-        assertEquals(setOf(EcuFamily.MS2, EcuFamily.MS3), links.map { it.first }.toSet())
-        for ((family, link) in links) {
-            assertTrue(link.url.startsWith("https://www.msextra.com/"), "MS link: ${link.url}")
-            val entry = entries.first { it.family == family }
-            assertEquals(DefinitionAcquisition.LICENCE_PROPRIETARY, entry.licence)
-        }
-        for ((family, _) in downloads) {
-            val entry = entries.first { it.family == family }
+        assertTrue(entries.none { it.family == EcuFamily.MS2 || it.family == EcuFamily.MS3 })
+        assertTrue(DefinitionCatalogue.entry("ms2") == null)
+        assertTrue(DefinitionCatalogue.entry("ms3") == null)
+        for (entry in entries) {
             assertTrue(entry.licence.contains("GPL"), "${entry.licence}")
             assertTrue(entry.licence != DefinitionAcquisition.LICENCE_PROPRIETARY)
+            val download = assertIs<CatalogueEntryKind.Download>(entry.kind)
+            assertTrue(download.url.startsWith("https://"), download.url)
         }
         assertTrue(DefinitionCatalogue.MANIFEST_URL.contains("raw.githubusercontent.com"))
         assertTrue(DefinitionCatalogue.MANIFEST_URL.endsWith("/docs/definitions/manifest.json"))
@@ -328,16 +320,5 @@ class DefinitionCatalogueTest {
         assertEquals(listOf(1, 2), all.map { it.revision }.sorted())
         assertEquals("https://example.com/r1.ini", all.first { it.id == rev1 }.sourceUrl)
         assertEquals("https://example.com/r2.ini", all.first { it.id == installed.definitionId }.sourceUrl)
-    }
-
-    @Test
-    fun `a link catalogue entry cannot be downloaded as a definition`() {
-        val ms3 = DefinitionCatalogue.entries.first { it.family == EcuFamily.MS3 }
-        val result = DefinitionCatalogueDownloader.download(
-            ms3,
-            fetcher = FakeFetcher { _, _, _ -> error("must not touch the network") },
-            store = newStore(),
-        )
-        assertIs<CatalogueDownloadState.Failed>(result)
     }
 }

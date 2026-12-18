@@ -76,7 +76,9 @@ object DefinitionImport {
      * detected family; an unknown family without an override is refused with a
      * message naming the signature. When [revision] is null the next free
      * revision for the signature is used, so a re-import coexists with the
-     * previous one. An [expectedSignature] mismatch refuses before writing.
+     * previous one. An [expectedSignature] mismatch refuses before writing
+     * unless [allowSignatureMismatch] is explicitly set by the caller (the
+     * wizard's confirmed override).
      */
     fun import(
         store: EcuDefinitionsStore,
@@ -87,6 +89,7 @@ object DefinitionImport {
         revision: Int? = null,
         name: String? = null,
         expectedSignature: String? = null,
+        allowSignatureMismatch: Boolean = false,
     ): EcuDefinitionsStore.InstallResult {
         val definitions = store.definitions(includeHidden = true)
         val review = when (val result = review(text, definitions, expectedSignature)) {
@@ -94,7 +97,7 @@ object DefinitionImport {
                 return EcuDefinitionsStore.InstallResult.Refused(result.message)
             is ImportReviewResult.Ok -> result.review
         }
-        if (review.signatureMismatch) {
+        if (review.signatureMismatch && !allowSignatureMismatch) {
             return EcuDefinitionsStore.InstallResult.Refused(
                 "The definition's signature \"${review.signature}\" does not match the " +
                     "connected ECU's signature \"${review.expectedSignature}\".",
