@@ -129,17 +129,70 @@ object DefinitionCatalogue {
     fun entry(key: String): CatalogueEntry? = entries.firstOrNull { it.key == key }
 }
 
+/** The pure outcome of verifying fetched definition bytes (Spec #111). */
+sealed interface DefinitionVerifyResult {
+    /** Verified bytes: their decoded `.ini` text and parsed facts. */
+    data class Ok(val text: String, val parsed: ParsedIni) : DefinitionVerifyResult
+
+    /** Verification refused the bytes with a user-facing message. */
+    data class Failed(val message: String) : DefinitionVerifyResult
+}
+
 /**
  * The pure download/verify/install pipeline shared by catalogue downloads,
  * manifest updates and connected-ECU upstream fetches (Ticket B items 4, 5, 7).
  *
- * The bytes are fetched through [DefinitionFetcher], verified (checksum when
- * known, exact signature when expected, and family detection), and only then
- * stored with downloaded provenance. An equal-or-newer revision is never
- * overwritten: it is reported as [CatalogueDownloadState.Installed] with
- * `alreadyInstalled = true` and nothing is written.
+ * The bytes are fetched through [DefinitionFetcher], verified through [verify]
+ * (checksum when known, parse, exact signature when expected, and family
+ * detection), and only then stored with downloaded provenance. An
+ * equal-or-newer revision is never overwritten: it is reported as
+ * [CatalogueDownloadState.Installed] with `alreadyInstalled = true` and
+ * nothing is written.
  */
 object DefinitionDownloads {
+
+    /**
+     * Pure verification of fetched definition bytes, with no storage side
+     * effects. Runs the catalogue's checks in order: SHA-256 when supplied,
+     * parse, expected signature when supplied, then expected family.
+     */
+    fun verify(
+        bytes: ByteArray,
+        family: EcuFamily,
+        expectedSignature: String?,
+        sha256: String?,
+    ): DefinitionVerifyResult {
+        if (!sha256.isNullOrBlank()) {
+            val actual = DefinitionChecksums.sha256Hex(bytes)
+            if (!actual.equals(sha256.trim(), ignoreCase = true)) {
+                return DefinitionVerifyResult.Failed(
+                    "Checksum mismatch: expected ${sha256.trim()} but the download is $actual.",
+                )
+            }
+        }
+
+        val text = IniDefinitionParser.decodeBytes(bytes)
+        val parsed = try {
+            IniDefinitionParser.parse(text)
+        } catch (e: IniDefinitionException) {
+            return DefinitionVerifyResult.Failed(
+                "The downloaded file is not a valid ECU definition: ${e.message}",
+            )
+        }
+        if (expectedSignature != null && !DefinitionMatching.sameSignature(parsed.signature, expectedSignature)) {
+            return DefinitionVerifyResult.Failed(
+                "Signature mismatch: expected \"$expectedSignature\" but the file reports " +
+                    "\"${parsed.signature}\".",
+            )
+        }
+        if (parsed.family != family) {
+            return DefinitionVerifyResult.Failed(
+                "Signature mismatch: expected a ${family.label} definition but the file " +
+                    "reports \"${parsed.signature}\" (${parsed.family?.label ?: "unknown family"}).",
+            )
+        }
+        return DefinitionVerifyResult.Ok(text = text, parsed = parsed)
+    }
 
     fun install(
         sourceUrl: String,
@@ -186,41 +239,17 @@ object DefinitionDownloads {
         val bytes = (fetched as DefinitionFetchResult.Ok).bytes
         onState(CatalogueDownloadState.Verifying)
 
-        if (!sha256.isNullOrBlank()) {
-            val actual = DefinitionChecksums.sha256Hex(bytes)
-            if (!actual.equals(sha256.trim(), ignoreCase = true)) {
-                return finish(
-                    CatalogueDownloadState.Failed(
-                        "Checksum mismatch: expected ${sha256.trim()} but the download is $actual.",
-                    ),
-                )
-            }
-        }
-
-        val parsed = try {
-            IniDefinitionParser.parse(IniDefinitionParser.decodeBytes(bytes))
-        } catch (e: IniDefinitionException) {
-            return finish(
-                CatalogueDownloadState.Failed(
-                    "The downloaded file is not a valid ECU definition: ${e.message}",
-                ),
+        val parsed = when (
+            val verified = verify(
+                bytes = bytes,
+                family = family,
+                expectedSignature = expectedSignature,
+                sha256 = sha256,
             )
-        }
-        if (expectedSignature != null && !DefinitionMatching.sameSignature(parsed.signature, expectedSignature)) {
-            return finish(
-                CatalogueDownloadState.Failed(
-                    "Signature mismatch: expected \"$expectedSignature\" but the file reports " +
-                        "\"${parsed.signature}\".",
-                ),
-            )
-        }
-        if (parsed.family != family) {
-            return finish(
-                CatalogueDownloadState.Failed(
-                    "Signature mismatch: expected a ${family.label} definition but the file " +
-                        "reports \"${parsed.signature}\" (${parsed.family?.label ?: "unknown family"}).",
-                ),
-            )
+        ) {
+            is DefinitionVerifyResult.Failed ->
+                return finish(CatalogueDownloadState.Failed(verified.message))
+            is DefinitionVerifyResult.Ok -> verified.parsed
         }
 
         val existing = store.definitions(includeHidden = true)
