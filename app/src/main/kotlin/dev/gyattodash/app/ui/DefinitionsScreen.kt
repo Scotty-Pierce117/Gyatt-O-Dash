@@ -135,7 +135,7 @@ internal fun DefinitionsListScreen(
         if (groups.isEmpty()) {
             item {
                 Text(
-                    "No definitions are installed. Add one from the catalogue or import an .ini.",
+                    "No definitions are installed. Add one from the catalogue or import an .ini or .zip.",
                     modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,

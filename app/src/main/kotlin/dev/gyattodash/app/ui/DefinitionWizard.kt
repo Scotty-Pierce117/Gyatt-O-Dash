@@ -1070,7 +1070,13 @@ private fun WizardDefinitionStep(
                 Text("Choose another .ini")
             }
         } else {
+            val expectedMatches = state.candidates.count { candidate ->
+                expected.any { it.equals(candidate.fileName, ignoreCase = true) }
+            }
             val notice = when {
+                expected.isNotEmpty() && expectedMatches > 1 ->
+                    "Several .ini files match ${expected.joinToString(" or ")}. " +
+                        "Choose the .ini to import."
                 expected.isNotEmpty() ->
                     "Expected ${expected.joinToString(" or ")} was not found in this package. " +
                         "Choose the .ini to import."

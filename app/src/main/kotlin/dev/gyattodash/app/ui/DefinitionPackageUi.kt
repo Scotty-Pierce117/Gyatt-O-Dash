@@ -85,10 +85,11 @@ internal fun PackageCandidateRow(
                     overflow = TextOverflow.Ellipsis,
                 )
                 val family = candidate.family?.label ?: "Unknown family"
-                if (candidate.error != null) {
+                val errorText = candidate.error
+                if (errorText != null) {
                     Spacer(Modifier.height(2.dp))
                     Text(
-                        candidate.error,
+                        errorText,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.error,
                     )

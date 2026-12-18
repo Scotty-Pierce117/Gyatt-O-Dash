@@ -208,12 +208,11 @@ class DefinitionWizardLogicTest {
         assertTrue(
             DefinitionWizardLogic.expectedIniNames(guided.copy(storageShortcut = true)).isEmpty(),
         )
-        assertEquals(
-            "package hint uses the curated package filename when present",
-            release.packageName?.let { hint -> hint.contains(it) } ?: true,
-            true,
-        )
-        assertTrue(DefinitionWizardLogic.packageHint(release).isNotBlank())
+        val hint = DefinitionWizardLogic.packageHint(release)
+        assertTrue(hint.isNotBlank())
+        release.packageName?.let { packageName ->
+            assertTrue("package hint uses the curated package filename", hint.contains(packageName))
+        }
     }
 
     @Test
@@ -301,7 +300,7 @@ class DefinitionWizardLogicTest {
             release.key,
         )
         val single = DefinitionWizardLogic.applySingleIni(
-            guided,
+            guided.copy(familyOverride = EcuFamily.MS2, mismatchConfirmed = true),
             fileName = "custom.ini",
             uri = "content://custom",
         )
@@ -312,6 +311,8 @@ class DefinitionWizardLogicTest {
         assertEquals("content://custom", single.pickedUri)
         assertTrue(single.candidates.isEmpty())
         assertTrue(DefinitionWizardLogic.hasSelection(single))
+        assertNull("a new storage pick drops the family override", single.familyOverride)
+        assertFalse("a new storage pick drops mismatch confirmation", single.mismatchConfirmed)
         val singleBack = DefinitionWizardLogic.back(single) as DefinitionWizardBack.Moved
         assertEquals(DefinitionWizardStep.CONTROLLER, singleBack.state.step)
         assertEquals(
@@ -348,12 +349,14 @@ class DefinitionWizardLogicTest {
         )
 
         val unique = DefinitionWizardLogic.applyPickedZip(
-            base,
+            base.copy(familyOverride = EcuFamily.MS2, mismatchConfirmed = true),
             "pkg.zip",
             "content://pkg",
             listOf(candidate(expected), candidate("readme.ini")),
         )
         assertEquals("package/$expected", unique.selectedEntryPath)
+        assertNull("picking a package resets the family override", unique.familyOverride)
+        assertFalse("picking a package resets mismatch confirmation", unique.mismatchConfirmed)
 
         val zero = DefinitionWizardLogic.applyPickedZip(
             base,
