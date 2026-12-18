@@ -108,6 +108,10 @@ _Avoid_: channels source, INI (as the entity), definition alone, tune
 The firmware lineage an **ECU definition** belongs to: rusEFI, FOME (a rusEFI fork), Speeduino, MegaSquirt MS2, MegaSquirt MS3, or Derived for definitions created from a dashboard. Pickers group by family, then by **signature**.
 _Avoid_: vendor, brand, firmware version
 
+**Open family**:
+An **ECU family** whose definitions may ship with the app or be fetched from upstream at runtime (rusEFI, FOME, Speeduino), as distinct from the proprietary MegaSquirt MS2/MS3 families.
+_Avoid_: open ECU, free ECU
+
 **Group**:
 A dashboard-level rule (Dec 2026) that owns one **channel** binding and the
 ascending thresholds — `low_crit`, `low_warn`, `warn`, `crit`, with per-boundary
@@ -146,11 +150,11 @@ An **ECU definition** created on demand from a dashboard's stored **Manifest** �
 _Avoid_: auto definition, inferred definition
 
 **Definition catalogue**:
-The curated list of installable **ECU definitions** in Settings → Definitions: open families fetched from upstream with one tap, proprietary MegaSquirt MS2/MS3 reached through the **definition wizard**, and Speeduino shipped with the app.
+The curated sources of installable **ECU definitions** in Settings → Definitions, presented through the **definition wizard**: open families fetched from upstream at runtime or shipped with the app (Speeduino), and proprietary MegaSquirt MS2/MS3 read from the user's own **firmware package**.
 _Avoid_: store, marketplace, downloads list
 
 **Definition acquisition**:
-How an **ECU definition** reaches the phone: bundled with the app (Speeduino), downloaded from the **definition catalogue**, imported as an `.ini` or from a **firmware package** through the **definition wizard**, derived from a dashboard, or fetched from a connected ECU's **signature** (rusEFI, FOME and Speeduino publish signature-addressed files; MegaSquirt MS2/MS3 use the **definition wizard** with the connected ECU prefilling what it can).
+How an **ECU definition** reaches the phone: bundled with the app (Speeduino), fetched from upstream or from the user's own **firmware package** through the **definition wizard**, imported as a single `.ini` or `.zip`, derived from a dashboard, or fetched from a connected ECU's **signature** (rusEFI, FOME and Speeduino publish signature-addressed files; the **definition wizard** prefills from the connected ECU where it can).
 _Avoid_: source of definitions, sync, definition sync
 
 **Firmware package**:
@@ -158,7 +162,7 @@ The vendor-supplied archive for one firmware release, containing the **ECU defin
 _Avoid_: firmware zip, firmware folder, package (alone)
 
 **Definition wizard**:
-The step-by-step MegaSquirt **definition acquisition** flow in the **definition catalogue** that suggests a **firmware package** and imports the compatible **ECU definition** as the **active definition**. It is guidance only: a single `.ini` from device storage can still be chosen outside it.
+The step-by-step **definition acquisition** flow in the **definition catalogue** that adapts to the chosen **ECU family**: MegaSquirt MS2/MS3 suggests a **firmware package** and imports the compatible **ECU definition** from the user's own copy; open families skip the package and `.ini` choice, fetch the upstream definition or use Speeduino's bundled copy in fewer steps, then review and activate it. It is guidance only: a single `.ini` or `.zip` from device storage can still be chosen outside it.
 _Avoid_: setup wizard, importer, installer, MS wizard
 
 **Unmapped channels warning**:
