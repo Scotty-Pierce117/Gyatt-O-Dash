@@ -71,6 +71,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.gyattodash.app.ui.InfoHint
 import dev.gyattodash.decoder.GaugeLibrary
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -109,7 +110,7 @@ internal enum class DesignCardAction { SaveToLibrary, SaveToDevice, Share }
 internal data class DesignCardMenuItem(
     val action: DesignCardAction,
     val label: String,
-    val supporting: String,
+    val supporting: String? = null,
 )
 
 /**
@@ -122,17 +123,15 @@ internal object DesignCardMenu {
         DesignCardMenuItem(
             DesignCardAction.SaveToLibrary,
             "Save to library",
-            "Add a new library entry",
+            "Adds a new library entry",
         ),
         DesignCardMenuItem(
             DesignCardAction.SaveToDevice,
             "Save to device",
-            "Choose a file name and location",
         ),
         DesignCardMenuItem(
             DesignCardAction.Share,
             "Share",
-            "Send the file to another app",
         ),
     )
 }
@@ -228,11 +227,19 @@ internal fun AuthoringHomeScreen(
         topBar = {
             TopAppBar(
                 title = {
-                    Text(
-                        "AI authoring",
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.SemiBold,
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "AI authoring",
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        InfoHint(
+                            title = "AI authoring",
+                            detail = "Author a gauge or a whole dashboard with your own provider key. " +
+                                "Each reply is validated structurally and against the active definition " +
+                                "before it opens in preview.",
+                        )
+                    }
                 },
                 navigationIcon = {
                     if (onClose != null) {
@@ -282,9 +289,7 @@ internal fun AuthoringHomeScreen(
                 .padding(horizontal = 16.dp, vertical = 8.dp),
         ) {
             Text(
-                "Author a gauge or a whole dashboard with your own provider key. " +
-                    "Every reply is validated and previewed; nothing enters your library " +
-                    "until you accept it.",
+                "Nothing enters your library until you accept it.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -394,7 +399,7 @@ internal fun AuthoringHomeScreen(
                             )
                             Spacer(Modifier.height(2.dp))
                             Text(
-                                "Start a new chat or revise an existing gauge or dashboard.",
+                                "Start a new chat or revise an existing design.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 textAlign = TextAlign.Center,
