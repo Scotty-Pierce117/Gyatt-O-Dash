@@ -177,6 +177,7 @@ internal fun PageBackgroundSheet(
     onApply: (color: String?, image: Backgrounds.PreparedImage?, removeImage: Boolean) -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val dismiss = rememberAnimatedSheetDismiss(sheetState, onDismiss)
     var colorText by remember(draft.pageId) { mutableStateOf(draft.color.orEmpty()) }
     var pending by remember(draft.pageId) { mutableStateOf<Backgrounds.PreparedImage?>(null) }
     var removeImage by remember(draft.pageId) { mutableStateOf(false) }
@@ -223,7 +224,11 @@ internal fun PageBackgroundSheet(
         }
     }
 
-    AppBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
+    AppBottomSheet(
+        onDismissRequest = dismiss,
+        sheetState = sheetState,
+        showCloseButton = false,
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -244,7 +249,7 @@ internal fun PageBackgroundSheet(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                TextButton(onClick = onDismiss) {
+                TextButton(onClick = dismiss) {
                     Icon(
                         Icons.Filled.Close,
                         contentDescription = null,

@@ -241,6 +241,7 @@ internal fun GaugeEditorSheet(
     onReset: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val dismiss = rememberAnimatedSheetDismiss(sheetState, onDismiss)
     val layout = remember(gauge, readOnly, transient, group) {
         GaugeEditorSections.forGauge(
             gauge = gauge,
@@ -285,9 +286,10 @@ internal fun GaugeEditorSheet(
     }
 
     AppBottomSheet(
-        onDismissRequest = onDismiss,
+        onDismissRequest = dismiss,
         sheetState = sheetState,
         containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        showCloseButton = false,
     ) {
         Column(
             modifier = Modifier
@@ -323,7 +325,7 @@ internal fun GaugeEditorSheet(
                         },
                     )
                 }
-                TextButton(onClick = onDismiss) {
+                TextButton(onClick = dismiss) {
                     Icon(
                         Icons.Filled.Close,
                         contentDescription = null,
@@ -826,6 +828,7 @@ internal fun GroupEditorSheet(
     onApply: (Thresholds.Values, jitter: Map<String, Double?>, fadeMs: Double?) -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val dismiss = rememberAnimatedSheetDismiss(sheetState, onDismiss)
     var lowCritText by remember(group) { mutableStateOf(numberText(group.thresholds.lowCrit)) }
     var lowWarnText by remember(group) { mutableStateOf(numberText(group.thresholds.lowWarn)) }
     var warnText by remember(group) { mutableStateOf(numberText(group.thresholds.warn)) }
@@ -881,7 +884,11 @@ internal fun GroupEditorSheet(
         onApply(thresholds, jitter, fade)
     }
 
-    AppBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
+    AppBottomSheet(
+        onDismissRequest = dismiss,
+        sheetState = sheetState,
+        showCloseButton = false,
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -917,7 +924,7 @@ internal fun GroupEditorSheet(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                TextButton(onClick = onDismiss) {
+                TextButton(onClick = dismiss) {
                     Icon(
                         Icons.Filled.Close,
                         contentDescription = null,

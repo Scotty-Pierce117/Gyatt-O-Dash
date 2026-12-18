@@ -60,9 +60,12 @@ internal data class ConversionSummaryNotice(
 )
 
 /**
- * The definition conversion sheet (Spec #98, Ticket D item 3): a Material 3
- * ModalBottomSheet with one row per unmatched channel, suggestion dropdowns,
- * Skip / Leave unmapped choices, auto-matched channels collapsed, and Apply.
+ * The definition conversion sheet (Spec #98, Ticket D item 3): an
+ * [AppBottomSheet] (Material 3 modal sheet with a pinned top-end X, drags
+ * swallowed so scrolling never dismisses it, outside-tap and Back intact) with
+ * one row per unmatched channel, suggestion dropdowns, Skip / Leave unmapped
+ * choices, auto-matched channels collapsed, and Apply. The X animates the
+ * hide and respects the busy state.
  * Dismissing it is **Not now** — the active definition is never changed here.
  */
 @OptIn(ExperimentalMaterial3Api::class)

@@ -65,7 +65,9 @@ internal fun ImportConfirmSheet(
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     AppBottomSheet(
-        onDismissRequest = onDismiss,
+        onDismissRequest = {
+            if (!busy) onDismiss()
+        },
         sheetState = sheetState,
         closeEnabled = !busy,
     ) {
