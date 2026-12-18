@@ -95,6 +95,16 @@ is the incident that wrote each line:
 
 ## Delivery runbook
 
+**Every APK rule (applies automatically to every build of this project — debug,
+fix, intermediate or release):** before reporting a build task complete, copy
+the APK to the Google Drive folder
+`C:\Users\SPTuner\My Drive\Projects\Gyatt-O-Dash\Gyatt-O-Dash-<version>-debug.apk`
+(or the release equivalent), append its SHA-256 line to
+`SHA256SUMS.txt` in that same folder, and update `INSTALL.md` there (new build
+= "the one to install", demote the predecessor). Verify the file exists in
+that folder and its checksum matches. Never report a build complete without
+delivering it there.
+
 1. Bump `versionName`/`versionCode` in `app/build.gradle.kts` (era bumps:
   0.6 authoring, 0.7 editor/warnings, 0.8 palette/radio, 0.9 finished list),
   commit `chore: version …`, push main.
@@ -129,5 +139,7 @@ is the incident that wrote each line:
 ## Never
 
 Never push to any remote without the driving dev's instruction for that push.
+Never report a build complete without placing its APK, SHA-256 line and
+`INSTALL.md` update in `C:\Users\SPTuner\My Drive\Projects\Gyatt-O-Dash\`.
 Never burn, tune-write, or datalog from the phone — the README's non-goals are
 the app's law.
