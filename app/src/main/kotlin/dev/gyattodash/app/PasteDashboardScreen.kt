@@ -72,6 +72,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.gyattodash.app.ui.InfoHint
 import dev.gyattodash.decoder.EcuDefinition
 import dev.gyattodash.decoder.PastedDashboard
 import dev.gyattodash.decoder.PastedDashboards
@@ -183,13 +184,23 @@ fun PasteDashboardScreen(
                 .imePadding()
                 .padding(horizontal = 16.dp, vertical = 8.dp),
         ) {
-            Text(
-                "Paste a complete .gdash v2 bundle from an LLM (dash, gauges and groups). " +
-                    "Its channels block is ignored — it is validated against the active ECU definition.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Spacer(Modifier.height(8.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    "Complete .gdash v2 bundle (dash, gauges, groups).",
+                    modifier = Modifier.weight(1f),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                InfoHint(
+                    title = "Paste dashboard JSON",
+                    detail = "From an LLM or file. Its channels block is ignored; the " +
+                        "dashboard is validated against the active ECU definition.",
+                )
+            }
+            Spacer(Modifier.height(4.dp))
             OutlinedTextField(
                 value = text,
                 onValueChange = { acceptText(it) },

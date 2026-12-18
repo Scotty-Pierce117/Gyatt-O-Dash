@@ -80,6 +80,7 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.exifinterface.media.ExifInterface
+import dev.gyattodash.app.ui.InfoHint
 import dev.gyattodash.decoder.Backgrounds
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
@@ -301,16 +302,20 @@ internal fun PageBackgroundSheet(
                 Spacer(Modifier.height(20.dp))
                 HorizontalDivider()
                 Spacer(Modifier.height(16.dp))
-                Text("Image", style = MaterialTheme.typography.titleMedium)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "Image",
+                        modifier = Modifier.weight(1f),
+                        style = MaterialTheme.typography.titleMedium,
+                    )
+                    InfoHint(
+                        title = "Background image",
+                        detail = "PNG, JPEG, GIF, HEIC, WEBP or SVG. Photos are stored as " +
+                            "PNG and downscaled to ~2048 px. Files above 256 KiB warn; " +
+                            "above 2 MiB are refused.",
+                    )
+                }
                 Spacer(Modifier.height(4.dp))
-                Text(
-                    "PNG, JPEG, GIF, HEIC, WEBP or SVG. Photos are stored as PNG; " +
-                        "large photos are downscaled to ~2048 px. " +
-                        "Warns above 256 KiB, refused above 2 MiB.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Spacer(Modifier.height(8.dp))
 
                 Surface(
                     modifier = Modifier

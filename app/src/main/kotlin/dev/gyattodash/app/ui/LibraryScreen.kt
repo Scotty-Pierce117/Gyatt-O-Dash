@@ -83,6 +83,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.gyattodash.app.ui.InfoHint
 import dev.gyattodash.decoder.EcuDefinition
 import java.io.File
 
@@ -608,13 +609,22 @@ private fun NewDashboardSheet(
                 .padding(horizontal = 24.dp)
                 .padding(bottom = 28.dp),
         ) {
-            Text("New dashboard", style = MaterialTheme.typography.headlineSmall)
-            Spacer(Modifier.height(10.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "New dashboard",
+                    modifier = Modifier.weight(1f),
+                    style = MaterialTheme.typography.headlineSmall,
+                )
+                InfoHint(
+                    title = "New dashboard",
+                    detail = "Copies the active ECU definition's channels and catalogue; " +
+                        "compass and G-meter device channels are always available.",
+                )
+            }
+            Spacer(Modifier.height(4.dp))
             if (activeDefinition == null) {
                 Text(
-                    "A new dashboard needs an active ECU definition. Add or choose one " +
-                        "in Settings → Definitions first — the new dashboard copies its " +
-                        "channels (the decode contract) and its catalogue.",
+                    "Add or choose an active ECU definition first.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -662,14 +672,7 @@ private fun NewDashboardSheet(
                 }
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    "The new dashboard copies this definition's channels and catalogue. " +
-                        "Compass and G-meter channels are always available.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    "The dashboard starts as one empty page.",
+                    "Starts as one empty page.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -796,31 +799,31 @@ private fun RenameDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Rename dashboard") },
-        text = {
-            Column {
-                OutlinedTextField(
-                    value = name,
-                    // Extra characters are refused, not silently trimmed: the
-                    // cap is the id cap, so it is not a suggestion.
-                    onValueChange = {
-                        if (it.length <= MAX_DASHBOARD_NAME_LENGTH) name = it
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true,
-                    label = { Text("Name") },
-                    supportingText = {
-                        Text("${name.length} / $MAX_DASHBOARD_NAME_LENGTH")
-                    },
-                )
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    "The name travels with the dashboard's exports, and the library " +
-                        "lists dashboards alphabetically.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+        title = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Rename dashboard", modifier = Modifier.weight(1f))
+                InfoHint(
+                    title = "Dashboard name",
+                    detail = "The name travels with the dashboard's exports, and the " +
+                        "library lists dashboards alphabetically.",
                 )
             }
+        },
+        text = {
+            OutlinedTextField(
+                value = name,
+                // Extra characters are refused, not silently trimmed: the
+                // cap is the id cap, so it is not a suggestion.
+                onValueChange = {
+                    if (it.length <= MAX_DASHBOARD_NAME_LENGTH) name = it
+                },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                label = { Text("Name") },
+                supportingText = {
+                    Text("${name.length} / $MAX_DASHBOARD_NAME_LENGTH")
+                },
+            )
         },
         confirmButton = {
             // A blank dialog is a no-op, never a nameless entry.
@@ -858,11 +861,16 @@ private fun EmptyState(onImport: () -> Unit) {
             )
         }
         Spacer(Modifier.height(16.dp))
-        Text("No dashboards yet", style = MaterialTheme.typography.headlineSmall)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("No dashboards yet", style = MaterialTheme.typography.headlineSmall)
+            InfoHint(
+                title = "Dashboards",
+                detail = "Dashboards display ECU data read-only; the phone never writes to the ECU.",
+            )
+        }
         Spacer(Modifier.height(8.dp))
         Text(
-            "Import a .gdash bundle from LibreTune, or tap New dashboard to start from " +
-                "the active ECU definition. Dashboards display data and never write to the ECU.",
+            "Import a .gdash bundle or create one from the active ECU definition.",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

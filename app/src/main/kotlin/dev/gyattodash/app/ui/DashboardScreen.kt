@@ -327,8 +327,7 @@ fun DashboardScreen(
     val authoredUnits = selectedGauge?.units?.takeIf { it.isNotBlank() } ?: authoredEntry?.units
     val authoredInCatalogue = authoredEntry != null
     val deviceNote = if (selected != null && authoredChannel != null && !authoredInCatalogue) {
-        "Authored for `$authoredChannel`, which this catalogue does not carry " +
-            "(a device channel). Binding a catalogue channel here changes what it listens for."
+        "Authored for `$authoredChannel` (device channel)."
     } else {
         null
     }
@@ -2477,6 +2476,7 @@ private fun DashboardEditorHost(
             channels = catalogue,
             current = selectedBinding,
             deviceNote = deviceNote,
+            deviceNoteDetail = if (deviceNote != null) CHANNEL_REBIND_DETAIL else null,
             onDismiss = {
                 onSessionChange(session.copy(pickerOpen = false))
             },
@@ -2587,6 +2587,10 @@ private fun sameUnits(a: String?, b: String?): Boolean {
 
 /** Save's answer when there is no buffered edit session behind the button. */
 internal const val NO_EDIT_SESSION_TO_SAVE = "No edit session is open to save."
+
+/** Fuller context for a device-channel binding note in the channel picker. */
+private const val CHANNEL_REBIND_DETAIL =
+    "Binding a catalogue channel changes what this placement listens for."
 
 /** The toast that announces a factory gauge's first edit forked it (issue #68 re-scope). */
 internal const val FACTORY_FORK_TOAST =

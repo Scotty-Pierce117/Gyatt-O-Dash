@@ -64,6 +64,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import dev.gyattodash.app.transport.LinkState
+import dev.gyattodash.app.ui.InfoHint
 
 /**
  * The swipe-down chrome (issue #87): a slim Google-style Material 3 pill
@@ -306,7 +307,7 @@ private fun MoreSheetContent(
             title = if (running) "Disconnect" else "Connect",
             supporting = when {
                 !connectEnabled ->
-                    "No transport attached — plug in the USB-OTG cable or choose Bluetooth."
+                    "No transport attached — plug in USB-OTG or choose Bluetooth."
                 running -> "Stop the live link."
                 else -> "Start decoding from the attached transport."
             },
@@ -323,9 +324,9 @@ private fun MoreSheetContent(
             title = transportToggleLabel(bluetoothActive),
             supporting = when {
                 !supervisorReady ->
-                    "Load a dashboard with a bundle to choose a transport."
-                bluetoothActive -> "Bluetooth is selected · tap to use the USB cable."
-                else -> "USB cable is selected · tap to choose Bluetooth."
+                    "Open a dashboard to choose a transport."
+                bluetoothActive -> "Bluetooth selected · tap to switch to USB."
+                else -> "USB cable selected · tap to switch to Bluetooth."
             },
             enabled = supervisorReady,
             icon = {
@@ -352,8 +353,8 @@ private fun MoreSheetContent(
             title = "Test signal",
             supporting = when {
                 !testSignalEnabled -> "Unavailable while the ECU link is live."
-                testSignalOn -> "Sweep on — gauges move without an ECU."
-                else -> "Sweep off — gauges park at their minimum."
+                testSignalOn -> "On — sweeps the test signal."
+                else -> "Off — gauges park at minimum."
             },
             checked = testSignalOn,
             enabled = testSignalEnabled,
@@ -362,7 +363,7 @@ private fun MoreSheetContent(
         )
         MoreActionRow(
             title = "Frame aspect",
-            supporting = "${aspectSummary(aspect, baselineAspect)} · tap to change the page frame.",
+            supporting = "${aspectSummary(aspect, baselineAspect)} · tap to change.",
             icon = {
                 Icon(painterResource(R.drawable.ic_aspect), contentDescription = null)
             },
@@ -535,17 +536,20 @@ internal fun FrameAspectDialog(
     val parsed = remember(custom) { parseAspect(custom) }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Frame aspect") },
+        title = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Frame aspect", modifier = Modifier.weight(1f))
+                InfoHint(
+                    title = "Frame aspect",
+                    detail = "The page frame is the normalized canvas every gauge is " +
+                        "placed in. Match Baseline follows the dashboard's design aspect; " +
+                        "an override re-maps the frame, its letterbox and its backgrounds " +
+                        "on this phone only.",
+                )
+            }
+        },
         text = {
             Column {
-                Text(
-                    "The page canvas every gauge is placed in. Matching the Baseline " +
-                        "follows the dashboard's own design aspect; an override re-maps the " +
-                        "frame, its letterbox and its backgrounds on this phone only.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Spacer(Modifier.height(12.dp))
                 FilterChip(
                     selected = current == null,
                     onClick = { onPick(null) },
@@ -575,7 +579,7 @@ internal fun FrameAspectDialog(
                     isError = custom.isNotBlank() && parsed == null,
                 )
                 Text(
-                    "A ratio or a number above zero; the width comes first.",
+                    "Width:height ratio, or a number above zero.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
