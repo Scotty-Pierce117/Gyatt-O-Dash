@@ -62,9 +62,9 @@ sealed interface CatalogueDownloadState {
 
 /**
  * The curated definition catalogue (Spec #98, Ticket B item 4; ADR 0009):
- * one-tap downloads for the open families from upstream, and never a bundled
- * or hosted MS2/MS3 file (proprietary MegaSquirt definitions go through the
- * definition wizard from the user's own firmware package).
+ * the open-family sources the definition wizard fetches from upstream, and
+ * never a bundled or hosted MS2/MS3 file (proprietary MegaSquirt definitions
+ * go through the definition wizard from the user's own firmware package).
  */
 object DefinitionCatalogue {
 
@@ -288,7 +288,7 @@ object DefinitionDownloads {
     }
 }
 
-/** One-tap catalogue download entry point over [DefinitionDownloads]. */
+/** Catalogue download helper over [DefinitionDownloads]. */
 object DefinitionCatalogueDownloader {
     fun download(
         entry: CatalogueEntry,

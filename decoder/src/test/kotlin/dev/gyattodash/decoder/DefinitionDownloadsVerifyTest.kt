@@ -1,21 +1,16 @@
 package dev.gyattodash.decoder
 
-import java.io.File
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
 import kotlin.test.assertTrue
-import org.junit.jupiter.api.io.TempDir
 
 /**
  * The shared pure verification seam for fetched definition bytes (Spec #111):
  * checksum -> parse -> expected signature -> family, with the catalogue's
- * exact messages and no storage side effects.
+ * exact messages.
  */
 class DefinitionDownloadsVerifyTest {
-
-    @TempDir
-    lateinit var tmp: File
 
     private fun ini(signature: String, blockSize: Int = 16): String = """
         [MegaTune]
@@ -25,10 +20,6 @@ class DefinitionDownloadsVerifyTest {
             ochBlockSize = $blockSize
             rpm = scalar, U16, 0, "RPM", 1, 0
     """.trimIndent()
-
-    private fun assertNothingWritten() {
-        assertTrue(tmp.listFiles().isNullOrEmpty(), "verify must not write anything")
-    }
 
     @Test
     fun `verify accepts valid bytes and returns decoded text plus parsed facts`() {
@@ -49,7 +40,6 @@ class DefinitionDownloadsVerifyTest {
         assertEquals(EcuFamily.RUSEFI, ok.parsed.family)
         assertEquals(1, ok.parsed.channelCount)
         assertEquals(16, ok.parsed.manifest.blockSize)
-        assertNothingWritten()
     }
 
     @Test
@@ -68,7 +58,6 @@ class DefinitionDownloadsVerifyTest {
         )
         assertEquals(text, ok.text)
         assertEquals(EcuFamily.SPEEDUINO, ok.parsed.family)
-        assertNothingWritten()
     }
 
     @Test
@@ -88,7 +77,6 @@ class DefinitionDownloadsVerifyTest {
             "Checksum mismatch: expected 0000 but the download is $actual.",
             failed.message,
         )
-        assertNothingWritten()
     }
 
     @Test
@@ -108,7 +96,6 @@ class DefinitionDownloadsVerifyTest {
                 "The definition has no [OutputChannels] section.",
             failed.message,
         )
-        assertNothingWritten()
     }
 
     @Test
@@ -128,7 +115,6 @@ class DefinitionDownloadsVerifyTest {
                 "reports \"rusEFI master.2026.12.16.proteus_f4.3987388026\".",
             failed.message,
         )
-        assertNothingWritten()
     }
 
     @Test
@@ -148,7 +134,6 @@ class DefinitionDownloadsVerifyTest {
                 "reports \"rusEFI master.2026.12.16.proteus_f4.3987388026\" (rusEFI).",
             failed.message,
         )
-        assertNothingWritten()
     }
 
     @Test

@@ -107,7 +107,13 @@ internal class OpenDefinitionFlowHost(
             token = null
             when (outcome) {
                 OpenLoadOutcome.Cancelled -> Unit
-                is OpenLoadOutcome.Failed -> error = outcome.message
+                is OpenLoadOutcome.Failed -> {
+                    error = outcome.message
+                    if (advanceToReview) {
+                        val reset = DefinitionWizardLogic.openFetchFailed(state)
+                        if (reset != state) onAdvance(reset)
+                    }
+                }
                 is OpenLoadOutcome.Ready -> {
                     bytes = outcome.bytes
                     review = outcome.review

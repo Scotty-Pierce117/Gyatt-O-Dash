@@ -32,8 +32,7 @@ internal val DEFINITION_OPEN_FAMILIES: List<EcuFamily> = listOf(
     EcuFamily.SPEEDUINO,
 )
 
-internal fun EcuFamily.isOpenFamily(): Boolean =
-    this == EcuFamily.RUSEFI || this == EcuFamily.FOME || this == EcuFamily.SPEEDUINO
+internal fun EcuFamily.isOpenFamily(): Boolean = this in DEFINITION_OPEN_FAMILIES
 
 /** The explicit source choice for Speeduino; there is no default without a connection. */
 internal enum class SpeeduinoSource(val label: String) {
@@ -114,6 +113,15 @@ internal enum class WizardPickKind {
     }
 }
 
+private const val KEY_SOURCE_FAMILY = "sourceFamily"
+private const val KEY_SOURCE_KIND = "sourceKind"
+private const val KEY_SOURCE_LABEL = "sourceLabel"
+private const val KEY_SOURCE_URL = "sourceUrl"
+private const val KEY_SOURCE_LICENCE = "sourceLicence"
+private const val KEY_SOURCE_REVISION = "sourceRevision"
+private const val KEY_SOURCE_EXPECTED = "sourceExpectedSignature"
+private const val KEY_SOURCE_SHA = "sourceSha256"
+
 /**
  * Saveable progress for the definition wizard (#110, #111). Heavy `.ini` text,
  * fetched bytes and review parse results stay out of saved state: only pick
@@ -184,14 +192,6 @@ internal data class DefinitionWizardState(
         private const val KEY_OPEN_FAMILY = "openFamily"
         private const val KEY_SPEEDUINO_SOURCE = "speeduinoSource"
         private const val KEY_REVIEW_MODE = "reviewMode"
-        private const val KEY_SOURCE_FAMILY = "sourceFamily"
-        private const val KEY_SOURCE_KIND = "sourceKind"
-        private const val KEY_SOURCE_LABEL = "sourceLabel"
-        private const val KEY_SOURCE_URL = "sourceUrl"
-        private const val KEY_SOURCE_LICENCE = "sourceLicence"
-        private const val KEY_SOURCE_REVISION = "sourceRevision"
-        private const val KEY_SOURCE_EXPECTED = "sourceExpectedSignature"
-        private const val KEY_SOURCE_SHA = "sourceSha256"
 
         /** Tolerant restore: missing or malformed values fall back to safe defaults. */
         fun fromSaved(saved: Map<String, Any?>): DefinitionWizardState {
@@ -260,18 +260,18 @@ private fun decodeSource(
     openFamily: EcuFamily?,
 ): WizardSource? {
     if (openFamily == null) return null
-    val family = (saved["sourceFamily"] as? String)
+    val family = (saved[KEY_SOURCE_FAMILY] as? String)
         ?.let(::familyFromName)
         ?.takeIf { it.isOpenFamily() }
         ?: return null
     if (family != openFamily) return null
-    val kind = WizardSourceKind.fromName(saved["sourceKind"] as? String) ?: return null
-    val label = (saved["sourceLabel"] as? String)?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-    val url = (saved["sourceUrl"] as? String)?.trim()?.takeIf { it.isNotEmpty() }
-    val licence = (saved["sourceLicence"] as? String)?.trim()?.takeIf { it.isNotEmpty() }
-    val revision = (saved["sourceRevision"] as? Int)?.takeIf { it > 0 } ?: 1
-    val expected = (saved["sourceExpectedSignature"] as? String)?.trim()?.takeIf { it.isNotEmpty() }
-    val sha = (saved["sourceSha256"] as? String)?.trim()?.takeIf { it.isNotEmpty() }
+    val kind = WizardSourceKind.fromName(saved[KEY_SOURCE_KIND] as? String) ?: return null
+    val label = (saved[KEY_SOURCE_LABEL] as? String)?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    val url = (saved[KEY_SOURCE_URL] as? String)?.trim()?.takeIf { it.isNotEmpty() }
+    val licence = (saved[KEY_SOURCE_LICENCE] as? String)?.trim()?.takeIf { it.isNotEmpty() }
+    val revision = (saved[KEY_SOURCE_REVISION] as? Int)?.takeIf { it > 0 } ?: 1
+    val expected = (saved[KEY_SOURCE_EXPECTED] as? String)?.trim()?.takeIf { it.isNotEmpty() }
+    val sha = (saved[KEY_SOURCE_SHA] as? String)?.trim()?.takeIf { it.isNotEmpty() }
     return WizardSource(
         family = family,
         kind = kind,
@@ -344,11 +344,6 @@ internal sealed interface DefinitionWizardFinish {
     /** Finish an already-stored (or bundled) open-family definition without writing a duplicate. */
     data class ActivateExisting(
         val definitionId: String,
-        val signature: String,
-        val revision: Int,
-        val bundled: Boolean,
-        val source: WizardSource,
-        val unhide: Boolean,
         val allowMismatch: Boolean,
     ) : DefinitionWizardFinish
 }
@@ -459,9 +454,13 @@ internal object DefinitionWizardLogic {
             state.step.title
         }
 
-    /** True when an open-family Review was restored without fetched bytes and must re-fetch. */
-    fun restoreNeedsRefetch(state: DefinitionWizardState): Boolean =
-        state.step == DefinitionWizardStep.REVIEW &&
+    /** True when an open-family Review with a fetchable source has no bytes loaded yet. */
+    fun restoreNeedsRefetch(
+        state: DefinitionWizardState,
+        hasBytes: Boolean = false,
+    ): Boolean =
+        !hasBytes &&
+            state.step == DefinitionWizardStep.REVIEW &&
             state.reviewMode == WizardReviewMode.OPEN_FAMILY &&
             !state.storageShortcut &&
             state.openFamily != null &&
@@ -480,6 +479,21 @@ internal object DefinitionWizardLogic {
         mismatchConfirmed = false,
         reviewMode = WizardReviewMode.FULL,
     )
+
+    private fun resetOpenSelectionContext(state: DefinitionWizardState): DefinitionWizardState =
+        state.copy(
+            step = DefinitionWizardStep.CONTROLLER,
+            source = null,
+            candidates = emptyList(),
+            selectedEntryPath = null,
+            pickedKind = null,
+            pickedFileName = null,
+            pickedUri = null,
+            storageShortcut = false,
+            familyOverride = null,
+            mismatchConfirmed = false,
+            reviewMode = WizardReviewMode.FULL,
+        )
 
     fun selectModel(state: DefinitionWizardState, model: MegaSquirtModel): DefinitionWizardState {
         val clearingOpen = state.openFamily != null || state.speeduinoSource != null || state.source != null
@@ -516,7 +530,6 @@ internal object DefinitionWizardLogic {
     fun selectOpenFamily(state: DefinitionWizardState, family: EcuFamily): DefinitionWizardState {
         if (!family.isOpenFamily()) return state
         if (state.openFamily == family && !state.storageShortcut && state.pickedKind == null) {
-            if (family == EcuFamily.SPEEDUINO) return state
             val resolved = resolveOpenSource(state)
             if (resolved == state.source) return state
             return state.copy(
@@ -525,22 +538,11 @@ internal object DefinitionWizardLogic {
                 reviewMode = WizardReviewMode.FULL,
             )
         }
-        val fresh = state.copy(
-            step = DefinitionWizardStep.CONTROLLER,
+        val fresh = resetOpenSelectionContext(state).copy(
             model = null,
             releaseKey = null,
             openFamily = family,
             speeduinoSource = null,
-            source = null,
-            candidates = emptyList(),
-            selectedEntryPath = null,
-            pickedKind = null,
-            pickedFileName = null,
-            pickedUri = null,
-            storageShortcut = false,
-            familyOverride = null,
-            mismatchConfirmed = false,
-            reviewMode = WizardReviewMode.FULL,
         )
         return fresh.copy(source = resolveOpenSource(fresh))
     }
@@ -560,20 +562,7 @@ internal object DefinitionWizardLogic {
                 reviewMode = WizardReviewMode.FULL,
             )
         }
-        val fresh = state.copy(
-            step = DefinitionWizardStep.CONTROLLER,
-            speeduinoSource = speeduinoSource,
-            source = null,
-            candidates = emptyList(),
-            selectedEntryPath = null,
-            pickedKind = null,
-            pickedFileName = null,
-            pickedUri = null,
-            storageShortcut = false,
-            familyOverride = null,
-            mismatchConfirmed = false,
-            reviewMode = WizardReviewMode.FULL,
-        )
+        val fresh = resetOpenSelectionContext(state).copy(speeduinoSource = speeduinoSource)
         return fresh.copy(source = resolveOpenSource(fresh))
     }
 
@@ -697,59 +686,62 @@ internal object DefinitionWizardLogic {
                 },
             )
         }
+        val detected = knownFamily(clean)
         val base = state.copy(
             connectedSignature = clean,
             mismatchConfirmed = if (sameSignature) state.mismatchConfirmed else false,
         )
-        return when (DefinitionMatching.detectFamily(clean)) {
-            EcuFamily.RUSEFI, EcuFamily.FOME -> {
-                val family = DefinitionMatching.detectFamily(clean)!!
-                selectOpenFamily(base, family)
-            }
+        return when (detected) {
+            EcuFamily.RUSEFI, EcuFamily.FOME -> selectOpenFamily(base, detected)
             EcuFamily.SPEEDUINO -> {
                 val derived = DefinitionAcquisition.upstreamUrl(clean)
+                val opened = selectOpenFamily(base, EcuFamily.SPEEDUINO)
                 if (derived?.family == EcuFamily.SPEEDUINO) {
-                    val opened = selectOpenFamily(base, EcuFamily.SPEEDUINO)
                     selectSpeeduinoSource(opened, SpeeduinoSource.LATEST_UPSTREAM)
                 } else {
-                    base
+                    opened
                 }
             }
-            else -> base
+            else -> state.openFamily?.let { family -> selectOpenFamily(base, family) } ?: base
         }
     }
 
     /** A concise status line for the connected-ECU card, or null without a signature. */
     fun connectedStatus(state: DefinitionWizardState): String? {
         val signature = state.connectedSignature ?: return null
+        val detected = knownFamily(signature)
         val openFamily = state.openFamily
         if (openFamily == null) {
             val prefill = MegaSquirtPackages.prefillForConnectedSignature(signature)
             if (prefill != null) {
                 return "Recognized: ${prefill.family.label} · ${prefill.release.label}"
             }
-            return when (DefinitionMatching.detectFamily(signature)) {
+            return when (detected) {
                 EcuFamily.MS2, EcuFamily.MS3 ->
-                    "Detected ${DefinitionMatching.detectFamily(signature)?.label}; " +
-                        "signature is not in the curated release table."
+                    "Detected ${detected.label}; signature is not in the curated release table."
                 null -> "Signature is not recognized. Choose options manually."
-                else ->
-                    "Detected ${DefinitionMatching.detectFamily(signature)?.label}; " +
-                        "choose the definition source manually."
+                else -> "Detected ${detected.label}; choose the definition source manually."
             }
         }
         val source = state.source
+        val recognized = detected == openFamily
         return when {
             source?.kind == WizardSourceKind.CONNECTED_UPSTREAM ->
                 "Recognized: ${openFamily.label} · ${source.label}"
-            source != null && openFamily == EcuFamily.SPEEDUINO ->
-                "Using curated Speeduino upstream. Choose Bundled or read the ECU again."
-            source != null ->
-                "Detected ${openFamily.label}; no upstream file for this signature, " +
+            source?.kind == WizardSourceKind.BUNDLED ->
+                "Using bundled Speeduino; the connected signature is checked on Review."
+            source != null && recognized ->
+                "Detected ${openFamily.label}; signature is not addressable upstream, " +
                     "using the curated source."
-            openFamily == EcuFamily.SPEEDUINO ->
+            source != null && detected != null ->
+                "Detected ${detected.label} for the connected ECU; using the manually " +
+                    "chosen ${openFamily.label} source."
+            source != null ->
+                "Connected signature not recognized; using the manually chosen " +
+                    "${openFamily.label} source."
+            detected == EcuFamily.SPEEDUINO ->
                 "Detected Speeduino; choose Bundled or Latest upstream."
-            else -> "Signature is not recognized. Choose options manually."
+            else -> "Connected signature not recognized; choose a source or select file from storage."
         }
     }
 
@@ -1028,11 +1020,6 @@ internal object DefinitionWizardLogic {
             val existing = review.existing ?: return DefinitionWizardFinish.Blocked
             return DefinitionWizardFinish.ActivateExisting(
                 definitionId = existing.id,
-                signature = existing.signature,
-                revision = existing.revision,
-                bundled = true,
-                source = review.source,
-                unhide = existing.hidden,
                 allowMismatch = allowMismatch,
             )
         }
@@ -1040,11 +1027,6 @@ internal object DefinitionWizardLogic {
         if (existing != null) {
             return DefinitionWizardFinish.ActivateExisting(
                 definitionId = existing.id,
-                signature = existing.signature,
-                revision = existing.revision,
-                bundled = existing.provenance == DefinitionProvenance.BUNDLED,
-                source = review.source,
-                unhide = existing.hidden,
                 allowMismatch = allowMismatch,
             )
         }
@@ -1124,6 +1106,9 @@ internal object DefinitionWizardLogic {
         existing: EcuDefinition,
     ): DefinitionWizardFinishOutcome {
         if (!existing.hidden) return DefinitionWizardFinishOutcome.Activated(existing)
+        if (existing.provenance != DefinitionProvenance.BUNDLED) {
+            return DefinitionWizardFinishOutcome.Activated(existing)
+        }
         if (!store.unhide(existing.id)) {
             return DefinitionWizardFinishOutcome.Failed(
                 "The bundled definition could not be restored.",

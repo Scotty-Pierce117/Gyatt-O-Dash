@@ -240,7 +240,11 @@ internal fun DefinitionWizard(
         val ready = source != null &&
             loaded?.source == source &&
             (source.isBundled || openHost.bytes != null)
-        if (!ready) {
+        val needsRestoreFetch = DefinitionWizardLogic.restoreNeedsRefetch(
+            state = state,
+            hasBytes = openHost.bytes != null,
+        )
+        if (!ready || needsRestoreFetch) {
             openHost.loadOpenReview(state, advanceToReview = false) {}
         }
     }

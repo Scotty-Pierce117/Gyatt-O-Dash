@@ -364,17 +364,10 @@ private fun OpenReviewFacts(
         contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
     ) {
         Column(modifier = Modifier.fillMaxWidth().padding(12.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    DefinitionWizardLogic.openReviewStatusLabel(review),
-                    modifier = Modifier.weight(1f),
-                    style = MaterialTheme.typography.titleSmall,
-                )
-                InfoHint(
-                    title = "Review status",
-                    detail = DefinitionWizardLogic.openReviewStatusDetail(review),
-                )
-            }
+            Text(
+                DefinitionWizardLogic.openReviewStatusLabel(review),
+                style = MaterialTheme.typography.titleSmall,
+            )
             Text(
                 DefinitionWizardLogic.openReviewStatusDetail(review),
                 style = MaterialTheme.typography.bodySmall,
