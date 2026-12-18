@@ -49,32 +49,39 @@ comparison. There are no background checks.
   Speeduino) are listed. Bundled Speeduino is GPL-2.0; rusEFI and FOME are
   GPL-3.0-or-later and are never redistributed in the APK.
 - MegaSquirt MS2/MS3 definitions are proprietary and are **never** listed,
-  hosted or bundled. Add definitions offers one MegaSquirt MS2/MS3 **definition
-  wizard** card that suggests the firmware package, links to the official
+  hosted or bundled. The general **definition wizard** covers them with a
+  four-step flow that suggests the firmware package, links to the official
   release page and reads the user's own `.zip` or `.ini` on device.
 - Update a revision when an upstream signature gains a new revision; keep old
   signatures listed only while they may still be fetched.
 
 ## The phone's catalogue
 
-The one-tap definitions in the app's Add definitions view are constants in
-`decoder/.../DefinitionCatalogue.kt`; the MegaSquirt wizard's curated package
-table lives in `decoder/.../MegaSquirtPackages.kt`:
+Add definitions shows the Import `.ini`/`.zip` card and **one general ECU
+definition wizard** card; there are no one-tap catalogue cards. The curated
+sources are constants in `decoder/.../DefinitionCatalogue.kt`; the MegaSquirt
+wizard's curated package table lives in `decoder/.../MegaSquirtPackages.kt`:
 
 | Family | Kind | Source |
 |---|---|---|
-| rusEFI | One-tap download | `rusefi.com/online/ini/rusefi/...` (signature-addressed) |
-| FOME | One-tap download | `FOME-Tech/fome-fw` generated board `.ini` |
-| Speeduino | One-tap download | `speeduino/speeduino` `reference/speeduino.ini` |
-| MegaSquirt MS2/MS3 | Definition wizard card | Official `msextra.com` firmware release page; the user's `.zip` or `.ini` is read on device |
+| rusEFI | Definition wizard (open family) | Connected-derived `rusefi.com/online/ini/rusefi/...` URL when recognised; otherwise curated pinned `proteus_f4` build (URL, expected signature, SHA-256) |
+| FOME | Definition wizard (open family) | Connected-derived generated board URL when recognised; otherwise curated `FOME-Tech/fome-fw` master `fome_proteus_f4.ini` (no pin) |
+| Speeduino | Definition wizard (open family) | Explicit choice of **Bundled** (app copy) or **Latest upstream** (`speeduino/speeduino` `reference/speeduino.ini`, or connected-derived) |
+| MegaSquirt MS2/MS3 | Definition wizard (four steps) | Official `msextra.com` firmware release page; the user's `.zip` or `.ini` is read on device |
 
-MegaSquirt MS2/MS3 definitions are never hosted or bundled, and the app never
-downloads a firmware package itself. The Add definitions Import card accepts
-both `.ini` and `.zip` from device storage; a `.zip` lists its `.ini` entries
-and opens the same import confirmation sheet.
+The wizard fetches open-family bytes to memory at Next, verifies checksum,
+signature and family, and writes nothing until Finish; restored open-family
+Review state re-fetches from its saved source descriptor. MegaSquirt MS2/MS3
+definitions are never hosted or bundled, and the app never downloads a
+firmware package itself. The Add definitions Import card accepts both `.ini`
+and `.zip` from device storage; a `.zip` lists its `.ini` entries and opens
+the same import confirmation sheet.
 
 Connected-ECU lookups derive the signature-addressed URL from the reported
-signature for rusEFI, FOME and Speeduino. A connected MegaSquirt MS2/MS3 ECU
-opens the **definition wizard** with the reported signature prefilled where the
-curated release table recognizes it; there is no generic downloads-page
-auto-open. Direct import from device remains available.
+signature for rusEFI, FOME and Speeduino. Every connected acquisition path
+routes through the **definition wizard** prefilled with the reported signature:
+the connected card's Upstream and FirmwarePage branches open it with **Add this
+definition**, and the mismatch dialog/auto-add effect does the same; there is
+no silent direct upstream fetch from the connected card. Manual import for an
+unaddressed signature keeps the direct `.ini` picker with its expected-signature
+guard, and stored matches keep the Switch actions.

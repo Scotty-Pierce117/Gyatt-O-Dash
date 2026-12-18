@@ -1,18 +1,28 @@
 package dev.gyattodash.app
 
+import dev.gyattodash.decoder.DefinitionAcquisition
+import dev.gyattodash.decoder.DefinitionCatalogue
+import dev.gyattodash.decoder.DefinitionMatching
+import dev.gyattodash.decoder.DefinitionProvenance
+import dev.gyattodash.decoder.EcuDefinition
+import dev.gyattodash.decoder.EcuDefinitionsStore
 import dev.gyattodash.decoder.EcuFamily
 import dev.gyattodash.decoder.ImportReview
 import dev.gyattodash.decoder.ImportReviewResult
+import dev.gyattodash.decoder.IniDefinitionParser
 import dev.gyattodash.decoder.MegaSquirtModel
 import dev.gyattodash.decoder.MegaSquirtPackages
 import dev.gyattodash.decoder.MegaSquirtRelease
 import dev.gyattodash.decoder.PackageIniCandidate
+import dev.gyattodash.decoder.ChannelManifest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 
 /**
  * Issue #110 pure definition wizard seams: model/release gating, connected
@@ -21,6 +31,44 @@ import org.junit.Test
  * state round-trip.
  */
 class DefinitionWizardLogicTest {
+
+    @get:Rule
+    val tmp = TemporaryFolder()
+
+    private val rusefiSignature = "rusEFI master.2026.12.16.proteus_f4.3987388026"
+    private val fomeSignature = "rusEFI (fome) master.2026.12.16.proteus_f4.3987388026"
+    private val speeduinoSignature = "speeduino 202501"
+
+    private fun iniText(signature: String, blockSize: Int = 16): String = """
+        [MegaTune]
+            signature = "$signature"
+
+        [OutputChannels]
+            ochBlockSize = $blockSize
+            rpm = scalar, U16, 0, "RPM", 1, 0
+    """.trimIndent()
+
+    private fun storedDefinition(
+        id: String,
+        signature: String,
+        family: EcuFamily = EcuFamily.RUSEFI,
+        revision: Int = 1,
+        provenance: DefinitionProvenance = DefinitionProvenance.DOWNLOADED,
+        hidden: Boolean = false,
+    ): EcuDefinition = EcuDefinition(
+        id = id,
+        family = family,
+        name = id,
+        signature = signature,
+        revision = revision,
+        provenance = provenance,
+        sourceUrl = "https://example.com/$id.ini",
+        licence = DefinitionAcquisition.LICENCE_RUSEFI,
+        channels = ChannelManifest(blockSize = 16, entries = emptyList()),
+        channelCount = 1,
+        addedAt = "2026-12-18T00:00:00Z",
+        hidden = hidden,
+    )
 
     private fun supportedPair(): Pair<MegaSquirtModel, MegaSquirtRelease> {
         for (release in MegaSquirtPackages.releases) {
@@ -173,7 +221,14 @@ class DefinitionWizardLogicTest {
             EcuFamily.MS2,
             DefinitionWizardLogic.knownFamily("MS2/Extra 3.4.4 release"),
         )
-        assertNull(DefinitionWizardLogic.knownFamily("rusEFI master.2026.12.16.proteus_f4.1"))
+        assertEquals(
+            "the generalized wizard recognizes open families too",
+            EcuFamily.RUSEFI,
+            DefinitionWizardLogic.knownFamily("rusEFI master.2026.12.16.proteus_f4.1"),
+        )
+        assertEquals(EcuFamily.FOME, DefinitionWizardLogic.knownFamily("rusEFI (fome) master.2026.12.16.proteus_f4.1"))
+        assertEquals(EcuFamily.SPEEDUINO, DefinitionWizardLogic.knownFamily("speeduino 202501"))
+        assertNull(DefinitionWizardLogic.knownFamily("unrecognized 9.9.9"))
 
         val (model, release) = supportedPair()
         val manual = DefinitionWizardLogic.selectRelease(
@@ -631,5 +686,793 @@ class DefinitionWizardLogicTest {
         assertTrue(partial.candidates.isEmpty())
         assertNull("dangling selected entry is dropped", partial.selectedEntryPath)
         assertTrue(partial.storageShortcut)
+    }
+
+    @Test
+    fun `open family selection gates picks clears incompatible state and resolves curated sources`() {
+        assertEquals(
+            "non-open families cannot be selected through the open-family chooser",
+            DefinitionWizardState.EMPTY,
+            DefinitionWizardLogic.selectOpenFamily(DefinitionWizardState.EMPTY, EcuFamily.MS3),
+        )
+        assertEquals(
+            DefinitionWizardState.EMPTY,
+            DefinitionWizardLogic.selectOpenFamily(DefinitionWizardState.EMPTY, EcuFamily.DERIVED),
+        )
+
+        val rus = DefinitionWizardLogic.selectOpenFamily(DefinitionWizardState.EMPTY, EcuFamily.RUSEFI)
+        assertEquals(EcuFamily.RUSEFI, rus.openFamily)
+        assertNull(rus.model)
+        assertNull(rus.releaseKey)
+        assertNull(rus.speeduinoSource)
+        assertEquals(DefinitionWizardStep.CONTROLLER, rus.step)
+        assertEquals(WizardReviewMode.FULL, rus.reviewMode)
+        assertTrue(DefinitionWizardLogic.canGoNext(rus))
+        val rusSource = rus.source!!
+        assertEquals(EcuFamily.RUSEFI, rusSource.family)
+        assertEquals(WizardSourceKind.CURATED_DOWNLOAD, rusSource.kind)
+        assertEquals(DefinitionCatalogue.RUSEFI_INI_URL, rusSource.url)
+        assertEquals(DefinitionCatalogue.RUSEFI_INI_SIGNATURE, rusSource.expectedSignature)
+        assertEquals(DefinitionCatalogue.RUSEFI_INI_SHA256, rusSource.sha256)
+        assertEquals(1, rusSource.revision)
+        assertEquals(DefinitionAcquisition.LICENCE_RUSEFI, rusSource.licence)
+        assertTrue("curated source is clearly labelled", rusSource.label.contains("Curated"))
+        assertTrue(rusSource.requiresFetch)
+        assertFalse(rusSource.isBundled)
+        assertFalse(rusSource.fromConnected)
+
+        val fome = DefinitionWizardLogic.selectOpenFamily(rus, EcuFamily.FOME)
+        val fomeSource = fome.source!!
+        assertEquals(EcuFamily.FOME, fome.openFamily)
+        assertEquals(WizardSourceKind.CURATED_DOWNLOAD, fomeSource.kind)
+        assertEquals(DefinitionCatalogue.FOME_INI_URL, fomeSource.url)
+        assertNull("curated FOME has no pinned signature", fomeSource.expectedSignature)
+        assertNull("curated FOME has no pinned checksum", fomeSource.sha256)
+        assertEquals(1, fomeSource.revision)
+        assertEquals(DefinitionAcquisition.LICENCE_FOME, fomeSource.licence)
+        assertTrue(fomeSource.label.contains("Curated"))
+
+        // Switching selection drops any package/review context from the other family.
+        val dirty = rus.copy(
+            step = DefinitionWizardStep.REVIEW,
+            reviewMode = WizardReviewMode.OPEN_FAMILY,
+            candidates = listOf(candidate("ms3.ini")),
+            selectedEntryPath = "package/ms3.ini",
+            pickedKind = WizardPickKind.ZIP,
+            pickedFileName = "ms3.zip",
+            pickedUri = "content://ms3.zip",
+            storageShortcut = true,
+            familyOverride = EcuFamily.MS2,
+            mismatchConfirmed = true,
+        )
+        val switched = DefinitionWizardLogic.selectOpenFamily(dirty, EcuFamily.FOME)
+        assertEquals(DefinitionWizardStep.CONTROLLER, switched.step)
+        assertEquals(WizardReviewMode.FULL, switched.reviewMode)
+        assertTrue(switched.candidates.isEmpty())
+        assertNull(switched.selectedEntryPath)
+        assertNull(switched.pickedKind)
+        assertNull(switched.pickedFileName)
+        assertNull(switched.pickedUri)
+        assertFalse(switched.storageShortcut)
+        assertNull(switched.familyOverride)
+        assertFalse(switched.mismatchConfirmed)
+
+        // Picking a MegaSquirt model clears the open family and its source.
+        val (model, release) = supportedPair()
+        val withMs = DefinitionWizardLogic.selectRelease(
+            DefinitionWizardLogic.selectModel(switched, model),
+            release.key,
+        )
+        assertNull(withMs.openFamily)
+        assertNull(withMs.speeduinoSource)
+        assertNull(withMs.source)
+        assertEquals(release.key, withMs.releaseKey)
+        val backToOpen = DefinitionWizardLogic.selectOpenFamily(withMs, EcuFamily.RUSEFI)
+        assertNull(backToOpen.model)
+        assertNull(backToOpen.releaseKey)
+        assertEquals(EcuFamily.RUSEFI, backToOpen.openFamily)
+        assertNotNull(backToOpen.source)
+    }
+
+    @Test
+    fun `speeduino requires an explicit source choice and resolves bundled or curated upstream`() {
+        val speed = DefinitionWizardLogic.selectOpenFamily(DefinitionWizardState.EMPTY, EcuFamily.SPEEDUINO)
+        assertEquals(EcuFamily.SPEEDUINO, speed.openFamily)
+        assertNull("no default Speeduino source selection", speed.speeduinoSource)
+        assertNull(speed.source)
+        assertFalse("Next disabled until a source is chosen", DefinitionWizardLogic.canGoNext(speed))
+        assertEquals(speed, DefinitionWizardLogic.next(speed))
+        assertEquals("cannot advance without a source", speed, DefinitionWizardLogic.openFetchSucceeded(speed))
+
+        val bundled = DefinitionWizardLogic.selectSpeeduinoSource(speed, SpeeduinoSource.BUNDLED)
+        assertEquals(SpeeduinoSource.BUNDLED, bundled.speeduinoSource)
+        val bundledSource = bundled.source!!
+        assertEquals(WizardSourceKind.BUNDLED, bundledSource.kind)
+        assertEquals(EcuFamily.SPEEDUINO, bundledSource.family)
+        assertTrue(bundledSource.isBundled)
+        assertFalse(bundledSource.requiresFetch)
+        assertNull(bundledSource.url)
+        assertNull(bundledSource.expectedSignature)
+        assertEquals(DefinitionAcquisition.LICENCE_SPEEDUINO, bundledSource.licence)
+        assertEquals(1, bundledSource.revision)
+        assertTrue(DefinitionWizardLogic.canGoNext(bundled))
+
+        val latest = DefinitionWizardLogic.selectSpeeduinoSource(speed, SpeeduinoSource.LATEST_UPSTREAM)
+        assertEquals(SpeeduinoSource.LATEST_UPSTREAM, latest.speeduinoSource)
+        val latestSource = latest.source!!
+        assertEquals(WizardSourceKind.CURATED_DOWNLOAD, latestSource.kind)
+        assertEquals(DefinitionCatalogue.SPEEDUINO_INI_URL, latestSource.url)
+        assertNull(latestSource.expectedSignature)
+        assertNull(latestSource.sha256)
+        assertEquals(DefinitionAcquisition.LICENCE_SPEEDUINO, latestSource.licence)
+        assertTrue(latestSource.requiresFetch)
+        assertTrue(DefinitionWizardLogic.canGoNext(latest))
+
+        val confirmed = DefinitionWizardLogic.confirmMismatch(latest)
+        assertTrue(confirmed.mismatchConfirmed)
+        assertEquals(
+            "re-selecting the same source keeps confirmation",
+            confirmed,
+            DefinitionWizardLogic.selectSpeeduinoSource(confirmed, SpeeduinoSource.LATEST_UPSTREAM),
+        )
+        val changed = DefinitionWizardLogic.selectSpeeduinoSource(confirmed, SpeeduinoSource.BUNDLED)
+        assertFalse("changing source clears mismatch confirmation", changed.mismatchConfirmed)
+        assertEquals(SpeeduinoSource.BUNDLED, changed.speeduinoSource)
+    }
+
+    @Test
+    fun `connected prefill selects families sources and keeps overridable manual choices`() {
+        val rus = DefinitionWizardLogic.applyConnectedSignature(
+            DefinitionWizardState.EMPTY,
+            rusefiSignature,
+        )
+        assertEquals(rusefiSignature, rus.connectedSignature)
+        assertEquals(EcuFamily.RUSEFI, rus.openFamily)
+        val derivedRus = DefinitionAcquisition.upstreamUrl(rusefiSignature)!!
+        assertEquals(EcuFamily.RUSEFI, derivedRus.family)
+        val rusSource = rus.source!!
+        assertEquals(WizardSourceKind.CONNECTED_UPSTREAM, rusSource.kind)
+        assertEquals(derivedRus.url, rusSource.url)
+        assertEquals(rusefiSignature, rusSource.expectedSignature)
+        assertEquals(DefinitionAcquisition.LICENCE_RUSEFI, rusSource.licence)
+        assertEquals(1, rusSource.revision)
+        assertNull(rusSource.sha256)
+        assertTrue(rusSource.label.contains("connected", ignoreCase = true))
+        assertTrue(DefinitionWizardLogic.canGoNext(rus))
+
+        val fome = DefinitionWizardLogic.applyConnectedSignature(DefinitionWizardState.EMPTY, fomeSignature)
+        assertEquals(EcuFamily.FOME, fome.openFamily)
+        val derivedFome = DefinitionAcquisition.upstreamUrl(fomeSignature)!!
+        assertEquals(EcuFamily.FOME, derivedFome.family)
+        val fomeSource = fome.source!!
+        assertEquals(WizardSourceKind.CONNECTED_UPSTREAM, fomeSource.kind)
+        assertEquals(derivedFome.url, fomeSource.url)
+        assertEquals(fomeSignature, fomeSource.expectedSignature)
+        assertEquals(DefinitionAcquisition.LICENCE_FOME, fomeSource.licence)
+        assertEquals(1, fomeSource.revision)
+        assertNull(fomeSource.sha256)
+
+        val speed = DefinitionWizardLogic.applyConnectedSignature(
+            DefinitionWizardState.EMPTY,
+            speeduinoSignature,
+        )
+        assertEquals(EcuFamily.SPEEDUINO, speed.openFamily)
+        assertEquals(SpeeduinoSource.LATEST_UPSTREAM, speed.speeduinoSource)
+        val derivedSpeed = DefinitionAcquisition.upstreamUrl(speeduinoSignature)!!
+        assertEquals(EcuFamily.SPEEDUINO, derivedSpeed.family)
+        val speedSource = speed.source!!
+        assertEquals(WizardSourceKind.CONNECTED_UPSTREAM, speedSource.kind)
+        assertEquals(derivedSpeed.url, speedSource.url)
+        assertEquals(speeduinoSignature, speedSource.expectedSignature)
+        assertEquals(DefinitionAcquisition.LICENCE_SPEEDUINO, speedSource.licence)
+        assertTrue(DefinitionWizardLogic.canGoNext(speed))
+        val switchedToBundled = DefinitionWizardLogic.selectSpeeduinoSource(speed, SpeeduinoSource.BUNDLED)
+        assertEquals(SpeeduinoSource.BUNDLED, switchedToBundled.speeduinoSource)
+        assertEquals(WizardSourceKind.BUNDLED, switchedToBundled.source?.kind)
+        assertEquals("prefill stays overridable", speeduinoSignature, switchedToBundled.connectedSignature)
+
+        // Malformed/unaddressable rusEFI signature falls back to the curated source but records it.
+        val malformed = "rusEFI borked"
+        assertNull(DefinitionAcquisition.upstreamUrl(malformed))
+        val fallback = DefinitionWizardLogic.applyConnectedSignature(
+            DefinitionWizardState.EMPTY,
+            malformed,
+        )
+        assertEquals(malformed, fallback.connectedSignature)
+        assertEquals(EcuFamily.RUSEFI, fallback.openFamily)
+        val fallbackSource = fallback.source!!
+        assertEquals(WizardSourceKind.CURATED_DOWNLOAD, fallbackSource.kind)
+        assertEquals(DefinitionCatalogue.RUSEFI_INI_URL, fallbackSource.url)
+        assertEquals(DefinitionCatalogue.RUSEFI_INI_SIGNATURE, fallbackSource.expectedSignature)
+        assertEquals(DefinitionCatalogue.RUSEFI_INI_SHA256, fallbackSource.sha256)
+        assertTrue(DefinitionWizardLogic.isSignatureMismatch(fallback, DefinitionCatalogue.RUSEFI_INI_SIGNATURE))
+
+        // An unaddressable speeduino signature records the signature without forcing a source.
+        val unaddressableSpeed = DefinitionWizardLogic.applyConnectedSignature(
+            DefinitionWizardState.EMPTY,
+            "speeduino",
+        )
+        assertEquals("speeduino", unaddressableSpeed.connectedSignature)
+        assertNull(unaddressableSpeed.openFamily)
+        assertNull(unaddressableSpeed.source)
+        assertTrue(
+            DefinitionWizardLogic.connectedStatus(unaddressableSpeed)
+                ?.contains("Speeduino", ignoreCase = true) == true,
+        )
+
+        // Unknown signature keeps a manual open-family choice and records the signature.
+        val manualFome = DefinitionWizardLogic.selectOpenFamily(DefinitionWizardState.EMPTY, EcuFamily.FOME)
+        val unknown = DefinitionWizardLogic.applyConnectedSignature(manualFome, "unrecognized 9.9.9")
+        assertEquals("unrecognized 9.9.9", unknown.connectedSignature)
+        assertEquals(EcuFamily.FOME, unknown.openFamily)
+        assertEquals(manualFome.source, unknown.source)
+        assertTrue(
+            DefinitionWizardLogic.connectedStatus(unknown)
+                ?.contains("not recognized", ignoreCase = true) == true ||
+                DefinitionWizardLogic.connectedStatus(unknown)
+                    ?.contains("Detected", ignoreCase = true) == true,
+        )
+
+        // Applying an open signature over a MegaSquirt choice clears model/release; a
+        // MegaSquirt signature clears the open family and source.
+        val (model, release) = supportedPair()
+        val ms = DefinitionWizardLogic.selectRelease(
+            DefinitionWizardLogic.selectModel(DefinitionWizardState.EMPTY, model),
+            release.key,
+        )
+        val openOverMs = DefinitionWizardLogic.applyConnectedSignature(ms, rusefiSignature)
+        assertNull(openOverMs.model)
+        assertNull(openOverMs.releaseKey)
+        assertEquals(EcuFamily.RUSEFI, openOverMs.openFamily)
+        val msOverOpen = DefinitionWizardLogic.applyConnectedSignature(
+            DefinitionWizardLogic.selectOpenFamily(DefinitionWizardState.EMPTY, EcuFamily.RUSEFI),
+            "MS3 Format 0601.16P",
+        )
+        assertNull(msOverOpen.openFamily)
+        assertNull(msOverOpen.source)
+        assertEquals("ms3-1.6.2", msOverOpen.releaseKey)
+        assertEquals("MS3 Format 0601.16P", msOverOpen.connectedSignature)
+    }
+
+    @Test
+    fun `adaptive progress titles and back chain follow the chosen family flow`() {
+        val rus = DefinitionWizardLogic.selectOpenFamily(DefinitionWizardState.EMPTY, EcuFamily.RUSEFI)
+        assertEquals(2, DefinitionWizardLogic.totalSteps(rus))
+        assertEquals(1, DefinitionWizardLogic.stepNumber(rus))
+        assertEquals("Step 1 of 2", DefinitionWizardLogic.progressLabel(rus))
+        assertEquals("ECU & source", DefinitionWizardLogic.stepTitle(rus))
+        assertEquals(0.5f, DefinitionWizardLogic.progressFraction(rus), 0.0001f)
+
+        // Next on an open-family controller step is host-driven: the fetch success transition advances.
+        assertEquals(rus, DefinitionWizardLogic.next(rus))
+        val failed = DefinitionWizardLogic.openFetchFailed(rus.copy(step = DefinitionWizardStep.REVIEW))
+        assertEquals(DefinitionWizardStep.CONTROLLER, failed.step)
+        assertEquals(WizardReviewMode.FULL, failed.reviewMode)
+
+        val review = DefinitionWizardLogic.openFetchSucceeded(rus)
+        assertEquals(DefinitionWizardStep.REVIEW, review.step)
+        assertEquals(WizardReviewMode.OPEN_FAMILY, review.reviewMode)
+        assertEquals(2, DefinitionWizardLogic.stepNumber(review))
+        assertEquals("Step 2 of 2", DefinitionWizardLogic.progressLabel(review))
+        assertEquals("Review & activate", DefinitionWizardLogic.stepTitle(review))
+        assertEquals(1f, DefinitionWizardLogic.progressFraction(review), 0.0001f)
+        assertEquals("review does not advance with Next", review, DefinitionWizardLogic.next(review))
+
+        val back = DefinitionWizardLogic.back(review) as DefinitionWizardBack.Moved
+        assertEquals(DefinitionWizardStep.CONTROLLER, back.state.step)
+        assertEquals(WizardReviewMode.FULL, back.state.reviewMode)
+        assertEquals(EcuFamily.RUSEFI, back.state.openFamily)
+        assertEquals(DefinitionWizardBack.Exit, DefinitionWizardLogic.back(back.state))
+
+        // Speeduino uses the same two-step flow once a source is picked.
+        val bundled = DefinitionWizardLogic.selectSpeeduinoSource(
+            DefinitionWizardLogic.selectOpenFamily(DefinitionWizardState.EMPTY, EcuFamily.SPEEDUINO),
+            SpeeduinoSource.BUNDLED,
+        )
+        val speedReview = DefinitionWizardLogic.openFetchSucceeded(bundled)
+        assertEquals(DefinitionWizardStep.REVIEW, speedReview.step)
+        assertEquals("Step 2 of 2", DefinitionWizardLogic.progressLabel(speedReview))
+        assertEquals(
+            DefinitionWizardStep.CONTROLLER,
+            (DefinitionWizardLogic.back(speedReview) as DefinitionWizardBack.Moved).state.step,
+        )
+
+        // MegaSquirt keeps its four steps and existing titles.
+        val (model, release) = expectedPair()
+        var ms = DefinitionWizardLogic.selectRelease(
+            DefinitionWizardLogic.selectModel(DefinitionWizardState.EMPTY, model),
+            release.key,
+        )
+        assertEquals(4, DefinitionWizardLogic.totalSteps(ms))
+        assertEquals("Step 1 of 4", DefinitionWizardLogic.progressLabel(ms))
+        assertEquals("Controller & firmware", DefinitionWizardLogic.stepTitle(ms))
+        ms = DefinitionWizardLogic.next(ms)
+        assertEquals("Step 2 of 4", DefinitionWizardLogic.progressLabel(ms))
+        assertEquals("Firmware package", DefinitionWizardLogic.stepTitle(ms))
+        assertNull(ms.openFamily)
+        assertEquals(WizardReviewMode.FULL, ms.reviewMode)
+
+        // Storage shortcuts clear any open-family selection and stay on the full review path.
+        val openState = DefinitionWizardLogic.selectOpenFamily(DefinitionWizardState.EMPTY, EcuFamily.RUSEFI)
+        val single = DefinitionWizardLogic.applySingleIni(openState, "custom.ini", "content://custom")
+        assertEquals(DefinitionWizardStep.REVIEW, single.step)
+        assertEquals(WizardReviewMode.FULL, single.reviewMode)
+        assertNull(single.openFamily)
+        assertNull(single.source)
+        assertTrue(single.storageShortcut)
+        assertEquals("Step 4 of 4", DefinitionWizardLogic.progressLabel(single))
+        val singleBack = DefinitionWizardLogic.back(single) as DefinitionWizardBack.Moved
+        assertEquals(DefinitionWizardStep.CONTROLLER, singleBack.state.step)
+        assertEquals(DefinitionWizardBack.Exit, DefinitionWizardLogic.back(singleBack.state))
+
+        val zip = DefinitionWizardLogic.applyPickedZip(
+            openState,
+            "all.zip",
+            "content://all",
+            listOf(candidate("one.ini", signature = "sig-1")),
+            storageShortcut = true,
+        )
+        assertEquals(DefinitionWizardStep.DEFINITION, zip.step)
+        assertEquals(WizardReviewMode.FULL, zip.reviewMode)
+        assertNull(zip.openFamily)
+        assertNull(zip.source)
+        assertTrue(zip.storageShortcut)
+        assertEquals("Step 3 of 4", DefinitionWizardLogic.progressLabel(zip))
+        val zipBack = DefinitionWizardLogic.back(zip) as DefinitionWizardBack.Moved
+        assertEquals(DefinitionWizardStep.CONTROLLER, zipBack.state.step)
+    }
+
+    @Test
+    fun `open fetched review builds facts status and finish decisions for new existing and bundled`() {
+        val rus = DefinitionWizardLogic.selectOpenFamily(DefinitionWizardState.EMPTY, EcuFamily.RUSEFI)
+        val review = DefinitionWizardLogic.buildOpenFetchedReview(
+            state = rus,
+            signature = rusefiSignature,
+            channelCount = 12,
+            blockSize = 48,
+            definitions = emptyList(),
+            finalSourceUrl = "https://final.example/rusefi.ini",
+        )!!
+        assertEquals(rusefiSignature, review.signature)
+        assertEquals(12, review.channelCount)
+        assertEquals(48, review.blockSize)
+        assertEquals(EcuFamily.RUSEFI, review.family)
+        assertEquals(rus.source, review.source)
+        assertEquals("https://final.example/rusefi.ini", review.finalSourceUrl)
+        assertFalse(review.bundled)
+        assertNull(review.existing)
+        assertEquals(OpenReviewStatus.NEW, review.status)
+        assertEquals("New definition", DefinitionWizardLogic.openReviewStatusLabel(review))
+        assertTrue(DefinitionWizardLogic.openReviewStatusDetail(review).contains("revision 1"))
+        assertEquals("Import & activate", DefinitionWizardLogic.openPrimaryLabel(review))
+
+        val reviewState = DefinitionWizardLogic.openFetchSucceeded(rus)
+        assertEquals(DefinitionWizardStep.REVIEW, reviewState.step)
+        assertEquals(WizardReviewMode.OPEN_FAMILY, reviewState.reviewMode)
+        val newDecision = DefinitionWizardLogic.openFinishDecision(reviewState, review)
+        val imported = newDecision as DefinitionWizardFinish.ImportDownloaded
+        assertEquals(EcuFamily.RUSEFI, imported.family)
+        assertEquals(rus.source, imported.source)
+        assertEquals(rusefiSignature, imported.signature)
+        assertEquals(1, imported.revision)
+        assertEquals("https://final.example/rusefi.ini", imported.sourceUrl)
+        assertFalse(imported.allowMismatch)
+
+        // Existing same-signature definitions: newest revision wins, including hidden ones.
+        val definitions = listOf(
+            storedDefinition("old", "RUSEFI MASTER...", revision = 1),
+            storedDefinition("newest", "RUS Efi Mismatch", revision = 1),
+            storedDefinition("rev2", rusefiSignature, revision = 2),
+            storedDefinition("rev3-hidden", rusefiSignature, revision = 3, hidden = true),
+            storedDefinition("other", "different signature", revision = 9),
+        )
+        val existingReview = DefinitionWizardLogic.buildOpenFetchedReview(
+            state = rus,
+            signature = rusefiSignature,
+            channelCount = 12,
+            blockSize = 48,
+            definitions = definitions,
+        )!!
+        assertEquals(OpenReviewStatus.ALREADY_INSTALLED, existingReview.status)
+        assertEquals("rev3-hidden", existingReview.existing?.id)
+        assertEquals("Already installed at revision 3", DefinitionWizardLogic.openReviewStatusLabel(existingReview))
+        assertTrue(DefinitionWizardLogic.openReviewStatusDetail(existingReview).contains("no duplicate", ignoreCase = true))
+        assertEquals("Activate", DefinitionWizardLogic.openPrimaryLabel(existingReview))
+        val existingDecision = DefinitionWizardLogic.openFinishDecision(reviewState, existingReview)
+        val activate = existingDecision as DefinitionWizardFinish.ActivateExisting
+        assertEquals("rev3-hidden", activate.definitionId)
+        assertEquals(rusefiSignature, activate.signature)
+        assertEquals(3, activate.revision)
+        assertFalse(activate.bundled)
+        assertTrue("hidden bundled/definition is unhidden before activation", activate.unhide)
+        assertFalse(activate.allowMismatch)
+
+        // Bundled Speeduino review resolves the stored bundled definition.
+        val bundledState = DefinitionWizardLogic.selectSpeeduinoSource(
+            DefinitionWizardLogic.selectOpenFamily(DefinitionWizardState.EMPTY, EcuFamily.SPEEDUINO),
+            SpeeduinoSource.BUNDLED,
+        )
+        val bundled = storedDefinition(
+            id = "bundled-speeduino",
+            signature = speeduinoSignature,
+            family = EcuFamily.SPEEDUINO,
+            provenance = DefinitionProvenance.BUNDLED,
+            hidden = true,
+        )
+        val bundledReview = DefinitionWizardLogic.buildOpenBundledReview(
+            state = bundledState,
+            definitions = listOf(storedDefinition("other", "other"), bundled),
+        )!!
+        assertEquals(OpenReviewStatus.BUNDLED, bundledReview.status)
+        assertEquals("Bundled with the app", DefinitionWizardLogic.openReviewStatusLabel(bundledReview))
+        assertTrue(DefinitionWizardLogic.openReviewStatusDetail(bundledReview).contains("no duplicate", ignoreCase = true))
+        assertEquals("Activate", DefinitionWizardLogic.openPrimaryLabel(bundledReview))
+        assertEquals(speeduinoSignature, bundledReview.signature)
+        assertEquals(bundled.id, bundledReview.existing?.id)
+        assertTrue(bundledReview.bundled)
+        val bundledReviewState = DefinitionWizardLogic.openFetchSucceeded(bundledState)
+        val bundledDecision = DefinitionWizardLogic.openFinishDecision(
+            bundledReviewState,
+            bundledReview,
+        ) as DefinitionWizardFinish.ActivateExisting
+        assertTrue(bundledDecision.bundled)
+        assertEquals(bundled.id, bundledDecision.definitionId)
+        assertTrue(bundledDecision.unhide)
+
+        // Missing bundled definition blocks finish.
+        assertNull(
+            DefinitionWizardLogic.buildOpenBundledReview(
+                bundledState,
+                listOf(storedDefinition("other", "other")),
+            ),
+        )
+        assertEquals(
+            DefinitionWizardFinish.Blocked,
+            DefinitionWizardLogic.openFinishDecision(bundledReviewState, null),
+        )
+        assertEquals(
+            DefinitionWizardFinish.Blocked,
+            DefinitionWizardLogic.openFinishDecision(
+                DefinitionWizardState.EMPTY,
+                review,
+            ),
+        )
+    }
+
+    @Test
+    fun `open mismatch requires explicit confirmation and source or family change clears it`() {
+        val manual = DefinitionWizardLogic.applyConnectedSignature(
+            DefinitionWizardState.EMPTY,
+            "unrecognized 9.9.9",
+        )
+        val rus = DefinitionWizardLogic.selectOpenFamily(manual, EcuFamily.RUSEFI)
+        val fetched = DefinitionWizardLogic.buildOpenFetchedReview(
+            state = rus,
+            signature = rusefiSignature,
+            channelCount = 10,
+            blockSize = 32,
+            definitions = emptyList(),
+        )!!
+        val reviewState = DefinitionWizardLogic.openFetchSucceeded(rus)
+        assertTrue(DefinitionWizardLogic.isSignatureMismatch(reviewState, fetched.signature))
+        assertEquals(
+            DefinitionWizardFinish.ConfirmMismatch,
+            DefinitionWizardLogic.openFinishDecision(reviewState, fetched),
+        )
+        val confirmed = DefinitionWizardLogic.confirmMismatch(reviewState)
+        val confirmedImport = DefinitionWizardLogic.openFinishDecision(confirmed, fetched)
+        val imported = confirmedImport as DefinitionWizardFinish.ImportDownloaded
+        assertTrue(imported.allowMismatch)
+
+        val existing = DefinitionWizardLogic.buildOpenFetchedReview(
+            state = rus,
+            signature = rusefiSignature,
+            channelCount = 10,
+            blockSize = 32,
+            definitions = listOf(storedDefinition("existing", rusefiSignature)),
+        )!!
+        assertEquals(
+            DefinitionWizardFinish.ConfirmMismatch,
+            DefinitionWizardLogic.openFinishDecision(reviewState, existing),
+        )
+        val confirmedExisting = DefinitionWizardLogic.openFinishDecision(
+            DefinitionWizardLogic.confirmMismatch(reviewState),
+            existing,
+        ) as DefinitionWizardFinish.ActivateExisting
+        assertTrue(confirmedExisting.allowMismatch)
+
+        val bundledChoice = DefinitionWizardLogic.selectSpeeduinoSource(
+            DefinitionWizardLogic.selectOpenFamily(
+                DefinitionWizardLogic.applyConnectedSignature(
+                    DefinitionWizardState.EMPTY,
+                    "unrecognized 9.9.9",
+                ),
+                EcuFamily.SPEEDUINO,
+            ),
+            SpeeduinoSource.BUNDLED,
+        )
+        val bundledReview = DefinitionWizardLogic.buildOpenBundledReview(
+            bundledChoice,
+            listOf(
+                storedDefinition(
+                    "bundled-speeduino",
+                    speeduinoSignature,
+                    EcuFamily.SPEEDUINO,
+                    provenance = DefinitionProvenance.BUNDLED,
+                ),
+            ),
+        )!!
+        val bundledState = DefinitionWizardLogic.openFetchSucceeded(bundledChoice)
+        assertEquals(
+            DefinitionWizardFinish.ConfirmMismatch,
+            DefinitionWizardLogic.openFinishDecision(bundledState, bundledReview),
+        )
+        val bundledConfirmed = DefinitionWizardLogic.openFinishDecision(
+            DefinitionWizardLogic.confirmMismatch(bundledState),
+            bundledReview,
+        ) as DefinitionWizardFinish.ActivateExisting
+        assertTrue(bundledConfirmed.allowMismatch)
+
+        // Changing source/family/connected signature drops confirmation.
+        val switchedSource = DefinitionWizardLogic.selectSpeeduinoSource(
+            DefinitionWizardLogic.confirmMismatch(bundledState),
+            SpeeduinoSource.LATEST_UPSTREAM,
+        )
+        assertFalse(switchedSource.mismatchConfirmed)
+        assertEquals(DefinitionWizardStep.CONTROLLER, switchedSource.step)
+        val switchedReviewState = DefinitionWizardLogic.openFetchSucceeded(switchedSource)
+        val switchedReview = DefinitionWizardLogic.buildOpenFetchedReview(
+            state = switchedSource,
+            signature = speeduinoSignature,
+            channelCount = 10,
+            blockSize = 32,
+            definitions = emptyList(),
+        )!!
+        assertEquals(
+            "a new source must require mismatch confirmation again",
+            DefinitionWizardFinish.ConfirmMismatch,
+            DefinitionWizardLogic.openFinishDecision(switchedReviewState, switchedReview),
+        )
+        assertFalse(
+            DefinitionWizardLogic.selectOpenFamily(
+                DefinitionWizardLogic.confirmMismatch(reviewState),
+                EcuFamily.FOME,
+            ).mismatchConfirmed,
+        )
+        assertFalse(
+            DefinitionWizardLogic.applyConnectedSignature(
+                DefinitionWizardLogic.confirmMismatch(reviewState),
+                "MS3 Format 0601.16P",
+            ).mismatchConfirmed,
+        )
+        assertEquals(WizardSourceKind.CURATED_DOWNLOAD, rus.source?.kind)
+    }
+
+    @Test
+    fun `finishing open definitions writes downloaded provenance or activates existing and bundled records`() {
+        val signature = DefinitionCatalogue.RUSEFI_INI_SIGNATURE
+        val text = iniText(signature)
+        val parsed = IniDefinitionParser.parse(text)
+        val bytes = text.toByteArray(Charsets.UTF_8)
+        val state = DefinitionWizardLogic.selectOpenFamily(DefinitionWizardState.EMPTY, EcuFamily.RUSEFI)
+        val review = DefinitionWizardLogic.buildOpenFetchedReview(
+            state = state,
+            signature = parsed.signature,
+            channelCount = parsed.channelCount,
+            blockSize = parsed.manifest.blockSize,
+            definitions = emptyList(),
+            finalSourceUrl = "https://final.example/rusefi.ini",
+        )!!
+        val decision = DefinitionWizardLogic.openFinishDecision(
+            DefinitionWizardLogic.openFetchSucceeded(state),
+            review,
+        )
+        val store = EcuDefinitionsStore(tmp.newFolder("fresh"))
+        assertTrue("nothing is written before Finish", store.definitions(includeHidden = true).isEmpty())
+        val outcome = DefinitionWizardLogic.applyOpenFinish(decision, bytes, store)
+        val imported = outcome as DefinitionWizardFinishOutcome.Imported
+        val saved = imported.definition
+        assertEquals(DefinitionProvenance.DOWNLOADED, saved.provenance)
+        assertEquals("https://final.example/rusefi.ini", saved.sourceUrl)
+        assertEquals(DefinitionAcquisition.LICENCE_RUSEFI, saved.licence)
+        assertEquals(EcuFamily.RUSEFI, saved.family)
+        assertEquals(1, saved.revision)
+        assertEquals(signature, saved.signature)
+        assertEquals(1, store.definitions(includeHidden = true).size)
+
+        // Existing same-signature definitions activate the newest revision without adding a duplicate.
+        val existingStore = EcuDefinitionsStore(tmp.newFolder("existing"))
+        val rev1 = existingStore.saveDownloaded(
+            bytes = bytes,
+            sourceUrl = "https://example.com/1.ini",
+            licence = DefinitionAcquisition.LICENCE_RUSEFI,
+            familyOverride = EcuFamily.RUSEFI,
+            revision = 1,
+        ) as EcuDefinitionsStore.InstallResult.Ok
+        val rev3 = existingStore.saveDownloaded(
+            bytes = bytes,
+            sourceUrl = "https://example.com/3.ini",
+            licence = DefinitionAcquisition.LICENCE_RUSEFI,
+            familyOverride = EcuFamily.RUSEFI,
+            revision = 3,
+        ) as EcuDefinitionsStore.InstallResult.Ok
+        val existingReview = DefinitionWizardLogic.buildOpenFetchedReview(
+            state = state,
+            signature = parsed.signature,
+            channelCount = parsed.channelCount,
+            blockSize = parsed.manifest.blockSize,
+            definitions = existingStore.definitions(includeHidden = true),
+        )!!
+        assertEquals(OpenReviewStatus.ALREADY_INSTALLED, existingReview.status)
+        val existingDecision = DefinitionWizardLogic.openFinishDecision(
+            DefinitionWizardLogic.openFetchSucceeded(state),
+            existingReview,
+        )
+        val activated = DefinitionWizardLogic.applyOpenFinish(
+            existingDecision,
+            bytes,
+            existingStore,
+        ) as DefinitionWizardFinishOutcome.Activated
+        assertEquals(rev3.definition.id, activated.definition.id)
+        assertEquals(3, activated.definition.revision)
+        assertEquals(
+            "no duplicate is written",
+            2,
+            existingStore.definitions(includeHidden = true).size,
+        )
+        assertEquals(
+            setOf(rev1.definition.id, rev3.definition.id),
+            existingStore.definitions(includeHidden = true).map { it.id }.toSet(),
+        )
+
+        // Bundled Speeduino activation unhides a hidden bundled definition and writes nothing.
+        val bundledStore = EcuDefinitionsStore(tmp.newFolder("bundled"))
+        val bundledText = iniText(speeduinoSignature)
+        val seed = bundledStore.seedBundled(mapOf("speeduino.ini" to bundledText))
+        assertEquals(1, seed.added.size)
+        val bundled = bundledStore.definitions(includeHidden = true).single()
+        assertTrue(bundledStore.hide(bundled.id))
+        assertTrue(bundledStore.definitions(includeHidden = true).single().hidden)
+        val bundledState = DefinitionWizardLogic.selectSpeeduinoSource(
+            DefinitionWizardLogic.selectOpenFamily(DefinitionWizardState.EMPTY, EcuFamily.SPEEDUINO),
+            SpeeduinoSource.BUNDLED,
+        )
+        assertEquals(bundled.id, bundledStore.definitions(includeHidden = true).single().id)
+        val bundledReview = DefinitionWizardLogic.buildOpenBundledReview(
+            state = bundledState,
+            definitions = bundledStore.definitions(includeHidden = true),
+        )!!
+        val bundledDecision = DefinitionWizardLogic.openFinishDecision(
+            DefinitionWizardLogic.openFetchSucceeded(bundledState),
+            bundledReview,
+        )
+        val bundledOutcome = DefinitionWizardLogic.applyOpenFinish(
+            bundledDecision,
+            null,
+            bundledStore,
+        ) as DefinitionWizardFinishOutcome.Activated
+        assertEquals(bundled.id, bundledOutcome.definition.id)
+        assertFalse(bundledOutcome.definition.hidden)
+        assertEquals(1, bundledStore.definitions(includeHidden = true).size)
+        assertFalse(bundledStore.definitions(includeHidden = false).single().hidden)
+    }
+
+    @Test
+    fun `open saver round trips source descriptors and restore helper identifies refetch needs`() {
+        val connectedSource = WizardSource(
+            family = EcuFamily.RUSEFI,
+            kind = WizardSourceKind.CONNECTED_UPSTREAM,
+            label = "From connected ECU",
+            url = "https://rusefi.com/online/ini/rusefi/master/2026/12/16/proteus_f4/3987388026.ini",
+            licence = DefinitionAcquisition.LICENCE_RUSEFI,
+            revision = 1,
+            expectedSignature = rusefiSignature,
+            sha256 = "b89b72a30a184458e6a193bd3e5afbc15aea976075295d0a164a00eae3e8f636",
+        )
+        val reviewState = DefinitionWizardState(
+            step = DefinitionWizardStep.REVIEW,
+            connectedSignature = rusefiSignature,
+            mismatchConfirmed = true,
+            openFamily = EcuFamily.RUSEFI,
+            source = connectedSource,
+            reviewMode = WizardReviewMode.OPEN_FAMILY,
+        )
+        val saved = reviewState.saved()
+        assertTrue(
+            "saved values must be Bundle-friendly primitives",
+            saved.values.all { it is Int || it is String || it is Boolean || it == null },
+        )
+        assertEquals(reviewState, DefinitionWizardState.fromSaved(saved))
+        assertTrue(DefinitionWizardLogic.restoreNeedsRefetch(reviewState))
+        assertFalse(
+            "restore at Step 1 never refetches",
+            DefinitionWizardLogic.restoreNeedsRefetch(reviewState.copy(step = DefinitionWizardStep.CONTROLLER)),
+        )
+        assertFalse(
+            "storage/full review reloads its URI instead",
+            DefinitionWizardLogic.restoreNeedsRefetch(
+                reviewState.copy(
+                    storageShortcut = true,
+                    reviewMode = WizardReviewMode.FULL,
+                    pickedKind = WizardPickKind.INI,
+                    pickedFileName = "custom.ini",
+                    pickedUri = "content://custom",
+                ),
+            ),
+        )
+
+        val bundledSource = WizardSource(
+            family = EcuFamily.SPEEDUINO,
+            kind = WizardSourceKind.BUNDLED,
+            label = "Bundled with the app",
+            licence = DefinitionAcquisition.LICENCE_SPEEDUINO,
+            revision = 1,
+        )
+        val bundledState = DefinitionWizardState(
+            step = DefinitionWizardStep.REVIEW,
+            openFamily = EcuFamily.SPEEDUINO,
+            speeduinoSource = SpeeduinoSource.BUNDLED,
+            source = bundledSource,
+            reviewMode = WizardReviewMode.OPEN_FAMILY,
+        )
+        assertEquals(bundledState, DefinitionWizardState.fromSaved(bundledState.saved()))
+        assertFalse(
+            "bundled restore re-resolves the store instead of refetching",
+            DefinitionWizardLogic.restoreNeedsRefetch(bundledState),
+        )
+
+        val crafted = DefinitionWizardState.fromSaved(
+            mapOf(
+                "step" to "REVIEW",
+                "openFamily" to "SPEEDUINO",
+                "speeduinoSource" to "LATEST_UPSTREAM",
+                "reviewMode" to "OPEN_FAMILY",
+                "connectedSignature" to speeduinoSignature,
+                "sourceFamily" to "SPEEDUINO",
+                "sourceKind" to "CURATED_DOWNLOAD",
+                "sourceLabel" to "Curated · Speeduino upstream",
+                "sourceUrl" to DefinitionCatalogue.SPEEDUINO_INI_URL,
+                "sourceLicence" to DefinitionAcquisition.LICENCE_SPEEDUINO,
+                "sourceRevision" to 1,
+            ),
+        )
+        assertEquals(EcuFamily.SPEEDUINO, crafted.openFamily)
+        assertEquals(SpeeduinoSource.LATEST_UPSTREAM, crafted.speeduinoSource)
+        assertEquals(WizardReviewMode.OPEN_FAMILY, crafted.reviewMode)
+        assertEquals(speeduinoSignature, crafted.connectedSignature)
+        assertEquals(WizardSourceKind.CURATED_DOWNLOAD, crafted.source?.kind)
+        assertEquals(DefinitionCatalogue.SPEEDUINO_INI_URL, crafted.source?.url)
+        assertTrue(DefinitionWizardLogic.restoreNeedsRefetch(crafted))
+
+        assertEquals(
+            DefinitionWizardState.EMPTY,
+            DefinitionWizardState.fromSaved(
+                mapOf(
+                    "openFamily" to "Bogus",
+                    "speeduinoSource" to "Bogus",
+                    "reviewMode" to "Bogus",
+                    "sourceFamily" to "Bogus",
+                    "sourceKind" to "Bogus",
+                    "sourceLabel" to 42,
+                    "sourceUrl" to false,
+                    "sourceLicence" to listOf("x"),
+                    "sourceRevision" to "1",
+                    "sourceExpectedSignature" to 7,
+                    "sourceSha256" to true,
+                ),
+            ),
+        )
+        val mismatched = DefinitionWizardState.fromSaved(
+            mapOf(
+                "openFamily" to "RUSEFI",
+                "sourceFamily" to "FOME",
+                "sourceKind" to "CURATED_DOWNLOAD",
+                "sourceLabel" to "Mismatched family",
+                "sourceUrl" to "https://example.com/x.ini",
+            ),
+        )
+        assertEquals(EcuFamily.RUSEFI, mismatched.openFamily)
+        assertNull("a source for another family is dropped", mismatched.source)
+        assertEquals(null, DefinitionWizardLogic.connectedStatus(DefinitionWizardState.EMPTY))
     }
 }

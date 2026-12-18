@@ -70,8 +70,9 @@ import androidx.compose.ui.unit.dp
 import dev.gyattodash.app.transport.SignatureReadResult
 import dev.gyattodash.app.transport.TransportSignatureReader
 import dev.gyattodash.app.ui.InfoHint
+import dev.gyattodash.decoder.CatalogueDownloadState
+import dev.gyattodash.decoder.DefinitionFetcher
 import dev.gyattodash.decoder.DefinitionImport
-import dev.gyattodash.decoder.DefinitionMatching
 import dev.gyattodash.decoder.EcuDefinition
 import dev.gyattodash.decoder.EcuDefinitionsStore
 import dev.gyattodash.decoder.EcuFamily
@@ -102,10 +103,10 @@ private data class WizardReview(
 )
 
 /**
- * The full-screen MegaSquirt definition wizard (#110): Controller & firmware,
- * Firmware package, Definition and Review & finish. Guidance only — a single
- * `.ini` or `.zip` from storage stays available on step 1 and the step 2
- * picker. Nothing is written until Import & activate.
+ * The full-screen definition wizard (#110, #111): MegaSquirt keeps its four
+ * steps (Controller & firmware, Firmware package, Definition, Review & finish);
+ * open families use two steps (ECU & source, Review & activate), fetching or
+ * using Speeduino's bundled copy at Next and writing only on Finish.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -115,11 +116,15 @@ internal fun DefinitionWizard(
     liveConnectedSignature: String?,
     settings: Settings,
     definitionStore: EcuDefinitionsStore,
-    onImported: (EcuDefinition) -> Unit,
+    fetcher: DefinitionFetcher,
+    onFinished: (definition: EcuDefinition, imported: Boolean) -> Unit,
     onClose: () -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val openHost = remember(scope, fetcher, definitionStore) {
+        OpenDefinitionFlowHost(scope, fetcher, definitionStore)
+    }
 
     var candidateSheetOpen by rememberSaveable { mutableStateOf(false) }
     var mismatchDialog by rememberSaveable { mutableStateOf(false) }
@@ -133,6 +138,16 @@ internal fun DefinitionWizard(
     var reviewState by remember { mutableStateOf<WizardReview?>(null) }
     var reloadTick by remember { mutableStateOf(0) }
 
+    val applyState: (DefinitionWizardState) -> Unit = { next ->
+        val openInputsChanged = next.source != state.source ||
+            next.openFamily != state.openFamily ||
+            next.speeduinoSource != state.speeduinoSource ||
+            next.connectedSignature != state.connectedSignature ||
+            next.storageShortcut != state.storageShortcut
+        if (openInputsChanged) openHost.invalidate()
+        onState(next)
+    }
+
     val reviewKey = WizardReviewKey(
         pickedUri = state.pickedUri,
         pickedKind = state.pickedKind,
@@ -140,6 +155,13 @@ internal fun DefinitionWizard(
         connectedSignature = state.connectedSignature,
     )
     val activeReview = reviewState?.takeIf { it.key == reviewKey }
+    val isOpenReview = state.step == DefinitionWizardStep.REVIEW &&
+        state.openFamily != null &&
+        DefinitionWizardLogic.isOpenReviewMode(state)
+    val activeOpenReview = openHost.review?.takeIf {
+        it.source == state.source && DefinitionWizardLogic.isOpenReviewMode(state)
+    }
+    val activeOpenBytes = if (activeOpenReview != null) openHost.bytes else null
 
     LaunchedEffect(
         state.pickedUri,
@@ -201,6 +223,28 @@ internal fun DefinitionWizard(
         }
     }
 
+    // A restored open-family Review keeps only its source descriptor; refetch
+    // (or re-resolve the bundled Speeduino definition) when no bytes are in memory.
+    LaunchedEffect(
+        state.step,
+        state.reviewMode,
+        state.openFamily,
+        state.source,
+        state.connectedSignature,
+    ) {
+        val openStep = state.step == DefinitionWizardStep.REVIEW &&
+            DefinitionWizardLogic.isOpenReviewMode(state)
+        if (!openStep) return@LaunchedEffect
+        val source = state.source
+        val loaded = openHost.review
+        val ready = source != null &&
+            loaded?.source == source &&
+            (source.isBundled || openHost.bytes != null)
+        if (!ready) {
+            openHost.loadOpenReview(state, advanceToReview = false) {}
+        }
+    }
+
     var pickShortcut by remember { mutableStateOf(false) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         val shortcut = pickShortcut
@@ -217,14 +261,14 @@ internal fun DefinitionWizard(
             pickBusy = false
             outcome.onSuccess { picked ->
                 when (picked) {
-                    is PickedDefinitionFile.Ini -> onState(
+                    is PickedDefinitionFile.Ini -> applyState(
                         DefinitionWizardLogic.applySingleIni(
                             state = current,
                             fileName = picked.fileName,
                             uri = uri.toString(),
                         ),
                     )
-                    is PickedDefinitionFile.Zip -> onState(
+                    is PickedDefinitionFile.Zip -> applyState(
                         DefinitionWizardLogic.applyPickedZip(
                             state = current,
                             fileName = picked.fileName,
@@ -268,7 +312,7 @@ internal fun DefinitionWizard(
                 }
                 connectedBusy = false
                 when (result) {
-                    is SignatureReadResult.Ok -> onState(
+                    is SignatureReadResult.Ok -> applyState(
                         DefinitionWizardLogic.applyConnectedSignature(state, result.signature),
                     )
                     is SignatureReadResult.Failed -> {
@@ -279,11 +323,33 @@ internal fun DefinitionWizard(
         }
     }
 
+    val closeWizard: () -> Unit = {
+        openHost.cancel()
+        onClose()
+    }
+
     val goBack: () -> Unit = {
-        if (!importBusy) {
+        if (!importBusy && !openHost.finishBusy) {
+            if (openHost.busy) openHost.cancel()
             when (val result = DefinitionWizardLogic.back(state)) {
-                is DefinitionWizardBack.Moved -> onState(result.state)
-                DefinitionWizardBack.Exit -> onClose()
+                is DefinitionWizardBack.Moved -> applyState(result.state)
+                DefinitionWizardBack.Exit -> closeWizard()
+            }
+        }
+    }
+
+    val startOpenNext: () -> Unit = {
+        openHost.loadOpenReview(state, advanceToReview = true) { next -> applyState(next) }
+    }
+    val retryOpenReview: () -> Unit = {
+        openHost.loadOpenReview(state, advanceToReview = false) {}
+    }
+    val finishOpenNow: (DefinitionWizardFinish) -> Unit = { decision ->
+        if (decision is DefinitionWizardFinish.ImportDownloaded ||
+            decision is DefinitionWizardFinish.ActivateExisting
+        ) {
+            openHost.finishOpen(decision, activeOpenBytes) { definition, imported ->
+                onFinished(definition, imported)
             }
         }
     }
@@ -312,14 +378,16 @@ internal fun DefinitionWizard(
             }
             importBusy = false
             when (outcome) {
-                is EcuDefinitionsStore.InstallResult.Ok -> onImported(outcome.definition)
+                is EcuDefinitionsStore.InstallResult.Ok -> onFinished(outcome.definition, true)
                 is EcuDefinitionsStore.InstallResult.Refused -> importError = outcome.message
             }
         }
     }
 
+    val wizardBusy = importBusy || openHost.finishBusy
+
     BackHandler(enabled = true) {
-        if (importBusy) return@BackHandler
+        if (wizardBusy) return@BackHandler
         if (mismatchDialog) {
             mismatchDialog = false
             return@BackHandler
@@ -335,15 +403,22 @@ internal fun DefinitionWizard(
         WizardFrame(
             title = "Definition wizard",
             onBack = goBack,
-            backEnabled = !importBusy,
-            onClose = onClose,
-            closeEnabled = !importBusy,
+            backEnabled = !wizardBusy,
+            onClose = closeWizard,
+            closeEnabled = !wizardBusy,
             bottom = {
                 when (state.step) {
                     DefinitionWizardStep.CONTROLLER -> WizardBottomBar(
                         actionLabel = "Next",
-                        enabled = DefinitionWizardLogic.canGoNext(state) && !pickBusy,
-                        onClick = { onState(DefinitionWizardLogic.next(state)) },
+                        busy = state.openFamily != null && openHost.busy,
+                        busyLabel = if (state.source?.isBundled == true) "Reading…" else "Fetching…",
+                        enabled = DefinitionWizardLogic.canGoNext(state) &&
+                            !pickBusy &&
+                            !openHost.busy,
+                        onClick = {
+                            if (state.openFamily != null) startOpenNext()
+                            else applyState(DefinitionWizardLogic.next(state))
+                        },
                     )
                     DefinitionWizardStep.PACKAGE -> WizardBottomBar(
                         actionLabel = "Select downloaded firmware package",
@@ -355,9 +430,38 @@ internal fun DefinitionWizard(
                     DefinitionWizardStep.DEFINITION -> WizardBottomBar(
                         actionLabel = "Review",
                         enabled = DefinitionWizardLogic.canGoNext(state),
-                        onClick = { onState(DefinitionWizardLogic.next(state)) },
+                        onClick = { applyState(DefinitionWizardLogic.next(state)) },
                     )
-                    DefinitionWizardStep.REVIEW -> {
+                    DefinitionWizardStep.REVIEW -> if (isOpenReview) {
+                        val finish = DefinitionWizardLogic.openFinishDecision(state, activeOpenReview)
+                        val canAttempt = finish is DefinitionWizardFinish.ImportDownloaded ||
+                            finish is DefinitionWizardFinish.ConfirmMismatch ||
+                            finish is DefinitionWizardFinish.ActivateExisting
+                        WizardBottomBar(
+                            actionLabel = DefinitionWizardLogic.openPrimaryLabel(activeOpenReview),
+                            busy = openHost.finishBusy,
+                            busyLabel = if (activeOpenReview?.status == OpenReviewStatus.NEW) {
+                                "Importing…"
+                            } else {
+                                "Activating…"
+                            },
+                            enabled = canAttempt && !openHost.busy,
+                            onClick = {
+                                when (
+                                    val decision = DefinitionWizardLogic.openFinishDecision(
+                                        state,
+                                        activeOpenReview,
+                                    )
+                                ) {
+                                    is DefinitionWizardFinish.ImportDownloaded,
+                                    is DefinitionWizardFinish.ActivateExisting -> finishOpenNow(decision)
+                                    DefinitionWizardFinish.ConfirmMismatch -> mismatchDialog = true
+                                    DefinitionWizardFinish.Blocked,
+                                    is DefinitionWizardFinish.Import -> Unit
+                                }
+                            },
+                        )
+                    } else {
                         val result = activeReview?.result
                         val finish = DefinitionWizardLogic.finishDecision(state, result)
                         val canAttempt = finish is DefinitionWizardFinish.Import ||
@@ -382,7 +486,9 @@ internal fun DefinitionWizard(
                                         }
                                     }
                                     DefinitionWizardFinish.ConfirmMismatch -> mismatchDialog = true
-                                    DefinitionWizardFinish.Blocked -> Unit
+                                    DefinitionWizardFinish.Blocked,
+                                    is DefinitionWizardFinish.ImportDownloaded,
+                                    is DefinitionWizardFinish.ActivateExisting -> Unit
                                 }
                             },
                         )
@@ -393,13 +499,18 @@ internal fun DefinitionWizard(
             when (state.step) {
                 DefinitionWizardStep.CONTROLLER -> WizardControllerStep(
                     state = state,
-                    onState = onState,
+                    onState = applyState,
                     connectedBusy = connectedBusy,
                     connectedError = connectedError,
                     onReadConnected = readConnected,
                     pickBusy = pickBusy,
                     pickError = pickError,
                     onPickFromStorage = { launchPicker(true) },
+                    openBusy = openHost.busy,
+                    openProgress = openHost.progress,
+                    openError = openHost.error,
+                    onCancelOpen = { openHost.cancel() },
+                    onRetryOpen = startOpenNext,
                 )
                 DefinitionWizardStep.PACKAGE -> WizardPackageStep(
                     state = state,
@@ -420,16 +531,29 @@ internal fun DefinitionWizard(
                 )
                 DefinitionWizardStep.DEFINITION -> WizardDefinitionStep(
                     state = state,
-                    onState = onState,
+                    onState = applyState,
                     onOpenCandidateSheet = { candidateSheetOpen = true },
                 )
-                DefinitionWizardStep.REVIEW -> WizardReviewStep(
-                    state = state,
-                    review = activeReview,
-                    importError = importError,
-                    onState = onState,
-                    onRetry = { reloadTick++ },
-                )
+                DefinitionWizardStep.REVIEW -> if (isOpenReview) {
+                    WizardOpenReviewStep(
+                        state = state,
+                        review = activeOpenReview,
+                        error = openHost.error,
+                        busy = openHost.busy,
+                        progress = openHost.progress,
+                        finishError = openHost.finishError,
+                        onRetry = retryOpenReview,
+                        onBack = goBack,
+                    )
+                } else {
+                    WizardReviewStep(
+                        state = state,
+                        review = activeReview,
+                        importError = importError,
+                        onState = applyState,
+                        onRetry = { reloadTick++ },
+                    )
+                }
             }
         }
     }
@@ -442,57 +566,91 @@ internal fun DefinitionWizard(
             onPick = { path ->
                 candidateSheetOpen = false
                 val selected = DefinitionWizardLogic.selectCandidate(state, path)
-                onState(DefinitionWizardLogic.next(selected))
+                applyState(DefinitionWizardLogic.next(selected))
             },
         )
     }
 
-    if (mismatchDialog && activeReview != null) {
-        val okResult = activeReview.result as? ImportReviewResult.Ok
-        val review = okResult?.review
-        if (review != null) {
-            AlertDialog(
-                onDismissRequest = { if (!importBusy) mismatchDialog = false },
-                title = { Text("Import mismatched definition?") },
-                text = {
-                    Text(
-                        "This .ini reports ${review.signature}; the connected ECU reports " +
-                            "${state.connectedSignature}. Import anyway?",
-                    )
-                },
-                confirmButton = {
-                    TextButton(
-                        enabled = !importBusy,
-                        onClick = {
-                            val confirmedState = DefinitionWizardLogic.confirmMismatch(state)
-                            onState(confirmedState)
-                            mismatchDialog = false
-                            val decision = DefinitionWizardLogic.finishDecision(
-                                confirmedState,
-                                activeReview.result,
-                            )
-                            if (decision is DefinitionWizardFinish.Import) {
+    if (mismatchDialog) {
+        val open = activeOpenReview
+        val fullReview = (activeReview?.result as? ImportReviewResult.Ok)?.review
+        val signature = if (isOpenReview) open?.signature else fullReview?.signature
+        if (signature != null) {
+            val mismatchBusy = if (isOpenReview) openHost.finishBusy else importBusy
+            val activateOpen = isOpenReview && open?.status != OpenReviewStatus.NEW
+            val body = if (isOpenReview) {
+                "This definition reports $signature; the connected ECU reports " +
+                    "${state.connectedSignature}. " +
+                    if (activateOpen) "Activate it anyway?" else "Import anyway?"
+            } else {
+                "This .ini reports $signature; the connected ECU reports " +
+                    "${state.connectedSignature}. Import anyway?"
+            }
+            WizardMismatchConfirmDialog(
+                title = if (activateOpen) "Activate mismatched definition?" else "Import mismatched definition?",
+                body = body,
+                confirmLabel = if (activateOpen) "Activate anyway" else "Import anyway",
+                busy = mismatchBusy,
+                onDismiss = { if (!mismatchBusy) mismatchDialog = false },
+                onConfirm = {
+                    val confirmedState = DefinitionWizardLogic.confirmMismatch(state)
+                    applyState(confirmedState)
+                    mismatchDialog = false
+                    if (isOpenReview) {
+                        val decision = DefinitionWizardLogic.openFinishDecision(confirmedState, open)
+                        finishOpenNow(decision)
+                    } else {
+                        val decision = DefinitionWizardLogic.finishDecision(
+                            confirmedState,
+                            activeReview?.result,
+                        )
+                        if (decision is DefinitionWizardFinish.Import) {
+                            val currentReview = activeReview
+                            val fullOk = currentReview?.result as? ImportReviewResult.Ok
+                            if (currentReview != null && fullOk != null) {
                                 startImport(
-                                    activeReview,
-                                    review,
+                                    currentReview,
+                                    fullOk.review,
                                     decision.family,
                                     decision.allowMismatch,
                                 )
                             }
-                        },
-                    ) { Text("Import anyway") }
+                        }
+                    }
                 },
-                dismissButton = {
-                    TextButton(
-                        enabled = !importBusy,
-                        onClick = { mismatchDialog = false },
-                    ) { Text("Cancel") }
-                },
-                shape = RoundedCornerShape(28.dp),
-                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
             )
         }
     }
+}
+
+@Composable
+private fun WizardMismatchConfirmDialog(
+    title: String,
+    body: String,
+    confirmLabel: String,
+    busy: Boolean,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = { Text(body) },
+        confirmButton = {
+            TextButton(
+                enabled = !busy,
+                onClick = onConfirm,
+            ) { Text(confirmLabel) }
+        },
+        dismissButton = {
+            TextButton(
+                enabled = !busy,
+                onClick = onDismiss,
+            ) { Text("Cancel") }
+        },
+        shape = RoundedCornerShape(28.dp),
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+    )
 }
 
 @Composable
@@ -609,11 +767,11 @@ private fun WizardBottomBar(
 }
 
 @Composable
-private fun WizardProgressHeader(step: DefinitionWizardStep, detail: String? = null) {
+internal fun WizardProgressHeader(state: DefinitionWizardState, detail: String? = null) {
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
-                "Step ${step.ordinal + 1} of 4",
+                DefinitionWizardLogic.progressLabel(state),
                 modifier = Modifier.weight(1f),
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.primary,
@@ -630,20 +788,20 @@ private fun WizardProgressHeader(step: DefinitionWizardStep, detail: String? = n
         }
         Spacer(Modifier.height(4.dp))
         Text(
-            step.title,
+            DefinitionWizardLogic.stepTitle(state),
             style = MaterialTheme.typography.titleLarge,
             fontWeight = FontWeight.SemiBold,
         )
         Spacer(Modifier.height(8.dp))
         LinearProgressIndicator(
-            progress = { (step.ordinal + 1) / 4f },
+            progress = { DefinitionWizardLogic.progressFraction(state) },
             modifier = Modifier.fillMaxWidth(),
         )
     }
 }
 
 @Composable
-private fun WizardSectionTitle(
+internal fun WizardSectionTitle(
     title: String,
     hintTitle: String,
     hintDetail: String,
@@ -660,7 +818,7 @@ private fun WizardSectionTitle(
 }
 
 @Composable
-private fun WizardRadioRow(
+internal fun WizardRadioRow(
     label: String,
     selected: Boolean,
     onClick: () -> Unit,
@@ -692,7 +850,7 @@ private fun WizardRadioRow(
 }
 
 @Composable
-private fun WizardScrollBody(content: @Composable ColumnScope.() -> Unit) {
+internal fun WizardScrollBody(content: @Composable ColumnScope.() -> Unit) {
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -713,16 +871,24 @@ private fun WizardControllerStep(
     pickBusy: Boolean,
     pickError: String?,
     onPickFromStorage: () -> Unit,
+    openBusy: Boolean,
+    openProgress: CatalogueDownloadState?,
+    openError: String?,
+    onCancelOpen: () -> Unit,
+    onRetryOpen: () -> Unit,
 ) {
     WizardScrollBody {
-        WizardProgressHeader(DefinitionWizardStep.CONTROLLER)
+        WizardProgressHeader(state)
         WizardSectionTitle(
-            title = "Controller",
-            hintTitle = "Controller and firmware",
-            hintDetail = "Choose the exact controller model and a firmware release that " +
-                "supports it. The release list hides pairs the curated table knows are " +
-                "incompatible, and the wizard suggests the matching firmware package next.",
+            title = "ECU & source",
+            hintTitle = "ECU family and source",
+            hintDetail = "Open families (rusEFI, FOME, Speeduino) fetch their upstream " +
+                "definition or use Speeduino's bundled copy, then review and activate in two " +
+                "steps. MegaSquirt models keep the four-step firmware-package guidance. A " +
+                "connected ECU can prefill the family/source or release; choices stay " +
+                "overridable.",
         )
+        WizardOpenFamiliesGroup(state, onState)
         WizardModelGroups(state, onState)
         WizardConnectedCard(
             state = state,
@@ -730,7 +896,19 @@ private fun WizardControllerStep(
             error = connectedError,
             onReadConnected = onReadConnected,
         )
-        WizardReleaseList(state, onState)
+        if (state.openFamily != null) {
+            WizardOpenFamilySource(state, onState)
+            WizardOpenFetchStatus(
+                busy = openBusy,
+                progress = openProgress,
+                error = openError,
+                bundled = state.source?.isBundled == true,
+                onCancel = onCancelOpen,
+                onRetry = onRetryOpen,
+            )
+        } else {
+            WizardReleaseList(state, onState)
+        }
         OutlinedButton(
             onClick = onPickFromStorage,
             enabled = !pickBusy,
@@ -833,15 +1011,16 @@ private fun WizardConnectedCard(
                 InfoHint(
                     title = "Connected ECU prefill",
                     detail = "Reads the live link's signature when available, otherwise " +
-                        "opens the transport briefly. A curated match prefills the family " +
-                        "and matching release; the choices stay overridable.",
+                        "opens the transport briefly. Recognized open-family signatures select " +
+                        "the family and its upstream or curated source; MegaSquirt signatures " +
+                        "prefill the matching release. Choices stay overridable.",
                 )
             }
             val signature = state.connectedSignature
             if (signature == null) {
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    "Read the ECU to prefill the release where recognized.",
+                    "Read the ECU to prefill the family/source or release where recognized.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -852,23 +1031,10 @@ private fun WizardConnectedCard(
                     style = MaterialTheme.typography.bodyMedium,
                     fontFamily = FontFamily.Monospace,
                 )
-                val prefill = MegaSquirtPackages.prefillForConnectedSignature(signature)
-                val knownFamily = DefinitionWizardLogic.knownFamily(signature)
-                val status = when {
-                    prefill != null -> "Recognized: ${prefill.family.label} · ${prefill.release.label}"
-                    knownFamily != null ->
-                        "Detected ${knownFamily.label}; " +
-                            "signature is not in the curated release table."
-                    else -> "Signature is not in the curated release table."
-                }
-                Text(
-                    status,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                if (prefill == null) {
+                val status = DefinitionWizardLogic.connectedStatus(state).orEmpty()
+                if (status.isNotBlank()) {
                     Text(
-                        "Choose the controller and release manually.",
+                        status,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -976,7 +1142,7 @@ private fun WizardPackageStep(
 ) {
     val release = MegaSquirtPackages.release(state.releaseKey)
     WizardScrollBody {
-        WizardProgressHeader(DefinitionWizardStep.PACKAGE, detail = release?.label)
+        WizardProgressHeader(state, detail = release?.label)
         Surface(
             modifier = Modifier.fillMaxWidth(),
             shape = MaterialTheme.shapes.large,
@@ -1061,7 +1227,7 @@ private fun WizardDefinitionStep(
     val selected = DefinitionWizardLogic.selectedCandidate(state)
     val expected = DefinitionWizardLogic.expectedIniNames(state)
     WizardScrollBody {
-        WizardProgressHeader(DefinitionWizardStep.DEFINITION, detail = state.pickedFileName)
+        WizardProgressHeader(state, detail = state.pickedFileName)
         val contextLine = buildString {
             append(state.pickedFileName ?: "Firmware package")
             MegaSquirtPackages.release(state.releaseKey)?.let { append(" · ${it.label}") }
@@ -1193,7 +1359,7 @@ private fun WizardReviewStep(
     onRetry: () -> Unit,
 ) {
     WizardScrollBody {
-        WizardProgressHeader(DefinitionWizardStep.REVIEW, detail = review?.fileName)
+        WizardProgressHeader(state, detail = review?.fileName)
         if (review == null) {
             if (state.pickedUri == null) {
                 ErrorSurface("No file is selected. Go back and choose a .ini or .zip.")
@@ -1320,53 +1486,12 @@ private fun WizardReviewFacts(
             fontFamily = FontFamily.Monospace,
         )
     }
-    if (DefinitionWizardLogic.isSignatureMismatch(state, review.signature)) {
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            shape = MaterialTheme.shapes.medium,
-            color = MaterialTheme.colorScheme.tertiaryContainer,
-            contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
-        ) {
-            Column(modifier = Modifier.fillMaxWidth().padding(12.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        "Signature mismatch",
-                        modifier = Modifier.weight(1f),
-                        style = MaterialTheme.typography.titleSmall,
-                    )
-                    InfoHint(
-                        title = "Signature mismatch",
-                        detail = "This .ini reports a different signature from the connected " +
-                            "ECU. Only the wizard can import it, after you confirm the dialog. " +
-                            "The family override still applies.",
-                    )
-                }
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    "This .ini reports ${review.signature}; the connected ECU reports " +
-                        "$connected.",
-                    style = MaterialTheme.typography.bodySmall,
-                )
-                Spacer(Modifier.height(4.dp))
-                if (state.mismatchConfirmed) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            painterResource(R.drawable.ic_check),
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text("Mismatch confirmed", style = MaterialTheme.typography.labelLarge)
-                    }
-                } else {
-                    Text(
-                        "Importing requires confirming the mismatch.",
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                }
-            }
-        }
-    }
+    WizardMismatchWarning(
+        state = state,
+        signature = review.signature,
+        allowFamilyOverride = true,
+        actionVerb = "Importing",
+    )
     if (importError != null) ErrorSurface(importError)
     Spacer(Modifier.height(8.dp))
 }

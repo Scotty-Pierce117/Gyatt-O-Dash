@@ -41,7 +41,6 @@ import dev.gyattodash.decoder.IniDefinitionParser
 import dev.gyattodash.decoder.PackageIniCandidate
 import dev.gyattodash.decoder.PackageReadResult
 import dev.gyattodash.decoder.UpdateRefreshResult
-import dev.gyattodash.decoder.UpstreamIni
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -114,7 +113,6 @@ internal fun DefinitionsFlow(
     var detailId by remember { mutableStateOf<String?>(null) }
     var linkedDashboards by remember { mutableStateOf<List<LibraryEntry>>(emptyList()) }
     val detailInstall = remember { DefinitionInstallSlot() }
-    val connectedInstall = remember { DefinitionInstallSlot() }
     var connectedReadBusy by remember { mutableStateOf(false) }
     var connectedReadError by remember { mutableStateOf<String?>(null) }
     var manualSignature by remember { mutableStateOf<String?>(null) }
@@ -447,26 +445,6 @@ internal fun DefinitionsFlow(
         )
     }
 
-    val startConnectedFetch: (String, UpstreamIni) -> Unit = { signature, source ->
-        startInstall(
-            slot = connectedInstall,
-            sourceUrl = source.url,
-            family = source.family,
-            licence = source.licence,
-            revision = 1,
-            expectedSignature = signature,
-            sha256 = null,
-            installedMessage = { result ->
-                if (result.alreadyInstalled) {
-                    "Already installed: ${result.signature}"
-                } else {
-                    "Added ${result.signature} (revision ${result.revision})."
-                }
-            },
-            cancelledMessage = "Download cancelled.",
-        )
-    }
-
     val useConnected: () -> Unit = {
         if (!connectedReadBusy) {
             connectedReadBusy = true
@@ -520,9 +498,8 @@ internal fun DefinitionsFlow(
         if (!defsLoaded || handledAuto == sig) return@LaunchedEffect
         handledAuto = sig
         val decision = DefinitionAcquisition.decide(sig, allDefs, settings.activeDefinitionId)
-        when (val acquisition = decision.acquisition) {
-            is ConnectedAcquisition.Upstream ->
-                if (!decision.matchesActive) startConnectedFetch(sig, acquisition.source)
+        when (decision.acquisition) {
+            is ConnectedAcquisition.Upstream,
             is ConnectedAcquisition.FirmwarePage -> {
                 openWizard(sig)
             }
@@ -602,15 +579,8 @@ internal fun DefinitionsFlow(
                 ) {
                     if (showAdd) {
                         AddDefinitionsScreen(
-                            store = store,
-                            fetcher = fetcher,
-                            onDefinitionsChanged = {
-                                refreshTick++
-                                onDefinitionsChanged()
-                            },
                             onImportFile = { launchImport(null) },
                             onOpenDefinitionWizard = { openWizard(null) },
-                            onMessage = { message = it },
                         )
                     } else {
                         val visible = remember(allDefs) { allDefs.filterNot { it.hidden } }
@@ -632,7 +602,6 @@ internal fun DefinitionsFlow(
                             refreshError = refreshError,
                             connectedSignature = shownSignature,
                             connectedDecision = if (defsLoaded) decision else null,
-                            connectedDownload = connectedInstall.state,
                             connectedReadBusy = connectedReadBusy,
                             connectedReadError = connectedReadError,
                             actions = DefinitionsActions(
@@ -643,13 +612,8 @@ internal fun DefinitionsFlow(
                                 onRefresh = startRefresh,
                                 onUseConnected = useConnected,
                                 onSwitchConnected = { setActive(it.id) },
-                                onAddConnected = { source ->
-                                    val sig = connectedSignature?.trim().orEmpty()
-                                    if (sig.isNotEmpty()) startConnectedFetch(sig, source)
-                                },
                                 onOpenDefinitionWizard = { sig -> openWizard(sig) },
                                 onImportIni = launchImport,
-                                onCancelConnected = { connectedInstall.cancel?.set(true) },
                             ),
                         )
                     }
@@ -663,15 +627,20 @@ internal fun DefinitionsFlow(
                 liveConnectedSignature = connectedSignature,
                 settings = settings,
                 definitionStore = definitions,
-                onImported = { imported ->
-                    onSettings(settings.copy(activeDefinitionId = imported.id))
+                fetcher = fetcher,
+                onFinished = { finished, imported ->
+                    onSettings(settings.copy(activeDefinitionId = finished.id))
                     showAdd = false
                     showWizard = false
                     wizardState = DefinitionWizardState.EMPTY
                     refreshTick++
                     onDefinitionsChanged()
-                    message = "Imported ${imported.signature} (revision ${imported.revision}) " +
-                        "and set it active."
+                    message = if (imported) {
+                        "Imported ${finished.signature} (revision ${finished.revision}) " +
+                            "and set it active."
+                    } else {
+                        "Activated ${finished.signature} (revision ${finished.revision})."
+                    }
                 },
                 onClose = closeWizard,
             )

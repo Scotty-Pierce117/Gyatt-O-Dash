@@ -49,7 +49,6 @@ import dev.gyattodash.decoder.DefinitionUpdateStatus
 import dev.gyattodash.decoder.DefinitionUpdates
 import dev.gyattodash.decoder.EcuDefinition
 import dev.gyattodash.decoder.EcuDefinitionsStore
-import dev.gyattodash.decoder.UpstreamIni
 
 /** Callbacks the definitions list needs; grouped to keep composables small. */
 internal data class DefinitionsActions(
@@ -60,10 +59,8 @@ internal data class DefinitionsActions(
     val onRefresh: () -> Unit,
     val onUseConnected: () -> Unit,
     val onSwitchConnected: (EcuDefinition) -> Unit,
-    val onAddConnected: (UpstreamIni) -> Unit,
     val onOpenDefinitionWizard: (String?) -> Unit,
     val onImportIni: (String?) -> Unit,
-    val onCancelConnected: () -> Unit,
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -112,7 +109,6 @@ internal fun DefinitionsListScreen(
     refreshError: String?,
     connectedSignature: String?,
     connectedDecision: ConnectedDecision?,
-    connectedDownload: CatalogueDownloadState?,
     connectedReadBusy: Boolean,
     connectedReadError: String?,
     actions: DefinitionsActions,
@@ -126,7 +122,6 @@ internal fun DefinitionsListScreen(
             ConnectedEcuCard(
                 signature = connectedSignature,
                 decision = connectedDecision,
-                downloadState = connectedDownload,
                 readBusy = connectedReadBusy,
                 readError = connectedReadError,
                 actions = actions,
@@ -249,7 +244,6 @@ private fun UpdateBannerCard(
 private fun ConnectedEcuCard(
     signature: String?,
     decision: ConnectedDecision?,
-    downloadState: CatalogueDownloadState?,
     readBusy: Boolean,
     readError: String?,
     actions: DefinitionsActions,
@@ -307,7 +301,7 @@ private fun ConnectedEcuCard(
                         Text("Matches the active definition.", style = MaterialTheme.typography.bodySmall)
                     }
                 } else {
-                    ConnectedMismatchBody(decision, downloadState, actions)
+                    ConnectedMismatchBody(decision, actions)
                 }
                 Spacer(Modifier.height(10.dp))
             }
@@ -339,7 +333,6 @@ private fun ConnectedEcuCard(
 @Composable
 private fun ConnectedMismatchBody(
     decision: ConnectedDecision,
-    downloadState: CatalogueDownloadState?,
     actions: DefinitionsActions,
 ) {
     Surface(
@@ -386,7 +379,7 @@ private fun ConnectedMismatchBody(
                 }
             }
             if (decision.storedDefinition == null && decision.canAdd) {
-                ConnectedAddActions(decision, downloadState, actions)
+                ConnectedAddActions(decision, actions)
             }
         }
     }
@@ -396,70 +389,28 @@ private fun ConnectedMismatchBody(
 @Composable
 private fun ConnectedAddActions(
     decision: ConnectedDecision,
-    downloadState: CatalogueDownloadState?,
     actions: DefinitionsActions,
 ) {
     when (val acquisition = decision.acquisition) {
-        is ConnectedAcquisition.Upstream -> {
-            val busy = downloadState is CatalogueDownloadState.Downloading ||
-                downloadState is CatalogueDownloadState.Verifying
-            if (busy) {
-                ConnectedDownloadProgress(downloadState, actions.onCancelConnected)
-            } else if (downloadState !is CatalogueDownloadState.Installed) {
-                Button(onClick = { actions.onAddConnected(acquisition.source) }) {
-                    Icon(
-                        painterResource(R.drawable.ic_download),
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Text(if (downloadState is CatalogueDownloadState.Failed) "Retry adding definition" else "Add this definition")
-                }
-            }
-            when (downloadState) {
-                is CatalogueDownloadState.Failed -> Text(
-                    downloadState.message,
-                    modifier = Modifier.padding(top = 6.dp),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error,
-                )
-                is CatalogueDownloadState.Installed -> Text(
-                    if (downloadState.alreadyInstalled) {
-                        "Already installed."
-                    } else {
-                        "Added revision ${downloadState.revision}."
-                    },
-                    modifier = Modifier.padding(top = 6.dp),
-                    style = MaterialTheme.typography.bodySmall,
-                )
-                CatalogueDownloadState.Cancelled -> Text(
-                    "Download cancelled.",
-                    modifier = Modifier.padding(top = 6.dp),
-                    style = MaterialTheme.typography.bodySmall,
-                )
-                else -> Unit
-            }
-        }
-        is ConnectedAcquisition.FirmwarePage -> {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    "Proprietary definitions: the definition wizard suggests the matching " +
-                        "firmware package and imports its .ini.",
-                    modifier = Modifier.weight(1f),
-                    style = MaterialTheme.typography.bodySmall,
-                )
-                InfoHint(
-                    title = "${acquisition.family.label} definitions",
-                    detail = "The definition wizard opens with this ECU's reported signature " +
-                        "prefilled where the curated release table recognizes it. Importing " +
-                        "a mismatched .ini requires an explicit confirmation in the wizard.",
-                )
-            }
-            Spacer(Modifier.height(6.dp))
-            Button(onClick = { actions.onOpenDefinitionWizard(decision.signature) }) {
-                Text("Add this definition")
-            }
-        }
+        is ConnectedAcquisition.Upstream -> ConnectedWizardLaunch(
+            copy = "The definition wizard fetches this signature's upstream definition, " +
+                "verifies it, and activates it.",
+            hintTitle = "${acquisition.source.family.label} definition",
+            hintDetail = "The wizard opens with this ECU's reported signature prefilled, " +
+                "fetches the signature-addressed upstream .ini at runtime, and verifies " +
+                "checksum, signature and family before storing. A mismatched definition " +
+                "needs explicit confirmation.",
+            onOpen = { actions.onOpenDefinitionWizard(decision.signature) },
+        )
+        is ConnectedAcquisition.FirmwarePage -> ConnectedWizardLaunch(
+            copy = "Proprietary definitions: the definition wizard suggests the matching " +
+                "firmware package and imports its .ini.",
+            hintTitle = "${acquisition.family.label} definitions",
+            hintDetail = "The definition wizard opens with this ECU's reported signature " +
+                "prefilled where the curated release table recognizes it. Importing " +
+                "a mismatched .ini requires an explicit confirmation in the wizard.",
+            onOpen = { actions.onOpenDefinitionWizard(decision.signature) },
+        )
         is ConnectedAcquisition.ManualImport -> {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
@@ -474,10 +425,30 @@ private fun ConnectedAddActions(
                         ".ini against the connected ECU's signature before storing it.",
                 )
             }
+            Spacer(Modifier.height(6.dp))
             Button(onClick = { actions.onImportIni(decision.signature) }) { Text("Add this definition") }
         }
         is ConnectedAcquisition.Stored -> Unit
     }
+}
+
+@Composable
+private fun ConnectedWizardLaunch(
+    copy: String,
+    hintTitle: String,
+    hintDetail: String,
+    onOpen: () -> Unit,
+) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            copy,
+            modifier = Modifier.weight(1f),
+            style = MaterialTheme.typography.bodySmall,
+        )
+        InfoHint(title = hintTitle, detail = hintDetail)
+    }
+    Spacer(Modifier.height(6.dp))
+    Button(onClick = onOpen) { Text("Add this definition") }
 }
 
 @Composable
