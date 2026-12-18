@@ -71,6 +71,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.gyattodash.app.ui.InfoHint
 import dev.gyattodash.decoder.GaugeFiles
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -323,19 +324,26 @@ private fun PreviewScreen(
         topBar = {
             TopAppBar(
                 title = {
-                    Column {
-                        Text(
-                            gaugeName,
-                            style = MaterialTheme.typography.titleMedium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            "Test-signal preview — sweeps through the gauge's range.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                gaugeName,
+                                style = MaterialTheme.typography.titleMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                "Test-signal preview",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        InfoHint(
+                            title = "Test-signal preview",
+                            detail = "The test signal sweeps through the gauge's range so motion, " +
+                                "state colours and threshold transitions render with no ECU attached.",
                         )
                     }
                 },

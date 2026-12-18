@@ -110,6 +110,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.gyattodash.app.ui.InfoHint
 import dev.gyattodash.decoder.EcuDefinition
 import dev.gyattodash.decoder.GaugeLibrary
 import dev.gyattodash.decoder.HttpTransport
@@ -1045,9 +1046,8 @@ internal fun AuthoringChatScreen(
                             ),
                         ) {
                             NoticeBubble(
-                                "Describe the gauge or dashboard you want. Attach reference photos, " +
-                                    "or start from an existing design. Every reply is validated and " +
-                                    "previewed before it can enter your library.",
+                                "Describe a gauge or dashboard. Replies are previewed before " +
+                                    "anything enters your library.",
                             )
                         }
                     }
@@ -1274,7 +1274,7 @@ internal fun AuthoringChatScreen(
                     .padding(horizontal = 24.dp)
                     .padding(bottom = 28.dp),
             ) {
-                Text("Attach photo", style = MaterialTheme.typography.titleLarge)
+                AttachPhotoHeader()
                 Spacer(Modifier.height(6.dp))
                 AttachmentAction(
                     title = "Take photo",
@@ -1304,9 +1304,7 @@ internal fun AuthoringChatScreen(
                 }
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    "Up to ${AuthoringImagePolicy.MAX_PHOTOS} photos per message. Photos are " +
-                        "downscaled and stored with this conversation; they are sent to your " +
-                        "provider when it accepts images.",
+                    "Up to ${AuthoringImagePolicy.MAX_PHOTOS} photos per message.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -1336,6 +1334,18 @@ private fun targetSubtitle(target: ConversationTarget): String {
     }
     val name = target.linkedName?.trim()?.takeIf { it.isNotEmpty() }
     return if (name != null) "$label · $name" else label
+}
+
+@Composable
+private fun AttachPhotoHeader() {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text("Attach photo", style = MaterialTheme.typography.titleLarge)
+        InfoHint(
+            title = "Attach photo",
+            detail = "Photos are downscaled, stored with this conversation, and sent to your " +
+                "provider when it accepts images.",
+        )
+    }
 }
 
 @Composable

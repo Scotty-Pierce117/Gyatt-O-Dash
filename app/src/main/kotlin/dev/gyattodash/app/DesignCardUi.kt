@@ -46,6 +46,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.gyattodash.app.ui.InfoHint
 
 /** The chat's compact Material design card: glyph, name and Gauge/Dashboard. */
 @OptIn(ExperimentalFoundationApi::class)
@@ -171,12 +172,14 @@ private fun DesignCardActionSheet(
                         )
                     },
                     headlineContent = { Text(item.label, style = MaterialTheme.typography.bodyLarge) },
-                    supportingContent = {
-                        Text(
-                            item.supporting,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                    supportingContent = item.supporting?.let { supporting ->
+                        {
+                            Text(
+                                supporting,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     },
                     colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                 )
@@ -217,10 +220,17 @@ private fun DesignSaveToLibrarySheet(
                 .padding(horizontal = 24.dp)
                 .padding(bottom = 24.dp),
         ) {
-            Text("Save to library", style = MaterialTheme.typography.titleLarge)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Save to library", style = MaterialTheme.typography.titleLarge)
+                InfoHint(
+                    title = "Save to library",
+                    detail = "The $kindLabel is validated before it is added. Existing library entries " +
+                        "are never overwritten.",
+                )
+            }
             Spacer(Modifier.height(4.dp))
             Text(
-                "$kindLabel · Saving creates a new library entry.",
+                "$kindLabel · Creates a new library entry.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
