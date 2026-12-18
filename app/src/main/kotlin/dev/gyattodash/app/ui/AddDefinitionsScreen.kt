@@ -31,6 +31,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import dev.gyattodash.app.ui.InfoHint
 import dev.gyattodash.decoder.CatalogueDownloadState
 import dev.gyattodash.decoder.CatalogueEntry
 import dev.gyattodash.decoder.CatalogueEntryKind
@@ -112,13 +113,20 @@ internal fun AddDefinitionsScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item {
-            Text(
-                "Download open-family definitions from upstream, or follow the MegaSquirt " +
-                    "firmware links and import your own .ini. Every download verifies the " +
-                    "signature and checksum before it is stored.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "Download open-family definitions or install from a local .ini.",
+                    modifier = Modifier.weight(1f),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                InfoHint(
+                    title = "Add definitions",
+                    detail = "Open-family definitions download from upstream; every download " +
+                        "verifies the signature and checksum before it is stored. MegaSquirt " +
+                        "MS2/MS3 link to firmware packages for you to import as .ini.",
+                )
+            }
         }
         item {
             Surface(
@@ -127,14 +135,15 @@ internal fun AddDefinitionsScreen(
                 color = MaterialTheme.colorScheme.surfaceContainerLow,
             ) {
                 Column(modifier = Modifier.fillMaxWidth().padding(16.dp)) {
-                    Text("Import .ini from device", style = MaterialTheme.typography.titleMedium)
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        "Pick an .ini file from your phone. It is parsed on device, the ECU " +
-                            "family is auto-detected, and you can override it on the confirm sheet.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Import .ini from device", style = MaterialTheme.typography.titleMedium)
+                        InfoHint(
+                            title = "Import .ini",
+                            detail = "The .ini is parsed on device and its ECU family is " +
+                                "auto-detected. Override the family and revision on the confirm " +
+                                "sheet before importing.",
+                        )
+                    }
                     Spacer(Modifier.height(10.dp))
                     OutlinedButton(onClick = onImportIni) {
                         Icon(
@@ -337,7 +346,7 @@ private fun ExternalLinkActions(
         }
     }
     Text(
-        "${entry.family.label} definitions stay on your device after import; they are never uploaded.",
+        "Stored on this device; never uploaded.",
         modifier = Modifier.padding(top = 6.dp),
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,

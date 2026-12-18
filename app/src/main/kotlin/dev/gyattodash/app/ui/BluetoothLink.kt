@@ -16,6 +16,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import dev.gyattodash.app.transport.BLUETOOTH_NO_PAIRED_DEVICES
@@ -24,6 +25,7 @@ import dev.gyattodash.app.transport.BLUETOOTH_SLOWER_WARNING
 import dev.gyattodash.app.transport.BondedDevice
 import dev.gyattodash.app.transport.bondedDeviceLabel
 import dev.gyattodash.app.transport.normaliseBluetoothAddress
+import dev.gyattodash.app.ui.InfoHint
 
 /**
  * The Bluetooth link's three dialogs, in the order the user meets them:
@@ -69,13 +71,19 @@ internal fun BluetoothPickerDialog(
         title = { Text("Bluetooth adapter") },
         text = {
             Column {
-                Text(
-                    "Pair the SPP adapter in Android Settings → Bluetooth, then pick it " +
-                        "here. Set the adapter itself to 115200 8N1 with no flow control; " +
-                        "the app cannot change the puck's UART.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "Pair the SPP adapter in Android Settings → Bluetooth, then pick it here.",
+                        modifier = Modifier.weight(1f),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    InfoHint(
+                        title = "Bluetooth adapter",
+                        detail = "Set the adapter itself to 115200 8N1 with no flow control; " +
+                            "the app cannot change the adapter's UART.",
+                    )
+                }
                 Spacer(Modifier.height(12.dp))
                 if (devices.isEmpty()) {
                     Text(

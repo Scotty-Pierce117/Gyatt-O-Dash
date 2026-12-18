@@ -36,6 +36,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import dev.gyattodash.app.ui.InfoHint
 import dev.gyattodash.decoder.CatalogueDownloadState
 import dev.gyattodash.decoder.DefinitionProvenance
 import dev.gyattodash.decoder.DefinitionUpdate
@@ -264,13 +265,21 @@ private fun UpdateActionCard(
         contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
     ) {
         Column(modifier = Modifier.fillMaxWidth().padding(12.dp)) {
-            Text(
-                "Update available: revision ${update.revision}",
-                style = MaterialTheme.typography.titleSmall,
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "Update available: revision ${update.revision}",
+                    modifier = Modifier.weight(1f),
+                    style = MaterialTheme.typography.titleSmall,
+                )
+                InfoHint(
+                    title = "Definition update",
+                    detail = "A new revision is stored alongside the installed one; existing " +
+                        "dashboards stay on their recorded revision and keep working.",
+                )
+            }
             if (update.installedRevision != null) {
                 Text(
-                    "Installed revision ${update.installedRevision}; the newer revision coexists and leaves dashboards unchanged.",
+                    "Installed revision ${update.installedRevision}.",
                     style = MaterialTheme.typography.bodySmall,
                 )
             }

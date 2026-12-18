@@ -83,6 +83,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import dev.gyattodash.app.ui.InfoHint
 import dev.gyattodash.decoder.LlmModelsResult
 import dev.gyattodash.decoder.LlmProviderConfig
 import dev.gyattodash.decoder.LlmProviders
@@ -197,9 +198,17 @@ internal fun SettingsScreen(
                 SettingsCard(
                     title = "Frame rate",
                     icon = { Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                    hint = {
+                        InfoHint(
+                            title = "Frame rate",
+                            detail = "The top of the range matches the display refresh rate and is the " +
+                                "default. Lower values reduce rendering load; below $FRAME_RATE_MIN fps " +
+                                "the dashboard reads as frozen.",
+                        )
+                    },
                 ) {
                     Text(
-                        "How often the dash redraws. The display's own rate is the default.",
+                        "Caps how often the dashboard redraws.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -213,10 +222,17 @@ internal fun SettingsScreen(
                 SettingsCard(
                     title = "Poll rate",
                     icon = { Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                    hint = {
+                        InfoHint(
+                            title = "Poll rate",
+                            detail = "Unpaced sends requests back-to-back, as earlier versions did. " +
+                                "The chrome bar shows the achieved rate, which can be lower than the " +
+                                "selected rate on slow transports.",
+                        )
+                    },
                 ) {
                     Text(
-                        "How often the ECU is asked for data. The chrome bar shows the " +
-                            "achieved rate; unpaced is how the link has always run.",
+                        "Caps how often the ECU is asked for data.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -249,11 +265,16 @@ internal fun SettingsScreen(
                             modifier = Modifier.size(18.dp),
                         )
                     },
+                    hint = {
+                        InfoHint(
+                            title = "AI authoring",
+                            detail = "In-app gauge and dashboard authoring sends prompts and " +
+                                "reference photos only to the provider endpoint you configure.",
+                        )
+                    },
                 ) {
                     Text(
-                        "Bring your own API key for in-app gauge and dashboard authoring. " +
-                            "The key is stored encrypted on this device and sent only to the " +
-                            "provider endpoint you choose.",
+                        "Bring your own provider and API key.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -329,7 +350,7 @@ internal fun SettingsScreen(
                             supportingText = {
                                 Text(
                                     "Required for OpenAI-compatible endpoints, e.g. " +
-                                        "https://api.deepseek.com/v1 or http://localhost:11434/v1",
+                                        "https://api.deepseek.com/v1",
                                 )
                             },
                         )
@@ -472,12 +493,6 @@ internal fun SettingsScreen(
                             }
                         }
                     }
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        "Loads this provider's model list (no key is shown or logged).",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
                     var lastFetchMessage by remember(currentProvider) {
                         mutableStateOf<String?>(null)
                     }
@@ -531,8 +546,9 @@ internal fun SettingsScreen(
                     Spacer(Modifier.height(8.dp))
                     CapabilityToggle(
                         title = "Model accepts images",
-                        detail = "Attach reference photos to authoring requests. Turn off if " +
-                            "this endpoint or model rejects image input.",
+                        detail = "Attach reference photos to requests.",
+                        hint = "Assert this model accepts image input; turn off if the endpoint " +
+                            "rejects image content.",
                         checked = authoringConfig.supportsImages,
                         onCheckedChange = {
                             onAuthoringConfig(authoringConfig.copy(supportsImages = it))
@@ -541,18 +557,27 @@ internal fun SettingsScreen(
                     Spacer(Modifier.height(6.dp))
                     CapabilityToggle(
                         title = "Show thinking",
-                        detail = "Ask for reasoning summaries when the model supports them. " +
-                            "Turn off for endpoints that reject reasoning parameters.",
+                        detail = "Display reasoning summaries in replies.",
+                        hint = "Ask for reasoning summaries when the model supports them; turn off " +
+                            "for endpoints that reject reasoning parameters.",
                         checked = authoringConfig.supportsThinking,
                         onCheckedChange = {
                             onAuthoringConfig(authoringConfig.copy(supportsThinking = it))
                         },
                     )
                     Spacer(Modifier.height(8.dp))
-                    Text(
-                        "Reasoning effort",
-                        style = MaterialTheme.typography.titleSmall,
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "Reasoning effort",
+                            style = MaterialTheme.typography.titleSmall,
+                        )
+                        InfoHint(
+                            title = "Reasoning effort",
+                            detail = "Auto leaves the effort unset so the provider uses the model's " +
+                                "default, and falls back when a model has no reasoning support. Low, " +
+                                "Medium and High are hints sent only when configured.",
+                        )
+                    }
                     Spacer(Modifier.height(4.dp))
                     val currentEffort = AuthoringSettingsLogic.normalizeEffort(
                         authoringConfig.reasoningEffort,
@@ -573,15 +598,6 @@ internal fun SettingsScreen(
                             )
                         }
                     }
-                    Text(
-                        "Auto leaves the effort unset so the provider uses its model default " +
-                            "and falls back when a model has no reasoning support; low, medium " +
-                            "and high are hints sent only when configured. Capability toggles " +
-                            "are assertions about this model — turn them off if a request is " +
-                            "rejected.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
                 }
 
                 SettingsCard(
@@ -596,14 +612,25 @@ internal fun SettingsScreen(
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Dynamic color", style = MaterialTheme.typography.titleSmall)
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text("Dynamic color", style = MaterialTheme.typography.titleSmall)
+                                InfoHint(
+                                    title = "Dynamic color",
+                                    detail = if (dynamicSupported) {
+                                        "Uses the system Material You palette for the app theme. " +
+                                            "The dashboard stays dark either way."
+                                    } else {
+                                        "Material You requires Android 12 or newer. The fixed " +
+                                            "dark scheme stays on, and the dashboard stays dark " +
+                                            "either way."
+                                    },
+                                )
+                            }
                             Text(
                                 if (dynamicSupported) {
-                                    "Use the system's Material You palette; the dash stays " +
-                                        "dark either way."
+                                    "Use the system Material You palette."
                                 } else {
-                                    "Material You needs Android 12 or newer; the fixed dark " +
-                                        "scheme stays on."
+                                    "Requires Android 12 or newer."
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -627,6 +654,14 @@ internal fun SettingsScreen(
                             modifier = Modifier.size(18.dp),
                         )
                     },
+                    hint = {
+                        InfoHint(
+                            title = "ECU definitions",
+                            detail = "The active definition drives authoring validation, channel " +
+                                "lists and definition conversion. Existing dashboards keep the " +
+                                "Manifest they were authored against.",
+                        )
+                    },
                 ) {
                     Text(
                         if (activeDefinitionSignature != null) {
@@ -636,13 +671,6 @@ internal fun SettingsScreen(
                         },
                         style = MaterialTheme.typography.titleSmall,
                         maxLines = 2,
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        "Choose the active ECU definition, manage installed definitions, " +
-                            "import an .ini from your device, or add one from the definition catalogue.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Spacer(Modifier.height(10.dp))
                     FilledTonalButton(
@@ -661,13 +689,19 @@ internal fun SettingsScreen(
                     Spacer(Modifier.height(10.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(modifier = Modifier.weight(1f)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    "Unmapped channel warnings",
+                                    style = MaterialTheme.typography.titleSmall,
+                                )
+                                InfoHint(
+                                    title = "Unmapped channel warnings",
+                                    detail = "Turning this off disables the dashboard banner and " +
+                                        "palette badges permanently until it is turned back on.",
+                                )
+                            }
                             Text(
-                                "Unmapped channel warnings",
-                                style = MaterialTheme.typography.titleSmall,
-                            )
-                            Text(
-                                "Show the dashboard banner and palette badges when channels " +
-                                    "are missing from the active definition. Off disables them permanently.",
+                                "Flag channels missing from the active definition.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -678,15 +712,6 @@ internal fun SettingsScreen(
                             onCheckedChange = onUnmappedWarnings,
                         )
                     }
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        "Bundled: Speeduino speeduino.ini (GPL-2.0, from speeduino/speeduino). " +
-                            "rusEFI and FOME definitions are downloaded from upstream " +
-                            "(GPL-3.0-or-later); MegaSquirt MS2/MS3 are linked for your own " +
-                            ".ini import. See NOTICE.md.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
                 }
 
                 SettingsCard(
@@ -843,6 +868,13 @@ internal fun SettingsScreen(
                 SettingsCard(
                     title = "About",
                     icon = { Icon(Icons.Filled.Info, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                    hint = {
+                        InfoHint(
+                            title = "About Gyatt-O-Dash",
+                            detail = "Imports .gdash bundles, tunes gauges and dashboards on the " +
+                                "phone, and authors new ones with AI; edits export back as a bundle.",
+                        )
+                    },
                 ) {
                     Text(
                         "Gyatt-O-Dash ${BuildConfig.VERSION_NAME}",
@@ -850,22 +882,28 @@ internal fun SettingsScreen(
                     )
                     Spacer(Modifier.height(2.dp))
                     Text(
-                        "A peer editor and author for LibreTune dashboard clusters: import a " +
-                            ".gdash bundle, tune gauges and dashboards on the phone, author new " +
-                            "ones with AI, and export it back — it never writes to the ECU.",
+                        "Peer editor and author for LibreTune dashboard clusters. " +
+                            "Never writes to the ECU.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Spacer(Modifier.height(6.dp))
-                    Text(
-                        "ECU definition licences: the bundled Speeduino definition is GPL-2.0 " +
-                            "from speeduino/speeduino; rusEFI and FOME definitions are " +
-                            "GPL-3.0-or-later and fetched from upstream at runtime; MegaSquirt " +
-                            "MS2/MS3 definitions are proprietary and imported from your own " +
-                            "copy. See NOTICE.md for attribution.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "Definition licences: see NOTICE.md.",
+                            modifier = Modifier.weight(1f),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        InfoHint(
+                            title = "Definition licences",
+                            detail = "Bundled Speeduino definition is GPL-2.0 from " +
+                                "speeduino/speeduino. rusEFI and FOME definitions are " +
+                                "GPL-3.0-or-later and fetched from upstream at runtime. " +
+                                "MegaSquirt MS2/MS3 definitions are proprietary and imported " +
+                                "from your own copy.",
+                        )
+                    }
                 }
             }
         }
@@ -943,12 +981,18 @@ private fun FetchMessageCard(text: String, isError: Boolean) {
 private fun CapabilityToggle(
     title: String,
     detail: String,
+    hint: String?,
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
 ) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         Column(modifier = Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.titleSmall)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(title, style = MaterialTheme.typography.titleSmall)
+                if (hint != null) {
+                    InfoHint(title = title, detail = hint)
+                }
+            }
             Text(
                 detail,
                 style = MaterialTheme.typography.bodySmall,
@@ -993,6 +1037,7 @@ private fun FrameRateSlider(current: Int?, maxFps: Int, onFrameRate: (Int?) -> U
 private fun SettingsCard(
     title: String,
     icon: @Composable () -> Unit,
+    hint: (@Composable () -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     Surface(
@@ -1016,6 +1061,7 @@ private fun SettingsCard(
                     style = MaterialTheme.typography.titleMedium,
                     color = MaterialTheme.colorScheme.onSurface,
                 )
+                if (hint != null) hint()
             }
             Spacer(Modifier.height(10.dp))
             content()

@@ -40,6 +40,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import dev.gyattodash.app.ui.InfoHint
 import dev.gyattodash.decoder.DefinitionConversion
 import dev.gyattodash.decoder.EcuDefinition
 
@@ -269,16 +270,26 @@ private fun ConversionPlanBody(
 
     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
     Spacer(Modifier.height(8.dp))
-    Text(
-        if (plan.unmatched.isEmpty()) {
-            "Every channel resolves against the active definition."
-        } else if (plan.unmatched.size == 1) {
-            "1 channel needs a decision"
-        } else {
-            "${plan.unmatched.size} channels need a decision"
-        },
-        style = MaterialTheme.typography.titleSmall,
-    )
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            if (plan.unmatched.isEmpty()) {
+                "Every channel resolves against the active definition."
+            } else if (plan.unmatched.size == 1) {
+                "1 channel needs a decision"
+            } else {
+                "${plan.unmatched.size} channels need a decision"
+            },
+            modifier = Modifier.weight(1f),
+            style = MaterialTheme.typography.titleSmall,
+        )
+        if (plan.unmatched.isNotEmpty()) {
+            InfoHint(
+                title = "Unmatched channels",
+                detail = "Choose a target channel to rebind. Skip removes the binding; Leave " +
+                    "unmapped keeps it as written, so the gauge renders unbound.",
+            )
+        }
+    }
     Spacer(Modifier.height(6.dp))
     for (row in plan.unmatched) {
         ConversionRow(

@@ -26,9 +26,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
+import dev.gyattodash.app.ui.InfoHint
 import dev.gyattodash.decoder.EcuFamily
 import dev.gyattodash.decoder.ImportReviewResult
 
@@ -134,14 +136,23 @@ internal fun ImportConfirmSheet(
                             color = MaterialTheme.colorScheme.secondaryContainer,
                             contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
                         ) {
-                            Text(
-                                "This signature is already installed at revision(s) " +
-                                    "${review.existingRevisions.joinToString(", ")}. Importing adds " +
-                                    "revision ${review.suggestedRevision} beside it and leaves the " +
-                                    "existing definition untouched.",
+                            Row(
                                 modifier = Modifier.padding(12.dp),
-                                style = MaterialTheme.typography.bodySmall,
-                            )
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    "Installed at revision(s) " +
+                                        "${review.existingRevisions.joinToString(", ")}; importing " +
+                                        "adds revision ${review.suggestedRevision} alongside.",
+                                    modifier = Modifier.weight(1f),
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                                InfoHint(
+                                    title = "Duplicate signature",
+                                    detail = "The existing definition and dashboards linked to " +
+                                        "it are left untouched.",
+                                )
+                            }
                         }
                         Spacer(Modifier.height(8.dp))
                     } else {

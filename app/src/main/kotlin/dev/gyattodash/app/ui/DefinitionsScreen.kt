@@ -40,6 +40,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.gyattodash.app.ui.InfoHint
 import dev.gyattodash.decoder.CatalogueDownloadState
 import dev.gyattodash.decoder.ConnectedAcquisition
 import dev.gyattodash.decoder.ConnectedDecision
@@ -234,7 +235,7 @@ private fun UpdateBannerCard(
             } else if (status.lastCheckedAt == null) {
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    "Refresh checks the hosted manifest for newer signatures and revisions.",
+                    "Checks the hosted manifest for newer revisions.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -274,8 +275,7 @@ private fun ConnectedEcuCard(
             Spacer(Modifier.height(8.dp))
             if (signature == null) {
                 Text(
-                    "Connect a dashboard to an ECU, or use the manual read below to read its " +
-                        "reported signature.",
+                    "Connect a dashboard or tap \"Use connected ECU\" to read its signature.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -441,12 +441,19 @@ private fun ConnectedAddActions(
             }
         }
         is ConnectedAcquisition.FirmwarePage -> {
-            Text(
-                "${acquisition.family.label} definitions are proprietary: open the firmware page, " +
-                    "download the package matching this ECU, then import its .ini. The import " +
-                    "checks it reports this ECU's signature.",
-                style = MaterialTheme.typography.bodySmall,
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "Proprietary definitions: download the matching firmware package, then " +
+                        "import its .ini.",
+                    modifier = Modifier.weight(1f),
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                InfoHint(
+                    title = "${acquisition.family.label} definitions",
+                    detail = "The import validates the .ini against this ECU's reported " +
+                        "signature before storing it.",
+                )
+            }
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -462,17 +469,21 @@ private fun ConnectedAddActions(
                 }
                 Button(onClick = { actions.onImportIni(decision.signature) }) { Text("Add this definition") }
             }
-            Text(
-                "Add this definition opens your .ini picker and validates the signature.",
-                style = MaterialTheme.typography.bodySmall,
-            )
         }
         is ConnectedAcquisition.ManualImport -> {
-            Text(
-                "No upstream file is published for this signature. Import the matching .ini " +
-                    "from your device; it is checked against this ECU's signature.",
-                style = MaterialTheme.typography.bodySmall,
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "No upstream file is published for this signature. Import the matching " +
+                        ".ini from your device.",
+                    modifier = Modifier.weight(1f),
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                InfoHint(
+                    title = "Manual .ini import",
+                    detail = "Add this definition opens your .ini picker and validates the " +
+                        ".ini against the connected ECU's signature before storing it.",
+                )
+            }
             Button(onClick = { actions.onImportIni(decision.signature) }) { Text("Add this definition") }
         }
         is ConnectedAcquisition.Stored -> Unit
