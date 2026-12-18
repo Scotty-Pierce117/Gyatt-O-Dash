@@ -146,12 +146,20 @@ An **ECU definition** created on demand from a dashboard's stored **Manifest** �
 _Avoid_: auto definition, inferred definition
 
 **Definition catalogue**:
-The curated list of installable **ECU definitions** in Settings → Definitions: open families fetched from upstream with one tap, proprietary MegaSquirt MS2/MS3 shown as links to their firmware packages for **Import .ini**, and Speeduino shipped with the app.
+The curated list of installable **ECU definitions** in Settings → Definitions: open families fetched from upstream with one tap, proprietary MegaSquirt MS2/MS3 reached through the **definition wizard**, and Speeduino shipped with the app.
 _Avoid_: store, marketplace, downloads list
 
 **Definition acquisition**:
-How an **ECU definition** reaches the phone: bundled with the app (Speeduino), downloaded from the **definition catalogue**, imported as an `.ini`, derived from a dashboard, or fetched from a connected ECU's **signature** (rusEFI, FOME and Speeduino publish signature-addressed files; MegaSquirt MS2/MS3 link out to their firmware packages instead).
+How an **ECU definition** reaches the phone: bundled with the app (Speeduino), downloaded from the **definition catalogue**, imported as an `.ini` or from a **firmware package** through the **definition wizard**, derived from a dashboard, or fetched from a connected ECU's **signature** (rusEFI, FOME and Speeduino publish signature-addressed files; MegaSquirt MS2/MS3 use the **definition wizard** with the connected ECU prefilling what it can).
 _Avoid_: source of definitions, sync, definition sync
+
+**Firmware package**:
+The vendor-supplied archive for one firmware release, containing the **ECU definitions** that release ships. The app links to it and reads the user's own copy on device, never hosting or bundling it.
+_Avoid_: firmware zip, firmware folder, package (alone)
+
+**Definition wizard**:
+The step-by-step MegaSquirt **definition acquisition** flow in the **definition catalogue** that suggests a **firmware package** and imports the compatible **ECU definition** as the **active definition**. It is guidance only: a single `.ini` from device storage can still be chosen outside it.
+_Avoid_: setup wizard, importer, installer, MS wizard
 
 **Unmapped channels warning**:
 The per-session notice that a dashboard or gauge binds **channels** the **active definition** lacks, shown after conversion has been offered: it lists the names, can be dismissed until the app restarts, and Settings can turn it off permanently.
