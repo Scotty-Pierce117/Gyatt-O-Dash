@@ -26,6 +26,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -43,12 +44,12 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
 
 /**
- * Definition conversion trigger, sheet and unmapped-channels banner for one
- * open dashboard (Spec #98, Ticket D). The sheet auto-opens once per session
- * when the entry's linked definition differs from the active one; after Map /
- * Not now a dismissible banner remains while channels are missing from the
- * active definition. Apply stages and opens a new entry; the active definition
- * itself is never changed here.
+ * Definition conversion trigger, full-screen wizard and unmapped-channels
+ * banner for one open dashboard (Spec #98, Ticket D; issue #109). The wizard
+ * auto-opens once per session when the entry's linked definition differs from
+ * the active one; after Map / Not now a dismissible banner remains while
+ * channels are missing from the active definition. Apply stages and opens a new
+ * entry; the active definition itself is never changed here.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -89,6 +90,16 @@ internal fun DefinitionConversionHost(
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var deriving by remember { mutableStateOf(false) }
+    // Progress survives Not now/reopen, rotation and process recreation while
+    // the same dashboard + active definition remain; apply/entry/target reset.
+    val progressState = rememberSaveable(
+        entry.id,
+        target?.id,
+        stateSaver = ConversionWizardState.Saver,
+    ) {
+        mutableStateOf(ConversionWizardState.EMPTY)
+    }
+    var progress by progressState
     var offeredNow by remember(entry.id, target?.id) {
         mutableStateOf(target != null && session.hasOfferedConversion(entry.id, target.id))
     }
@@ -240,10 +251,15 @@ internal fun DefinitionConversionHost(
     }
 
     sheet?.let { current ->
-        DefinitionConversionSheet(
+        DefinitionConversionWizard(
             state = current,
             busy = busy,
             error = error,
+            sourceManifest = bundle?.channels,
+            dash = dash,
+            gauges = gauges,
+            progress = progress,
+            onProgress = { next -> progress = next },
             onDismiss = {
                 if (!busy) {
                     sheet = null
@@ -267,6 +283,7 @@ internal fun DefinitionConversionHost(
                                 is ConvertResult.Ok -> {
                                     sheet = null
                                     error = null
+                                    progress = ConversionWizardState.EMPTY
                                     onOpenConverted(result.entry, result.summary)
                                 }
                                 is ConvertResult.Failed -> error = result.message
