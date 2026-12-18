@@ -41,7 +41,7 @@ internal data class PendingIni(
     val expectedSignature: String?,
 )
 
-private val IMPORT_FAMILIES = listOf(
+internal val IMPORT_FAMILIES = listOf(
     EcuFamily.RUSEFI,
     EcuFamily.FOME,
     EcuFamily.SPEEDUINO,
@@ -202,7 +202,7 @@ internal fun ImportConfirmSheet(
 }
 
 @Composable
-private fun InfoLine(label: String, value: String) {
+internal fun InfoLine(label: String, value: String) {
     Row(modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
         Text(
             label,
@@ -215,7 +215,7 @@ private fun InfoLine(label: String, value: String) {
 }
 
 @Composable
-private fun ErrorSurface(message: String) {
+internal fun ErrorSurface(message: String) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = MaterialTheme.shapes.medium,

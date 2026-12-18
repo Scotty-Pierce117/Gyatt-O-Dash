@@ -48,26 +48,33 @@ comparison. There are no background checks.
 - Only open families whose `.ini` may be fetched at runtime (rusEFI, FOME,
   Speeduino) are listed. Bundled Speeduino is GPL-2.0; rusEFI and FOME are
   GPL-3.0-or-later and are never redistributed in the APK.
-- MegaSquirt MS2/MS3 definitions are proprietary and are **never** listed or
-  hosted here. The catalogue only links to the MegaSquirt firmware package pages
-  for the user to import their own `.ini` (validated against the reported
-  signature).
+- MegaSquirt MS2/MS3 definitions are proprietary and are **never** listed,
+  hosted or bundled. Add definitions offers one MegaSquirt MS2/MS3 **definition
+  wizard** card that suggests the firmware package, links to the official
+  release page and reads the user's own `.zip` or `.ini` on device.
 - Update a revision when an upstream signature gains a new revision; keep old
   signatures listed only while they may still be fetched.
 
 ## The phone's catalogue
 
 The one-tap definitions in the app's Add definitions view are constants in
-`decoder/.../DefinitionCatalogue.kt`:
+`decoder/.../DefinitionCatalogue.kt`; the MegaSquirt wizard's curated package
+table lives in `decoder/.../MegaSquirtPackages.kt`:
 
 | Family | Kind | Source |
 |---|---|---|
-| rusEFI | Download | `rusefi.com/online/ini/rusefi/...` (signature-addressed) |
-| FOME | Download | `FOME-Tech/fome-fw` generated board `.ini` |
-| Speeduino | Download | `speeduino/speeduino` `reference/speeduino.ini` |
-| MegaSquirt MS2 | External link + `.ini` import | `msextra.com` firmware package |
-| MegaSquirt MS3 | External link + `.ini` import | `msextra.com` firmware package |
+| rusEFI | One-tap download | `rusefi.com/online/ini/rusefi/...` (signature-addressed) |
+| FOME | One-tap download | `FOME-Tech/fome-fw` generated board `.ini` |
+| Speeduino | One-tap download | `speeduino/speeduino` `reference/speeduino.ini` |
+| MegaSquirt MS2/MS3 | Definition wizard card | Official `msextra.com` firmware release page; the user's `.zip` or `.ini` is read on device |
+
+MegaSquirt MS2/MS3 definitions are never hosted or bundled, and the app never
+downloads a firmware package itself. The Add definitions Import card accepts
+both `.ini` and `.zip` from device storage; a `.zip` lists its `.ini` entries
+and opens the same import confirmation sheet.
 
 Connected-ECU lookups derive the signature-addressed URL from the reported
-signature for rusEFI, FOME and Speeduino; MegaSquirt opens its downloads page
-for the user to import the matching `.ini`.
+signature for rusEFI, FOME and Speeduino. A connected MegaSquirt MS2/MS3 ECU
+opens the **definition wizard** with the reported signature prefilled where the
+curated release table recognizes it; there is no generic downloads-page
+auto-open. Direct import from device remains available.

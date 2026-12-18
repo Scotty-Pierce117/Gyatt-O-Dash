@@ -1,4 +1,4 @@
-package dev.gyattodash.app
+﻿package dev.gyattodash.app
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -35,6 +35,7 @@ import dev.gyattodash.app.ui.InfoHint
 import dev.gyattodash.decoder.CatalogueDownloadState
 import dev.gyattodash.decoder.CatalogueEntry
 import dev.gyattodash.decoder.CatalogueEntryKind
+import dev.gyattodash.decoder.DefinitionAcquisition
 import dev.gyattodash.decoder.DefinitionCatalogue
 import dev.gyattodash.decoder.DefinitionCatalogueDownloader
 import dev.gyattodash.decoder.DefinitionFetcher
@@ -44,17 +45,17 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * The Add definitions screen (Ticket B items 4 and 6): one-tap upstream
- * downloads with progress/cancel/verification, external MegaSquirt firmware
- * links and the `.ini` import entry point.
+ * The Add definitions screen (Spec #98 Ticket B; issue #110): one-tap
+ * upstream downloads for the open families, the MegaSquirt MS2/MS3 definition
+ * wizard card, and the local `.ini`/`.zip` import entry point.
  */
 @Composable
 internal fun AddDefinitionsScreen(
     store: LibraryStore,
     fetcher: DefinitionFetcher,
     onDefinitionsChanged: () -> Unit,
-    onImportIni: () -> Unit,
-    onOpenUrl: (String) -> Unit,
+    onImportFile: () -> Unit,
+    onOpenDefinitionWizard: () -> Unit,
     onMessage: (String) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
@@ -115,7 +116,7 @@ internal fun AddDefinitionsScreen(
         item {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    "Download open-family definitions or install from a local .ini.",
+                    "Download open-family definitions, use the MegaSquirt wizard, or import a local .ini or .zip.",
                     modifier = Modifier.weight(1f),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -124,48 +125,100 @@ internal fun AddDefinitionsScreen(
                     title = "Add definitions",
                     detail = "Open-family definitions download from upstream; every download " +
                         "verifies the signature and checksum before it is stored. MegaSquirt " +
-                        "MS2/MS3 link to firmware packages for you to import as .ini.",
+                        "MS2/MS3 definitions are proprietary: the definition wizard suggests the " +
+                        "firmware package and reads your downloaded .zip or .ini on device.",
                 )
             }
         }
-        item {
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = MaterialTheme.shapes.large,
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
-            ) {
-                Column(modifier = Modifier.fillMaxWidth().padding(16.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("Import .ini from device", style = MaterialTheme.typography.titleMedium)
-                        InfoHint(
-                            title = "Import .ini",
-                            detail = "The .ini is parsed on device and its ECU family is " +
-                                "auto-detected. Override the family and revision on the confirm " +
-                                "sheet before importing.",
-                        )
-                    }
-                    Spacer(Modifier.height(10.dp))
-                    OutlinedButton(onClick = onImportIni) {
-                        Icon(
-                            painterResource(R.drawable.ic_upload),
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Text("Import .ini file…")
-                    }
-                }
-            }
-        }
+        item { ImportFileCard(onImportFile) }
+        item { MegaSquirtWizardCard(onOpenDefinitionWizard) }
         items(DefinitionCatalogue.entries, key = { it.key }) { entry ->
             CatalogueEntryCard(
                 entry = entry,
                 state = states[entry.key] ?: CatalogueDownloadState.Idle,
                 onDownload = { startDownload(entry) },
                 onCancel = { cancels[entry.key]?.set(true) },
-                onOpenUrl = onOpenUrl,
-                onImportIni = onImportIni,
             )
+        }
+    }
+}
+
+@Composable
+private fun ImportFileCard(onImportFile: () -> Unit) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.large,
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+    ) {
+        Column(modifier = Modifier.fillMaxWidth().padding(16.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Import .ini or .zip from device", style = MaterialTheme.typography.titleMedium)
+                InfoHint(
+                    title = "Import definition",
+                    detail = "A .ini is parsed on device with its ECU family auto-detected. " +
+                        "A .zip lists its .ini files on device; picking one opens the same " +
+                        "confirm sheet. Override the family and revision before importing.",
+                )
+            }
+            Spacer(Modifier.height(10.dp))
+            OutlinedButton(onClick = onImportFile) {
+                Icon(
+                    painterResource(R.drawable.ic_upload),
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(Modifier.width(8.dp))
+                Text("Select file…")
+            }
+        }
+    }
+}
+
+@Composable
+private fun MegaSquirtWizardCard(onOpenDefinitionWizard: () -> Unit) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.large,
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+    ) {
+        Column(modifier = Modifier.fillMaxWidth().padding(16.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    painterResource(R.drawable.ic_tune),
+                    contentDescription = null,
+                    modifier = Modifier.size(20.dp),
+                    tint = MaterialTheme.colorScheme.primary,
+                )
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    "MegaSquirt MS2/MS3",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "Guided setup suggests your firmware package and reads its .ini on device. " +
+                    "Not hosted or distributed with this app.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "Licence: ${DefinitionAcquisition.LICENCE_PROPRIETARY}",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(10.dp))
+            Button(onClick = onOpenDefinitionWizard) {
+                Icon(
+                    painterResource(R.drawable.ic_tune),
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(Modifier.width(6.dp))
+                Text("Open definition wizard")
+            }
         }
     }
 }
@@ -176,8 +229,6 @@ private fun CatalogueEntryCard(
     state: CatalogueDownloadState,
     onDownload: () -> Unit,
     onCancel: () -> Unit,
-    onOpenUrl: (String) -> Unit,
-    onImportIni: () -> Unit,
 ) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -187,13 +238,7 @@ private fun CatalogueEntryCard(
         Column(modifier = Modifier.fillMaxWidth().padding(16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(
-                    painterResource(
-                        if (entry.kind is CatalogueEntryKind.Download) {
-                            R.drawable.ic_download
-                        } else {
-                            R.drawable.ic_open_in_new
-                        },
-                    ),
+                    painterResource(R.drawable.ic_download),
                     contentDescription = null,
                     modifier = Modifier.size(20.dp),
                     tint = MaterialTheme.colorScheme.primary,
@@ -218,9 +263,9 @@ private fun CatalogueEntryCard(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Spacer(Modifier.height(10.dp))
-            when (val kind = entry.kind) {
+            when (entry.kind) {
                 is CatalogueEntryKind.Download -> DownloadEntryActions(state, onDownload, onCancel)
-                is CatalogueEntryKind.ExternalLink -> ExternalLinkActions(entry, kind, onOpenUrl, onImportIni)
+                else -> Unit
             }
         }
     }
@@ -310,45 +355,4 @@ private fun DownloadEntryActions(
             }
         }
     }
-}
-
-@Composable
-private fun ExternalLinkActions(
-    entry: CatalogueEntry,
-    kind: CatalogueEntryKind.ExternalLink,
-    onOpenUrl: (String) -> Unit,
-    onImportIni: () -> Unit,
-) {
-    Text(
-        kind.note,
-        style = MaterialTheme.typography.bodySmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-    )
-    Spacer(Modifier.height(8.dp))
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        OutlinedButton(onClick = { onOpenUrl(kind.url) }) {
-            Icon(
-                painterResource(R.drawable.ic_open_in_new),
-                contentDescription = null,
-                modifier = Modifier.size(16.dp),
-            )
-            Spacer(Modifier.width(6.dp))
-            Text("Firmware page")
-        }
-        Button(onClick = onImportIni) {
-            Icon(
-                painterResource(R.drawable.ic_upload),
-                contentDescription = null,
-                modifier = Modifier.size(16.dp),
-            )
-            Spacer(Modifier.width(6.dp))
-            Text("Import .ini")
-        }
-    }
-    Text(
-        "Stored on this device; never uploaded.",
-        modifier = Modifier.padding(top = 6.dp),
-        style = MaterialTheme.typography.bodySmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-    )
 }

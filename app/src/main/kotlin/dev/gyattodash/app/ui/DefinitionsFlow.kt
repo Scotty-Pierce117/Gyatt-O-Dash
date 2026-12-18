@@ -1,9 +1,5 @@
 package dev.gyattodash.app
 
-import android.content.Context
-import android.content.Intent
-import android.net.Uri
-import android.provider.OpenableColumns
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -40,15 +36,16 @@ import dev.gyattodash.decoder.DefinitionUpdates
 import dev.gyattodash.decoder.EcuDefinition
 import dev.gyattodash.decoder.EcuDefinitionsStore
 import dev.gyattodash.decoder.EcuFamily
+import dev.gyattodash.decoder.FirmwarePackage
+import dev.gyattodash.decoder.IniDefinitionParser
+import dev.gyattodash.decoder.PackageIniCandidate
+import dev.gyattodash.decoder.PackageReadResult
 import dev.gyattodash.decoder.UpdateRefreshResult
 import dev.gyattodash.decoder.UpstreamIni
-import java.io.ByteArrayOutputStream
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-
-private const val MAX_INI_BYTES = 4 * 1024 * 1024
 
 /** One in-flight definition install (detail update or connected fetch). */
 private class DefinitionInstallSlot {
@@ -62,22 +59,13 @@ private data class LoadedDefinitions(
     val status: DefinitionUpdateStatus,
 )
 
-private fun iniFileName(context: Context, uri: Uri): String {
-    val fromProvider = runCatching {
-        context.contentResolver
-            .query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
-            ?.use { cursor ->
-                if (cursor.moveToFirst()) cursor.getString(0) else null
-            }
-    }.getOrNull()
-    val candidate = fromProvider
-        ?: uri.lastPathSegment?.substringAfterLast(':')
-    return candidate
-        ?.substringAfterLast('/')
-        ?.substringAfterLast('\\')
-        ?.takeIf { it.isNotBlank() }
-        ?: "definition.ini"
-}
+/** A scanned `.zip` waiting for the user to choose one of its `.ini` entries. */
+private data class PendingPackage(
+    val fileName: String,
+    val bytes: ByteArray,
+    val candidates: List<PackageIniCandidate>,
+    val expectedSignature: String?,
+)
 
 /**
  * The Settings → Definitions flow (Spec #98, Ticket B): the grouped list with
@@ -119,10 +107,17 @@ internal fun DefinitionsFlow(
     var connectedReadError by remember { mutableStateOf<String?>(null) }
     var manualSignature by remember { mutableStateOf<String?>(null) }
     var pendingIni by remember { mutableStateOf<PendingIni?>(null) }
+    var pendingPackage by remember { mutableStateOf<PendingPackage?>(null) }
+    var packageBusy by remember { mutableStateOf(false) }
+    var packageError by remember { mutableStateOf<String?>(null) }
     var importBusy by remember { mutableStateOf(false) }
     var importError by remember { mutableStateOf<String?>(null) }
     var importExpected by remember { mutableStateOf<String?>(null) }
     var handledAuto by remember { mutableStateOf<String?>(null) }
+    var showWizard by rememberSaveable { mutableStateOf(false) }
+    var wizardState by rememberSaveable(stateSaver = DefinitionWizardState.Saver) {
+        mutableStateOf(DefinitionWizardState.EMPTY)
+    }
 
     LaunchedEffect(refreshTick) {
         val loaded = withContext(Dispatchers.IO) {
@@ -172,58 +167,109 @@ internal fun DefinitionsFlow(
         }
     }
 
-    val openUrl: (String) -> Unit = { url ->
-        val opened = runCatching {
-            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-        }
-        if (opened.isFailure) {
-            message = "Could not open the link: ${opened.exceptionOrNull()?.message}"
-        }
+    val openWizard: (String?) -> Unit = { signature ->
+        wizardState = DefinitionWizardLogic.initialFor(signature)
+        showWizard = true
     }
 
-    val iniPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+    val closeWizard: () -> Unit = {
+        showWizard = false
+        wizardState = DefinitionWizardState.EMPTY
+    }
+
+    val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         val expected = importExpected
         importExpected = null
         if (uri != null) {
+            takePersistableReadPermission(context, uri)
             scope.launch {
                 val outcome = withContext(Dispatchers.IO) {
                     runCatching {
-                        val stream = context.contentResolver.openInputStream(uri)
-                            ?: error("The file could not be opened.")
-                        val bytes = stream.use { input ->
-                            val out = ByteArrayOutputStream()
-                            val buffer = ByteArray(16 * 1024)
-                            var total = 0
-                            while (true) {
-                                val read = input.read(buffer)
-                                if (read < 0) break
-                                total += read
-                                if (total > MAX_INI_BYTES) error("The .ini file is larger than 4 MB.")
-                                out.write(buffer, 0, read)
+                        when (val picked = readPickedDefinitionFile(context, uri)) {
+                            is PickedDefinitionFile.Ini -> {
+                                val text = IniDefinitionParser.decodeBytes(picked.bytes)
+                                val all = definitions.definitions(includeHidden = true)
+                                PendingIni(
+                                    picked.fileName,
+                                    text,
+                                    DefinitionImport.review(text, all, expected),
+                                    expected,
+                                )
                             }
-                            out.toByteArray()
+                            is PickedDefinitionFile.Zip -> PendingPackage(
+                                fileName = picked.fileName,
+                                bytes = picked.bytes,
+                                candidates = picked.candidates,
+                                expectedSignature = expected,
+                            )
                         }
-                        val name = iniFileName(context, uri)
-                        val text = dev.gyattodash.decoder.IniDefinitionParser.decodeBytes(bytes)
-                        val all = definitions.definitions(includeHidden = true)
-                        PendingIni(name, text, DefinitionImport.review(text, all, expected), expected)
                     }
                 }
-                outcome.onSuccess { pending ->
-                    importError = null
-                    pendingIni = pending
-                }.onFailure { message = it.message ?: "The .ini file could not be read." }
+                outcome.onSuccess { picked ->
+                    if (picked is PendingIni) {
+                        pendingPackage = null
+                        packageError = null
+                        importError = null
+                        pendingIni = picked
+                    } else if (picked is PendingPackage) {
+                        pendingIni = null
+                        importError = null
+                        packageError = null
+                        pendingPackage = picked
+                    }
+                }.onFailure {
+                    message = it.message ?: "The file could not be read."
+                }
             }
         }
     }
 
     val launchImport: (String?) -> Unit = { expected ->
         importExpected = expected
-        runCatching { iniPicker.launch(arrayOf("*/*")) }
+        runCatching { filePicker.launch(arrayOf("*/*")) }
             .onFailure {
                 importExpected = null
-                message = "There is no file picker to import .ini: ${it.message}"
+                message = "There is no file picker to import .ini or .zip: ${it.message}"
             }
+    }
+
+    val pickPackageCandidate: (PackageIniCandidate) -> Unit = { candidate ->
+        val pkg = pendingPackage
+        if (pkg != null && !packageBusy) {
+            packageBusy = true
+            packageError = null
+            scope.launch {
+                val outcome = withContext(Dispatchers.IO) {
+                    runCatching {
+                        when (val read = FirmwarePackage.readIni(pkg.bytes, candidate.entryPath)) {
+                            is PackageReadResult.Failed -> error(read.message)
+                            is PackageReadResult.Ok -> {
+                                val all = definitions.definitions(includeHidden = true)
+                                PendingIni(
+                                    fileName = candidate.fileName,
+                                    text = read.text,
+                                    result = DefinitionImport.review(
+                                        read.text,
+                                        all,
+                                        pkg.expectedSignature,
+                                    ),
+                                    expectedSignature = pkg.expectedSignature,
+                                )
+                            }
+                        }
+                    }
+                }
+                packageBusy = false
+                outcome.onSuccess { pending ->
+                    pendingPackage = null
+                    packageError = null
+                    importError = null
+                    pendingIni = pending
+                }.onFailure { failure ->
+                    packageError = failure.message ?: "The .ini could not be read from the package."
+                }
+            }
+        }
     }
 
     val setActive: (String) -> Unit = { id ->
@@ -475,9 +521,7 @@ internal fun DefinitionsFlow(
             is ConnectedAcquisition.Upstream ->
                 if (!decision.matchesActive) startConnectedFetch(sig, acquisition.source)
             is ConnectedAcquisition.FirmwarePage -> {
-                openUrl(acquisition.url)
-                message = "Download the ${acquisition.family.label} firmware package, then import " +
-                    "its .ini with Add this definition."
+                openWizard(sig)
             }
             is ConnectedAcquisition.ManualImport -> launchImport(sig)
             is ConnectedAcquisition.Stored -> {
@@ -518,89 +562,116 @@ internal fun DefinitionsFlow(
         }
     }
 
-    BackHandler(enabled = pendingIni == null && detailId == null) {
+    BackHandler(
+        enabled = pendingIni == null &&
+            pendingPackage == null &&
+            detailId == null &&
+            !showWizard,
+    ) {
         if (showAdd) showAdd = false else onBack()
     }
 
-    Surface(
-        modifier = Modifier.fillMaxSize(),
-        color = MaterialTheme.colorScheme.surface,
-        contentColor = MaterialTheme.colorScheme.onSurface,
-    ) {
-        Scaffold(
-            topBar = {
-                if (showAdd) {
-                    DefinitionsTopBar(title = "Add definitions", onBack = { showAdd = false })
-                } else {
-                    DefinitionsTopBar(
-                        title = "Definitions",
-                        onBack = onBack,
-                        onAdd = { showAdd = true },
-                    )
-                }
-            },
-            snackbarHost = { SnackbarHost(snackbarHostState) },
-        ) { padding ->
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(padding)
-                    .consumeWindowInsets(padding),
-            ) {
-                if (showAdd) {
-                    AddDefinitionsScreen(
-                        store = store,
-                        fetcher = fetcher,
-                        onDefinitionsChanged = {
-                            refreshTick++
-                            onDefinitionsChanged()
-                        },
-                        onImportIni = { launchImport(null) },
-                        onOpenUrl = openUrl,
-                        onMessage = { message = it },
-                    )
-                } else {
-                    val visible = remember(allDefs) { allDefs.filterNot { it.hidden } }
-                    val groups = remember(visible) { EcuDefinitionsStore.group(visible) }
-                    val shownSignature = connectedSignature
-                        ?.trim()
-                        ?.takeIf { it.isNotEmpty() }
-                        ?: manualSignature
-                    val decision = remember(shownSignature, allDefs, settings.activeDefinitionId) {
-                        shownSignature?.let { sig ->
-                            DefinitionAcquisition.decide(sig, allDefs, settings.activeDefinitionId)
-                        }
-                    }
-                    DefinitionsListScreen(
-                        groups = groups,
-                        activeDefinitionId = settings.activeDefinitionId,
-                        updateStatus = updateStatus,
-                        refreshing = refreshing,
-                        refreshError = refreshError,
-                        connectedSignature = shownSignature,
-                        connectedDecision = if (defsLoaded) decision else null,
-                        connectedDownload = connectedInstall.state,
-                        connectedReadBusy = connectedReadBusy,
-                        connectedReadError = connectedReadError,
-                        actions = DefinitionsActions(
+    Box(modifier = Modifier.fillMaxSize()) {
+        Surface(
+            modifier = Modifier.fillMaxSize(),
+            color = MaterialTheme.colorScheme.surface,
+            contentColor = MaterialTheme.colorScheme.onSurface,
+        ) {
+            Scaffold(
+                topBar = {
+                    if (showAdd) {
+                        DefinitionsTopBar(title = "Add definitions", onBack = { showAdd = false })
+                    } else {
+                        DefinitionsTopBar(
+                            title = "Definitions",
                             onBack = onBack,
                             onAdd = { showAdd = true },
-                            onShowDetail = { detailId = it.id },
-                            onSetActive = { setActive(it.id) },
-                            onRefresh = startRefresh,
-                            onUseConnected = useConnected,
-                            onSwitchConnected = { setActive(it.id) },
-                            onAddConnected = { source ->
-                                val sig = connectedSignature?.trim().orEmpty()
-                                if (sig.isNotEmpty()) startConnectedFetch(sig, source)
+                        )
+                    }
+                },
+                snackbarHost = { SnackbarHost(snackbarHostState) },
+            ) { padding ->
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(padding)
+                        .consumeWindowInsets(padding),
+                ) {
+                    if (showAdd) {
+                        AddDefinitionsScreen(
+                            store = store,
+                            fetcher = fetcher,
+                            onDefinitionsChanged = {
+                                refreshTick++
+                                onDefinitionsChanged()
                             },
-                            onOpenUrl = openUrl,
-                            onImportIni = launchImport,
-                            onCancelConnected = { connectedInstall.cancel?.set(true) },
-                        ),
-                    )
+                            onImportFile = { launchImport(null) },
+                            onOpenDefinitionWizard = { openWizard(null) },
+                            onMessage = { message = it },
+                        )
+                    } else {
+                        val visible = remember(allDefs) { allDefs.filterNot { it.hidden } }
+                        val groups = remember(visible) { EcuDefinitionsStore.group(visible) }
+                        val shownSignature = connectedSignature
+                            ?.trim()
+                            ?.takeIf { it.isNotEmpty() }
+                            ?: manualSignature
+                        val decision = remember(shownSignature, allDefs, settings.activeDefinitionId) {
+                            shownSignature?.let { sig ->
+                                DefinitionAcquisition.decide(sig, allDefs, settings.activeDefinitionId)
+                            }
+                        }
+                        DefinitionsListScreen(
+                            groups = groups,
+                            activeDefinitionId = settings.activeDefinitionId,
+                            updateStatus = updateStatus,
+                            refreshing = refreshing,
+                            refreshError = refreshError,
+                            connectedSignature = shownSignature,
+                            connectedDecision = if (defsLoaded) decision else null,
+                            connectedDownload = connectedInstall.state,
+                            connectedReadBusy = connectedReadBusy,
+                            connectedReadError = connectedReadError,
+                            actions = DefinitionsActions(
+                                onBack = onBack,
+                                onAdd = { showAdd = true },
+                                onShowDetail = { detailId = it.id },
+                                onSetActive = { setActive(it.id) },
+                                onRefresh = startRefresh,
+                                onUseConnected = useConnected,
+                                onSwitchConnected = { setActive(it.id) },
+                                onAddConnected = { source ->
+                                    val sig = connectedSignature?.trim().orEmpty()
+                                    if (sig.isNotEmpty()) startConnectedFetch(sig, source)
+                                },
+                                onOpenDefinitionWizard = { sig -> openWizard(sig) },
+                                onImportIni = launchImport,
+                                onCancelConnected = { connectedInstall.cancel?.set(true) },
+                            ),
+                        )
+                    }
                 }
             }
+        }
+        if (showWizard) {
+            DefinitionWizard(
+                state = wizardState,
+                onState = { wizardState = it },
+                liveConnectedSignature = connectedSignature,
+                settings = settings,
+                definitionStore = definitions,
+                onImported = { imported ->
+                    onSettings(settings.copy(activeDefinitionId = imported.id))
+                    showAdd = false
+                    showWizard = false
+                    wizardState = DefinitionWizardState.EMPTY
+                    refreshTick++
+                    onDefinitionsChanged()
+                    message = "Imported ${imported.signature} (revision ${imported.revision}) " +
+                        "and set it active."
+                },
+                onClose = closeWizard,
+            )
         }
     }
 
@@ -639,6 +710,23 @@ internal fun DefinitionsFlow(
                 }
             },
         )
+    }
+    pendingPackage?.let { pkg ->
+        if (pendingIni == null) {
+            DirectPackageCandidatesSheet(
+                packageFile = pkg.fileName,
+                candidates = pkg.candidates,
+                busy = packageBusy,
+                error = packageError,
+                onPick = pickPackageCandidate,
+                onDismiss = {
+                    if (!packageBusy) {
+                        pendingPackage = null
+                        packageError = null
+                    }
+                },
+            )
+        }
     }
     pendingIni?.let { pending ->
         ImportConfirmSheet(

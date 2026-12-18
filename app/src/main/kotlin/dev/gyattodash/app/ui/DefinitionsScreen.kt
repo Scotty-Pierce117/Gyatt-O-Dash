@@ -61,7 +61,7 @@ internal data class DefinitionsActions(
     val onUseConnected: () -> Unit,
     val onSwitchConnected: (EcuDefinition) -> Unit,
     val onAddConnected: (UpstreamIni) -> Unit,
-    val onOpenUrl: (String) -> Unit,
+    val onOpenDefinitionWizard: (String?) -> Unit,
     val onImportIni: (String?) -> Unit,
     val onCancelConnected: () -> Unit,
 )
@@ -443,31 +443,21 @@ private fun ConnectedAddActions(
         is ConnectedAcquisition.FirmwarePage -> {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    "Proprietary definitions: download the matching firmware package, then " +
-                        "import its .ini.",
+                    "Proprietary definitions: the definition wizard suggests the matching " +
+                        "firmware package and imports its .ini.",
                     modifier = Modifier.weight(1f),
                     style = MaterialTheme.typography.bodySmall,
                 )
                 InfoHint(
                     title = "${acquisition.family.label} definitions",
-                    detail = "The import validates the .ini against this ECU's reported " +
-                        "signature before storing it.",
+                    detail = "The definition wizard opens with this ECU's reported signature " +
+                        "prefilled where the curated release table recognizes it. Importing " +
+                        "a mismatched .ini requires an explicit confirmation in the wizard.",
                 )
             }
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                OutlinedButton(onClick = { actions.onOpenUrl(acquisition.url) }) {
-                    Icon(
-                        painterResource(R.drawable.ic_open_in_new),
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp),
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Text("Open firmware page")
-                }
-                Button(onClick = { actions.onImportIni(decision.signature) }) { Text("Add this definition") }
+            Spacer(Modifier.height(6.dp))
+            Button(onClick = { actions.onOpenDefinitionWizard(decision.signature) }) {
+                Text("Add this definition")
             }
         }
         is ConnectedAcquisition.ManualImport -> {
