@@ -79,7 +79,7 @@ facts and the exported authoring-skill markdown unchanged.
 
 ## Agent orchestration (how this repo gets built)
 
-Subagents on the pinned model `opencode-go/deepseek-v4.1-flash#high` carry
+Subagents on the pinned model `opencode-go/deepseek-v4.1-flash` carry
 implementation. The standards below were earned the hard way — the parenthetical
 is the incident that wrote each line:
 
