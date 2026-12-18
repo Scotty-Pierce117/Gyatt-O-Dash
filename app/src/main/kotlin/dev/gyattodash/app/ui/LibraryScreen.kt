@@ -51,7 +51,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
@@ -333,7 +332,7 @@ fun LibraryScreen(
 
     actionsFor?.let { entry ->
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-        ModalBottomSheet(
+        AppBottomSheet(
             onDismissRequest = { actionsFor = null },
             sheetState = sheetState,
         ) {
@@ -597,7 +596,7 @@ private fun NewDashboardSheet(
         cleanName.length <= MAX_DASHBOARD_NAME_LENGTH &&
         activeDefinition != null
 
-    ModalBottomSheet(
+    AppBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
     ) {

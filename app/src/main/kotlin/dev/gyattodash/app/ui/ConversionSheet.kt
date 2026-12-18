@@ -23,7 +23,6 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -79,9 +78,10 @@ internal fun DefinitionConversionSheet(
         mutableStateOf<Map<String, DefinitionConversion.ConversionChoice>>(emptyMap())
     }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    ModalBottomSheet(
+    AppBottomSheet(
         onDismissRequest = { if (!busy) onDismiss() },
         sheetState = sheetState,
+        closeEnabled = !busy,
     ) {
         Column(
             modifier = Modifier

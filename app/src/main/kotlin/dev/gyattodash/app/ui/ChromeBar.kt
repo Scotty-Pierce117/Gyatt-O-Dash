@@ -39,7 +39,6 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -70,7 +69,7 @@ import dev.gyattodash.app.ui.InfoHint
  * The swipe-down chrome (issue #87): a slim Google-style Material 3 pill
  * surface carrying Back, the dashboard title, the live connection pill, the
  * Edit layout button and the More overflow button. Everything secondary lives
- * in the More [ModalBottomSheet], so the revealed chrome is one compact bar
+ * in the More [AppBottomSheet], so the revealed chrome is one compact bar
  * plus the page dots instead of wrapped rows of chips.
  *
  * The revealed surface keeps the gesture contract untouched: a swipe down in
@@ -225,7 +224,7 @@ internal fun ChromeBar(
     }
 
     if (moreOpen) {
-        ModalBottomSheet(
+        AppBottomSheet(
             onDismissRequest = { onMoreOpenChange(false) },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
             containerColor = MaterialTheme.colorScheme.surfaceContainerLow,

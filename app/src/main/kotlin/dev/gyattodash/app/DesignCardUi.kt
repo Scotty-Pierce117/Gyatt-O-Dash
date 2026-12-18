@@ -31,7 +31,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -129,7 +128,7 @@ private fun DesignCardActionSheet(
     onDismiss: () -> Unit,
     onAction: (DesignCardAction) -> Unit,
 ) {
-    ModalBottomSheet(
+    AppBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -207,10 +206,11 @@ private fun DesignSaveToLibrarySheet(
         is DesignSaveRequest.Dashboard -> request.defaultName
     }
     val blocked = (sheet.request as? DesignSaveRequest.Dashboard)?.blockedMessage != null
-    ModalBottomSheet(
+    AppBottomSheet(
         onDismissRequest = { if (!sheet.busy) onDismiss() },
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        closeEnabled = !sheet.busy,
     ) {
         Column(
             modifier = Modifier
