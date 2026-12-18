@@ -98,6 +98,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.webkit.WebViewAssetLoader
+import dev.gyattodash.app.ui.InfoHint
 import dev.gyattodash.decoder.EcuDefinition
 import dev.gyattodash.decoder.GaugeFamilies
 import dev.gyattodash.decoder.GaugeFiles
@@ -578,8 +579,7 @@ internal fun PaletteWindowScreen(
                 PaletteSectionContent(expanded = yourExpanded) {
                     if (userEntries.isEmpty()) {
                         Text(
-                            "No saved gauges yet. Tune one and use Save to palette in its editor, " +
-                                "or start from a type below.",
+                            "No saved gauges yet. Use Save to palette in a gauge editor.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp),
@@ -615,7 +615,7 @@ internal fun PaletteWindowScreen(
                 )
                 PaletteSectionContent(expanded = startExpanded) {
                     Text(
-                        "A blank gauge from the curated renderers, with its family defaults.",
+                        "Blank gauges with family defaults.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp),
@@ -690,7 +690,7 @@ internal fun PaletteWindowScreen(
                                 )
                                 Spacer(Modifier.height(8.dp))
                                 Text(
-                                    "Tap a gauge on the left to preview it on the test signal.",
+                                    "Tap a gauge to preview it on the test signal.",
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     textAlign = TextAlign.Center,
@@ -720,7 +720,7 @@ internal fun PaletteWindowScreen(
                                 )
                                 Spacer(Modifier.height(2.dp))
                                 Text(
-                                    "Test-signal preview — sweeps through the gauge's range.",
+                                    "Test-signal preview — sweeps its range.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -1422,13 +1422,23 @@ private fun GaugePasteDialog(
         title = { Text("Paste gauge JSON") },
         text = {
             Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-                Text(
-                    "Paste a complete .ltgauge JSON document from a chat. It runs the same " +
-                        "check as importing a file, including the painter sandbox gate.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        "Complete .ltgauge JSON document.",
+                        modifier = Modifier.weight(1f),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    InfoHint(
+                        title = "Paste gauge JSON",
+                        detail = "Runs the same checks as importing a .ltgauge file, " +
+                            "including the painter sandbox gate.",
+                    )
+                }
+                Spacer(Modifier.height(4.dp))
                 OutlinedTextField(
                     value = text,
                     onValueChange = {

@@ -31,7 +31,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -71,6 +70,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import dev.gyattodash.app.ui.InfoHint
 import dev.gyattodash.decoder.ChannelEntry
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
@@ -791,6 +791,8 @@ internal fun ChannelPicker(
     deviceNote: String?,
     onDismiss: () -> Unit,
     onPick: (ChannelEntry) -> Unit,
+    /** Fuller context behind the note's InfoHint; null shows the note alone. */
+    deviceNoteDetail: String? = null,
 ) {
     var query by remember { mutableStateOf("") }
     Dialog(
@@ -882,20 +884,27 @@ internal fun ChannelPicker(
                                 contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(12.dp),
-                                    verticalAlignment = Alignment.Top,
+                                    modifier = Modifier.padding(
+                                        start = 12.dp,
+                                        end = if (deviceNoteDetail != null) 4.dp else 12.dp,
+                                        top = 4.dp,
+                                        bottom = 4.dp,
+                                    ),
+                                    verticalAlignment = Alignment.CenterVertically,
                                 ) {
-                                    Icon(
-                                        Icons.Filled.Info,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(20.dp),
-                                        tint = MaterialTheme.colorScheme.tertiary,
-                                    )
-                                    Spacer(Modifier.width(8.dp))
                                     Text(
                                         note,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .padding(vertical = 4.dp),
                                         style = MaterialTheme.typography.bodySmall,
                                     )
+                                    if (deviceNoteDetail != null) {
+                                        InfoHint(
+                                            title = "Channel binding",
+                                            detail = deviceNoteDetail,
+                                        )
+                                    }
                                 }
                             }
                         }

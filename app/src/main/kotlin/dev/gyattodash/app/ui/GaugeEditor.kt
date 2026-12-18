@@ -41,7 +41,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Info
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -72,6 +71,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.gyattodash.app.ui.InfoHint
 import dev.gyattodash.decoder.Backgrounds
 import dev.gyattodash.decoder.Bundle
 import dev.gyattodash.decoder.ChannelEntry
@@ -311,10 +311,10 @@ internal fun GaugeEditorSheet(
                     Spacer(Modifier.height(2.dp))
                     Text(
                         when {
-                            transient -> "Editing a copy — nothing is saved until you Place it."
-                            readOnly -> "Factory gauge — your first change saves a copy to your gauges."
-                            canReset -> "Saves into the dashboard's documents; the Baseline stays untouched."
-                            else -> "Saves into the dashboard's documents."
+                            transient -> "Copy only — applies when placed."
+                            readOnly -> "Factory gauge"
+                            canReset -> "Saves to the dashboard · Baseline unchanged."
+                            else -> "Saves to the dashboard."
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = if (layout.showFactoryNotice) {
@@ -372,34 +372,7 @@ internal fun GaugeEditorSheet(
                     // edit attempt forks the gauge into the user's library and
                     // switches this editor to the copy.
                     item(key = "factory-notice") {
-                        Surface(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 20.dp)
-                                .padding(top = 12.dp),
-                            shape = MaterialTheme.shapes.large,
-                            color = MaterialTheme.colorScheme.tertiaryContainer,
-                            contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(12.dp),
-                                verticalAlignment = Alignment.Top,
-                            ) {
-                                Icon(
-                                    Icons.Filled.Info,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(20.dp),
-                                )
-                                Spacer(Modifier.width(10.dp))
-                                Text(
-                                    "This gauge is part of the factory set. Touch any " +
-                                        "attribute and a copy is saved to Your gauges — " +
-                                        "you'll keep editing that copy. The factory gauge " +
-                                        "stays untouched.",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                )
-                            }
-                        }
+                        FactoryGaugeNotice()
                     }
                 }
 
@@ -453,17 +426,12 @@ internal fun GaugeEditorSheet(
                                         }
 
                                         Spacer(Modifier.height(12.dp))
-                                        Text(
-                                            "Display range",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        LabelWithInfo(
+                                            label = "Display range",
+                                            detail = "The scale every placement of this " +
+                                                "gauge is drawn against.",
                                         )
-                                        Text(
-                                            "The scale every placement of this gauge is drawn against.",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
-                                        Spacer(Modifier.height(8.dp))
+                                        Spacer(Modifier.height(4.dp))
                                         if (facts == null) {
                                             // A gauge whose document is missing
                                             // or torn: the store would refuse
@@ -609,13 +577,14 @@ internal fun GaugeEditorSheet(
                                     )
 
                                     GaugeEditorSection.Palette -> {
-                                        Text(
-                                            "Save this gauge — thresholds, art, typography and colours — to your " +
-                                                "library, ready to add to any dashboard.",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        CaptionWithInfo(
+                                            text = "Saves this tuned gauge to Your gauges.",
+                                            title = "Save to palette",
+                                            detail = "Stores thresholds, art, typography and " +
+                                                "colours as a palette entry, ready to add to " +
+                                                "any dashboard.",
                                         )
-                                        Spacer(Modifier.height(8.dp))
+                                        Spacer(Modifier.height(4.dp))
                                         Button(
                                             onClick = {
                                                 if (paletteOrigin != null) {
@@ -658,8 +627,8 @@ internal fun GaugeEditorSheet(
             title = { Text("Save to palette") },
             text = {
                 Text(
-                    "This gauge came from the palette entry \"${origin?.name.orEmpty()}\". " +
-                        "Replace that saved gauge, or save this tuning as a new entry?",
+                    "Replace the palette entry \"${origin?.name.orEmpty()}\", or save " +
+                        "this tuning as a new entry?",
                 )
             },
             confirmButton = {
@@ -694,6 +663,79 @@ internal fun GaugeEditorSheet(
                 onSaveToPalette(name, null)
             },
         )
+    }
+}
+
+/** A read-only factory gauge's banner: concise rule plus the fork consequence behind InfoHint. */
+@Composable
+private fun FactoryGaugeNotice() {
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp)
+            .padding(top = 12.dp),
+        shape = MaterialTheme.shapes.large,
+        color = MaterialTheme.colorScheme.tertiaryContainer,
+        contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+    ) {
+        Row(
+            modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                "First edit saves a copy to Your gauges.",
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(vertical = 4.dp),
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            InfoHint(
+                title = "Factory gauge",
+                detail = "Factory entries ship read-only and are never modified. " +
+                    "After the first edit, this placement points at your copy in " +
+                    "Your gauges and later edits touch only that copy.",
+            )
+        }
+    }
+}
+
+/** A small section label with its full explanation behind an InfoHint. */
+@Composable
+private fun LabelWithInfo(
+    label: String,
+    detail: String,
+    title: String = label,
+) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            label,
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        InfoHint(detail = detail, title = title)
+    }
+}
+
+/** A concise caption with the fuller explanation behind a trailing InfoHint. */
+@Composable
+private fun CaptionWithInfo(
+    text: String,
+    title: String,
+    detail: String,
+    modifier: Modifier = Modifier,
+    color: Color = MaterialTheme.colorScheme.onSurfaceVariant,
+) {
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text,
+            modifier = Modifier.weight(1f),
+            style = MaterialTheme.typography.bodySmall,
+            color = color,
+        )
+        InfoHint(detail = detail, title = title)
     }
 }
 
@@ -853,23 +895,25 @@ internal fun GroupEditorSheet(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        "Group · ${group.id}",
-                        style = MaterialTheme.typography.headlineSmall,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "Group · ${group.id}",
+                            modifier = Modifier.weight(1f),
+                            style = MaterialTheme.typography.headlineSmall,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        InfoHint(
+                            title = "Group",
+                            detail = "The group owns thresholds and jitter for its " +
+                                "members. Members keep their own state colours; the fade " +
+                                "applies to every member's zone motion.",
+                        )
+                    }
                     Spacer(Modifier.height(2.dp))
                     Text(
                         "Channel ${group.channel} · ${group.memberCount} " +
                             if (group.memberCount == 1) "member" else "members",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Spacer(Modifier.height(2.dp))
-                    Text(
-                        "The group owns the thresholds and jitter. Members keep their own " +
-                            "state colours; the fade below applies to every member.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -963,7 +1007,7 @@ internal fun GroupEditorSheet(
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
                     label = { Text("Fade (ms)") },
-                    supportingText = { Text("0 swaps instantly; blank removes the override.") },
+                    supportingText = { Text("0 = instant; blank clears the override.") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                 )
 
@@ -1005,13 +1049,13 @@ private fun ThresholdsSection(
             )
             return
         }
-        Text(
-            "This gauge is in the group \"${group.id}\". The group owns these values; " +
-                "edit them at the group so every member stays in step.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        CaptionWithInfo(
+            text = "From group \"${group.id}\".",
+            title = "Group thresholds",
+            detail = "The group owns these thresholds, jitter and fade for every " +
+                "member; edit them in the group so all members stay in step.",
         )
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(4.dp))
         ValeRow("Low critical", numberText(group.thresholds.lowCrit))
         ValeRow("Low warning", numberText(group.thresholds.lowWarn))
         ValeRow("Warning", numberText(group.thresholds.warn))
@@ -1030,8 +1074,7 @@ private fun ThresholdsSection(
     }
 
     Text(
-        "Four boundaries, low to high. A boundary may be blank; the present ones " +
-            "must still ascend.",
+        "Low to high; blanks allowed.",
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
@@ -1100,7 +1143,7 @@ private fun ThresholdsSection(
             modifier = Modifier.weight(1f),
             singleLine = true,
             label = { Text("Jitter") },
-            supportingText = { Text("Hysteresis on every boundary") },
+            supportingText = { Text("Hysteresis, channel units") },
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
         )
         Spacer(Modifier.width(12.dp))
@@ -1194,13 +1237,13 @@ private fun GroupSection(
 
     val member = group.group
     if (member != null) {
-        Text(
-            "A group shares one channel binding and one threshold set across its members. " +
-                "This gauge is a member of \"${member.id}\".",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        CaptionWithInfo(
+            text = "Member of \"${member.id}\".",
+            title = "Group membership",
+            detail = "A group owns one channel binding and one threshold set shared " +
+                "by all its members.",
         )
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(4.dp))
         ValeRow("Channel", member.channel)
         ValeRow("Members", member.memberCount.toString())
         EditorMessage(text = message)
@@ -1214,8 +1257,7 @@ private fun GroupSection(
 
     group.dangling?.let { dangling ->
         Text(
-            "This gauge says it belongs to \"$dangling\", but that group does not list " +
-                "it. Join a group below, or leave to clear the stale reference.",
+            "Stale group reference \"$dangling\" — it does not list this gauge.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.error,
         )
@@ -1420,7 +1462,7 @@ private fun GroupSection(
         modifier = Modifier.fillMaxWidth(),
         singleLine = true,
         label = { Text("Fade (ms)") },
-        supportingText = { Text("The colour cross-fade every member shares.") },
+        supportingText = { Text("Cross-fade shared by every member.") },
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
     )
     EditorMessage(text = localError ?: message)
@@ -1451,17 +1493,20 @@ private fun StateColoursSection(
         )
         return
     }
-    Text(
-        if (group.group != null) {
-            "Each member paints its own five states. These colours are this placement's; " +
-                "the group owns the thresholds, not the look."
-        } else {
-            "These colours belong to the gauge's base palette, so every placement of it " +
-                "shares them."
-        },
-        style = MaterialTheme.typography.bodySmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-    )
+    if (group.group != null) {
+        CaptionWithInfo(
+            text = "Per-placement colours.",
+            title = "State colours",
+            detail = "Each group member paints its own five states; the group owns " +
+                "thresholds, not the look.",
+        )
+    } else {
+        Text(
+            "Gauge base palette — shared by every placement.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
     Spacer(Modifier.height(8.dp))
     var picking by rememberSaveable { mutableStateOf<String?>(null) }
     for (token in StateColours.TOKENS) {
@@ -1690,11 +1735,11 @@ private fun TypographySection(
         )
         return
     }
-    Text(
-        "The readout's own type. Blank a field — or choose Default — to remove " +
-            "the override; the readout family's value comes back through the cascade.",
-        style = MaterialTheme.typography.bodySmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    CaptionWithInfo(
+        text = "Blank or Default clears an override.",
+        title = "Typography overrides",
+        detail = "Each field overrides the readout family's value. Clearing a field " +
+            "restores the family's value through the cascade.",
     )
 
     val typography = facts.typography
@@ -1892,11 +1937,11 @@ private fun LabelTypographySection(
         )
         return
     }
-    Text(
-        "The label's authored text and type. The text is what the page draws — " +
-            "distinct from the gauge's name — and blanking a type field removes the override.",
-        style = MaterialTheme.typography.bodySmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    CaptionWithInfo(
+        text = "Authored caption drawn on the page.",
+        title = "Label typography",
+        detail = "Distinct from the gauge's name, and it cannot be blank. Blanking a " +
+            "type field or choosing Default removes that override.",
     )
 
     val label = facts.label
@@ -1950,7 +1995,7 @@ private fun LabelTypographySection(
         singleLine = true,
         label = { Text("Text") },
         placeholder = { Text("e.g. Coolant °F") },
-        supportingText = { Text("The authored caption the page draws; it cannot be blank.") },
+        supportingText = { Text("Cannot be blank.") },
     )
     Spacer(Modifier.height(8.dp))
     OutlinedTextField(
@@ -2074,12 +2119,12 @@ private fun PictogramArtSection(
         )
         return
     }
-    Text(
-        "One image per threshold state. PNG, JPEG, GIF, HEIC, WEBP or SVG; photos are " +
-            "stored as PNG, downscaled to ~2048 px. Warns above 256 KiB, refused above 2 MiB, " +
-            "and SVG safety rules apply.",
-        style = MaterialTheme.typography.bodySmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    CaptionWithInfo(
+        text = "One image per state.",
+        title = "Pictogram art",
+        detail = "PNG, JPEG, GIF, HEIC, WEBP or SVG. Photos are stored as PNG and " +
+            "downscaled to ~2048 px. Files warn above 256 KiB and are refused above " +
+            "2 MiB; SVG safety rules apply.",
     )
 
     val context = LocalContext.current
@@ -2113,15 +2158,20 @@ private fun PictogramArtSection(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(modifier = Modifier.weight(1f)) {
-                Text(stateLabel(state), style = MaterialTheme.typography.bodyLarge)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        stateLabel(state),
+                        modifier = Modifier.weight(1f),
+                        style = MaterialTheme.typography.bodyLarge,
+                    )
+                    InfoHint(
+                        title = "${stateLabel(state)} fallback",
+                        detail = pictogramFallbackHint(state),
+                    )
+                }
                 Text(
                     if (imageId != null) "Art set: $imageId" else "No art set",
                     style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Text(
-                    pictogramFallbackHint(state),
-                    style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
