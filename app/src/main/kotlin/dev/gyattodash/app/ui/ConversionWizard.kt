@@ -1,7 +1,6 @@
 package dev.gyattodash.app
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
@@ -21,6 +21,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -55,6 +58,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -72,6 +78,8 @@ private data class UsageSummary(
     val groupIds: List<String>,
     val overrideCount: Int,
     val primaryGaugeNames: List<String>,
+    val primaryGaugeCount: Int,
+    val bindingLines: List<String>,
 )
 
 /**
@@ -87,9 +95,6 @@ internal fun DefinitionConversionWizard(
     state: ConversionSheetState,
     busy: Boolean,
     error: String?,
-    sourceManifest: ChannelManifest?,
-    dash: JsonObject?,
-    gauges: List<JsonObject>,
     progress: ConversionWizardState,
     onProgress: (ConversionWizardState) -> Unit,
     onDismiss: () -> Unit,
@@ -97,6 +102,11 @@ internal fun DefinitionConversionWizard(
 ) {
     val plan = state.plan
     val targetManifest = state.target.channels
+    // Usage/diff/source facts come from the exact snapshot the loaded plan was
+    // built from, never a stale open-time bundle snapshot.
+    val sourceManifest = state.sourceManifest
+    val dashObject: JsonObject = remember(state.dash) { state.dash ?: JsonObject(emptyMap()) }
+    val gauges = state.gauges
     var searchOpen by rememberSaveable { mutableStateOf(false) }
 
     val sourceEntries: Map<String, ChannelEntry> = remember(sourceManifest) {
@@ -107,7 +117,6 @@ internal fun DefinitionConversionWizard(
     val targetEntries: Map<String, ChannelEntry> = remember(targetManifest) {
         DefinitionConversion.channelsOf(targetManifest).associateBy { it.name.lowercase() }
     }
-    val dashObject: JsonObject = remember(dash) { dash ?: JsonObject(emptyMap()) }
     val usages: Map<String, UsageSummary> = remember(plan, dashObject, gauges) {
         if (plan == null) {
             emptyMap()
@@ -119,16 +128,21 @@ internal fun DefinitionConversionWizard(
                     groupIds = usage.groupIds,
                     overrideCount = usage.overrideCount,
                     primaryGaugeNames = usage.primaryGaugeNames,
+                    primaryGaugeCount = usage.primaryGaugeCount,
+                    bindingLines = usage.bindings.map(::usageBindingText),
                 )
             }
         }
     }
     val deleteAllowed: (String) -> Boolean = remember(usages) {
-        { source -> usages[source]?.primaryGaugeNames?.isNotEmpty() == true }
+        { source -> (usages[source]?.primaryGaugeCount ?: 0) > 0 }
     }
-    val requiresConfirm: (String, String) -> Boolean = remember(sourceManifest, targetManifest) {
+    val requiresConfirm: (String, String) -> Boolean = remember(sourceEntries, targetEntries) {
         { source, target ->
-            ConversionWizardLogic.requiresConfirmation(sourceManifest, targetManifest, source, target)
+            ConversionWizardLogic.unitScaleDiff(
+                sourceEntries[source.trim().lowercase()],
+                targetEntries[target.trim().lowercase()],
+            ) != null
         }
     }
 
@@ -149,8 +163,8 @@ internal fun DefinitionConversionWizard(
     ConversionWizardSurface {
         when {
             plan == null -> ConversionWizardStatus(
-                loading = state.loading || (error == null && state.error == null),
-                error = error ?: state.error,
+                loading = state.loading || error == null,
+                error = error,
                 onDismiss = { if (!busy) onDismiss() },
             )
             searchOpen -> {
@@ -224,8 +238,6 @@ internal fun DefinitionConversionWizard(
                             row = row,
                             pageIndex = index,
                             sourceEntry = sourceEntries[row.source.lowercase()],
-                            sourceManifest = sourceManifest,
-                            targetManifest = targetManifest,
                             targetEntries = targetEntries,
                             usage = usages[row.source],
                             canDeleteGauges = deleteAllowed(row.source),
@@ -249,7 +261,10 @@ private fun ConversionWizardSurface(content: @Composable () -> Unit) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .windowInsetsPadding(WindowInsets.safeDrawing),
+                .windowInsetsPadding(WindowInsets.safeDrawing)
+                // Keep the searchable picker and its results above the IME;
+                // safe-drawing consumption avoids stacking with the gesture bar.
+                .imePadding(),
         ) {
             content()
         }
@@ -480,8 +495,6 @@ private fun ConversionChannelPage(
     row: DefinitionConversion.Unmatched,
     pageIndex: Int,
     sourceEntry: ChannelEntry?,
-    sourceManifest: ChannelManifest?,
-    targetManifest: ChannelManifest,
     targetEntries: Map<String, ChannelEntry>,
     usage: UsageSummary?,
     canDeleteGauges: Boolean,
@@ -505,6 +518,7 @@ private fun ConversionChannelPage(
             choice = choice,
             canDeleteGauges = canDeleteGauges,
             primaryGaugeNames = usage?.primaryGaugeNames.orEmpty(),
+            primaryGaugeCount = usage?.primaryGaugeCount ?: 0,
             onOpenSearch = onOpenSearch,
             onLeaveUnmapped = {
                 onProgress(ConversionWizardLogic.selectLeftUnmapped(progress, row.source))
@@ -517,11 +531,9 @@ private fun ConversionChannelPage(
             },
         )
         ConversionMappingSection(
-            source = row.source,
+            sourceEntry = sourceEntry,
             suggestions = row.suggestions,
             mappedTarget = mappedTarget,
-            sourceManifest = sourceManifest,
-            targetManifest = targetManifest,
             targetEntries = targetEntries,
             confirmed = confirmed,
             onSelectTarget = { target ->
@@ -636,6 +648,9 @@ private fun ConversionUsagePanel(usage: UsageSummary?) {
                 if (usage.gaugeLabels.isNotEmpty()) {
                     WizardUsageLine("Gauges", usage.gaugeLabels.joinToString(", "))
                 }
+                if (usage.bindingLines.isNotEmpty()) {
+                    WizardUsageLine("Gauge/input bindings", usage.bindingLines.joinToString("\n"))
+                }
                 if (usage.groupIds.isNotEmpty()) {
                     WizardUsageLine("Groups", usage.groupIds.joinToString(", "))
                 }
@@ -664,6 +679,7 @@ private fun ConversionChoiceSection(
     choice: DefinitionConversion.ConversionChoice?,
     canDeleteGauges: Boolean,
     primaryGaugeNames: List<String>,
+    primaryGaugeCount: Int,
     onOpenSearch: () -> Unit,
     onLeaveUnmapped: () -> Unit,
     onDeleteBinding: () -> Unit,
@@ -674,7 +690,12 @@ private fun ConversionChoiceSection(
         shape = MaterialTheme.shapes.large,
         color = MaterialTheme.colorScheme.surfaceContainerLow,
     ) {
-        Column(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .selectableGroup()
+                .padding(vertical = 4.dp),
+        ) {
             Row(
                 modifier = Modifier.fillMaxWidth().padding(start = 14.dp, end = 4.dp, top = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -734,7 +755,7 @@ private fun ConversionChoiceSection(
             )
             WizardChoiceRow(
                 label = "Delete gauges using it",
-                supporting = deleteGaugesSummary(primaryGaugeNames),
+                supporting = deleteGaugesSummary(primaryGaugeCount, primaryGaugeNames),
                 selected = choice == DefinitionConversion.ConversionChoice.DeletedGauges,
                 enabled = canDeleteGauges,
                 onClick = onDeleteGauges,
@@ -764,13 +785,18 @@ private fun WizardChoiceRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(enabled = enabled, onClick = onClick)
+            .selectable(
+                selected = selected,
+                enabled = enabled,
+                role = Role.RadioButton,
+                onClick = onClick,
+            )
             .padding(start = 6.dp, end = 14.dp, top = 4.dp, bottom = 4.dp),
         verticalAlignment = Alignment.Top,
     ) {
         RadioButton(
             selected = selected,
-            onClick = if (enabled) onClick else null,
+            onClick = null,
             enabled = enabled,
         )
         Column(modifier = Modifier.weight(1f).padding(top = 10.dp)) {
@@ -781,22 +807,11 @@ private fun WizardChoiceRow(
     }
 }
 
-private fun deleteGaugesSummary(primaryGaugeNames: List<String>): String = when {
-    primaryGaugeNames.isEmpty() ->
-        "Disabled: no gauge binds this channel as a primary channel."
-    primaryGaugeNames.size == 1 ->
-        "Deletes 1 gauge: ${primaryGaugeNames.first()}"
-    else ->
-        "Deletes ${primaryGaugeNames.size} gauges: ${primaryGaugeNames.joinToString(", ")}"
-}
-
 @Composable
 private fun ConversionMappingSection(
-    source: String,
+    sourceEntry: ChannelEntry?,
     suggestions: List<String>,
     mappedTarget: String?,
-    sourceManifest: ChannelManifest?,
-    targetManifest: ChannelManifest,
     targetEntries: Map<String, ChannelEntry>,
     confirmed: Boolean,
     onSelectTarget: (String) -> Unit,
@@ -862,10 +877,8 @@ private fun ConversionMappingSection(
         }
         if (mappedTarget != null) {
             val diff = ConversionWizardLogic.unitScaleDiff(
-                source = sourceManifest,
-                target = targetManifest,
-                sourceName = source,
-                targetName = mappedTarget,
+                source = sourceEntry,
+                target = targetEntries[mappedTarget.trim().lowercase()],
             )
             if (diff != null) {
                 WizardDiffWarning(
@@ -886,19 +899,22 @@ private fun WizardTargetRow(
     selected: Boolean,
     onClick: () -> Unit,
 ) {
-    val container = if (selected) {
+    val isSelected = selected
+    val container = if (isSelected) {
         MaterialTheme.colorScheme.secondaryContainer
     } else {
         MaterialTheme.colorScheme.surfaceContainerLow
     }
-    val content = if (selected) {
+    val content = if (isSelected) {
         MaterialTheme.colorScheme.onSecondaryContainer
     } else {
         MaterialTheme.colorScheme.onSurface
     }
     Surface(
         onClick = onClick,
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .semantics { this.selected = isSelected },
         shape = MaterialTheme.shapes.medium,
         color = container,
         contentColor = content,
@@ -1016,54 +1032,64 @@ private fun ConversionReviewPage(
     val decisions = remember(plan, progress) {
         ConversionWizardLogic.reviewDecisions(plan, progress)
     }
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp, vertical = 8.dp),
+    var autoMatchedExpanded by rememberSaveable { mutableStateOf(false) }
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        ConversionProgressHeader(state, plan, progress, plan.unmatched.size)
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            shape = MaterialTheme.shapes.large,
-            color = MaterialTheme.colorScheme.surfaceContainerLow,
-        ) {
-            Column(modifier = Modifier.fillMaxWidth().padding(14.dp)) {
-                Text(
-                    "New entry: ${state.suggestedName}",
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.Medium,
-                )
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    "The original dashboard and its definition link stay untouched.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+        item(key = "progress") {
+            ConversionProgressHeader(state, plan, progress, plan.unmatched.size)
+        }
+        item(key = "new-entry") {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = MaterialTheme.shapes.large,
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+            ) {
+                Column(modifier = Modifier.fillMaxWidth().padding(14.dp)) {
+                    Text(
+                        "New entry: ${state.suggestedName}",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "The original dashboard and its definition link stay untouched.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
         }
         if (plan.unmatched.isEmpty()) {
-            Text(
-                "Every channel resolves against the active definition.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        } else {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            item(key = "all-resolved") {
                 Text(
-                    "Decisions (${plan.unmatched.size})",
-                    modifier = Modifier.weight(1f),
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.primary,
-                )
-                InfoHint(
-                    title = "Decisions",
-                    detail = "Tap any decision to return to that channel's page. " +
-                        "Every choice is preserved.",
+                    "Every channel resolves against the active definition.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            for ((index, decision) in decisions.withIndex()) {
+        } else {
+            item(key = "decisions-title") {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "Decisions (${plan.unmatched.size})",
+                        modifier = Modifier.weight(1f),
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    InfoHint(
+                        title = "Decisions",
+                        detail = "Tap any decision to return to that channel's page. " +
+                            "Every choice is preserved.",
+                    )
+                }
+            }
+            itemsIndexed(
+                decisions,
+                key = { _, decision -> "decision:${decision.row.source}" },
+            ) { index, decision ->
                 WizardDecisionRow(
                     source = decision.row.source,
                     choice = decision.choice,
@@ -1072,8 +1098,13 @@ private fun ConversionReviewPage(
                 )
             }
         }
-        WizardAutoMatchedSection(plan.autoMatched)
-        Spacer(Modifier.height(8.dp))
+        item(key = "auto-matched") {
+            WizardAutoMatchedSection(
+                autoMatched = plan.autoMatched,
+                expanded = autoMatchedExpanded,
+                onToggle = { autoMatchedExpanded = !autoMatchedExpanded },
+            )
+        }
     }
 }
 
@@ -1094,11 +1125,12 @@ private fun WizardDecisionRow(
         DefinitionConversion.ConversionChoice.LeftUnmapped -> "Leave unmapped"
         DefinitionConversion.ConversionChoice.Skipped -> "Delete binding"
         DefinitionConversion.ConversionChoice.DeletedGauges -> {
+            val count = usage?.primaryGaugeCount ?: 0
             val names = usage?.primaryGaugeNames.orEmpty()
-            if (names.isEmpty()) {
-                "Delete gauges using it"
-            } else {
-                "Delete gauges using it (${names.size}: ${names.joinToString(", ")})"
+            when {
+                count <= 0 -> "Delete gauges using it"
+                names.isEmpty() -> "Delete gauges using it ($count)"
+                else -> "Delete gauges using it ($count: ${names.joinToString(", ")})"
             }
         }
     }
@@ -1137,12 +1169,15 @@ private fun WizardDecisionRow(
 }
 
 @Composable
-private fun WizardAutoMatchedSection(autoMatched: List<DefinitionConversion.AutoMatch>) {
-    var expanded by rememberSaveable { mutableStateOf(false) }
+private fun WizardAutoMatchedSection(
+    autoMatched: List<DefinitionConversion.AutoMatch>,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+) {
     val count = autoMatched.size
     Column(modifier = Modifier.fillMaxWidth()) {
         OutlinedButton(
-            onClick = { expanded = !expanded },
+            onClick = onToggle,
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(20.dp),
         ) {
@@ -1261,7 +1296,8 @@ private fun ConversionChannelPicker(
                 .padding(horizontal = 16.dp, vertical = 6.dp),
             singleLine = true,
             shape = RoundedCornerShape(28.dp),
-            placeholder = { Text("Search ${targetNames.size} channels") },
+            label = { Text("Search channels") },
+            placeholder = { Text("${targetNames.size} channels") },
             leadingIcon = {
                 Icon(Icons.Filled.Search, contentDescription = null)
             },

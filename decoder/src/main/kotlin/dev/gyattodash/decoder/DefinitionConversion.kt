@@ -11,8 +11,8 @@ import kotlinx.serialization.json.contentOrNull
 /**
  * Definition conversion (Spec #98, Ticket D; ADR 0008): turning a dashboard
  * authored against one ECU definition into a copy authored against the active
- * definition. Pure JSON-in/JSON-out rules, so the mapping sheet, the store and
- * the tests share one implementation.
+ * definition. Pure JSON-in/JSON-out rules, so the conversion wizard, the store
+ * and the tests share one implementation.
  *
  * Mapping rules:
  * - exact channel names auto-map first;
@@ -25,15 +25,17 @@ import kotlinx.serialization.json.contentOrNull
  * - everything else gets near-match suggestions ordered deterministically by
  *   edit distance, then case-insensitive name, then spelling.
  *
- * Every unmatched row resolves to one of four choices: mapped to a target
+ * Every unmatched channel resolves to one of four choices: mapped to a target
  * channel, left unmapped (the binding stays exactly as written and renders
  * unbound), skipped (Delete binding: the binding reference is dropped from the
  * converted copy while the gauges stay), or deleted gauges (every gauge whose
  * primary data channel or named-input primary channel is the source is removed
  * with its page placements, and leftover fallback/override/group references
- * are stripped). Applied mappings rewrite every binding occurrence: gauge
- * primary and named-input channels, fallbacks, placement channel overrides and
- * group channels.
+ * are stripped; group members arrays drop removed placements and groups whose
+ * members become empty are dropped with their placement hints cleared).
+ * Applied mappings rewrite every binding occurrence: gauge primary and
+ * named-input channels, fallbacks, placement channel overrides and group
+ * channels.
  */
 object DefinitionConversion {
 
@@ -89,7 +91,7 @@ object DefinitionConversion {
             }.joinToString("; ")
     }
 
-    /** One unmatched channel row in the conversion sheet. */
+    /** One unmatched channel in the conversion wizard. */
     data class Unmatched(
         val source: String,
         /** Deterministic best-first target suggestions. */
@@ -125,7 +127,9 @@ object DefinitionConversion {
         /**
          * Delete gauges using it: remove every gauge document whose primary
          * `data.channel` or any named input's primary `channel` is the source,
-         * remove page placements referencing those deleted gauge documents, and
+         * remove page placements referencing those deleted gauge documents
+         * (including surviving groups' `members` entries, dropping a group
+         * whose members become empty and clearing its placement hints), and
          * strip leftover fallback/override/group references to the source. A
          * gauge mentioning the source only as a fallback stays with that
          * reference removed. When no gauge binds the source primarily, nothing
@@ -144,15 +148,16 @@ object DefinitionConversion {
         val mapped: List<MappedChannel>,
         val leftUnmapped: List<String>,
         /**
-         * Source channels whose bindings were dropped, including both
-         * [ConversionChoice.Skipped] (Delete binding) and
-         * [ConversionChoice.DeletedGauges] sources.
+         * Source channels removed by [ConversionChoice.Skipped] (Delete
+         * binding). [ConversionChoice.DeletedGauges] decisions are listed in
+         * [deletedGauges] only, never here.
          */
         val dropped: List<String>,
         /**
          * Display labels of gauge documents removed by
          * [ConversionChoice.DeletedGauges], in gauge document order. A gauge's
-         * display label is its trimmed non-blank `name`, else its `id`.
+         * display label is its trimmed non-blank `name`, else its trimmed
+         * non-blank `id`, else `Unnamed gauge`.
          */
         val deletedGauges: List<String> = emptyList(),
     ) {
@@ -167,9 +172,10 @@ object DefinitionConversion {
      */
     data class ChannelUsage(
         /**
-         * Distinct display labels (`name` trimmed if non-blank, else `id`) of
-         * gauges whose primary data channel, named-input channel or fallback
-         * references the source, in first-seen gauge document order.
+         * Distinct display labels (`name` trimmed if non-blank, else trimmed
+         * `id`, else `Unnamed gauge`) of gauges whose primary data channel,
+         * named-input channel or fallback references the source, in first-seen
+         * gauge document order.
          */
         val gaugeLabels: List<String>,
         /**
@@ -182,10 +188,31 @@ object DefinitionConversion {
         /**
          * Distinct display labels of gauges [ConversionChoice.DeletedGauges]
          * removes (primary data channel or any named input's primary channel is
-         * the source), in first-seen gauge document order.
+         * the source), in first-seen gauge document order. Duplicate labels
+         * collapse here; use [primaryGaugeCount] for the number of documents.
          */
         val primaryGaugeNames: List<String>,
-    )
+        /**
+         * Number of gauge documents [ConversionChoice.DeletedGauges] removes.
+         * Unlike [primaryGaugeNames] this counts duplicate-named documents
+         * separately, matching [ConversionSummary.deletedGauges].
+         */
+        val primaryGaugeCount: Int = primaryGaugeNames.size,
+        /**
+         * One entry per binding occurrence on a gauge: data primary/fallback or
+         * named input's primary/fallback, identifying the input and role.
+         * Same source/gauge/input/role duplicates collapse.
+         */
+        val bindings: List<Binding> = emptyList(),
+    ) {
+        enum class BindingRole { PRIMARY, FALLBACK }
+
+        data class Binding(
+            val gauge: String,
+            val input: String? = null,
+            val role: BindingRole,
+        )
+    }
 
     data class ConversionOutcome(
         val dash: JsonObject,
@@ -284,10 +311,10 @@ object DefinitionConversion {
     }
 
     /**
-     * Builds the conversion outcome from the plan and the user's per-row choices.
-     * A missing choice leaves the row unmapped; a mapped target that is not in
-     * the definition is also treated as left unmapped rather than silently
-     * writing a name the target definition does not carry.
+     * Builds the conversion outcome from the plan and the user's per-channel
+     * choices. A missing choice leaves the channel unmapped; a mapped target
+     * that is not in the definition is also treated as left unmapped rather
+     * than silently writing a name the target definition does not carry.
      */
     fun apply(
         plan: ConversionPlan,
@@ -329,7 +356,6 @@ object DefinitionConversion {
                 }
                 ConversionChoice.DeletedGauges -> {
                     actions[key] = Action.Drop
-                    dropped.add(row.source)
                     deleteSources.add(key)
                 }
                 ConversionChoice.LeftUnmapped, null -> leftUnmapped.add(row.source)
@@ -377,14 +403,25 @@ object DefinitionConversion {
         val targetEntry = channelsOf(target).firstOrNull {
             it.name.equals(targetNeedle, ignoreCase = true)
         } ?: return null
-        return diffOf(sourceEntry, targetEntry)
+        return diffFor(sourceEntry, targetEntry)
     }
 
     /**
-     * Reports every gauge, group and placement override bound to [source],
-     * using the same trimmed, case-insensitive name matching as [plan] and
-     * [apply]. [ChannelUsage.primaryGaugeNames] names the gauges
-     * [ConversionChoice.DeletedGauges] would remove.
+     * Compares two already-resolved manifest entries case-insensitively, for
+     * callers that cache [channelsOf] maps instead of rebuilding them per
+     * comparison. Null when either entry is absent or the mappings match.
+     */
+    fun diffFor(source: ChannelEntry?, target: ChannelEntry?): UnitScaleDiff? =
+        if (source == null || target == null) null else diffOf(source, target)
+
+    /**
+     * Reports every gauge binding (primary/fallback on the gauge data or a
+     * named input), group and placement override bound to [source], using the
+     * same trimmed, case-insensitive name matching as [plan] and [apply].
+     * [ChannelUsage.primaryGaugeNames] names the gauges
+     * [ConversionChoice.DeletedGauges] would remove and
+     * [ChannelUsage.primaryGaugeCount] counts those gauge documents, including
+     * duplicate-named ones.
      */
     fun usage(
         source: String,
@@ -410,24 +447,59 @@ object DefinitionConversion {
 
         val gaugeLabels = LinkedHashSet<String>()
         val primaryGaugeNames = LinkedHashSet<String>()
+        val bindings = LinkedHashSet<ChannelUsage.Binding>()
+        var primaryGaugeCount = 0
         for (gauge in gauges) {
             val data = gauge["data"] as? JsonObject ?: continue
-            var references = matches(data.string("channel")) ||
-                fallbacksMatch(data["fallbacks"])
-            var primary = matches(data.string("channel"))
+            val label = gaugeLabel(gauge)
+            var references = false
+            var primary = false
+            val dataChannelMatches = matches(data.string("channel"))
+            if (dataChannelMatches) {
+                references = true
+                primary = true
+                bindings.add(
+                    ChannelUsage.Binding(label, input = null, role = ChannelUsage.BindingRole.PRIMARY),
+                )
+            }
+            if (fallbacksMatch(data["fallbacks"])) {
+                references = true
+                bindings.add(
+                    ChannelUsage.Binding(label, input = null, role = ChannelUsage.BindingRole.FALLBACK),
+                )
+            }
             val inputs = data["inputs"] as? JsonObject
             if (inputs != null) {
-                for (inputElement in inputs.values) {
+                for ((inputName, inputElement) in inputs) {
                     val input = inputElement as? JsonObject ?: continue
                     if (matches(input.string("channel"))) {
                         references = true
                         primary = true
+                        bindings.add(
+                            ChannelUsage.Binding(
+                                label,
+                                input = inputName,
+                                role = ChannelUsage.BindingRole.PRIMARY,
+                            ),
+                        )
                     }
-                    if (fallbacksMatch(input["fallbacks"])) references = true
+                    if (fallbacksMatch(input["fallbacks"])) {
+                        references = true
+                        bindings.add(
+                            ChannelUsage.Binding(
+                                label,
+                                input = inputName,
+                                role = ChannelUsage.BindingRole.FALLBACK,
+                            ),
+                        )
+                    }
                 }
             }
-            if (references) gaugeLabels.add(gaugeLabel(gauge))
-            if (primary) primaryGaugeNames.add(gaugeLabel(gauge))
+            if (references) gaugeLabels.add(label)
+            if (primary) {
+                primaryGaugeNames.add(label)
+                primaryGaugeCount++
+            }
         }
 
         val groupIds = LinkedHashSet<String>()
@@ -459,6 +531,8 @@ object DefinitionConversion {
             groupIds = groupIds.toList(),
             overrideCount = overrideCount,
             primaryGaugeNames = primaryGaugeNames.toList(),
+            primaryGaugeCount = primaryGaugeCount,
+            bindings = bindings.toList(),
         )
     }
 
@@ -595,15 +669,20 @@ object DefinitionConversion {
         data object Drop : Action
     }
 
-    /** A gauge's display label: trimmed non-blank `name`, else its `id`. */
+    /**
+     * A gauge's display label: trimmed non-blank `name`, else its trimmed
+     * non-blank `id`, else `Unnamed gauge` — never blank.
+     */
     private fun gaugeLabel(gauge: JsonObject): String {
         val name = gauge.string("name")?.trim()
         if (!name.isNullOrEmpty()) return name
-        return gauge.string("id") ?: ""
+        val id = gauge.string("id")?.trim()
+        if (!id.isNullOrEmpty()) return id
+        return "Unnamed gauge"
     }
 
     private fun gaugeId(gauge: JsonObject): String? =
-        gauge.string("id")?.takeIf { it.isNotBlank() }
+        gauge.string("id")?.trim()?.takeIf { it.isNotEmpty() }
 
     /**
      * Whether [gauge] binds any [sources] (trimmed lowercase names) as its
@@ -708,6 +787,18 @@ object DefinitionConversion {
         removedGaugeIds: Set<String> = emptySet(),
     ): JsonObject {
         if (actions.isEmpty() && removedGaugeIds.isEmpty()) return dash
+        val removedPlacements = HashSet<Pair<String, String>>()
+        if (removedGaugeIds.isNotEmpty()) {
+            (dash["pages"] as? JsonArray)?.forEach { pageElement ->
+                val page = pageElement as? JsonObject ?: return@forEach
+                val pageId = page.string("id") ?: return@forEach
+                (page["items"] as? JsonArray)?.forEach { itemElement ->
+                    val item = itemElement as? JsonObject ?: return@forEach
+                    val ref = item.string("gauge_ref") ?: return@forEach
+                    if (ref in removedGaugeIds) removedPlacements.add(pageId to ref)
+                }
+            }
+        }
         val droppedGroups = HashSet<String>()
         val groups = dash["groups"] as? JsonArray
         val nextGroups: JsonArray? = groups?.let { array ->
@@ -731,6 +822,24 @@ object DefinitionConversion {
                     next = JsonObject(next + ("channel" to JsonPrimitive(action.target)))
                 }
                 next = rewriteFallbacksKey(next, actions)
+                if (removedGaugeIds.isNotEmpty() || removedPlacements.isNotEmpty()) {
+                    val members = next["members"] as? JsonArray
+                    if (members != null && members.isNotEmpty()) {
+                        val kept = members.filterNot { member ->
+                            memberRemoved(member, removedGaugeIds, removedPlacements)
+                        }
+                        if (kept.size != members.size) {
+                            if (kept.isEmpty()) {
+                                // A group whose last member left is deleted, matching
+                                // GroupEdits' empty-group invariant.
+                                changed = true
+                                next.string("id")?.let(droppedGroups::add)
+                                continue
+                            }
+                            next = JsonObject(next + ("members" to JsonArray(kept)))
+                        }
+                    }
+                }
                 if (next != group) changed = true
                 out.add(next)
             }
@@ -805,6 +914,19 @@ object DefinitionConversion {
             }
         }
         return JsonObject(out)
+    }
+
+    /** Whether a group `members` entry points at a removed gauge placement. */
+    private fun memberRemoved(
+        member: JsonElement,
+        removedGaugeIds: Set<String>,
+        removedPlacements: Set<Pair<String, String>>,
+    ): Boolean {
+        val obj = member as? JsonObject ?: return false
+        val ref = obj.string("gauge_ref") ?: return false
+        if (ref in removedGaugeIds) return true
+        val pageId = obj.string("page_id") ?: return false
+        return (pageId to ref) in removedPlacements
     }
 
     private fun rewriteFallbacksKey(group: JsonObject, actions: Map<String, Action>): JsonObject {

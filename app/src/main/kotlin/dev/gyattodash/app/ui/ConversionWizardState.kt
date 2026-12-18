@@ -16,13 +16,16 @@ import kotlinx.serialization.json.put
 
 /**
  * The conversion wizard's saveable progress for one dashboard + active
- * definition pair: where the user is, what each unmatched source resolves to,
- * and which mapped targets have had their units/scale warning confirmed.
+ * definition pair: where the user is, what each unmatched channel resolves to,
+ * which mapped targets have had their units/scale warning confirmed, and the
+ * identity of the plan those facts were made against.
  *
  * The immutable state lives outside the wizard composable so Not now/reopen
  * keeps it, and its [Saver] carries the primitives across rotation and process
- * recreation. Applying, or switching the dashboard or active definition, resets
- * it to [EMPTY].
+ * recreation. Reopening reconciles it against the freshly loaded plan; a
+ * changed plan (for example after editing gauges) resets it instead of
+ * resuming stale positions/choices/confirmations. Applying, or switching the
+ * dashboard or active definition, resets it to [EMPTY].
  */
 internal data class ConversionWizardState(
     /** 0..unmatched.size-1 is a channel page; unmatched.size is the review step. */
@@ -30,14 +33,15 @@ internal data class ConversionWizardState(
     val choices: Map<String, DefinitionConversion.ConversionChoice> = emptyMap(),
     /** Source names whose current mapped target's unit/scale warning was confirmed. */
     val confirmed: Set<String> = emptySet(),
+    /** Identity of the plan this progress belongs to; empty before a plan is adopted. */
+    val planKey: String = "",
 ) {
     fun saved(): Map<String, Any?> = mapOf(
         KEY_POSITION to position,
         KEY_CHOICES to encodeChoices(choices),
         KEY_CONFIRMED to encodeConfirmed(confirmed),
+        KEY_PLAN_KEY to planKey,
     )
-
-    fun reset(): ConversionWizardState = EMPTY
 
     companion object {
         val EMPTY = ConversionWizardState()
@@ -45,12 +49,14 @@ internal data class ConversionWizardState(
         private const val KEY_POSITION = "position"
         private const val KEY_CHOICES = "choices"
         private const val KEY_CONFIRMED = "confirmed"
+        private const val KEY_PLAN_KEY = "planKey"
 
         /** Tolerant restore: a missing or malformed value reads as empty progress. */
         fun fromSaved(saved: Map<String, Any?>): ConversionWizardState = ConversionWizardState(
             position = (saved[KEY_POSITION] as? Int ?: 0).coerceAtLeast(0),
             choices = decodeChoices(saved[KEY_CHOICES] as? String),
             confirmed = decodeConfirmed(saved[KEY_CONFIRMED] as? String),
+            planKey = saved[KEY_PLAN_KEY] as? String ?: "",
         )
 
         val Saver: Saver<ConversionWizardState, Any> = mapSaver(
@@ -137,7 +143,95 @@ internal data class ConversionReviewDecision(
  */
 internal object ConversionWizardLogic {
 
-    fun pageCount(plan: DefinitionConversion.ConversionPlan): Int = plan.unmatched.size
+    /**
+     * A deterministic identity for [plan]: every auto-match, unmatched row
+     * (including suggestions and flagged diff) and the target names. Progress
+     * made against a different plan must not be resumed.
+     */
+    fun planKey(plan: DefinitionConversion.ConversionPlan): String = buildJsonObject {
+        put(
+            "targets",
+            buildJsonArray {
+                for (name in plan.targetNames) add(JsonPrimitive(name))
+            },
+        )
+        put(
+            "auto",
+            buildJsonArray {
+                for (match in plan.autoMatched) {
+                    add(
+                        buildJsonObject {
+                            put("source", match.source)
+                            put("target", match.target)
+                            put("kind", match.kind.name)
+                        },
+                    )
+                }
+            },
+        )
+        put(
+            "unmatched",
+            buildJsonArray {
+                for (row in plan.unmatched) {
+                    add(
+                        buildJsonObject {
+                            put("source", row.source)
+                            put(
+                                "suggestions",
+                                buildJsonArray {
+                                    for (suggestion in row.suggestions) {
+                                        add(JsonPrimitive(suggestion))
+                                    }
+                                },
+                            )
+                            row.flaggedTarget?.let { put("flagged", it) }
+                            row.diff?.let { diff ->
+                                put("sourceUnits", diff.sourceUnits ?: "")
+                                put("targetUnits", diff.targetUnits ?: "")
+                                put("sourceScale", diff.sourceScale)
+                                put("targetScale", diff.targetScale)
+                                put("sourceTranslate", diff.sourceTranslate)
+                                put("targetTranslate", diff.targetTranslate)
+                            }
+                        },
+                    )
+                }
+            },
+        )
+    }.toString()
+
+    /**
+     * Adopts [plan] into [state]: identical plans resume saved progress,
+     * changed plans start fresh with the new plan key.
+     */
+    fun reconcile(
+        state: ConversionWizardState,
+        plan: DefinitionConversion.ConversionPlan,
+    ): ConversionWizardState {
+        val key = planKey(plan)
+        return if (state.planKey == key) state else ConversionWizardState(planKey = key)
+    }
+
+    /**
+     * Whether the host's open/restore effect should start the wizard: never
+     * in preview mode or with no active definition; a restored open marker
+     * reloads even when the session already offered conversion (for example
+     * after an Activity recreation); otherwise auto-open only once per
+     * session for a dashboard that needs conversion.
+     */
+    fun shouldOpenWizard(
+        previewMode: Boolean,
+        hasTarget: Boolean,
+        restoredOpen: Boolean,
+        sheetPresent: Boolean,
+        conversionNeeded: Boolean,
+        offered: Boolean,
+    ): Boolean = when {
+        previewMode || !hasTarget -> false
+        sheetPresent -> false
+        restoredOpen -> true
+        else -> conversionNeeded && !offered
+    }
 
     fun pageIndex(state: ConversionWizardState, plan: DefinitionConversion.ConversionPlan): Int =
         state.position.coerceIn(0, plan.unmatched.size)
@@ -353,6 +447,12 @@ internal object ConversionWizardLogic {
     ): DefinitionConversion.UnitScaleDiff? =
         source?.let { DefinitionConversion.diffFor(it, target, sourceName, targetName) }
 
+    /** Entry-based diff for callers holding cached [DefinitionConversion.channelsOf] maps. */
+    fun unitScaleDiff(
+        source: ChannelEntry?,
+        target: ChannelEntry?,
+    ): DefinitionConversion.UnitScaleDiff? = DefinitionConversion.diffFor(source, target)
+
     fun requiresConfirmation(
         source: ChannelManifest?,
         target: ChannelManifest,
@@ -374,4 +474,26 @@ internal fun sourceKindLabel(entry: ChannelEntry?): String = when {
 internal fun formatWizardNumber(value: Double): String {
     if (value.isFinite() && value == value.toLong().toDouble()) return value.toLong().toString()
     return value.toString()
+}
+
+/** One binding-usage line naming the gauge, data/named input, and primary/fallback role. */
+internal fun usageBindingText(binding: DefinitionConversion.ChannelUsage.Binding): String {
+    val where = binding.input?.let { "input \"$it\"" } ?: "data"
+    val role = when (binding.role) {
+        DefinitionConversion.ChannelUsage.BindingRole.PRIMARY -> "primary"
+        DefinitionConversion.ChannelUsage.BindingRole.FALLBACK -> "fallback"
+    }
+    return "${binding.gauge} — $where $role"
+}
+
+/** Delete-gauges option text using the document count, with distinct labels for display. */
+internal fun deleteGaugesSummary(primaryGaugeCount: Int, primaryGaugeNames: List<String>): String = when {
+    primaryGaugeCount <= 0 ->
+        "Disabled: no gauge binds this channel as a primary channel."
+    primaryGaugeCount == 1 ->
+        "Deletes 1 gauge: ${primaryGaugeNames.firstOrNull() ?: "Unnamed gauge"}"
+    primaryGaugeNames.isEmpty() ->
+        "Deletes $primaryGaugeCount gauges"
+    else ->
+        "Deletes $primaryGaugeCount gauges: ${primaryGaugeNames.joinToString(", ")}"
 }

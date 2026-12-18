@@ -13,7 +13,7 @@ import kotlinx.serialization.json.contentOrNull
 /**
  * Process-lifetime memory for unmapped-channel notices (Spec #98, Ticket D).
  *
- * Nothing here is persisted: the conversion sheet offers once per session for
+ * Nothing here is persisted: the conversion wizard offers once per session for
  * an entry + active definition, and a dismissed banner stays dismissed until
  * the app restarts. A fresh process constructs a fresh session, so offers and
  * dismissed warnings come back.
@@ -86,7 +86,7 @@ object DefinitionWarnings {
     /**
      * Whether the unmapped-channels banner shows: warnings enabled, channels
      * present, not dismissed this session, and — when conversion is needed —
-     * only after the one-per-session conversion sheet has been offered.
+     * only after the one-per-session conversion wizard has been offered.
      */
     fun bannerVisible(
         warningsEnabled: Boolean,

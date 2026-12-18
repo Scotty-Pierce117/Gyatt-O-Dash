@@ -7,6 +7,7 @@ import dev.gyattodash.decoder.Backgrounds
 import dev.gyattodash.decoder.Bundle
 import dev.gyattodash.decoder.BundleException
 import dev.gyattodash.decoder.Bundles
+import dev.gyattodash.decoder.ChannelManifest
 import dev.gyattodash.decoder.DashboardSummary
 import dev.gyattodash.decoder.DefinitionConversion
 import dev.gyattodash.decoder.DefinitionMatching
@@ -209,6 +210,12 @@ sealed interface ConversionPlanResult {
         val suggestedName: String,
         val entryName: String,
         val target: EcuDefinition,
+        /** The exact live dashboard document the plan was built from. */
+        val dash: JsonObject,
+        /** The exact live gauge documents, in document order, the plan was built from. */
+        val gauges: List<JsonObject>,
+        /** The dashboard's stored channel snapshot the plan was built from. */
+        val sourceManifest: ChannelManifest,
     ) : ConversionPlanResult
 
     data class Refused(val message: String) : ConversionPlanResult
@@ -701,6 +708,7 @@ class LibraryStore(
         val target: EcuDefinition,
         val dash: JsonObject,
         val gauges: List<JsonObject>,
+        val sourceManifest: ChannelManifest,
         val plan: DefinitionConversion.ConversionPlan,
         val suggestedName: String,
     )
@@ -736,7 +744,7 @@ class LibraryStore(
         val plan = DefinitionConversion.plan(snapshot, target.channels, dash, gauges)
         val suggested = DefinitionConversion.convertedName(entry.name, entries().map { it.name })
         return ConversionPrep.Ready(
-            PreparedConversion(entry, target, dash, gauges, plan, suggested),
+            PreparedConversion(entry, target, dash, gauges, snapshot, plan, suggested),
         )
     }
 
@@ -754,6 +762,9 @@ class LibraryStore(
                 suggestedName = prep.value.suggestedName,
                 entryName = prep.value.entry.name,
                 target = prep.value.target,
+                dash = prep.value.dash,
+                gauges = prep.value.gauges,
+                sourceManifest = prep.value.sourceManifest,
             )
         }
 

@@ -15,17 +15,27 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
+import dev.gyattodash.decoder.ChannelManifest
 import dev.gyattodash.decoder.DefinitionConversion
 import dev.gyattodash.decoder.EcuDefinition
+import kotlinx.serialization.json.JsonObject
 
-/** State the conversion wizard needs: the loaded plan, or loading/error. */
+/**
+ * State the conversion wizard needs: the loaded plan plus the exact live
+ * dashboard/gauge/source-manifest snapshot it was built from, or loading/error.
+ */
 internal data class ConversionSheetState(
     val entryName: String,
     val target: EcuDefinition,
     val suggestedName: String = "",
     val plan: DefinitionConversion.ConversionPlan? = null,
+    /** Live dashboard document read with [plan]. */
+    val dash: JsonObject? = null,
+    /** Live gauge documents read with [plan], in document order. */
+    val gauges: List<JsonObject> = emptyList(),
+    /** Stored source manifest snapshot [plan] was matched against. */
+    val sourceManifest: ChannelManifest? = null,
     val loading: Boolean = true,
-    val error: String? = null,
 )
 
 /** What the converted-entry summary dialog lists after Apply. */
@@ -78,11 +88,7 @@ internal fun ConversionSummaryDialog(
                     }
                     Spacer(Modifier.height(8.dp))
                 }
-                if (summary.mapped.isEmpty() &&
-                    summary.leftUnmapped.isEmpty() &&
-                    summary.dropped.isEmpty() &&
-                    summary.deletedGauges.isEmpty()
-                ) {
+                if (summary.mapped.isEmpty() && summary.isClean()) {
                     Text(
                         "Nothing needed mapping; the dashboard was copied against the active definition.",
                         style = MaterialTheme.typography.bodyMedium,

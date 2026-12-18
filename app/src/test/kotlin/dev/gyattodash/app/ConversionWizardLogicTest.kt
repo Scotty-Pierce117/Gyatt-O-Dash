@@ -240,7 +240,7 @@ class ConversionWizardLogicTest {
     }
 
     @Test
-    fun `progress round-trips through saved form and resets to empty`() {
+    fun `progress round-trips through saved form with its plan key`() {
         val state = ConversionWizardState(
             position = 2,
             choices = linkedMapOf(
@@ -250,6 +250,7 @@ class ConversionWizardLogicTest {
                 "gauges" to DefinitionConversion.ConversionChoice.DeletedGauges,
             ),
             confirmed = setOf("mapped"),
+            planKey = "plan-a",
         )
         val saved = state.saved()
         assertTrue(saved.values.all { it is Int || it is String })
@@ -263,10 +264,188 @@ class ConversionWizardLogicTest {
             ),
         )
         assertEquals(ConversionWizardState.EMPTY, malformed)
-        assertEquals(ConversionWizardState.EMPTY, state.reset())
-        assertEquals(0, state.reset().position)
-        assertTrue(state.reset().choices.isEmpty())
-        assertTrue(state.reset().confirmed.isEmpty())
+    }
+
+    @Test
+    fun `progress resumes for the same plan and resets when the plan changes`() {
+        val original = plan(listOf("a", "b"), targets = listOf("T1", "T2"))
+        val reordered = plan(listOf("b", "a"), targets = listOf("T1", "T2"))
+        val retargeted = plan(listOf("a", "b"), targets = listOf("T1", "T3"))
+        val differentSuggestions = plan(
+            rows = listOf(
+                unmatched("a", suggestions = listOf("T2")),
+                unmatched("b", suggestions = listOf("T1")),
+            ),
+            targets = listOf("T1", "T2"),
+        )
+
+        val adopted = ConversionWizardLogic.reconcile(ConversionWizardState.EMPTY, original)
+        assertTrue(adopted.planKey.isNotEmpty())
+        assertTrue(ConversionWizardLogic.reconcile(adopted, original) == adopted)
+
+        var progressed = ConversionWizardLogic.selectMapped(adopted, "a", "T1")
+        progressed = ConversionWizardLogic.confirmMapped(progressed, "a", "T1")
+        progressed = ConversionWizardLogic.moveNext(progressed, original)
+        progressed = ConversionWizardLogic.selectLeftUnmapped(progressed, "b")
+        assertEquals(progressed, ConversionWizardLogic.reconcile(progressed, original))
+
+        // Saved progress from the same plan resumes after recreation.
+        val restored = ConversionWizardState.fromSaved(progressed.saved())
+        assertEquals(progressed, ConversionWizardLogic.reconcile(restored, original))
+
+        // Any plan change resets position, choices and confirmations.
+        for (changed in listOf(reordered, retargeted, differentSuggestions)) {
+            val reset = ConversionWizardLogic.reconcile(progressed, changed)
+            assertEquals(ConversionWizardLogic.planKey(changed), reset.planKey)
+            assertEquals(0, reset.position)
+            assertTrue(reset.choices.isEmpty())
+            assertTrue(reset.confirmed.isEmpty())
+        }
+
+        // Legacy/stale progress without a plan key is never trusted.
+        val unkeyed = ConversionWizardState(
+            position = 1,
+            choices = mapOf("a" to DefinitionConversion.ConversionChoice.Skipped),
+        )
+        val reconciled = ConversionWizardLogic.reconcile(unkeyed, original)
+        assertTrue(reconciled.choices.isEmpty())
+        assertEquals(0, reconciled.position)
+    }
+
+    @Test
+    fun `wizard open and restore policy respects preview once-per-session and recreation`() {
+        assertTrue(
+            ConversionWizardLogic.shouldOpenWizard(
+                previewMode = false,
+                hasTarget = true,
+                restoredOpen = false,
+                sheetPresent = false,
+                conversionNeeded = true,
+                offered = false,
+            ),
+        )
+        assertFalse(
+            "preview mode never auto-opens",
+            ConversionWizardLogic.shouldOpenWizard(
+                previewMode = true,
+                hasTarget = true,
+                restoredOpen = false,
+                sheetPresent = false,
+                conversionNeeded = true,
+                offered = false,
+            ),
+        )
+        assertFalse(
+            "no active definition never opens",
+            ConversionWizardLogic.shouldOpenWizard(
+                previewMode = false,
+                hasTarget = false,
+                restoredOpen = true,
+                sheetPresent = false,
+                conversionNeeded = true,
+                offered = false,
+            ),
+        )
+        assertFalse(
+            "after Not now an offered session does not auto-open again",
+            ConversionWizardLogic.shouldOpenWizard(
+                previewMode = false,
+                hasTarget = true,
+                restoredOpen = false,
+                sheetPresent = false,
+                conversionNeeded = true,
+                offered = true,
+            ),
+        )
+        assertTrue(
+            "a restored open wizard reloads even though the session already offered",
+            ConversionWizardLogic.shouldOpenWizard(
+                previewMode = false,
+                hasTarget = true,
+                restoredOpen = true,
+                sheetPresent = false,
+                conversionNeeded = true,
+                offered = true,
+            ),
+        )
+        assertFalse(
+            "an already loaded sheet is not started twice",
+            ConversionWizardLogic.shouldOpenWizard(
+                previewMode = false,
+                hasTarget = true,
+                restoredOpen = true,
+                sheetPresent = true,
+                conversionNeeded = true,
+                offered = true,
+            ),
+        )
+        assertFalse(
+            "no conversion needed and no restored marker does not open",
+            ConversionWizardLogic.shouldOpenWizard(
+                previewMode = false,
+                hasTarget = true,
+                restoredOpen = false,
+                sheetPresent = false,
+                conversionNeeded = false,
+                offered = false,
+            ),
+        )
+    }
+
+    @Test
+    fun `delete gauges summary uses document count and binding text names input roles`() {
+        assertTrue(deleteGaugesSummary(0, emptyList()).startsWith("Disabled"))
+        assertEquals("Deletes 1 gauge: Primary One", deleteGaugesSummary(1, listOf("Primary One")))
+        assertEquals(
+            "duplicate labels still count as separate documents",
+            "Deletes 2 gauges: Primary One",
+            deleteGaugesSummary(2, listOf("Primary One")),
+        )
+        assertEquals(
+            "Deletes 3 gauges: Primary One, Unnamed gauge",
+            deleteGaugesSummary(3, listOf("Primary One", "Unnamed gauge")),
+        )
+
+        assertEquals(
+            "Primary One — data primary",
+            usageBindingText(
+                DefinitionConversion.ChannelUsage.Binding(
+                    "Primary One",
+                    input = null,
+                    role = DefinitionConversion.ChannelUsage.BindingRole.PRIMARY,
+                ),
+            ),
+        )
+        assertEquals(
+            "Input Gauge — input \"aux\" primary",
+            usageBindingText(
+                DefinitionConversion.ChannelUsage.Binding(
+                    "Input Gauge",
+                    input = "aux",
+                    role = DefinitionConversion.ChannelUsage.BindingRole.PRIMARY,
+                ),
+            ),
+        )
+        assertEquals(
+            "Fallback Gauge — data fallback",
+            usageBindingText(
+                DefinitionConversion.ChannelUsage.Binding(
+                    "Fallback Gauge",
+                    input = null,
+                    role = DefinitionConversion.ChannelUsage.BindingRole.FALLBACK,
+                ),
+            ),
+        )
+        assertEquals(
+            "Fallback Input — input \"aux\" fallback",
+            usageBindingText(
+                DefinitionConversion.ChannelUsage.Binding(
+                    "Fallback Input",
+                    input = "aux",
+                    role = DefinitionConversion.ChannelUsage.BindingRole.FALLBACK,
+                ),
+            ),
+        )
     }
 
     @Test
@@ -380,6 +559,15 @@ class ConversionWizardLogicTest {
         )
         assertFalse(ConversionWizardLogic.requiresConfirmation(source, target, "ghost", "t1"))
         assertFalse(ConversionWizardLogic.requiresConfirmation(null, target, "s1", "t1"))
+        assertEquals(
+            "entry-based diff matches the manifest lookup",
+            diff,
+            ConversionWizardLogic.unitScaleDiff(
+                source.entries.first { it.name == "s1" },
+                target.entries.first { it.name == "t1" },
+            ),
+        )
+        assertNull(ConversionWizardLogic.unitScaleDiff(null, target.entries.first()))
 
         val raw = channel("raw", "RPM")
         assertEquals("scalar", sourceKindLabel(raw))

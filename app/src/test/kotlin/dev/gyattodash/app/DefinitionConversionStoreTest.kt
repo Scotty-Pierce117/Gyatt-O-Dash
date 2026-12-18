@@ -2,6 +2,7 @@ package dev.gyattodash.app
 
 import dev.gyattodash.decoder.Bundle
 import dev.gyattodash.decoder.DefinitionConversion
+import dev.gyattodash.decoder.DocumentStore
 import dev.gyattodash.decoder.EcuDefinitionsStore
 import dev.gyattodash.decoder.EcuFamily
 import dev.gyattodash.decoder.EntryDefinitionLink
@@ -276,5 +277,56 @@ class DefinitionConversionStoreTest {
         val failed = store.convert(imported.entry.id, null, emptyMap())
         assertTrue(failed is ConvertResult.Failed)
         assertNull(store.entry("format-fixture-converted"))
+    }
+
+    @Test
+    fun `conversion plan carries the live dash and gauge snapshot and reloads after document edits`() {
+        val store = newStore()
+        val (_, imported) = source(store)
+        val target = install(store, "rusEFI 2026.target.board.1", body = targetBody())
+        val entryId = imported.entry.id
+
+        val before = store.conversionPlan(entryId, target.id) as ConversionPlanResult.Ok
+        assertEquals(
+            Json.parseToJsonElement(store.dashJson(entryId)!!).jsonObject,
+            before.dash,
+        )
+        assertEquals(
+            store.gaugeJsonTexts(entryId).map { Json.parseToJsonElement(it).jsonObject },
+            before.gauges,
+        )
+        assertEquals(Bundle.parse(store.bundleText(entryId)!!).channels, before.sourceManifest)
+        assertEquals(0, DefinitionConversion.usage("zzBrandNew", before.dash, before.gauges).primaryGaugeCount)
+
+        assertNotNull(store.openEditSession(entryId))
+        val liveDash = before.dash
+        val pageId = (liveDash["pages"] as JsonArray)[0].jsonObject["id"]!!.jsonPrimitive.content
+        val extraGauge = Json.parseToJsonElement(
+            """
+            {"schema_version":2,"id":"extra-gauge","name":"Extra Gauge","data":{
+              "channel":"zzBrandNew","range":{"min":0,"max":100}},
+              "renderer":{"id":"analog-dial"}}
+            """.trimIndent(),
+        ).jsonObject
+        val added = store.addGaugeToSession(entryId, pageId, extraGauge)
+        assertTrue("expected add, got $added", added is DocumentStore.AddGaugeOutcome.Added)
+        assertTrue(store.saveEditSession(entryId))
+
+        val after = store.conversionPlan(entryId, target.id) as ConversionPlanResult.Ok
+        assertTrue("live plan sees the newly bound unmatched channel", after.plan.unmatched.any { it.source == "zzBrandNew" })
+        assertTrue(after.gauges.any { it["id"]?.jsonPrimitive?.content == "extra-gauge" })
+        assertEquals(before.gauges.size + 1, after.gauges.size)
+        assertEquals(
+            Json.parseToJsonElement(store.dashJson(entryId)!!).jsonObject,
+            after.dash,
+        )
+        assertEquals(
+            store.gaugeJsonTexts(entryId).map { Json.parseToJsonElement(it).jsonObject },
+            after.gauges,
+        )
+
+        val liveUsage = DefinitionConversion.usage("zzBrandNew", after.dash, after.gauges)
+        assertEquals(1, liveUsage.primaryGaugeCount)
+        assertEquals(listOf("Extra Gauge"), liveUsage.primaryGaugeNames)
     }
 }

@@ -87,6 +87,10 @@ internal fun DefinitionConversionHost(
     }
 
     var sheet by remember { mutableStateOf<ConversionSheetState?>(null) }
+    // Saveable open marker: an Activity/configuration recreation while the
+    // wizard is open reloads the current plan and resumes the saved progress
+    // instead of stranding conversion with only a session-offered memory.
+    var sheetOpen by rememberSaveable(entry.id, target?.id) { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var deriving by remember { mutableStateOf(false) }
@@ -111,9 +115,10 @@ internal fun DefinitionConversionHost(
     }
 
     fun beginSheet(chosen: EcuDefinition) {
-        if (sheet != null && sheet?.loading == true) return
+        if (sheet?.loading == true) return
         error = null
         busy = false
+        sheetOpen = true
         session.markConversionOffered(entry.id, chosen.id)
         offeredNow = true
         sheet = ConversionSheetState(
@@ -137,8 +142,14 @@ internal fun DefinitionConversionHost(
                         target = result.target,
                         suggestedName = result.suggestedName,
                         plan = result.plan,
+                        dash = result.dash,
+                        gauges = result.gauges,
+                        sourceManifest = result.sourceManifest,
                         loading = false,
                     )
+                    // Resume saved progress only when the freshly loaded plan
+                    // matches the one it was made against.
+                    progress = ConversionWizardLogic.reconcile(progress, result.plan)
                 }
                 is ConversionPlanResult.Refused -> {
                     error = result.message
@@ -149,11 +160,21 @@ internal fun DefinitionConversionHost(
     }
 
     LaunchedEffect(entry.id, target?.id, previewMode) {
-        if (previewMode) return@LaunchedEffect
         val chosen = target ?: return@LaunchedEffect
-        if (!conversionNeeded) return@LaunchedEffect
-        if (session.hasOfferedConversion(entry.id, chosen.id)) return@LaunchedEffect
-        beginSheet(chosen)
+        // Recreation/process restore reloads the live plan for a restored open
+        // wizard; otherwise auto-open remains once per session and never in preview.
+        if (
+            ConversionWizardLogic.shouldOpenWizard(
+                previewMode = previewMode,
+                hasTarget = true,
+                restoredOpen = sheetOpen,
+                sheetPresent = sheet != null,
+                conversionNeeded = conversionNeeded,
+                offered = session.hasOfferedConversion(entry.id, chosen.id),
+            )
+        ) {
+            beginSheet(chosen)
+        }
     }
 
     val showBanner = !previewMode &&
@@ -255,14 +276,12 @@ internal fun DefinitionConversionHost(
             state = current,
             busy = busy,
             error = error,
-            sourceManifest = bundle?.channels,
-            dash = dash,
-            gauges = gauges,
             progress = progress,
             onProgress = { next -> progress = next },
             onDismiss = {
                 if (!busy) {
                     sheet = null
+                    sheetOpen = false
                     error = null
                 }
             },
@@ -282,6 +301,7 @@ internal fun DefinitionConversionHost(
                             when (result) {
                                 is ConvertResult.Ok -> {
                                     sheet = null
+                                    sheetOpen = false
                                     error = null
                                     progress = ConversionWizardState.EMPTY
                                     onOpenConverted(result.entry, result.summary)

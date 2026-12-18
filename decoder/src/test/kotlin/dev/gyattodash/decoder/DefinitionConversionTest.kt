@@ -10,8 +10,10 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
 
 /**
  * Spec #98 Ticket D pure seams: definition conversion mapping rules, deterministic
@@ -623,7 +625,10 @@ class DefinitionConversionTest {
             (keptGroup["fallbacks"] as JsonArray).map { it.jsonPrimitive.content },
         )
 
-        assertEquals(listOf("oldMap"), outcome.summary.dropped)
+        assertTrue(
+            outcome.summary.dropped.isEmpty(),
+            "DeletedGauges decisions are not Delete-binding entries",
+        )
         assertEquals(listOf("Primary Gauge", "Input Gauge"), outcome.summary.deletedGauges)
         assertTrue(outcome.summary.leftUnmapped.isEmpty())
         assertFalse(outcome.summary.isClean())
@@ -657,13 +662,32 @@ class DefinitionConversionTest {
         assertEquals("rpm", data["channel"]!!.jsonPrimitive.content)
         assertFalse(data.containsKey("fallbacks"))
         assertFalse(data["inputs"]!!.jsonObject["aux"]!!.jsonObject.containsKey("fallbacks"))
-        assertEquals(listOf("oldMap"), outcome.summary.dropped)
+        assertTrue(outcome.summary.dropped.isEmpty())
         assertTrue(outcome.summary.deletedGauges.isEmpty())
-        assertFalse(outcome.summary.isClean())
+        assertTrue(
+            outcome.summary.isClean(),
+            "no deleted gauges and no Delete-binding decisions is clean",
+        )
 
         val usage = DefinitionConversion.usage("oldMap", dash, gauges)
         assertTrue(usage.primaryGaugeNames.isEmpty())
+        assertEquals(0, usage.primaryGaugeCount)
         assertEquals(listOf("Fallback Gauge"), usage.gaugeLabels)
+        assertEquals(
+            listOf(
+                DefinitionConversion.ChannelUsage.Binding(
+                    gauge = "Fallback Gauge",
+                    input = null,
+                    role = DefinitionConversion.ChannelUsage.BindingRole.FALLBACK,
+                ),
+                DefinitionConversion.ChannelUsage.Binding(
+                    gauge = "Fallback Gauge",
+                    input = "aux",
+                    role = DefinitionConversion.ChannelUsage.BindingRole.FALLBACK,
+                ),
+            ),
+            usage.bindings,
+        )
     }
 
     @Test
@@ -720,9 +744,9 @@ class DefinitionConversionTest {
         val group = (outcome.dash["groups"] as JsonArray)[0].jsonObject
         assertFalse(group.containsKey("fallbacks"))
         assertEquals("rpm", group["channel"]!!.jsonPrimitive.content)
-        assertEquals(listOf("oldMap"), outcome.summary.dropped)
+        assertTrue(outcome.summary.dropped.isEmpty())
         assertTrue(outcome.summary.deletedGauges.isEmpty())
-        assertFalse(outcome.summary.isClean())
+        assertTrue(outcome.summary.isClean())
     }
 
     @Test
@@ -824,7 +848,11 @@ class DefinitionConversionTest {
         assertTrue(outcome.summary.mapped.first().automatic)
         assertFalse(outcome.summary.mapped.last().automatic)
         assertEquals(listOf("zzTwo"), outcome.summary.leftUnmapped)
-        assertEquals(listOf("zzThree", "zzFour"), outcome.summary.dropped)
+        assertEquals(
+            listOf("zzThree"),
+            outcome.summary.dropped,
+            "dropped lists Delete-binding sources only, not Delete-gauges sources",
+        )
         assertEquals(listOf("Del Primary Gauge", "Del Input Gauge"), outcome.summary.deletedGauges)
 
         assertEquals(
@@ -989,6 +1017,32 @@ class DefinitionConversionTest {
         assertEquals(listOf("grpA", "grpB"), usage.groupIds)
         assertEquals(3, usage.overrideCount)
         assertEquals(listOf("Primary One", "Input Gauge"), usage.primaryGaugeNames)
+        assertEquals(3, usage.primaryGaugeCount, "g1, g2 and duplicate-named g6 are all deleted")
+        assertEquals(
+            listOf(
+                DefinitionConversion.ChannelUsage.Binding(
+                    gauge = "Primary One",
+                    input = null,
+                    role = DefinitionConversion.ChannelUsage.BindingRole.PRIMARY,
+                ),
+                DefinitionConversion.ChannelUsage.Binding(
+                    gauge = "Input Gauge",
+                    input = "aux",
+                    role = DefinitionConversion.ChannelUsage.BindingRole.PRIMARY,
+                ),
+                DefinitionConversion.ChannelUsage.Binding(
+                    gauge = "Fallback Only",
+                    input = null,
+                    role = DefinitionConversion.ChannelUsage.BindingRole.FALLBACK,
+                ),
+                DefinitionConversion.ChannelUsage.Binding(
+                    gauge = "g4",
+                    input = "aux",
+                    role = DefinitionConversion.ChannelUsage.BindingRole.FALLBACK,
+                ),
+            ),
+            usage.bindings,
+        )
         assertEquals(
             DefinitionConversion.ChannelUsage(emptyList(), emptyList(), 0, emptyList()),
             DefinitionConversion.usage("missing", dash, gauges),
@@ -1021,9 +1075,10 @@ class DefinitionConversionTest {
         )
         val gauges = listOf(
             obj("""{"schema_version":2,"id":"g1","name":"  Named Gauge  ","data":{"channel":"oldMap"}}"""),
-            obj("""{"schema_version":2,"id":"id-two","name":"   ","data":{"channel":"oldMap"}}"""),
+            obj("""{"schema_version":2,"id":"  id-two  ","name":"   ","data":{"channel":"oldMap"}}"""),
             obj("""{"schema_version":2,"id":"id-three","data":{"channel":"oldMap"}}"""),
             obj("""{"schema_version":2,"name":"No Id Gauge","data":{"channel":"oldMap"}}"""),
+            obj("""{"schema_version":2,"name":"   ","data":{"channel":"oldMap"}}"""),
             obj("""{"schema_version":2,"id":"kept-id","name":"Kept Gauge","data":{"channel":"rpm"}}"""),
         )
         val plan = DefinitionConversion.plan(source, target, dash, gauges)
@@ -1037,10 +1092,10 @@ class DefinitionConversionTest {
         assertEquals(1, outcome.gauges.size)
         assertEquals("kept-id", outcome.gauges.single().jsonObject["id"]!!.jsonPrimitive.content)
         assertEquals(
-            listOf("Named Gauge", "id-two", "id-three", "No Id Gauge"),
+            listOf("Named Gauge", "id-two", "id-three", "No Id Gauge", "Unnamed gauge"),
             outcome.summary.deletedGauges,
         )
-        assertEquals(listOf("oldMap"), outcome.summary.dropped)
+        assertTrue(outcome.summary.dropped.isEmpty())
         assertFalse(outcome.summary.isClean())
 
         val items = (outcome.dash["pages"] as JsonArray)[0].jsonObject["items"] as JsonArray
@@ -1104,5 +1159,144 @@ class DefinitionConversionTest {
         assertEquals(listOf("oldMap"), outcome.summary.dropped)
         assertTrue(outcome.summary.deletedGauges.isEmpty())
         assertFalse(outcome.summary.isClean())
+    }
+
+    @Test
+    fun `delete gauges cleans group members and drops groups left empty with their placement hints`() {
+        val source = manifest(channel("rpm", "RPM", 1.0), channel("oldMap", "kPa", 0.1))
+        val target = manifest(channel("rpm", "RPM", 1.0), channel("map", "kPa", 0.1))
+        val dash = obj(
+            """
+            {
+              "schema_version": 2,
+              "name": "Grouped Dash",
+              "pages": [
+                {"id":"main","name":"Main","items":[
+                  {"gauge_ref":"gDel","layout":{"x":0,"y":0,"w":1,"h":1},"group":"grpMixed"},
+                  {"gauge_ref":"gKeep","layout":{"x":1,"y":0,"w":1,"h":1},"group":"grpMixed"},
+                  {"gauge_ref":"gHint","layout":{"x":0,"y":1,"w":1,"h":1},"group":"grpOnly"}
+                ]}
+              ],
+              "groups": [
+                {"id":"grpMixed","channel":"rpm","members":[
+                  {"page_id":"main","gauge_ref":"gDel"},
+                  {"page_id":"main","gauge_ref":"gKeep"}
+                ]},
+                {"id":"grpOnly","channel":"rpm","members":[
+                  {"page_id":"main","gauge_ref":"gDel"}
+                ]}
+              ]
+            }
+            """.trimIndent(),
+        )
+        val gauges = listOf(
+            obj(
+                """
+                {"schema_version":2,"id":"gDel","name":"Delete Me","data":{
+                  "channel":"oldMap","range":{"min":0,"max":100}},
+                  "renderer":{"id":"analog-dial"}}
+                """.trimIndent(),
+            ),
+            obj(
+                """
+                {"schema_version":2,"id":"gKeep","name":"Keep Me","data":{
+                  "channel":"rpm","range":{"min":0,"max":100}},
+                  "renderer":{"id":"analog-dial"}}
+                """.trimIndent(),
+            ),
+            obj(
+                """
+                {"schema_version":2,"id":"gHint","name":"Hint Gauge","data":{
+                  "channel":"rpm","range":{"min":0,"max":100}},
+                  "renderer":{"id":"analog-dial"}}
+                """.trimIndent(),
+            ),
+        )
+        val plan = DefinitionConversion.plan(source, target, dash, gauges)
+        val outcome = DefinitionConversion.apply(
+            plan,
+            dash,
+            gauges,
+            mapOf("oldMap" to DefinitionConversion.ConversionChoice.DeletedGauges),
+        )
+
+        val items = (outcome.dash["pages"] as JsonArray)[0].jsonObject["items"] as JsonArray
+        assertEquals(listOf("gKeep", "gHint"), items.map { it.jsonObject["gauge_ref"]!!.jsonPrimitive.content })
+        assertEquals("grpMixed", items[0].jsonObject["group"]!!.jsonPrimitive.content)
+        assertFalse(
+            items[1].jsonObject.containsKey("group"),
+            "a dropped group's hint is cleared on surviving placements",
+        )
+
+        val groups = outcome.dash["groups"] as JsonArray
+        assertEquals(1, groups.size)
+        val keptGroup = groups[0].jsonObject
+        assertEquals("grpMixed", keptGroup["id"]!!.jsonPrimitive.content)
+        val members = keptGroup["members"] as JsonArray
+        assertEquals(1, members.size)
+        assertEquals("main", members[0].jsonObject["page_id"]!!.jsonPrimitive.content)
+        assertEquals("gKeep", members[0].jsonObject["gauge_ref"]!!.jsonPrimitive.content)
+
+        assertTrue(outcome.summary.dropped.isEmpty())
+        assertEquals(listOf("Delete Me"), outcome.summary.deletedGauges)
+
+        val check = PastedDashboards.validate(
+            buildJsonObject {
+                put("kind", "gdash")
+                put("format_version", 2)
+                put("channels", JsonObject(emptyMap()))
+                put("dash", outcome.dash)
+                put("gauges", JsonArray(outcome.gauges))
+            }.toString(),
+        )
+        assertTrue(
+            check is PastedDashboards.Check.Ok,
+            "converted dashboard must remain structurally valid, got $check",
+        )
+    }
+
+    @Test
+    fun `duplicate named gauges count separately while display labels stay non-empty and distinct`() {
+        val source = manifest(channel("oldMap", "kPa", 0.1))
+        val target = manifest(channel("map", "kPa", 0.1))
+        val dash = obj("""{"schema_version":2,"name":"Dash","pages":[]}""")
+        val gauges = listOf(
+            obj("""{"schema_version":2,"id":"g1","name":"Primary One","data":{"channel":"oldMap"}}"""),
+            obj("""{"schema_version":2,"id":"g2","name":"Primary One","data":{"channel":"oldMap"}}"""),
+            obj("""{"schema_version":2,"id":"   ","name":"   ","data":{"channel":"oldMap"}}"""),
+        )
+
+        val usage = DefinitionConversion.usage("oldMap", dash, gauges)
+        assertEquals(listOf("Primary One", "Unnamed gauge"), usage.gaugeLabels)
+        assertEquals(listOf("Primary One", "Unnamed gauge"), usage.primaryGaugeNames)
+        assertEquals(3, usage.primaryGaugeCount)
+        assertEquals(
+            listOf(
+                DefinitionConversion.ChannelUsage.Binding(
+                    "Primary One",
+                    input = null,
+                    role = DefinitionConversion.ChannelUsage.BindingRole.PRIMARY,
+                ),
+                DefinitionConversion.ChannelUsage.Binding(
+                    "Unnamed gauge",
+                    input = null,
+                    role = DefinitionConversion.ChannelUsage.BindingRole.PRIMARY,
+                ),
+            ),
+            usage.bindings,
+        )
+
+        val plan = DefinitionConversion.plan(source, target, dash, gauges)
+        val outcome = DefinitionConversion.apply(
+            plan,
+            dash,
+            gauges,
+            mapOf("oldMap" to DefinitionConversion.ConversionChoice.DeletedGauges),
+        )
+        assertEquals(
+            listOf("Primary One", "Primary One", "Unnamed gauge"),
+            outcome.summary.deletedGauges,
+        )
+        assertTrue(outcome.summary.dropped.isEmpty())
     }
 }
