@@ -147,7 +147,7 @@ fun DashboardScreen(
     store: LibraryStore,
     settings: Settings,
     onSettings: (Settings) -> Unit,
-    authoringConfig: dev.gyattodash.decoder.LlmProviderConfig,
+    authoringConfig: dev.gyattodash.decoder.LlmProviderConfig?,
     onAuthoringConfig: (dev.gyattodash.decoder.LlmProviderConfig) -> Unit,
     onBack: () -> Unit,
     /** Orientation and frame-aspect changes; unreachable in a staged preview. */
@@ -2162,7 +2162,7 @@ private fun BoxScope.DashboardStagedPreview(preview: StagedPreviewUi?) {
 private fun DashboardSettingsHost(
     settingsOpen: Boolean,
     settings: Settings,
-    authoringConfig: dev.gyattodash.decoder.LlmProviderConfig,
+    authoringConfig: dev.gyattodash.decoder.LlmProviderConfig?,
     onSettings: (Settings) -> Unit,
     onAuthoringConfig: (dev.gyattodash.decoder.LlmProviderConfig) -> Unit,
     onOpenDefinitions: () -> Unit,

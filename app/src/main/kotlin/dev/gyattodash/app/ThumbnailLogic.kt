@@ -109,9 +109,17 @@ object ThumbnailImageRules {
         "$filePath:$lastModified:$byteCount"
 
     /**
+     * The cache key for one row's decoded bitmap: the entry id plus the
+     * display box the bitmap is sampled for, so a density or display-size
+     * change never reuses a differently sampled bitmap.
+     */
+    fun cacheKey(id: String, targetWidthPx: Int, targetHeightPx: Int): String =
+        "$id|${targetWidthPx.coerceAtLeast(1)}x${targetHeightPx.coerceAtLeast(1)}"
+
+    /**
      * The largest power-of-two `inSampleSize` whose decoded longest edge is
      * still at least [targetMaxEdge]. Unusable dimensions or a target no
-     * larger than the source decode at full resolution (1).
+     * smaller than the source decode at full resolution (1).
      */
     fun sampleSize(sourceWidth: Int, sourceHeight: Int, targetMaxEdge: Int): Int {
         if (sourceWidth <= 0 || sourceHeight <= 0 || targetMaxEdge <= 0) return 1

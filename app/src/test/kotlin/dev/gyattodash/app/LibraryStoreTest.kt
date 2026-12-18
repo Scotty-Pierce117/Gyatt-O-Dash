@@ -1244,6 +1244,25 @@ class LibraryStoreTest {
     }
 
     @Test
+    fun `crash sweeps can be deferred from init to sweepAtLaunch`() {
+        val store = newStore()
+        val entry = (store.importText(fixtureText()) as ImportResult.Ok).entry
+        val token = (store.deleteForUndo(entry.id) as DeleteResult.Ok).token
+        assertTrue(library.resolve(".trash/$token").isDirectory)
+
+        // MainActivity constructs the store off the main thread's sweeps and
+        // runs sweepAtLaunch in prepareLibrary before any read (issue #107).
+        val deferred = LibraryStore(library, sweepOnInit = false)
+        assertTrue(library.resolve(".trash/$token").isDirectory)
+        deferred.sweepAtLaunch()
+        assertFalse(library.resolve(".trash/$token").exists())
+        assertEquals(0, deferred.entries().size)
+        // Idempotent if the launch preparation runs again.
+        deferred.sweepAtLaunch()
+        assertEquals(0, deferred.entries().size)
+    }
+
+    @Test
     fun `an interrupted delete is restored from trash on store init`() {
         val store = newStore()
         val entry = (store.importText(fixtureText()) as ImportResult.Ok).entry

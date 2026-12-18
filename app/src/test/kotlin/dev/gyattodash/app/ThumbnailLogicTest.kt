@@ -5,7 +5,10 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** Pure thumbnail sizing, stamp freshness and render-queue rules (issue #104). */
+/**
+ * Pure thumbnail sizing, stamp freshness, render-queue and image-cache
+ * decode rules (issues #104, #107).
+ */
 class ThumbnailLogicTest {
 
     @Test
@@ -91,12 +94,29 @@ class ThumbnailLogicTest {
         // Already near/under the target box: full resolution.
         assertEquals(1, ThumbnailImageRules.sampleSize(480, 222, 300))
         assertEquals(1, ThumbnailImageRules.sampleSize(120, 80, 300))
-        // Non-power-of-two ratios round down to the next power of two.
+        // Exact power-of-two ratios keep that power of two; non-power-of-two
+        // ratios round down to the next lower power of two.
         assertEquals(2, ThumbnailImageRules.sampleSize(480, 222, 200))
-        // Unusable dimensions never crash the decoder.
+        assertEquals(2, ThumbnailImageRules.sampleSize(600, 200, 200))
+        // Unusable dimensions or targets never crash the decoder.
         assertEquals(1, ThumbnailImageRules.sampleSize(0, 222, 100))
         assertEquals(1, ThumbnailImageRules.sampleSize(480, -1, 100))
         assertEquals(1, ThumbnailImageRules.sampleSize(480, 222, 0))
+        assertEquals(1, ThumbnailImageRules.sampleSize(480, 222, -100))
+    }
+
+    @Test
+    fun `image cache key separates entry ids and display boxes`() {
+        val base = ThumbnailImageRules.cacheKey("dash-a", 176, 100)
+        assertEquals(base, ThumbnailImageRules.cacheKey("dash-a", 176, 100))
+        assertTrue(base != ThumbnailImageRules.cacheKey("dash-a", 264, 150))
+        assertTrue(base != ThumbnailImageRules.cacheKey("dash-a", 176, 150))
+        assertTrue(base != ThumbnailImageRules.cacheKey("dash-b", 176, 100))
+        // Unusable boxes normalize rather than colliding with an empty key.
+        assertEquals(
+            ThumbnailImageRules.cacheKey("dash-a", 1, 1),
+            ThumbnailImageRules.cacheKey("dash-a", 0, -20),
+        )
     }
 
     @Test

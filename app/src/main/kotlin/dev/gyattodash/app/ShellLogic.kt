@@ -139,9 +139,67 @@ fun latestPendingUndo(current: PendingUndo?, next: PendingUndo): PendingUndo = n
 fun listAfterDelete(entries: List<LibraryEntry>, id: String): List<LibraryEntry> =
     entries.filterNot { it.id == id }
 
+/** Entry list after adding or replacing [entry], keeping the library's name order. */
+fun listAfterUpsert(entries: List<LibraryEntry>, entry: LibraryEntry): List<LibraryEntry> =
+    (entries.filterNot { it.id == entry.id } + entry).sortedBy { it.name.lowercase() }
+
 /** Entry list after restoring [entry], keeping the library's name order. */
 fun listAfterRestore(entries: List<LibraryEntry>, entry: LibraryEntry): List<LibraryEntry> =
-    (entries.filterNot { it.id == entry.id } + entry).sortedBy { it.name.lowercase() }
+    listAfterUpsert(entries, entry)
+
+/**
+ * Launch/return refresh policy for the Dashboards library list (issue #107).
+ * The first entries read runs unconditionally once launch maintenance finishes,
+ * even when a dashboard, paste screen or staged preview was restored into the
+ * foreground; returning to the visible Dashboards tab keeps the existing
+ * resume-refresh semantics.
+ */
+object LibraryRefreshPolicy {
+    fun shouldLoadInitial(storeReady: Boolean, libraryLoaded: Boolean): Boolean =
+        storeReady && !libraryLoaded
+
+    fun shouldRefreshOnReturn(
+        selectedTab: AppTab,
+        resumed: Boolean,
+        dashboardOpen: Boolean,
+        pasteOpen: Boolean,
+        stagedPreview: Boolean,
+    ): Boolean =
+        !dashboardOpen &&
+            !pasteOpen &&
+            !stagedPreview &&
+            AcceptNavigation.shouldRefreshEntries(selectedTab, resumed)
+}
+
+/**
+ * Shell state captured before a deferred dashboard open (issue #107). If the
+ * user changes tab, authoring route or any full-screen surface while a library
+ * reload is suspending, [stillCurrent] drops the open instead of hijacking the
+ * destination the user navigated to.
+ */
+internal data class ShellNavigationSnapshot(
+    val tab: AppTab,
+    val authoringRoute: AuthoringRoute?,
+    val dashboardId: String?,
+    val pasteOpen: Boolean,
+    val stagedId: String?,
+    val definitionsOpen: Boolean,
+) {
+    fun stillCurrent(
+        tab: AppTab,
+        authoringRoute: AuthoringRoute?,
+        dashboardId: String?,
+        pasteOpen: Boolean,
+        stagedId: String?,
+        definitionsOpen: Boolean,
+    ): Boolean =
+        this.tab == tab &&
+            this.authoringRoute == authoringRoute &&
+            this.dashboardId == dashboardId &&
+            this.pasteOpen == pasteOpen &&
+            this.stagedId == stagedId &&
+            this.definitionsOpen == definitionsOpen
+}
 
 /** One row in the AI tab's overflow menu. */
 enum class AuthoringMenuAction { SaveSkill, ShareSkill, PasteDashboard }

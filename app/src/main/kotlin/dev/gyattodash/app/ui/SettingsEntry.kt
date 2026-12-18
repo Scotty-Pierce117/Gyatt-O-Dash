@@ -68,6 +68,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -77,6 +78,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -123,7 +127,8 @@ internal fun SettingsScreen(
     frameRateFps: Int?,
     pollHz: Int?,
     dynamicColor: Boolean,
-    authoringConfig: LlmProviderConfig,
+    /** Null while the off-main Keystore config read is still in flight (issue #107). */
+    authoringConfig: LlmProviderConfig?,
     onFrameRate: (Int?) -> Unit,
     onPollHz: (Int?) -> Unit,
     onDynamicColor: (Boolean) -> Unit,
@@ -132,6 +137,10 @@ internal fun SettingsScreen(
     onCrashLogCleared: () -> Unit = {},
     /** Bumped by the shell when the crash report changed elsewhere. */
     refreshToken: Int = 0,
+    /** False while the shell tab is hidden behind another tab/full-screen surface. */
+    visible: Boolean = true,
+    /** False while launch store maintenance is still running (issue #107). */
+    definitionsEnabled: Boolean = true,
     /** Opens Settings → Definitions (Spec #98, Ticket B). */
     onOpenDefinitions: () -> Unit = {},
     /** The active definition's signature, when one is set. */
@@ -144,19 +153,44 @@ internal fun SettingsScreen(
     val scope = rememberCoroutineScope()
     val maxFps = remember(context) { frameRateCeiling(displayRefreshRate(context)) }
     val dynamicSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
-    // Hidden tabs stay composed in the shell; read the crash report and
-    // diagnostics stats off the main thread so cold launch never does disk IO
-    // for a tab the user is not on (issue #107).
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var resumed by remember {
+        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+    }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> resumed = true
+                Lifecycle.Event.ON_PAUSE -> resumed = false
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    // Hidden tabs stay composed in the shell; the crash report and diagnostics
+    // stats are read off the main thread only while Settings is visible and
+    // resumed, refreshed on each return/resume with the previous values kept
+    // until the new read lands (issue #107).
     var crashText by remember { mutableStateOf<String?>(null) }
-    var diagSummary by remember { mutableStateOf(diagnosticsSummary(null, null)) }
+    var diagSummary by remember { mutableStateOf<DiagnosticsSummary?>(null) }
+    var diagnosticsLoaded by remember { mutableStateOf(false) }
+    var diagnosticsToken by remember { mutableStateOf(0) }
+    var clearingCrash by remember { mutableStateOf(false) }
     var diagMessage by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(refreshToken) {
+    LaunchedEffect(visible, resumed, refreshToken) {
+        if (!visible || !resumed) return@LaunchedEffect
+        val token = diagnosticsToken + 1
+        diagnosticsToken = token
         val loaded = withContext(Dispatchers.IO) {
             val crash = CrashLog.read(context)
             crash to diagnosticsSummary(Diag.file(context), crash)
         }
-        crashText = loaded.first
-        diagSummary = loaded.second
+        if (diagnosticsToken == token) {
+            crashText = loaded.first
+            diagSummary = loaded.second
+            diagnosticsLoaded = true
+        }
     }
 
     Surface(
@@ -281,7 +315,25 @@ internal fun SettingsScreen(
                                 "reference photos only to the provider endpoint you configure.",
                         )
                     },
-                ) {
+                ) authoringSection@ {
+                    if (authoringConfig == null) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                "Loading AI settings…",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        return@authoringSection
+                    }
                     Text(
                         "Bring your own provider and API key.",
                         style = MaterialTheme.typography.bodySmall,
@@ -684,6 +736,7 @@ internal fun SettingsScreen(
                     Spacer(Modifier.height(10.dp))
                     FilledTonalButton(
                         onClick = onOpenDefinitions,
+                        enabled = definitionsEnabled,
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(20.dp),
                     ) {
@@ -727,7 +780,7 @@ internal fun SettingsScreen(
                     title = "Diagnostics",
                     icon = { Icon(Icons.Filled.Build, contentDescription = null, modifier = Modifier.size(18.dp)) },
                 ) {
-                    val summary = diagSummary
+                    val summaryText = diagSummary?.text ?: "Loading diagnostics…"
                     Surface(
                         modifier = Modifier.fillMaxWidth(),
                         shape = MaterialTheme.shapes.medium,
@@ -745,7 +798,7 @@ internal fun SettingsScreen(
                             )
                             Spacer(Modifier.width(8.dp))
                             Crossfade(
-                                targetState = summary.text,
+                                targetState = summaryText,
                                 modifier = Modifier.weight(1f),
                                 animationSpec = tween(
                                     durationMillis = 180,
@@ -781,18 +834,26 @@ internal fun SettingsScreen(
                             Text("Share diagnostics")
                         }
                         OutlinedButton(
-                            enabled = crashText != null,
+                            enabled = diagnosticsLoaded && crashText != null && !clearingCrash,
                             onClick = {
-                                scope.launch {
-                                    val cleared = withContext(Dispatchers.IO) {
-                                        CrashLog.clear(context)
-                                        val crash = CrashLog.read(context)
-                                        crash to diagnosticsSummary(Diag.file(context), crash)
+                                if (!clearingCrash) {
+                                    clearingCrash = true
+                                    scope.launch {
+                                        val cleared = withContext(Dispatchers.IO) {
+                                            CrashLog.clear(context)
+                                            val crash = CrashLog.read(context)
+                                            crash to diagnosticsSummary(Diag.file(context), crash)
+                                        }
+                                        // Invalidate any refresh that raced the clear,
+                                        // then publish the single post-clear read.
+                                        diagnosticsToken += 1
+                                        clearingCrash = false
+                                        crashText = cleared.first
+                                        diagSummary = cleared.second
+                                        diagnosticsLoaded = true
+                                        diagMessage = "Crash log cleared."
+                                        onCrashLogCleared()
                                     }
-                                    crashText = cleared.first
-                                    diagSummary = cleared.second
-                                    diagMessage = "Crash log cleared."
-                                    onCrashLogCleared()
                                 }
                             },
                         ) {
@@ -861,8 +922,12 @@ internal fun SettingsScreen(
                                 .verticalScroll(rememberScrollState())
                                 .padding(12.dp),
                         ) {
+                            val crashView = when {
+                                !diagnosticsLoaded -> "Loading crash report…"
+                                else -> crashText ?: "No crash has been recorded."
+                            }
                             Crossfade(
-                                targetState = crashText,
+                                targetState = crashView,
                                 modifier = Modifier.fillMaxWidth(),
                                 animationSpec = tween(
                                     durationMillis = 200,
@@ -871,7 +936,7 @@ internal fun SettingsScreen(
                                 label = "crashViewerText",
                             ) { report ->
                                 Text(
-                                    report ?: "No crash has been recorded.",
+                                    report,
                                     style = MaterialTheme.typography.bodySmall,
                                     fontFamily = FontFamily.Monospace,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,

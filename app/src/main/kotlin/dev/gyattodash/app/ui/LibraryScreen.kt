@@ -68,6 +68,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -79,8 +80,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -118,7 +119,7 @@ fun LibraryScreen(
     pendingImport: PendingImport?,
     thumbnailFor: (String) -> File?,
     /** Per-entry render generations, bumped when that row's PNG commits. */
-    thumbnailRevisions: Map<String, Int> = emptyMap(),
+    thumbnailRevisions: Map<String, State<Int>> = emptyMap(),
     newDashboardOpen: Boolean,
     onNewDashboardOpenChange: (Boolean) -> Unit,
     onDismissExportError: () -> Unit,
@@ -207,7 +208,10 @@ fun LibraryScreen(
                     )
                 },
                 actions = {
-                    IconButton(onClick = { importMenuOpen = true }) {
+                    IconButton(
+                        onClick = { importMenuOpen = true },
+                        enabled = libraryLoaded,
+                    ) {
                         Icon(
                             Icons.Filled.MoreVert,
                             contentDescription = "Dashboards menu",
@@ -219,6 +223,7 @@ fun LibraryScreen(
                     ) {
                         DropdownMenuItem(
                             text = { Text("Import .gdash bundle…") },
+                            enabled = libraryLoaded,
                             leadingIcon = {
                                 Icon(
                                     painterResource(R.drawable.ic_upload),
@@ -312,7 +317,7 @@ fun LibraryScreen(
                     contentPadding = PaddingValues(bottom = 96.dp),
                 ) {
                     items(visible, key = { it.id }) { entry ->
-                        val thumbnailRevision = thumbnailRevisions[entry.id] ?: 0
+                        val thumbnailRevision = thumbnailRevisions[entry.id]?.value ?: 0
                         Column(
                             modifier = Modifier.animateItem(
                                 fadeInSpec = tween(durationMillis = 180),
@@ -932,8 +937,11 @@ private fun Thumbnail(id: String, thumbnailFor: (String) -> File?, revision: Int
     val targetHeight = with(density) { 50.dp.roundToPx() }
     // Cached bitmaps show immediately on scroll/search re-entry; file checks
     // and decoding stay on Dispatchers.IO (issue #107).
-    var bitmap by remember(id) { mutableStateOf(LibraryThumbnailImages.peek(id)) }
+    var bitmap by remember(id, targetWidth, targetHeight) {
+        mutableStateOf(LibraryThumbnailImages.peek(id, targetWidth, targetHeight))
+    }
     LaunchedEffect(id, revision, targetWidth, targetHeight) {
+        val request = LibraryThumbnailImages.beginLoad(id, targetWidth, targetHeight)
         val resolve = lookup
         bitmap = withContext(Dispatchers.IO) {
             val file = runCatching { resolve(id) }.getOrNull()
@@ -941,7 +949,7 @@ private fun Thumbnail(id: String, thumbnailFor: (String) -> File?, revision: Int
                 LibraryThumbnailImages.evict(id)
                 null
             } else {
-                LibraryThumbnailImages.load(id, file, targetWidth, targetHeight)
+                LibraryThumbnailImages.load(request, file, targetWidth, targetHeight)
             }
         }
     }

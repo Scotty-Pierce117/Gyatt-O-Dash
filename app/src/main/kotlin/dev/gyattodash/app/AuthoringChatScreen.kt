@@ -141,7 +141,7 @@ internal fun AuthoringChatScreen(
     initialTarget: ConversationTarget,
     settings: Settings,
     onSettings: (Settings) -> Unit,
-    authoringConfig: dev.gyattodash.decoder.LlmProviderConfig,
+    authoringConfig: dev.gyattodash.decoder.LlmProviderConfig?,
     onAuthoringConfig: (dev.gyattodash.decoder.LlmProviderConfig) -> Unit,
     onBack: () -> Unit,
     /** False while the AI tab is hidden behind another tab. */

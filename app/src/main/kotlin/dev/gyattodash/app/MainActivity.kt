@@ -109,10 +109,10 @@ class MainActivity : ComponentActivity() {
             openDefinitionsRequest.value = true
             intent.removeExtra(EXTRA_OPEN_DEFINITIONS)
         }
-        val store = LibraryStore(this)
-        // Store migrations and bundled seeding used to run here on the main
-        // thread before the first frame; [App] runs them on Dispatchers.IO
-        // before loading entries/definitions (issue #107).
+        // Crash-sweep maintenance, migrations and bundled seeding all run on
+        // Dispatchers.IO in prepareLibrary before entries/definitions load;
+        // the store starts without main-thread sweeps (issue #107).
+        val store = LibraryStore(this, sweepOnInit = false)
         val settingsStore = SettingsStore(this)
         val initialSettings = settingsStore.load()
         applyGyattWindowBackground(initialSettings.dynamicColor)
@@ -122,6 +122,7 @@ class MainActivity : ComponentActivity() {
         // config and process-lifetime run manager with the standalone wrapper.
         val authoringState = AuthoringHostState(
             skillPrompt = null,
+            skillLoaded = false,
             store = store,
             conversations = authoringRuns.conversations,
             configStore = authoringConfigStore,
@@ -130,22 +131,17 @@ class MainActivity : ComponentActivity() {
         )
         setContent {
             var settings by remember { mutableStateOf(initialSettings) }
-            // Keystore-backed config load can be slow on cold launch; start
-            // with an unconfigured provider and load it off the main thread.
-            var authoringConfig by remember {
-                mutableStateOf(LlmProviderConfig(provider = ""))
-            }
+            // Keystore-backed config load can be slow on cold launch; stay
+            // explicitly unloaded until the off-main read completes so
+            // editors neither misrender nor save a blank config (issue #107).
+            val configBinding = rememberAuthoringConfig(authoringConfigStore)
             GyattTheme(dynamicColor = settings.dynamicColor) {
-                LaunchedEffect(Unit) {
-                    authoringConfig = withContext(Dispatchers.IO) {
-                        authoringConfigStore.load()
-                    }
-                }
                 LaunchedEffect(Unit) {
                     val skill = withContext(Dispatchers.IO) {
                         AuthoringPack.read(this@MainActivity)
                     }
                     authoringState.skillPrompt = skill
+                    authoringState.skillLoaded = true
                 }
                 LaunchedEffect(settings.dynamicColor) {
                     applyGyattWindowBackground(settings.dynamicColor)
@@ -153,11 +149,8 @@ class MainActivity : ComponentActivity() {
                 App(
                     store = store,
                     settings = settings,
-                    authoringConfig = authoringConfig,
-                    onAuthoringConfig = { next ->
-                        authoringConfig = next
-                        authoringConfigStore.save(next)
-                    },
+                    authoringConfig = configBinding.config,
+                    onAuthoringConfig = configBinding.update,
                     activity = this,
                     onSettings = { next ->
                         settings = next
@@ -371,8 +364,9 @@ private fun crashBannerText(report: String): String =
  * seeding, bundled definition seeding and definition-link migration.
  */
 private fun prepareLibrary(context: Context, store: LibraryStore) {
+    store.sweepAtLaunch()
     // ADR 0004's one-time upgrade: every frozen <id>.gdash +
-    // <id>.overrides.json pair from before becomes documents with its patches
+    // <id>.overrides.json pair thaws into documents with its patches
     // baked in. Idempotent and interrupt-safe, so it runs at every
     // launch and only acts when the old files are still there. Every skip
     // is logged with its reason: a silently skipped entry is a dashboard
@@ -419,7 +413,7 @@ private fun prepareLibrary(context: Context, store: LibraryStore) {
 internal fun App(
     store: LibraryStore,
     settings: Settings,
-    authoringConfig: LlmProviderConfig,
+    authoringConfig: LlmProviderConfig?,
     onAuthoringConfig: (LlmProviderConfig) -> Unit,
     activity: ComponentActivity,
     onSettings: (Settings) -> Unit,
@@ -435,7 +429,9 @@ internal fun App(
     var entries by remember { mutableStateOf<List<LibraryEntry>>(emptyList()) }
     var libraryLoaded by remember { mutableStateOf(false) }
     var storeReady by remember { mutableStateOf(false) }
-    val thumbnailRevisions = remember { mutableStateMapOf<String, Int>() }
+    // Per-entry state so one rendered thumbnail recomposes only its own row;
+    // deleted entry keys are pruned when the reloaded index lands (issue #107).
+    val thumbnailRevisions = remember { mutableStateMapOf<String, MutableState<Int>>() }
     // Cold launch lands on the Dashboards tab (issue #46); opening still uses
     // the library state switch below rather than a navigation library.
     var openId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -492,6 +488,28 @@ internal fun App(
     var pendingUndo by remember { mutableStateOf<PendingUndo?>(null) }
     var crashLogEpoch by remember { mutableStateOf(0) }
     val scope = rememberCoroutineScope()
+    // Single-worker, coalesced index reloads (issue #107): only the newest read
+    // publishes, concurrent requests share one trailing read, and failures end
+    // the loading state with the current entries plus a user-visible message.
+    val reloader = remember(store) {
+        LibraryEntryReloader(
+            read = { withContext(Dispatchers.IO) { store.entries() } },
+            publish = { outcome ->
+                when (outcome) {
+                    is LibraryReloadOutcome.Loaded -> {
+                        entries = outcome.entries
+                        libraryLoaded = true
+                        val liveIds = outcome.entries.mapTo(HashSet()) { it.id }
+                        thumbnailRevisions.keys.retainAll { it in liveIds }
+                    }
+                    is LibraryReloadOutcome.Failed -> {
+                        libraryLoaded = true
+                        message = outcome.message
+                    }
+                }
+            },
+        )
+    }
     // Spec #98 Ticket B: Settings → Definitions, the connected ECU's reported
     // signature and the mismatch offer (never silently switching the active definition).
     val definitionUpdateStore = remember(context) {
@@ -528,7 +546,8 @@ internal fun App(
     LibraryThumbnailEffects(
         store = store,
         entries = entries,
-        visible = selectedTab == AppTab.Dashboards &&
+        visible = storeReady &&
+            selectedTab == AppTab.Dashboards &&
             appResumed &&
             openId == null &&
             !pasteOpen &&
@@ -537,17 +556,21 @@ internal fun App(
             !authoringFullScreen,
         backgroundArgb = MaterialTheme.colorScheme.background.toArgb(),
         onChanged = { id ->
-            thumbnailRevisions[id] = (thumbnailRevisions[id] ?: 0) + 1
+            val revision = thumbnailRevisions.getOrPut(id) { mutableStateOf(0) }
+            revision.value += 1
         },
     )
 
+    LaunchedEffect(reloader) { reloader.run() }
+
     suspend fun reloadEntries() {
-        entries = withContext(Dispatchers.IO) { store.entries() }
-        libraryLoaded = true
+        if (!storeReady) return
+        reloader.reload()
     }
 
     LaunchedEffect(Unit) {
         withContext(Dispatchers.IO) { prepareLibrary(context, store) }
+        definitionsRevision += 1
         storeReady = true
     }
     LaunchedEffect(selectedTab) {
@@ -586,8 +609,10 @@ internal fun App(
         val clean = signature?.trim()?.takeIf { it.isNotEmpty() }
         if (connectedSignature != clean) connectedSignature = clean
     }
-    // Spec #93: returning to / landing on the Dashboards list re-reads entries,
-    // covering a staged dashboard accepted in standalone AuthoringActivity.
+    // The first entries read runs unconditionally once launch maintenance is
+    // ready (so a restored open dashboard resolves instead of stranding home
+    // on a spinner); returning to the visible Dashboards list keeps the Spec
+    // #93 resume refresh (covers standalone AuthoringActivity accepts).
     LaunchedEffect(
         selectedTab,
         appResumed,
@@ -596,19 +621,25 @@ internal fun App(
         staged?.stagedId,
         storeReady,
     ) {
-        if (!storeReady) return@LaunchedEffect
-        if (openId == null && !pasteOpen && staged == null &&
-            AcceptNavigation.shouldRefreshEntries(selectedTab, resumed = appResumed)
-        ) {
-            reloadEntries()
-        }
+        val initial = LibraryRefreshPolicy.shouldLoadInitial(storeReady, libraryLoaded)
+        val returning = LibraryRefreshPolicy.shouldRefreshOnReturn(
+            selectedTab = selectedTab,
+            resumed = appResumed,
+            dashboardOpen = openId != null,
+            pasteOpen = pasteOpen,
+            stagedPreview = staged != null,
+        )
+        if (storeReady && (initial || returning)) reloadEntries()
     }
     // Re-read the crash report when returning to the home tab so a crash log
-    // cleared from Settings → Diagnostics does not leave a stale banner.
-    LaunchedEffect(selectedTab, openId, pasteOpen, staged?.stagedId) {
+    // cleared from Settings → Diagnostics does not leave a stale banner. Keyed
+    // on the crash-log epoch so a dismissed clear cannot be re-read stale on a
+    // fast tab switch; a stale in-flight read is dropped.
+    LaunchedEffect(selectedTab, openId, pasteOpen, staged?.stagedId, crashLogEpoch) {
         if (selectedTab == AppTab.Dashboards && openId == null && !pasteOpen && staged == null) {
+            val epoch = crashLogEpoch
             val report = withContext(Dispatchers.IO) { CrashLog.read(context) }
-            crashBanner = report?.let(::crashBannerText)
+            if (crashLogEpoch == epoch) crashBanner = report?.let(::crashBannerText)
         }
     }
     LaunchedEffect(openPasteRequest.value, storeReady) {
@@ -673,6 +704,12 @@ internal fun App(
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
+        if (!storeReady) {
+            // A recreated activity can deliver a picker result before launch
+            // store maintenance finishes; refuse rather than interleave.
+            message = "The library is still loading. Import the bundle again."
+            return@rememberLauncherForActivityResult
+        }
         scope.launch {
             val result = withContext(Dispatchers.IO) { store.import(uri, context.contentResolver) }
             reloadEntries()
@@ -784,7 +821,7 @@ internal fun App(
     }
 
     val onSaveAuthoringSkill: () -> Unit = {
-        val text = AuthoringPack.read(context)
+        val text = authoringState.skillPrompt
         if (text == null) {
             message = "The authoring skill could not be read."
         } else {
@@ -797,7 +834,7 @@ internal fun App(
         }
     }
     val onShareAuthoringSkill: () -> Unit = {
-        val text = AuthoringPack.read(context)
+        val text = authoringState.skillPrompt
         if (text == null) {
             message = "The authoring skill could not be read."
         } else {
@@ -814,48 +851,56 @@ internal fun App(
         }
     }
     val onPasteDashboard: () -> Unit = {
-        pasteOpen = true
-        pasteError = null
+        if (storeReady) {
+            pasteOpen = true
+            pasteError = null
+        }
     }
 
     val resolveReimport: (PendingImport, ReimportChoice) -> Unit = { pending, choice ->
-        pendingImport = null
-        scope.launch {
-            val result = withContext(Dispatchers.IO) { store.resolve(pending, choice) }
-            reloadEntries()
-            message = when (result) {
-                is ImportResult.Ok ->
-                    if (choice == ReimportChoice.KeepBoth) {
-                        "Imported \"${result.entry.name}\" as a separate dashboard."
-                    } else {
-                        "Updated \"${result.entry.name}\"."
-                    }
-                is ImportResult.Failed -> result.message
-                is ImportResult.NeedsDecision -> "The import could not be completed."
+        if (storeReady) {
+            pendingImport = null
+            scope.launch {
+                val result = withContext(Dispatchers.IO) { store.resolve(pending, choice) }
+                reloadEntries()
+                message = when (result) {
+                    is ImportResult.Ok ->
+                        if (choice == ReimportChoice.KeepBoth) {
+                            "Imported \"${result.entry.name}\" as a separate dashboard."
+                        } else {
+                            "Updated \"${result.entry.name}\"."
+                        }
+                    is ImportResult.Failed -> result.message
+                    is ImportResult.NeedsDecision -> "The import could not be completed."
+                }
             }
         }
     }
 
     val duplicateEntry: (LibraryEntry) -> Unit = { entry ->
-        scope.launch {
-            val result = withContext(Dispatchers.IO) { store.duplicate(entry.id) }
-            reloadEntries()
-            message = when (result) {
-                is DuplicateResult.Ok -> "Duplicated as \"${result.entry.name}\"."
-                is DuplicateResult.Failed -> result.message
+        if (storeReady) {
+            scope.launch {
+                val result = withContext(Dispatchers.IO) { store.duplicate(entry.id) }
+                reloadEntries()
+                message = when (result) {
+                    is DuplicateResult.Ok -> "Duplicated as \"${result.entry.name}\"."
+                    is DuplicateResult.Failed -> result.message
+                }
             }
         }
     }
     val deleteEntry: (LibraryEntry) -> Unit = { entry ->
-        scope.launch {
-            val result = withContext(Dispatchers.IO) { store.deleteForUndo(entry.id) }
-            reloadEntries()
-            when (result) {
-                is DeleteResult.Ok -> pendingUndo = latestPendingUndo(
-                    pendingUndo,
-                    PendingUndo(token = result.token, entryId = entry.id, name = entry.name),
-                )
-                is DeleteResult.Failed -> message = result.message
+        if (storeReady) {
+            scope.launch {
+                val result = withContext(Dispatchers.IO) { store.deleteForUndo(entry.id) }
+                reloadEntries()
+                when (result) {
+                    is DeleteResult.Ok -> pendingUndo = latestPendingUndo(
+                        pendingUndo,
+                        PendingUndo(token = result.token, entryId = entry.id, name = entry.name),
+                    )
+                    is DeleteResult.Failed -> message = result.message
+                }
             }
         }
     }
@@ -913,52 +958,75 @@ internal fun App(
     val activeStaged = staged
     val acceptStaged: () -> Unit = {
         val current = activeStaged
-        if (current != null && !previewBusy) {
+        if (storeReady && current != null && !previewBusy) {
             previewBusy = true
             previewMessage = null
             previewMessageIsError = true
             scope.launch {
-                val result = withContext(Dispatchers.IO) { store.acceptStaged(current) }
-                previewBusy = false
-                when (val decision = AcceptNavigation.afterAccept(result)) {
-                    is AcceptNavigationDecision.StayOnPreview -> {
-                        previewMessage = decision.message
-                        previewMessageIsError = true
+                try {
+                    val result = withContext(Dispatchers.IO) {
+                        runCatching { store.acceptStaged(current) }.getOrElse {
+                            AcceptResult.Failed(
+                                it.message ?: "The dashboard could not be accepted.",
+                            )
+                        }
                     }
-                    is AcceptNavigationDecision.OpenAccepted -> {
-                        if (decision.refreshEntries) reloadEntries()
-                        staged = null
-                        previewMessage = null
-                        previewMessageIsError = true
-                        pendingPreviewSave = null
-                        pasteOpen = false
-                        pasteText = ""
-                        pasteError = null
-                        selectedTab = decision.selectTab
-                        openId = decision.entryId
-                        scope.launch(Dispatchers.IO) { store.markOpened(decision.entryId) }
+                    when (val decision = AcceptNavigation.afterAccept(result)) {
+                        is AcceptNavigationDecision.StayOnPreview -> {
+                            previewMessage = decision.message
+                            previewMessageIsError = true
+                        }
+                        is AcceptNavigationDecision.OpenAccepted -> {
+                            val accepted = (result as AcceptResult.Ok).entry
+                            // Upsert the accepted row and navigate now; the
+                            // background refresh reconciles without letting a
+                            // user leave during a suspending reload reopen it.
+                            entries = listAfterUpsert(entries, accepted)
+                            if (decision.refreshEntries) scope.launch { reloadEntries() }
+                            if (staged?.stagedId == current.stagedId) {
+                                staged = null
+                                previewMessage = null
+                                previewMessageIsError = true
+                                pendingPreviewSave = null
+                                pasteOpen = false
+                                pasteText = ""
+                                pasteError = null
+                                selectedTab = decision.selectTab
+                                openId = decision.entryId
+                                scope.launch(Dispatchers.IO) {
+                                    store.markOpened(decision.entryId)
+                                }
+                            }
+                        }
                     }
+                } finally {
+                    // Keep the busy guard until the whole transition is over
+                    // so a second Accept cannot race the same staging id.
+                    previewBusy = false
                 }
             }
         }
     }
     val discardStaged: () -> Unit = {
         val current = activeStaged
-        if (current != null && !previewBusy) {
+        if (storeReady && current != null && !previewBusy) {
             previewBusy = true
             scope.launch {
-                withContext(Dispatchers.IO) { store.discardStaged(current) }
-                previewBusy = false
-                staged = null
-                previewMessage = null
-                previewMessageIsError = true
-                pendingPreviewSave = null
+                try {
+                    withContext(Dispatchers.IO) { store.discardStaged(current) }
+                    staged = null
+                    previewMessage = null
+                    previewMessageIsError = true
+                    pendingPreviewSave = null
+                } finally {
+                    previewBusy = false
+                }
             }
         }
     }
     val saveStagedPreview: () -> Unit = {
         val current = activeStaged
-        if (current != null && !previewBusy) {
+        if (storeReady && current != null && !previewBusy) {
             previewMessage = null
             previewMessageIsError = true
             scope.launch {
@@ -996,7 +1064,7 @@ internal fun App(
     }
     val shareStagedPreview: () -> Unit = {
         val current = activeStaged
-        if (current != null && !previewBusy) {
+        if (storeReady && current != null && !previewBusy) {
             previewMessage = null
             previewMessageIsError = true
             scope.launch {
@@ -1032,7 +1100,11 @@ internal fun App(
         }
     }
 
-    val externalFullScreen = activeStaged != null || pasteOpen || open != null || definitionsOpen
+    // A restored definitions flag waits for launch maintenance before its
+    // overlay mounts (definitionsOpen && storeReady below); until then keep
+    // the shell visible with its loading state instead of a blank window.
+    val definitionsVisible = definitionsOpen && storeReady
+    val externalFullScreen = activeStaged != null || pasteOpen || open != null || definitionsVisible
     val showBar = bottomBarVisible(
         openDashboard = open != null,
         pasteOpen = pasteOpen,
@@ -1116,6 +1188,7 @@ internal fun App(
             floatingActionButton = {
                 AnimatedVisibility(
                     visible = showChrome &&
+                        storeReady &&
                         !authoringFullScreen &&
                         selectedTab == AppTab.Dashboards,
                     enter = fadeIn(tween(durationMillis = 180)) + scaleIn(
@@ -1128,7 +1201,7 @@ internal fun App(
                     ),
                 ) {
                     ExtendedFloatingActionButton(
-                        onClick = { newDashboardOpen = true },
+                        onClick = { if (storeReady) newDashboardOpen = true },
                         icon = { Icon(Icons.Filled.Add, contentDescription = null) },
                         text = { Text("New dashboard") },
                     )
@@ -1162,6 +1235,10 @@ internal fun App(
                             crashBanner = null
                             scope.launch {
                                 withContext(Dispatchers.IO) { CrashLog.clear(context) }
+                                // Update state on clear completion and bump the
+                                // epoch so a fast tab switch cannot re-read the
+                                // stale report or overwrite this clear.
+                                crashBanner = null
                                 crashLogEpoch += 1
                             }
                         },
@@ -1169,7 +1246,7 @@ internal fun App(
                         pendingImport = pendingImport,
                         thumbnailFor = { id -> store.thumbnail(id) },
                         thumbnailRevisions = thumbnailRevisions,
-                        newDashboardOpen = newDashboardOpen,
+                        newDashboardOpen = newDashboardOpen && storeReady,
                         onNewDashboardOpenChange = { newDashboardOpen = it },
                         onDismissExportError = { exportError = null },
                         onChooseReimport = { choice ->
@@ -1177,35 +1254,39 @@ internal fun App(
                         },
                         onDismissReimport = { pendingImport = null },
                         onImport = {
-                            picker.launch(
-                                arrayOf(
-                                    "application/json",
-                                    "application/octet-stream",
-                                    "text/plain",
-                                    "*/*",
-                                ),
-                            )
+                            if (storeReady) {
+                                picker.launch(
+                                    arrayOf(
+                                        "application/json",
+                                        "application/octet-stream",
+                                        "text/plain",
+                                        "*/*",
+                                    ),
+                                )
+                            }
                         },
                         onCreateDashboard = { name ->
-                            scope.launch {
-                                val result = withContext(Dispatchers.IO) {
-                                    store.create(name, settings.activeDefinitionId)
-                                }
-                                reloadEntries()
-                                message = when (result) {
-                                    is CreateResult.Ok -> "Created \"${result.entry.name}\"."
-                                    is CreateResult.Failed -> result.message
+                            if (storeReady) {
+                                scope.launch {
+                                    val result = withContext(Dispatchers.IO) {
+                                        store.create(name, settings.activeDefinitionId)
+                                    }
+                                    reloadEntries()
+                                    message = when (result) {
+                                        is CreateResult.Ok -> "Created \"${result.entry.name}\"."
+                                        is CreateResult.Failed -> result.message
+                                    }
                                 }
                             }
                         },
-                        onOpenDefinitions = { definitionsOpen = true },
+                        onOpenDefinitions = { if (storeReady) definitionsOpen = true },
                         onOpen = { entry ->
                             openId = entry.id
                             selectedTab = AppTab.Dashboards
                             scope.launch(Dispatchers.IO) { store.markOpened(entry.id) }
                         },
                         onExport = { entry ->
-                            scope.launch {
+                            if (storeReady) scope.launch {
                                 // The re-bundle is the phone's documents against
                                 // the Baseline (ADR 0004). The text is produced
                                 // first, so a failure is reported here rather than
@@ -1232,7 +1313,7 @@ internal fun App(
                             }
                         },
                         onShare = { entry ->
-                            scope.launch {
+                            if (storeReady) scope.launch {
                                 // Issue #57: Share reuses the store's own export
                                 // file — `dashboards/exports/<id>.gdash`, which the
                                 // FileProvider's root already exposes — so the save
@@ -1268,16 +1349,18 @@ internal fun App(
                             }
                         },
                         onRename = { entry, name ->
-                            scope.launch {
-                                val result = withContext(Dispatchers.IO) {
-                                    store.rename(entry.id, name)
-                                }
-                                // The library sorts by name, so a rename is also a
-                                // re-order: re-read rather than patching the list.
-                                reloadEntries()
-                                message = when (result) {
-                                    is RenameResult.Ok -> "Renamed to \"${result.entry.name}\"."
-                                    is RenameResult.Failed -> result.message
+                            if (storeReady) {
+                                scope.launch {
+                                    val result = withContext(Dispatchers.IO) {
+                                        store.rename(entry.id, name)
+                                    }
+                                    // The library sorts by name, so a rename is also a
+                                    // re-order: re-read rather than patching the list.
+                                    reloadEntries()
+                                    message = when (result) {
+                                        is RenameResult.Ok -> "Renamed to \"${result.entry.name}\"."
+                                        is RenameResult.Failed -> result.message
+                                    }
                                 }
                             }
                         },
@@ -1298,25 +1381,50 @@ internal fun App(
                             authoringConfig = authoringConfig,
                             onAuthoringConfig = onAuthoringConfig,
                             active = selectedTab == AppTab.AI && !externalFullScreen,
+                            libraryReady = storeReady,
                             onClose = null,
                             onSaveSkill = onSaveAuthoringSkill,
                             onShareSkill = onShareAuthoringSkill,
                             onPasteDashboard = onPasteDashboard,
                             onFullScreen = { authoringFullScreen = it },
-                            onLibraryChanged = { scope.launch { reloadEntries() } },
+                            onLibraryChanged = {
+                                if (storeReady) scope.launch { reloadEntries() }
+                            },
                             onOpenDashboard = { entryId ->
-                                scope.launch {
-                                    reloadEntries()
-                                    staged = null
-                                    previewMessage = null
-                                    previewMessageIsError = true
-                                    pendingPreviewSave = null
-                                    selectedTab = AppTab.Dashboards
-                                    openId = entryId
-                                    scope.launch(Dispatchers.IO) { store.markOpened(entryId) }
+                                if (storeReady) {
+                                    val snapshot = ShellNavigationSnapshot(
+                                        tab = selectedTab,
+                                        authoringRoute = authoringState.route,
+                                        dashboardId = openId,
+                                        pasteOpen = pasteOpen,
+                                        stagedId = staged?.stagedId,
+                                        definitionsOpen = definitionsOpen,
+                                    )
+                                    scope.launch {
+                                        reloadEntries()
+                                        if (snapshot.stillCurrent(
+                                                tab = selectedTab,
+                                                authoringRoute = authoringState.route,
+                                                dashboardId = openId,
+                                                pasteOpen = pasteOpen,
+                                                stagedId = staged?.stagedId,
+                                                definitionsOpen = definitionsOpen,
+                                            )
+                                        ) {
+                                            staged = null
+                                            previewMessage = null
+                                            previewMessageIsError = true
+                                            pendingPreviewSave = null
+                                            selectedTab = AppTab.Dashboards
+                                            openId = entryId
+                                            scope.launch(Dispatchers.IO) {
+                                                store.markOpened(entryId)
+                                            }
+                                        }
+                                    }
                                 }
                             },
-                            onOpenDefinitions = { definitionsOpen = true },
+                            onOpenDefinitions = { if (storeReady) definitionsOpen = true },
                         )
                     }
                 }
@@ -1336,12 +1444,13 @@ internal fun App(
                         onDynamicColor = { onSettings(settings.copy(dynamicColor = it)) },
                         onAuthoringConfig = onAuthoringConfig,
                         onBack = null,
-                        onCrashLogCleared = {
-                            crashBanner = null
-                            crashLogEpoch += 1
-                        },
+                        onCrashLogCleared = { crashBanner = null },
                         refreshToken = crashLogEpoch,
-                        onOpenDefinitions = { definitionsOpen = true },
+                        visible = selectedTab == AppTab.Settings &&
+                            !externalFullScreen &&
+                            !authoringFullScreen,
+                        definitionsEnabled = storeReady,
+                        onOpenDefinitions = { if (storeReady) definitionsOpen = true },
                         activeDefinitionSignature = activeDefinition?.signature,
                         unmappedWarningsEnabled = settings.unmappedWarningsEnabled,
                         onUnmappedWarnings = {
@@ -1389,29 +1498,34 @@ internal fun App(
                 onTextChange = { pasteText = it },
                 activeDefinition = activeDefinition,
                 error = pasteError,
-                busy = pasteBusy,
+                busy = pasteBusy || !storeReady,
                 onError = { pasteError = it },
                 onStage = { text ->
-                    pasteBusy = true
-                    pasteError = null
-                    scope.launch {
-                        val result = withContext(Dispatchers.IO) {
-                            store.stagePasted(text, settings.activeDefinitionId)
-                        }
-                        pasteBusy = false
-                        when (result) {
-                            is StageResult.Ok -> {
-                                previewMessage = null
-                                previewMessageIsError = true
-                                pendingPreviewSave = null
-                                pasteError = null
-                                staged = result.staged
+                    if (storeReady) {
+                        pasteBusy = true
+                        pasteError = null
+                        scope.launch {
+                            try {
+                                val result = withContext(Dispatchers.IO) {
+                                    store.stagePasted(text, settings.activeDefinitionId)
+                                }
+                                when (result) {
+                                    is StageResult.Ok -> {
+                                        previewMessage = null
+                                        previewMessageIsError = true
+                                        pendingPreviewSave = null
+                                        pasteError = null
+                                        staged = result.staged
+                                    }
+                                    is StageResult.Refused -> pasteError = result.message
+                                }
+                            } finally {
+                                pasteBusy = false
                             }
-                            is StageResult.Refused -> pasteError = result.message
                         }
                     }
                 },
-                onOpenDefinitions = { definitionsOpen = true },
+                onOpenDefinitions = { if (storeReady) definitionsOpen = true },
                 onBack = {
                     pasteOpen = false
                     pasteError = null
@@ -1453,16 +1567,20 @@ internal fun App(
                         scope.launch(Dispatchers.IO) { store.setAspect(open.id, aspect) }
                     },
                     onEcuSignature = reportConnectedSignature,
-                    onOpenDefinitions = { definitionsOpen = true },
+                    onOpenDefinitions = { if (storeReady) definitionsOpen = true },
                     activeDefinition = activeDefinition,
                     storedDefinitions = definitionsById.values.toList(),
                     onOpenConverted = { converted, summary ->
-                        scope.launch {
-                            reloadEntries()
+                        if (storeReady) {
+                            // Navigate in this event (not after a suspending
+                            // reload) with the converted row merged so its open
+                            // resolves immediately; the refresh reconciles.
+                            entries = listAfterUpsert(entries, converted)
                             openId = converted.id
                             selectedTab = AppTab.Dashboards
                             conversionNotice = ConversionSummaryNotice(converted.name, summary)
                             scope.launch(Dispatchers.IO) { store.markOpened(converted.id) }
+                            scope.launch { reloadEntries() }
                         }
                     },
                 )
@@ -1493,7 +1611,7 @@ internal fun App(
                     ),
             )
         }
-        if (definitionsOpen) {
+        if (definitionsVisible) {
             Box(modifier = Modifier.fillMaxSize().zIndex(2f)) {
                 DefinitionsFlow(
                     store = store,
@@ -1515,7 +1633,7 @@ internal fun App(
     }
 
     mismatchDecision?.let { decision ->
-        if (!definitionsOpen) {
+        if (!definitionsVisible) {
             ConnectedMismatchDialog(
                 decision = decision,
                 onSwitch = { target ->

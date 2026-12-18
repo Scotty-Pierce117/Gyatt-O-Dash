@@ -323,11 +323,18 @@ class LibraryStore(
     val definitions: EcuDefinitionsStore = EcuDefinitionsStore(
         File(root.absoluteFile.parentFile ?: root, "definitions"),
     ),
+    /**
+     * Whether the crash-sweep maintenance runs in the constructor. MainActivity
+     * defers it to the off-main launch preparation via [sweepAtLaunch] so cold
+     * launch does no store maintenance on the main thread (issue #107).
+     */
+    private val sweepOnInit: Boolean = true,
 ) {
 
-    constructor(context: Context) : this(
+    constructor(context: Context, sweepOnInit: Boolean = true) : this(
         File(context.filesDir, "dashboards"),
         File(context.filesDir, "gauges"),
+        sweepOnInit = sweepOnInit,
     )
 
     private val documents = DocumentStore(root)
@@ -357,18 +364,35 @@ class LibraryStore(
         prettyPrint = true
     }
 
+    @Volatile
+    private var sweepDone = false
+
     init {
-        // Issue #73: a crash during a staged preview leaves a directory under
-        // the staging root; a fresh store removes it before anything reads.
-        runCatching { documents.sweepStaging() }
-        // Spec #93: Share on a staged preview writes a temporary
-        // exports/<stagedId>.gdash copy. A crash after staging was swept must
-        // not leave that copy behind; anything still staged keeps its export.
-        runCatching { sweepOrphanStagedExports() }
-        // Issue #84: a fresh store settles any trash a crash left behind —
-        // committed deletions are swept, an interrupted delete is restored so
-        // the index and the documents agree again.
-        runCatching { recoverTrash() }
+        if (sweepOnInit) sweepAtLaunch()
+    }
+
+    /**
+     * Crash-sweep maintenance normally run by store construction, exposed so
+     * launch can run it off the main thread before any read or write
+     * (issue #107). Idempotent:
+     * - Issue #73: a crash during a staged preview leaves a directory under the
+     *   staging root; a fresh store removes it before anything reads.
+     * - Spec #93: Share on a staged preview writes a temporary
+     *   exports/<stagedId>.gdash copy. A crash after staging was swept must not
+     *   leave that copy behind; anything still staged keeps its export.
+     * - Issue #84: a fresh store settles any trash a crash left behind —
+     *   committed deletions are swept, an interrupted delete is restored so the
+     *   index and the documents agree again.
+     */
+    fun sweepAtLaunch() {
+        if (sweepDone) return
+        synchronized(indexLock) {
+            if (sweepDone) return
+            runCatching { documents.sweepStaging() }
+            runCatching { sweepOrphanStagedExports() }
+            runCatching { recoverTrash() }
+            sweepDone = true
+        }
     }
 
     /**

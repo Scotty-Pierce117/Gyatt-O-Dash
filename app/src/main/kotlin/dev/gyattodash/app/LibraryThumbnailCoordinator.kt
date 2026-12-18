@@ -38,6 +38,7 @@ internal class LibraryThumbnailCoordinator(
     private val prepared = HashMap<String, PreparedThumbnail>()
     private var entries: List<LibraryEntry> = emptyList()
     private var backgroundArgb: Int = 0xFF121212.toInt()
+    @Volatile
     private var disposed = false
     private var visible = false
     private var scanScheduled = false
@@ -95,7 +96,9 @@ internal class LibraryThumbnailCoordinator(
         activeTemp?.let { temp -> runCatching { temp.delete() } }
         activeTemp = null
         prepared.clear()
-        io.shutdownNow()
+        // Let an already-submitted commit task run to clean up its temp file;
+        // it observes [disposed] and skips publishing (issue #107).
+        io.shutdown()
     }
 
     private fun scheduleScan() {
@@ -170,38 +173,53 @@ internal class LibraryThumbnailCoordinator(
     private fun onRendered(ticket: ThumbnailTicket, temp: File, ok: Boolean) {
         if (activeTemp == temp) activeTemp = null
         if (disposed) {
-            temp.delete()
+            runCatching { temp.delete() }
             return
         }
         renderer?.cancel()
         renderer = null
         if (active != ticket) {
-            temp.delete()
+            runCatching { temp.delete() }
             return
         }
         active = null
         if (!ok) {
-            temp.delete()
+            runCatching { temp.delete() }
             queue.finish(ticket, ThumbnailOutcome.Failed)
             startNext()
             return
         }
-        io.execute {
-            val committed = runCatching {
-                store.commitThumbnail(ticket.id, ticket.fingerprint, temp)
-            }.getOrDefault(false)
-            main.post {
-                temp.delete()
-                if (disposed) return@post
-                if (committed) {
-                    queue.finish(ticket, ThumbnailOutcome.Written)
-                    onChanged(ticket.id)
-                    startNext()
+        try {
+            io.execute {
+                val committed = if (disposed) {
+                    false
                 } else {
-                    queue.finish(ticket, ThumbnailOutcome.Stale)
-                    rescanNeeded = true
-                    scheduleScan()
+                    runCatching {
+                        store.commitThumbnail(ticket.id, ticket.fingerprint, temp)
+                    }.getOrDefault(false)
                 }
+                // Delete on the worker, so a disposed coordinator's removed
+                // main callbacks cannot abandon the temp file (issue #107).
+                runCatching { temp.delete() }
+                if (disposed) return@execute
+                main.post {
+                    if (disposed) return@post
+                    if (committed) {
+                        queue.finish(ticket, ThumbnailOutcome.Written)
+                        onChanged(ticket.id)
+                        startNext()
+                    } else {
+                        queue.finish(ticket, ThumbnailOutcome.Stale)
+                        rescanNeeded = true
+                        scheduleScan()
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            runCatching { temp.delete() }
+            if (!disposed) {
+                queue.finish(ticket, ThumbnailOutcome.Failed)
+                startNext()
             }
         }
     }
