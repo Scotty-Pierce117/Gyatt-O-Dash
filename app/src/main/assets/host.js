@@ -19,8 +19,11 @@
  *     `setDash`,
  *   - `GyattBridge.report(message)` surfaces anything that went wrong, on screen
  *     as well as in logcat, because a phone in a car has no adb,
- *   - `GyattBridge.loaded(pageCount)` tells Kotlin the surface is live, which is
- *     when it captures the thumbnail,
+ *   - `GyattBridge.loaded(pageCount)` tells Kotlin the surface is live,
+ *   - `GyattHost.prepareThumbnail()` puts the host into the deterministic
+ *     thumbnail pose (issue #104: page 0, normal mode, test signal on, frozen
+ *     representative sample) and reports `info: thumbnail-ready` once fonts
+ *     and several rendered frames have settled,
  *   - `GyattBridge.report('info: first-painted')` fires once after the first
  *     frame renders a page, so native preview/staged surfaces can hold a
  *     themed loading placeholder until the dashboard has actually painted.
@@ -43,6 +46,11 @@
   var SWITCH_PERIOD_MS = 3600; // one on state plus one off state
   var SWEEP_DWELL = 0.12;     // fraction of the sweep resting at each end
   var GOLDEN = 0.6180339887498949; // spaces switch phases evenly
+  // Issue #104: library thumbnails freeze the test signal at a representative
+  // mid-high sample (not the cold-start minimum, not a peak) so every row's
+  // first-page capture is deterministic.
+  var THUMBNAIL_CLOCK_MS = 2720;
+  var THUMBNAIL_SETTLE_FRAMES = 3;
 
   /**
    * The reference frame: the Galaxy S26 Ultra's 19.5:9 landscape panel. A
@@ -69,6 +77,10 @@
     lastFrameAt: 0,           // timestamp of the last drawn frame
     ready: false,
     firstPainted: false,      // first render frame reported through the bridge
+    stillClock: null,         // frozen sample for the thumbnail pose; null = live clock
+    thumbnailPose: false,     // thumbnail renderer asked for its deterministic frame
+    thumbnailFrames: 0,       // rendered frames since the thumbnail pose began
+    thumbnailReady: false,    // info: thumbnail-ready reported once
     // A background is warned about once per (page, asset): applyLayout runs at
     // drag rate, and Diag flushes every line it is handed.
     backgroundWarnings: {},
@@ -1273,7 +1285,7 @@
     state.lastFrameAt = now;
 
     if (!state.startedAt) state.startedAt = now;
-    state.clock = now - state.startedAt;
+    state.clock = state.stillClock != null ? state.stillClock : now - state.startedAt;
 
     var page = state.pages[state.page];
     if (page) {
@@ -1284,8 +1296,36 @@
         state.firstPainted = true;
         report('info', 'first-painted');
       }
+      if (state.thumbnailPose && !state.thumbnailReady) {
+        state.thumbnailFrames += 1;
+        if (state.thumbnailFrames >= THUMBNAIL_SETTLE_FRAMES) {
+          state.thumbnailReady = true;
+          report('info', 'thumbnail-ready');
+        }
+      }
     }
     window.requestAnimationFrame(frame);
+  }
+
+  /**
+   * Issue #104: the deterministic first-page pose for library thumbnails.
+   * Normal (non-edit) viewer mode with the synthetic test signal on, page 0,
+   * and the demo clock frozen at a mid-sweep sample so gauges read realistic
+   * values. The bridge reports `info: thumbnail-ready` after a few rendered
+   * frames settle.
+   */
+  function prepareThumbnail() {
+    if (!state.bundle) return false;
+    state.mode = 'test';
+    state.testSignal = true;
+    state.stillClock = THUMBNAIL_CLOCK_MS;
+    state.thumbnailPose = true;
+    state.thumbnailFrames = 0;
+    state.thumbnailReady = false;
+    state.page = 0;
+    buildHosts(state.bundle);
+    setPage(0);
+    return true;
   }
 
   function setPage(index) {
@@ -1388,6 +1428,8 @@
     isReady: function () { return state.ready; },
     pageCount: function () { return state.pages.length; },
     setPage: setPage,
+    /** Issue #104: freeze the page in its deterministic thumbnail pose. */
+    prepareThumbnail: prepareThumbnail,
     setMode: function (mode) {
       if (mode !== 'test' && mode !== 'channels') return;
       // A repeated push for the current mode is a no-op. Kotlin re-pushes

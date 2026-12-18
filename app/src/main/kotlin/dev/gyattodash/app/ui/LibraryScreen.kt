@@ -77,11 +77,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -112,6 +110,8 @@ fun LibraryScreen(
     exportError: String?,
     pendingImport: PendingImport?,
     thumbnailFor: (String) -> File?,
+    /** Bumped whenever a thumbnail renderer commits a fresh PNG. */
+    thumbnailRevision: Int = 0,
     newDashboardOpen: Boolean,
     onNewDashboardOpenChange: (Boolean) -> Unit,
     onDismissExportError: () -> Unit,
@@ -313,6 +313,7 @@ fun LibraryScreen(
                                 entry = entry,
                                 definition = definitionsById[entry.definitionId],
                                 thumbnailFor = thumbnailFor,
+                                thumbnailRevision = thumbnailRevision,
                                 gesturesEnabled = !modalOpen,
                                 onOpen = { onOpen(entry) },
                                 onActions = { actionsFor = entry },
@@ -451,6 +452,7 @@ private fun DashboardRow(
     entry: LibraryEntry,
     definition: EcuDefinition?,
     thumbnailFor: (String) -> File?,
+    thumbnailRevision: Int,
     gesturesEnabled: Boolean,
     onOpen: () -> Unit,
     onActions: () -> Unit,
@@ -515,7 +517,7 @@ private fun DashboardRow(
                     .padding(start = 16.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Thumbnail(entry.id, entry.name, thumbnailFor)
+                Thumbnail(entry.id, thumbnailFor, thumbnailRevision)
                 Column(
                     modifier = Modifier
                         .padding(start = 14.dp)
@@ -896,43 +898,45 @@ private fun SearchEmptyState(query: String, onClear: () -> Unit) {
 }
 
 /**
- * A rendered first page once the surface has cached one, otherwise a
- * deterministic placeholder. The PNG is written by [DashboardScreen] after the
- * first successful render.
+ * A rendered first page from the offscreen thumbnail renderer (issue #104).
+ * While a render is pending or for an unreadable entry it shows a neutral
+ * themed placeholder, never the dashboard name's initials: rows are tied to
+ * their actual rendered cluster.
  */
 @Composable
-private fun Thumbnail(id: String, name: String, thumbnailFor: (String) -> File?) {
-    val file = remember(id) { thumbnailFor(id) }
-    val bitmap = remember(file, file?.lastModified()) {
+private fun Thumbnail(id: String, thumbnailFor: (String) -> File?, revision: Int) {
+    val file = remember(id, revision) { thumbnailFor(id) }
+    val lastModified = file?.let { runCatching { it.lastModified() }.getOrNull() }
+    val bitmap = remember(file, lastModified) {
         file?.let { runCatching { BitmapFactory.decodeFile(it.path) }.getOrNull() }
     }
     val shape = RoundedCornerShape(10.dp)
+    val background = MaterialTheme.colorScheme.surfaceContainerHigh
 
     if (bitmap != null) {
         Image(
             bitmap = bitmap.asImageBitmap(),
             contentDescription = null,
-            modifier = Modifier.size(88.dp, 50.dp).clip(shape),
+            modifier = Modifier
+                .size(88.dp, 50.dp)
+                .clip(shape)
+                .background(background),
         )
         return
     }
 
-    val hue = remember(name) { (name.hashCode() and 0x7fffffff) % 360 }
-    val start = Color.hsv(hue.toFloat(), 0.35f, 0.22f)
-    val end = Color.hsv(hue.toFloat(), 0.55f, 0.10f)
     Box(
         modifier = Modifier
             .size(88.dp, 50.dp)
             .clip(shape)
-            .background(Brush.linearGradient(listOf(start, end))),
+            .background(background),
         contentAlignment = Alignment.Center,
     ) {
-        Text(
-            name.take(2).uppercase(),
-            style = MaterialTheme.typography.titleMedium,
-            fontFamily = FontFamily.Monospace,
-            fontWeight = FontWeight.Bold,
-            color = Color(0xFFB8FFD0),
+        Icon(
+            painterResource(R.drawable.ic_dashboard),
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
+            modifier = Modifier.size(22.dp),
         )
     }
 }

@@ -2733,6 +2733,95 @@ async function verifyBackground(bundle) {
   return { page: page.id, asset: assetId, rebuilds: 2 };
 }
 
+// --- thumbnail pose (issue #104) --------------------------------------------
+
+/**
+ * `prepareThumbnail()` is the library thumbnail renderer's deterministic pose:
+ * page 0, normal viewer mode, test signal on, and a frozen mid-sweep sample so
+ * every gauge reads a representative value (not the cold-start minimum). The
+ * host reports `info: thumbnail-ready` once, after a few rendered frames settle.
+ */
+async function verifyThumbnailPose(bundle) {
+  const fixture = JSON.parse(JSON.stringify(bundle));
+  const firstPage = fixture.dash?.pages?.[0];
+  if (!firstPage) throw new Error('fixture has no page to pose for a thumbnail');
+  fixture.dash.pages.push({
+    ...JSON.parse(JSON.stringify(firstPage)),
+    id: 'page-thumbnail-second',
+    name: 'Second',
+  });
+  const harness = await loadHost(fixture);
+  if (typeof harness.host.prepareThumbnail !== 'function') {
+    throw new Error('host.js does not expose GyattHost.prepareThumbnail');
+  }
+
+  // Start elsewhere and parked: prepareThumbnail must own page and values.
+  harness.host.setPage(1);
+  harness.host.setTestSignal(false);
+  const builtBefore = harness.hosts.length;
+  if (!harness.host.prepareThumbnail()) {
+    throw new Error('prepareThumbnail refused a loaded bundle');
+  }
+  const freshHosts = harness.hosts.slice(builtBefore);
+  if (freshHosts.length === 0) {
+    throw new Error('prepareThumbnail did not rebuild the surface hosts');
+  }
+  const firstWrap = harness.stage.children[0];
+  const secondWrap = harness.stage.children[1];
+  if (!firstWrap || firstWrap.style.display !== 'block') {
+    throw new Error('prepareThumbnail did not put page 0 on screen');
+  }
+  if (!secondWrap || secondWrap.style.display !== 'none') {
+    throw new Error('prepareThumbnail left another page visible');
+  }
+
+  const gaugeById = Object.fromEntries((fixture.gauges ?? []).map((g) => [g.id, g]));
+  const displayHost = freshHosts.find((host) => {
+    const gauge = gaugeById[host.gauge?.id];
+    const range = gauge?.data?.range;
+    return (
+      gauge &&
+      gauge.renderer?.id !== 'led' &&
+      range &&
+      typeof range.min === 'number' &&
+      typeof range.max === 'number' &&
+      range.max > range.min &&
+      typeof host.options.valueProvider === 'function'
+    );
+  });
+  if (!displayHost) {
+    throw new Error('prepareThumbnail built no sweeping display gauge provider');
+  }
+  const range = gaugeById[displayHost.gauge.id].data.range;
+  const read = displayHost.options.valueProvider;
+  harness.frameAt(0);
+  const firstValue = read();
+  harness.frameAt(4000);
+  const laterValue = read();
+  if (firstValue !== laterValue) {
+    throw new Error(`thumbnail pose was not frozen: ${firstValue} != ${laterValue}`);
+  }
+  if (!(firstValue > range.min && firstValue < range.max)) {
+    throw new Error(
+      `thumbnail pose parked at ${firstValue} for range ${range.min}..${range.max}`,
+    );
+  }
+
+  const readyReports = () =>
+    harness.reports.filter((message) => message.includes('info: thumbnail-ready')).length;
+  harness.frameAt(16);
+  if (readyReports() !== 1) {
+    throw new Error(
+      `thumbnail pose did not report ready once after settling: ${JSON.stringify(harness.reports)}`,
+    );
+  }
+  harness.frameAt(32);
+  if (readyReports() !== 1) {
+    throw new Error('thumbnail pose reported ready more than once');
+  }
+  return { id: displayHost.gauge.id, value: firstValue, range: [range.min, range.max] };
+}
+
 // --- drive the bundle the way host.js does ----------------------------------
 
 const bundle = JSON.parse(readFileSync(bundlePath, 'utf8'));
@@ -2792,6 +2881,7 @@ if (painterGauges > 0 && runnerCalls === 0) {
 }
 
 const testSignal = await verifyTestSignal(bundle);
+const thumbnailPose = await verifyThumbnailPose(bundle);
 const canvas = await verifyCanvas(bundle);
 const background = await verifyBackground(bundle);
 const dashEdits = await verifyDashEdits(bundle);
@@ -2818,6 +2908,8 @@ console.log(`    background: ${background.asset} painted lazily in ${background.
   `survives ${background.rebuilds} rebuilds, preview keeps it, bad assets warn once`);
 console.log(`    test signal: parked at a cold start; ${testSignal.pair.join(' + ')} agree, ` +
   `${testSignal.lamps} lamp channel(s) switch`);
+console.log(`    thumbnail pose: ${thumbnailPose.id} frozen at ${thumbnailPose.value.toFixed(1)} ` +
+  `inside ${thumbnailPose.range.join('..')}, page 0, ready after settle`);
 console.log(`    dash edits: ${dashEdits.gauge} -> ${dashEdits.channel} / ` +
   `${dashEdits.preset} motion, geometry without a rebuild`);
 console.log(`    gauge documents: ${gaugeEdits.gauge} re-scaled to ${gaugeEdits.max} / ` +

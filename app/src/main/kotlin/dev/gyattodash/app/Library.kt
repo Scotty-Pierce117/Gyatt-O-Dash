@@ -34,6 +34,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import java.io.File
 import java.io.IOException
+import java.security.MessageDigest
 import java.time.Instant
 
 /** One installed dashboard. Everything the library needs, without rendering. */
@@ -514,6 +515,7 @@ class LibraryStore(
                 ),
             )
         }
+        invalidateThumbnail(id)
     }
 
     /**
@@ -556,6 +558,7 @@ class LibraryStore(
             // documents and may already see this new entry; replace by id
             // rather than duplicating it.
             indexNewEntry(entry)
+            invalidateThumbnail(entry.id)
             CreateResult.Ok(entry)
         } catch (e: BundleException) {
             CreateResult.Failed(e.message ?: "The dashboard could not be created.")
@@ -643,7 +646,8 @@ class LibraryStore(
             // A first authored entry in an index-less library may already have
             // been rebuilt from its documents; replace by id.
             indexNewEntry(entry)
-            thumbFile(staged.stagedId).delete()
+            invalidateThumbnail(staged.stagedId)
+            invalidateThumbnail(entry.id)
             exportFile(staged.stagedId).delete()
             AcceptResult.Ok(entry)
         } catch (e: BundleException) {
@@ -655,7 +659,7 @@ class LibraryStore(
 
     /** Deletes a staged dashboard's files; the library is unchanged. */
     fun discardStaged(staged: StagedDashboard): Boolean {
-        thumbFile(staged.stagedId).delete()
+        invalidateThumbnail(staged.stagedId)
         exportFile(staged.stagedId).delete()
         return documents.discardStaged(staged.stagedId)
     }
@@ -781,6 +785,7 @@ class LibraryStore(
                 signature = prep.target.signature,
             ).withLink(link)
             indexNewEntry(entry)
+            invalidateThumbnail(entry.id)
             ConvertResult.Ok(entry, outcome.summary)
         } catch (e: BundleException) {
             createdId?.let { documents.entryDir(it).deleteRecursively() }
@@ -866,6 +871,7 @@ class LibraryStore(
                 ),
             )
         }
+        invalidateThumbnail(id)
     }
 
     /**
@@ -967,6 +973,7 @@ class LibraryStore(
             instances = summary.instances,
         )
         return try {
+            invalidateThumbnail(newId)
             writeIndex(index.copy(entries = index.entries + copy))
             DuplicateResult.Ok(copy)
         } catch (e: Exception) {
@@ -1006,8 +1013,12 @@ class LibraryStore(
             documents.discardSession(id)
             documents.quarantineEntry(id, metadata, token)
             movePath(thumbFile(id), trashThumbFile(token))
+            movePath(thumbStampFile(id), trashThumbStampFile(token))
         } catch (e: Exception) {
-            runCatching { movePath(trashThumbFile(token), thumbFile(id)) }
+            runCatching {
+                movePath(trashThumbFile(token), thumbFile(id))
+                movePath(trashThumbStampFile(token), thumbStampFile(id))
+            }
             runCatching { documents.restoreQuarantined(token) }
             runCatching { documents.purgeQuarantined(token) }
             return DeleteResult.Failed(
@@ -1027,6 +1038,7 @@ class LibraryStore(
             val rolledBack = runCatching {
                 documents.restoreQuarantined(token)
                 movePath(trashThumbFile(token), thumbFile(id))
+                movePath(trashThumbStampFile(token), thumbStampFile(id))
             }.isSuccess
             val suffix = if (rolledBack) {
                 ""
@@ -1073,12 +1085,17 @@ class LibraryStore(
             // a successful restore; put it back if the restore fails.
             val trashedThumb = trashThumbFile(token)
             if (trashedThumb.isFile) movePath(trashedThumb, thumbFile(entry.id))
+            val trashedStamp = trashThumbStampFile(token)
+            if (trashedStamp.isFile) movePath(trashedStamp, thumbStampFile(entry.id))
             documents.restoreQuarantined(token)
         } catch (e: Exception) {
             runCatching {
                 if (!documents.isLive(entry.id) && !documents.hasBaseline(entry.id)) {
                     if (thumbFile(entry.id).isFile) {
                         movePath(thumbFile(entry.id), trashThumbFile(token))
+                    }
+                    if (thumbStampFile(entry.id).isFile) {
+                        movePath(thumbStampFile(entry.id), trashThumbStampFile(token))
                     }
                     documents.quarantineEntry(entry.id, quarantined.metadata, token)
                 }
@@ -1100,6 +1117,7 @@ class LibraryStore(
                 if (!documents.isLive(entry.id) && !documents.hasBaseline(entry.id)) {
                     documents.quarantineEntry(entry.id, quarantined.metadata, token)
                     movePath(thumbFile(entry.id), trashThumbFile(token))
+                    movePath(thumbStampFile(entry.id), trashThumbStampFile(token))
                 }
             }
             RestoreResult.Failed(
@@ -1128,6 +1146,9 @@ class LibraryStore(
 
     private fun trashThumbFile(token: String): File =
         File(documents.trashEntryDir(token), "thumb.png")
+
+    private fun trashThumbStampFile(token: String): File =
+        File(documents.trashEntryDir(token), "thumb.stamp")
 
     /**
      * Settles stale trash on store init. A token whose live entry exists again
@@ -1160,11 +1181,16 @@ class LibraryStore(
                     runCatching {
                         val trashedThumb = trashThumbFile(q.token)
                         if (trashedThumb.isFile) movePath(trashedThumb, thumbFile(id))
+                        val trashedStamp = trashThumbStampFile(q.token)
+                        if (trashedStamp.isFile) movePath(trashedStamp, thumbStampFile(id))
                         try {
                             documents.restoreQuarantined(q.token)
                         } catch (e: Exception) {
                             if (thumbFile(id).isFile) {
                                 runCatching { movePath(thumbFile(id), trashThumbFile(q.token)) }
+                            }
+                            if (thumbStampFile(id).isFile) {
+                                runCatching { movePath(thumbStampFile(id), trashThumbStampFile(q.token)) }
                             }
                             throw e
                         }
@@ -1213,7 +1239,11 @@ class LibraryStore(
      * Commits the buffer atomically, writes only the documents that changed,
      * and deletes the recovery draft. Returns false when no session is open.
      */
-    fun saveEditSession(id: String): Boolean = documents.saveSession(id)
+    fun saveEditSession(id: String): Boolean {
+        val saved = documents.saveSession(id)
+        if (saved) invalidateThumbnail(id)
+        return saved
+    }
 
     /** Drops the buffer and its recovery draft; the documents were untouched. */
     fun discardEditSession(id: String) = documents.discardSession(id)
@@ -1246,7 +1276,11 @@ class LibraryStore(
         }
 
     /** Commits a sparse patch map into the dash document; returns the new text. */
-    fun patchDash(id: String, patchesJson: String): String? = documents.patchDash(id, patchesJson)
+    fun patchDash(id: String, patchesJson: String): String? {
+        val written = documents.patchDash(id, patchesJson)
+        if (written != null) invalidateThumbnail(id)
+        return written
+    }
 
     /** The same bake in memory only — the drag preview, never persisted. */
     fun patchedDashJson(id: String, patchesJson: String): String? =
@@ -1256,11 +1290,18 @@ class LibraryStore(
     fun dashDiffers(id: String): Boolean = documents.dashDiffers(id)
 
     /** "Reset to Baseline" for one instance; returns the new dash text. */
-    fun resetInstance(id: String, pageId: String, gaugeRef: String): String? =
-        documents.resetInstance(id, pageId, gaugeRef)
+    fun resetInstance(id: String, pageId: String, gaugeRef: String): String? {
+        val written = documents.resetInstance(id, pageId, gaugeRef)
+        if (written != null) invalidateThumbnail(id)
+        return written
+    }
 
     /** "Reset to baseline": the whole dash document (and its gauges) from the Baseline. */
-    fun resetToBaseline(id: String): Boolean = documents.resetToBaseline(id)
+    fun resetToBaseline(id: String): Boolean {
+        val reset = documents.resetToBaseline(id)
+        if (reset) invalidateThumbnail(id)
+        return reset
+    }
 
     /**
      * The gauge editor's writes (issue #60): a gauge document's range and
@@ -1283,10 +1324,26 @@ class LibraryStore(
         }
 
     fun setGaugeRange(id: String, gaugeId: String, min: Double, max: Double): GaugeEdits.Outcome =
-        factoryGaugeRefusal(gaugeId) ?: documents.setGaugeRange(id, gaugeId, min, max)
+        invalidateOnGaugeWritten(
+            id,
+            factoryGaugeRefusal(gaugeId) ?: documents.setGaugeRange(id, gaugeId, min, max),
+        )
 
     fun setGaugeUnits(id: String, gaugeId: String, units: String?): GaugeEdits.Outcome =
-        factoryGaugeRefusal(gaugeId) ?: documents.setGaugeUnits(id, gaugeId, units)
+        invalidateOnGaugeWritten(
+            id,
+            factoryGaugeRefusal(gaugeId) ?: documents.setGaugeUnits(id, gaugeId, units),
+        )
+
+    private fun invalidateOnGaugeWritten(id: String, outcome: GaugeEdits.Outcome): GaugeEdits.Outcome {
+        if (outcome is GaugeEdits.Outcome.Written) invalidateThumbnail(id)
+        return outcome
+    }
+
+    private fun invalidateOnGroupWritten(id: String, outcome: GroupEdits.Outcome): GroupEdits.Outcome {
+        if (outcome is GroupEdits.Outcome.Written) invalidateThumbnail(id)
+        return outcome
+    }
 
     /** The readout family's typography, written into the gauge document. */
     fun setGaugeTypography(
@@ -1294,7 +1351,10 @@ class LibraryStore(
         gaugeId: String,
         typography: GaugeEdits.Typography,
     ): GaugeEdits.Outcome =
-        factoryGaugeRefusal(gaugeId) ?: documents.setGaugeTypography(id, gaugeId, typography)
+        invalidateOnGaugeWritten(
+            id,
+            factoryGaugeRefusal(gaugeId) ?: documents.setGaugeTypography(id, gaugeId, typography),
+        )
 
     /** The label family's authored text and typography, in the gauge document. */
     fun setGaugeLabelTypography(
@@ -1302,7 +1362,10 @@ class LibraryStore(
         gaugeId: String,
         label: GaugeEdits.LabelTypography,
     ): GaugeEdits.Outcome =
-        factoryGaugeRefusal(gaugeId) ?: documents.setGaugeLabelTypography(id, gaugeId, label)
+        invalidateOnGaugeWritten(
+            id,
+            factoryGaugeRefusal(gaugeId) ?: documents.setGaugeLabelTypography(id, gaugeId, label),
+        )
 
     /** One pictogram state's artwork, in the gauge document. */
     fun setGaugePictogramImage(
@@ -1311,7 +1374,11 @@ class LibraryStore(
         state: String,
         image: Backgrounds.PreparedImage?,
     ): GaugeEdits.Outcome =
-        factoryGaugeRefusal(gaugeId) ?: documents.setGaugePictogramImage(id, gaugeId, state, image)
+        invalidateOnGaugeWritten(
+            id,
+            factoryGaugeRefusal(gaugeId)
+                ?: documents.setGaugePictogramImage(id, gaugeId, state, image),
+        )
 
     /** The gauge's standalone thresholds, zone jitter and fade (issue #60). */
     fun setGaugeThresholds(
@@ -1321,8 +1388,11 @@ class LibraryStore(
         jitter: Double?,
         fadeMs: Double?,
     ): GaugeEdits.Outcome =
-        factoryGaugeRefusal(gaugeId)
-            ?: documents.setGaugeThresholds(id, gaugeId, thresholds, jitter, fadeMs)
+        invalidateOnGaugeWritten(
+            id,
+            factoryGaugeRefusal(gaugeId)
+                ?: documents.setGaugeThresholds(id, gaugeId, thresholds, jitter, fadeMs),
+        )
 
     /** One base state colour of a standalone gauge. */
     fun setGaugeStateColour(
@@ -1331,7 +1401,11 @@ class LibraryStore(
         token: String,
         colour: String?,
     ): GaugeEdits.Outcome =
-        factoryGaugeRefusal(gaugeId) ?: documents.setGaugeStateColour(id, gaugeId, token, colour)
+        invalidateOnGaugeWritten(
+            id,
+            factoryGaugeRefusal(gaugeId)
+                ?: documents.setGaugeStateColour(id, gaugeId, token, colour),
+        )
 
     /** The placement's group, every group for the join list, and its colours. */
     fun groupSection(id: String, pageId: String, gaugeRef: String): GroupEdits.Section? =
@@ -1347,17 +1421,21 @@ class LibraryStore(
         jitter: Map<String, Double?>,
         fadeMs: Double?,
     ): GroupEdits.Outcome =
-        documents.createGroup(id, pageId, gaugeRef, name, channel, thresholds, jitter, fadeMs)
+        invalidateOnGroupWritten(
+            id,
+            documents.createGroup(id, pageId, gaugeRef, name, channel, thresholds, jitter, fadeMs),
+        )
 
     fun joinGroup(
         id: String,
         pageId: String,
         gaugeRef: String,
         groupId: String,
-    ): GroupEdits.Outcome = documents.joinGroup(id, pageId, gaugeRef, groupId)
+    ): GroupEdits.Outcome =
+        invalidateOnGroupWritten(id, documents.joinGroup(id, pageId, gaugeRef, groupId))
 
     fun leaveGroup(id: String, pageId: String, gaugeRef: String): GroupEdits.Outcome =
-        documents.leaveGroup(id, pageId, gaugeRef)
+        invalidateOnGroupWritten(id, documents.leaveGroup(id, pageId, gaugeRef))
 
     fun setGroupThresholds(
         id: String,
@@ -1366,7 +1444,10 @@ class LibraryStore(
         jitter: Map<String, Double?>,
         fadeMs: Double?,
     ): GroupEdits.Outcome =
-        documents.setGroupThresholds(id, groupId, thresholds, jitter, fadeMs)
+        invalidateOnGroupWritten(
+            id,
+            documents.setGroupThresholds(id, groupId, thresholds, jitter, fadeMs),
+        )
 
     /** One state colour on a group member's placement. */
     fun setMemberStateColour(
@@ -1376,7 +1457,10 @@ class LibraryStore(
         state: String,
         colour: String?,
     ): GroupEdits.Outcome =
-        documents.setMemberStateColour(id, pageId, gaugeRef, state, colour)
+        invalidateOnGroupWritten(
+            id,
+            documents.setMemberStateColour(id, pageId, gaugeRef, state, colour),
+        )
 
     // -- the gauge palette (issue #65) ------------------------------------------
 
@@ -1545,14 +1629,21 @@ class LibraryStore(
         color: String?,
         image: String?,
         imageAsset: JsonObject? = null,
-    ): String? = documents.setPageBackground(id, pageId, color, image, imageAsset)
+    ): String? {
+        val written = documents.setPageBackground(id, pageId, color, image, imageAsset)
+        if (written != null) invalidateThumbnail(id)
+        return written
+    }
 
     /**
      * Removes a page's background image and prunes its asset when no other
      * page shares it. Returns the new dash text.
      */
-    fun clearPageBackgroundImage(id: String, pageId: String): String? =
-        documents.clearPageBackgroundImage(id, pageId)
+    fun clearPageBackgroundImage(id: String, pageId: String): String? {
+        val written = documents.clearPageBackgroundImage(id, pageId)
+        if (written != null) invalidateThumbnail(id)
+        return written
+    }
 
     /** Where an exported bundle lands; [export] writes it, existence is not implied. */
     fun exportFile(id: String): File = File(root, "exports/$id.gdash")
@@ -1677,9 +1768,99 @@ class LibraryStore(
     /** Where a rendered first page is cached; existence is not implied. */
     fun thumbFile(id: String): File = File(thumbDir, "$id.png")
 
-    /** A rendered thumbnail, if one has been cached (the viewer writes these). */
+    /** The sidecar recording which document fingerprint [thumbFile] was made from. */
+    fun thumbStampFile(id: String): File = File(thumbDir, "$id.stamp")
+
+    /** The stored freshness stamp for an entry's cached thumbnail, if any. */
+    fun thumbnailStamp(id: String): String? =
+        if (documents.isStaged(id)) {
+            null
+        } else {
+            thumbStampFile(id).takeIf { it.isFile }?.let { file ->
+                runCatching { file.readText() }.getOrNull()
+            }
+        }
+
+    /** Drops an entry's cached render and its freshness stamp. */
+    fun invalidateThumbnail(id: String) {
+        runCatching { thumbFile(id).delete() }
+        runCatching { thumbStampFile(id).delete() }
+    }
+
+    /** A rendered thumbnail, if one has been cached (the renderer writes these). */
     fun thumbnail(id: String): File? =
         if (documents.isStaged(id)) null else thumbFile(id).takeIf { it.isFile }
+
+    /**
+     * The stored-document source for an entry's thumbnail: the composed bundle,
+     * the resolved page-frame aspect, and a content fingerprint over both (plus
+     * orientation and the stamp version). Null when the entry is staged, has no
+     * readable documents, or cannot describe a frame.
+     */
+    fun thumbnailDocument(entry: LibraryEntry): ThumbnailDocument? {
+        if (documents.isStaged(entry.id)) return null
+        return try {
+            val text = documentsFor(entry.id).composeBundle(entry.id) ?: return null
+            val aspect = frameAspect(entry)
+            val digest = MessageDigest.getInstance("SHA-256")
+            fun feed(value: String) {
+                digest.update(value.toByteArray(Charsets.UTF_8))
+                digest.update(0)
+            }
+            feed("gyatt-thumbnail-v${ThumbnailRules.STAMP_VERSION}")
+            feed(entry.orientation)
+            feed(aspect.toString())
+            feed(text)
+            val hex = digest.digest().joinToString("") { byte ->
+                (byte.toInt() and 0xff).toString(16).padStart(2, '0')
+            }
+            ThumbnailDocument(hex, text, aspect)
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    /** The content fingerprint of [entry]'s thumbnail source, or null when unreadable. */
+    fun thumbnailFingerprint(entry: LibraryEntry): String? =
+        thumbnailDocument(entry)?.fingerprint
+
+    /**
+     * Commits a renderer's temporary PNG for [fingerprint] as the cached
+     * thumbnail under [id], but only while the stored documents still carry
+     * that fingerprint: a render that raced a document change is discarded so
+     * a stale frame can never be stamped fresh. The sidecar stamp is written
+     * after the PNG, so an interrupted commit re-renders instead of lying.
+     */
+    fun commitThumbnail(id: String, fingerprint: String, rendered: File): Boolean {
+        if (!rendered.isFile) return false
+        val current = entry(id)?.let { thumbnailDocument(it) } ?: return false
+        if (current.fingerprint != fingerprint) return false
+        return try {
+            if (!thumbDir.isDirectory && !thumbDir.mkdirs()) return false
+            val target = thumbFile(id)
+            val temporary = File(thumbDir, "$id.png.tmp")
+            rendered.copyTo(temporary, overwrite = true)
+            if (target.exists() && !target.delete()) {
+                temporary.delete()
+                return false
+            }
+            if (!temporary.renameTo(target)) {
+                temporary.delete()
+                return false
+            }
+            writeAtomically(thumbStampFile(id), ThumbnailRules.stampFor(fingerprint))
+            // Re-check after the write: a document save that raced the commit
+            // must leave no fresh-looking old PNG behind.
+            val after = entry(id)?.let { thumbnailDocument(it) }
+            if (after?.fingerprint != fingerprint) {
+                invalidateThumbnail(id)
+                return false
+            }
+            true
+        } catch (e: Exception) {
+            false
+        }
+    }
 
     /** Read the document the user picked, then install it. */
     fun import(uri: Uri, resolver: ContentResolver): ImportResult {
@@ -1765,7 +1946,7 @@ class LibraryStore(
         return try {
             documents.thaw(bundle, bytes, sidecar)
             // A fresh install invalidates any cached render.
-            thumbFile(id).delete()
+            invalidateThumbnail(id)
 
             val entry = synchronized(indexLock) {
                 val index = readIndex()
@@ -1848,6 +2029,7 @@ class LibraryStore(
                         val index = readIndex()
                         writeIndex(index.copy(entries = index.entries + entry))
                     }
+                    invalidateThumbnail(entry.id)
                     ImportResult.Ok(entry, replaced = false)
                 }
             }
@@ -1899,7 +2081,7 @@ class LibraryStore(
     /** Records an install on top of the old entry and drops its cached render. */
     private fun replaceInIndex(index: LibraryIndex, entry: LibraryEntry) {
         // The documents changed under the cached render, so it is stale now.
-        thumbFile(entry.id).delete()
+        invalidateThumbnail(entry.id)
         writeIndex(index.copy(entries = index.entries.filterNot { it.id == entry.id } + entry))
     }
 
