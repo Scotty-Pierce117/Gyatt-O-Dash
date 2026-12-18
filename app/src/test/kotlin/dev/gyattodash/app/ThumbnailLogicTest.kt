@@ -5,7 +5,10 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** Pure thumbnail sizing, stamp freshness and render-queue rules (issue #104). */
+/**
+ * Pure thumbnail sizing, stamp freshness, render-queue and image-cache
+ * decode rules (issues #104, #107).
+ */
 class ThumbnailLogicTest {
 
     @Test
@@ -72,6 +75,48 @@ class ThumbnailLogicTest {
         val fresh = ThumbnailRules.stampFor(fp)
         assertEquals(fp, ThumbnailRules.parseStamp(fresh))
         assertEquals(ThumbnailDecision.Fresh, ThumbnailRules.decision(fp, true, fresh))
+    }
+
+    @Test
+    fun `image cache token changes when the png is replaced`() {
+        val original = ThumbnailImageRules.cacheToken("/thumbs/a.png", 1_000L, 500L)
+        assertEquals(original, ThumbnailImageRules.cacheToken("/thumbs/a.png", 1_000L, 500L))
+        assertTrue(original != ThumbnailImageRules.cacheToken("/thumbs/a.png", 1_001L, 500L))
+        assertTrue(original != ThumbnailImageRules.cacheToken("/thumbs/a.png", 1_000L, 501L))
+        assertTrue(original != ThumbnailImageRules.cacheToken("/thumbs/b.png", 1_000L, 500L))
+    }
+
+    @Test
+    fun `decode sample size keeps the decoded longest edge at or above the row box`() {
+        // 480px row PNGs: a 100px target decodes at 120px (sample 4), not 60.
+        assertEquals(4, ThumbnailImageRules.sampleSize(480, 222, 100))
+        assertEquals(8, ThumbnailImageRules.sampleSize(222, 480, 50))
+        // Already near/under the target box: full resolution.
+        assertEquals(1, ThumbnailImageRules.sampleSize(480, 222, 300))
+        assertEquals(1, ThumbnailImageRules.sampleSize(120, 80, 300))
+        // Exact power-of-two ratios keep that power of two; non-power-of-two
+        // ratios round down to the next lower power of two.
+        assertEquals(2, ThumbnailImageRules.sampleSize(480, 222, 200))
+        assertEquals(2, ThumbnailImageRules.sampleSize(600, 200, 200))
+        // Unusable dimensions or targets never crash the decoder.
+        assertEquals(1, ThumbnailImageRules.sampleSize(0, 222, 100))
+        assertEquals(1, ThumbnailImageRules.sampleSize(480, -1, 100))
+        assertEquals(1, ThumbnailImageRules.sampleSize(480, 222, 0))
+        assertEquals(1, ThumbnailImageRules.sampleSize(480, 222, -100))
+    }
+
+    @Test
+    fun `image cache key separates entry ids and display boxes`() {
+        val base = ThumbnailImageRules.cacheKey("dash-a", 176, 100)
+        assertEquals(base, ThumbnailImageRules.cacheKey("dash-a", 176, 100))
+        assertTrue(base != ThumbnailImageRules.cacheKey("dash-a", 264, 150))
+        assertTrue(base != ThumbnailImageRules.cacheKey("dash-a", 176, 150))
+        assertTrue(base != ThumbnailImageRules.cacheKey("dash-b", 176, 100))
+        // Unusable boxes normalize rather than colliding with an empty key.
+        assertEquals(
+            ThumbnailImageRules.cacheKey("dash-a", 1, 1),
+            ThumbnailImageRules.cacheKey("dash-a", 0, -20),
+        )
     }
 
     @Test

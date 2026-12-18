@@ -171,6 +171,19 @@ class ShellLogicTest {
         assertEquals(listOf("b"), listAfterDelete(entries, "a").map { it.id })
         val restored = listAfterRestore(listOf(entry("b", "Beta")), entry("a", "Alpha"))
         assertEquals(listOf("a", "b"), restored.map { it.id })
+        // An accepted/converted row is inserted or replaced in name order
+        // without waiting for a suspending store reload (issue #107).
+        assertEquals(
+            listOf("a", "b"),
+            listAfterUpsert(listOf(entry("b", "Beta")), entry("a", "Alpha")).map { it.id },
+        )
+        assertEquals(
+            listOf(entry("a", "Alpha"), entry("b", "Beta 2")),
+            listAfterUpsert(
+                listOf(entry("a", "Alpha"), entry("b", "Beta")),
+                entry("b", "Beta 2"),
+            ),
+        )
     }
 
     @Test
@@ -187,6 +200,145 @@ class ShellLogicTest {
         assertTrue(items.any { it.label.contains("Save skill") })
         assertTrue(items.any { it.label.contains("Share skill") })
         assertTrue(items.any { it.label.contains("Paste dashboard JSON") })
+    }
+
+    @Test
+    fun `launch refresh loads unconditionally once ready while returns require a visible list`() {
+        assertFalse(LibraryRefreshPolicy.shouldLoadInitial(storeReady = false, libraryLoaded = false))
+        assertTrue(LibraryRefreshPolicy.shouldLoadInitial(storeReady = true, libraryLoaded = false))
+        assertFalse(LibraryRefreshPolicy.shouldLoadInitial(storeReady = true, libraryLoaded = true))
+
+        assertTrue(
+            LibraryRefreshPolicy.shouldRefreshOnReturn(
+                selectedTab = AppTab.Dashboards,
+                resumed = true,
+                dashboardOpen = false,
+                pasteOpen = false,
+                stagedPreview = false,
+            ),
+        )
+        assertFalse(
+            "a restored open dashboard must not double-load on return",
+            LibraryRefreshPolicy.shouldRefreshOnReturn(
+                selectedTab = AppTab.Dashboards,
+                resumed = true,
+                dashboardOpen = true,
+                pasteOpen = false,
+                stagedPreview = false,
+            ),
+        )
+        assertFalse(
+            LibraryRefreshPolicy.shouldRefreshOnReturn(
+                selectedTab = AppTab.Dashboards,
+                resumed = true,
+                dashboardOpen = false,
+                pasteOpen = true,
+                stagedPreview = false,
+            ),
+        )
+        assertFalse(
+            LibraryRefreshPolicy.shouldRefreshOnReturn(
+                selectedTab = AppTab.Dashboards,
+                resumed = true,
+                dashboardOpen = false,
+                pasteOpen = false,
+                stagedPreview = true,
+            ),
+        )
+        assertFalse(
+            LibraryRefreshPolicy.shouldRefreshOnReturn(
+                selectedTab = AppTab.Settings,
+                resumed = true,
+                dashboardOpen = false,
+                pasteOpen = false,
+                stagedPreview = false,
+            ),
+        )
+        assertFalse(
+            LibraryRefreshPolicy.shouldRefreshOnReturn(
+                selectedTab = AppTab.Dashboards,
+                resumed = false,
+                dashboardOpen = false,
+                pasteOpen = false,
+                stagedPreview = false,
+            ),
+        )
+    }
+
+    @Test
+    fun `deferred dashboard open is dropped after the user navigates away`() {
+        val snapshot = ShellNavigationSnapshot(
+            tab = AppTab.AI,
+            authoringRoute = AuthoringRoute.Home,
+            dashboardId = null,
+            pasteOpen = false,
+            stagedId = null,
+            definitionsOpen = false,
+        )
+        assertTrue(
+            snapshot.stillCurrent(
+                tab = AppTab.AI,
+                authoringRoute = AuthoringRoute.Home,
+                dashboardId = null,
+                pasteOpen = false,
+                stagedId = null,
+                definitionsOpen = false,
+            ),
+        )
+        assertFalse(
+            snapshot.stillCurrent(
+                tab = AppTab.Settings,
+                authoringRoute = AuthoringRoute.Home,
+                dashboardId = null,
+                pasteOpen = false,
+                stagedId = null,
+                definitionsOpen = false,
+            ),
+        )
+        assertFalse(
+            snapshot.stillCurrent(
+                tab = AppTab.AI,
+                authoringRoute = AuthoringRoute.Chat(
+                    conversationId = "c1",
+                    initialTarget = ConversationTarget(),
+                    token = 2,
+                ),
+                dashboardId = null,
+                pasteOpen = false,
+                stagedId = null,
+                definitionsOpen = false,
+            ),
+        )
+        assertFalse(
+            snapshot.stillCurrent(
+                tab = AppTab.AI,
+                authoringRoute = AuthoringRoute.Home,
+                dashboardId = "d1",
+                pasteOpen = false,
+                stagedId = null,
+                definitionsOpen = false,
+            ),
+        )
+        assertFalse(
+            snapshot.stillCurrent(
+                tab = AppTab.AI,
+                authoringRoute = AuthoringRoute.Home,
+                dashboardId = null,
+                pasteOpen = false,
+                stagedId = "s1",
+                definitionsOpen = false,
+            ),
+        )
+        assertFalse(
+            snapshot.stillCurrent(
+                tab = AppTab.AI,
+                authoringRoute = AuthoringRoute.Home,
+                dashboardId = null,
+                pasteOpen = true,
+                stagedId = null,
+                definitionsOpen = true,
+            ),
+        )
     }
 
     @Test

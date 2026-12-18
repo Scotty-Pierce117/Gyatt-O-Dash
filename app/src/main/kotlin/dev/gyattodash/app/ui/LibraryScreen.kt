@@ -1,6 +1,5 @@
 package dev.gyattodash.app
 
-import android.graphics.BitmapFactory
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutLinearInEasing
@@ -44,6 +43,7 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -66,6 +66,8 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -78,6 +80,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -85,6 +88,8 @@ import androidx.compose.ui.unit.dp
 import dev.gyattodash.app.ui.InfoHint
 import dev.gyattodash.decoder.EcuDefinition
 import java.io.File
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /**
  * The **Dashboards** tab (Gmail-style home, overhaul phase 1B): a large
@@ -101,6 +106,8 @@ import java.io.File
 @Composable
 fun LibraryScreen(
     entries: List<LibraryEntry>,
+    /** False while the first off-main library index read is in flight. */
+    libraryLoaded: Boolean = true,
     /** Stored definitions by id, for each row's linked family · signature. */
     definitionsById: Map<String, EcuDefinition> = emptyMap(),
     /** The one active definition; a new dashboard clones it. */
@@ -110,8 +117,8 @@ fun LibraryScreen(
     exportError: String?,
     pendingImport: PendingImport?,
     thumbnailFor: (String) -> File?,
-    /** Bumped whenever a thumbnail renderer commits a fresh PNG. */
-    thumbnailRevision: Int = 0,
+    /** Per-entry render generations, bumped when that row's PNG commits. */
+    thumbnailRevisions: Map<String, State<Int>> = emptyMap(),
     newDashboardOpen: Boolean,
     onNewDashboardOpenChange: (Boolean) -> Unit,
     onDismissExportError: () -> Unit,
@@ -200,7 +207,10 @@ fun LibraryScreen(
                     )
                 },
                 actions = {
-                    IconButton(onClick = { importMenuOpen = true }) {
+                    IconButton(
+                        onClick = { importMenuOpen = true },
+                        enabled = libraryLoaded,
+                    ) {
                         Icon(
                             Icons.Filled.MoreVert,
                             contentDescription = "Dashboards menu",
@@ -212,6 +222,7 @@ fun LibraryScreen(
                     ) {
                         DropdownMenuItem(
                             text = { Text("Import .gdash bundle…") },
+                            enabled = libraryLoaded,
                             leadingIcon = {
                                 Icon(
                                     painterResource(R.drawable.ic_upload),
@@ -289,6 +300,12 @@ fun LibraryScreen(
             )
 
             when {
+                entries.isEmpty() && !libraryLoaded -> Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    CircularProgressIndicator()
+                }
                 entries.isEmpty() -> EmptyState(onImport = onImport)
                 visible.isEmpty() -> SearchEmptyState(
                     query = query,
@@ -299,6 +316,7 @@ fun LibraryScreen(
                     contentPadding = PaddingValues(bottom = 96.dp),
                 ) {
                     items(visible, key = { it.id }) { entry ->
+                        val thumbnailRevision = thumbnailRevisions[entry.id]?.value ?: 0
                         Column(
                             modifier = Modifier.animateItem(
                                 fadeInSpec = tween(durationMillis = 180),
@@ -912,17 +930,35 @@ private fun SearchEmptyState(query: String, onClear: () -> Unit) {
  */
 @Composable
 private fun Thumbnail(id: String, thumbnailFor: (String) -> File?, revision: Int) {
-    val file = remember(id, revision) { thumbnailFor(id) }
-    val lastModified = file?.let { runCatching { it.lastModified() }.getOrNull() }
-    val bitmap = remember(file, lastModified) {
-        file?.let { runCatching { BitmapFactory.decodeFile(it.path) }.getOrNull() }
+    val lookup by rememberUpdatedState(thumbnailFor)
+    val density = LocalDensity.current
+    val targetWidth = with(density) { 88.dp.roundToPx() }
+    val targetHeight = with(density) { 50.dp.roundToPx() }
+    // Cached bitmaps show immediately on scroll/search re-entry; file checks
+    // and decoding stay on Dispatchers.IO (issue #107).
+    var bitmap by remember(id, targetWidth, targetHeight) {
+        mutableStateOf(LibraryThumbnailImages.peek(id, targetWidth, targetHeight))
     }
+    LaunchedEffect(id, revision, targetWidth, targetHeight) {
+        val request = LibraryThumbnailImages.beginLoad(id, targetWidth, targetHeight)
+        val resolve = lookup
+        bitmap = withContext(Dispatchers.IO) {
+            val file = runCatching { resolve(id) }.getOrNull()
+            if (file == null) {
+                LibraryThumbnailImages.evict(id)
+                null
+            } else {
+                LibraryThumbnailImages.load(request, file, targetWidth, targetHeight)
+            }
+        }
+    }
+    val shown = bitmap
     val shape = RoundedCornerShape(10.dp)
     val background = MaterialTheme.colorScheme.surfaceContainerHigh
 
-    if (bitmap != null) {
+    if (shown != null) {
         Image(
-            bitmap = bitmap.asImageBitmap(),
+            bitmap = shown.asImageBitmap(),
             contentDescription = null,
             modifier = Modifier
                 .size(88.dp, 50.dp)

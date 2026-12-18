@@ -45,6 +45,12 @@ internal class LibraryThumbnailRenderer(private val context: Context) {
     private var captureScheduled = false
 
     private val timeout = Runnable { finish(false) }
+    private val encodeTimeout = Runnable { finish(false) }
+
+    private fun clearTimers() {
+        main.removeCallbacks(timeout)
+        main.removeCallbacks(encodeTimeout)
+    }
 
     fun render(
         bundleJson: String,
@@ -78,7 +84,7 @@ internal class LibraryThumbnailRenderer(private val context: Context) {
     fun cancel() {
         finished = true
         callback = null
-        main.removeCallbacks(timeout)
+        clearTimers()
         disposeView()
     }
 
@@ -215,36 +221,62 @@ internal class LibraryThumbnailRenderer(private val context: Context) {
             finish(false)
             return
         }
-        var bitmap: Bitmap? = null
-        val ok = try {
-            val frame = Bitmap.createBitmap(
+        var frame: Bitmap? = null
+        val drawn = try {
+            val bitmap = Bitmap.createBitmap(
                 bitmapSize.width,
                 bitmapSize.height,
                 Bitmap.Config.ARGB_8888,
             )
-            bitmap = frame
-            val canvas = Canvas(frame)
+            frame = bitmap
+            val canvas = Canvas(bitmap)
             canvas.scale(
                 bitmapSize.width / layoutWidth.toFloat(),
                 bitmapSize.height / layoutHeight.toFloat(),
             )
             view.draw(canvas)
-            out.parentFile?.mkdirs()
-            out.outputStream().use { stream ->
-                frame.compress(Bitmap.CompressFormat.PNG, 100, stream)
-            }
+            true
         } catch (e: Exception) {
             false
-        } finally {
-            runCatching { bitmap?.recycle() }
         }
-        finish(ok)
+        if (!drawn || frame == null) {
+            runCatching { frame?.recycle() }
+            finish(false)
+            return
+        }
+        // The frame is captured; detach the software WebView before encoding so
+        // its animation loop cannot keep drawing behind the home screen.
+        disposeView()
+        // Bound the off-view PNG encode so a stalled compress cannot hold the
+        // coordinator's active ticket forever (issue #107).
+        main.postDelayed(encodeTimeout, ENCODE_TIMEOUT_MS)
+        val bitmap = frame
+        Thread({
+            val ok = try {
+                out.parentFile?.mkdirs()
+                out.outputStream().use { stream ->
+                    bitmap.compress(Bitmap.CompressFormat.PNG, 100, stream)
+                }
+            } catch (e: Exception) {
+                false
+            } finally {
+                runCatching { bitmap.recycle() }
+            }
+            main.post {
+                main.removeCallbacks(encodeTimeout)
+                if (finished) {
+                    runCatching { out.delete() }
+                } else {
+                    finish(ok)
+                }
+            }
+        }, "library-thumbnail-png").start()
     }
 
     private fun finish(ok: Boolean) {
         if (finished) return
         finished = true
-        main.removeCallbacks(timeout)
+        clearTimers()
         val done = callback
         callback = null
         disposeView()
@@ -252,7 +284,6 @@ internal class LibraryThumbnailRenderer(private val context: Context) {
     }
 
     private fun disposeView() {
-        main.removeCallbacks(timeout)
         captureScheduled = false
         target = null
         size = null
@@ -275,6 +306,7 @@ internal class LibraryThumbnailRenderer(private val context: Context) {
     private companion object {
         const val HOST_URL = "https://appassets.androidplatform.net/assets/host.html"
         const val RENDER_TIMEOUT_MS = 12_000L
+        const val ENCODE_TIMEOUT_MS = 5_000L
         const val CAPTURE_SETTLE_MS = 80L
         const val THUMBNAIL_READY_TOKEN = "thumbnail-ready"
     }

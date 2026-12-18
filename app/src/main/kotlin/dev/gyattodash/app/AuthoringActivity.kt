@@ -15,10 +15,12 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -60,11 +62,10 @@ class AuthoringActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableGyattEdgeToEdge()
-        val skill = AuthoringPack.read(this)
         val authoringRuns = (application as GyattApp).authoringRuns
         val conversations = authoringRuns.conversations
         val configStore = EncryptedAuthoringConfigStore(this)
-        val library = LibraryStore(this)
+        val library = LibraryStore(this, sweepOnInit = false)
         val settingsStore = SettingsStore(this)
         val initialSettings = settingsStore.load()
         applyGyattWindowBackground(initialSettings.dynamicColor)
@@ -77,7 +78,8 @@ class AuthoringActivity : ComponentActivity() {
             startNewChat = intent.getBooleanExtra(EXTRA_START_NEW_CHAT, false),
         )
         val hostState = AuthoringHostState(
-            skillPrompt = skill,
+            skillPrompt = null,
+            skillLoaded = false,
             store = library,
             conversations = conversations,
             configStore = configStore,
@@ -87,7 +89,17 @@ class AuthoringActivity : ComponentActivity() {
         )
         setContent {
             var settings by remember { mutableStateOf(initialSettings) }
-            var authoringConfig by remember { mutableStateOf(configStore.load()) }
+            var libraryReady by remember { mutableStateOf(false) }
+            val configBinding = rememberAuthoringConfig(configStore)
+            LaunchedEffect(library) {
+                withContext(Dispatchers.IO) { library.sweepAtLaunch() }
+                libraryReady = true
+            }
+            LaunchedEffect(hostState) {
+                val skill = withContext(Dispatchers.IO) { AuthoringPack.read(this@AuthoringActivity) }
+                hostState.skillPrompt = skill
+                hostState.skillLoaded = true
+            }
             // Settings → Definitions may be reached from a standalone prompt
             // (MainActivity), so refresh the active definition on return.
             LifecycleResumeEffect(settingsStore) {
@@ -136,15 +148,13 @@ class AuthoringActivity : ComponentActivity() {
                         settings = next
                         settingsStore.save(next)
                     },
-                    authoringConfig = authoringConfig,
-                    onAuthoringConfig = { next ->
-                        authoringConfig = next
-                        configStore.save(next)
-                    },
+                    authoringConfig = configBinding.config,
+                    onAuthoringConfig = configBinding.update,
                     active = true,
+                    libraryReady = libraryReady,
                     onClose = { finish() },
                     onSaveSkill = {
-                        val text = AuthoringPack.read(context)
+                        val text = hostState.skillPrompt
                         if (text == null) {
                             Toast.makeText(
                                 context,
@@ -165,7 +175,7 @@ class AuthoringActivity : ComponentActivity() {
                         }
                     },
                     onShareSkill = {
-                        val text = AuthoringPack.read(context)
+                        val text = hostState.skillPrompt
                         if (text == null) {
                             Toast.makeText(
                                 context,
@@ -259,6 +269,24 @@ class AuthoringActivity : ComponentActivity() {
                 putExtra(EXTRA_CURRENT_DESIGN_JSON, currentDesignJson)
             }
             if (startNewChat) putExtra(EXTRA_START_NEW_CHAT, true)
+        }
+    }
+}
+
+/** Shown while the bundled authoring skill asset is still being read off-main. */
+@Composable
+internal fun AuthoringSkillLoading() {
+    Surface(
+        modifier = Modifier.fillMaxSize(),
+        color = MaterialTheme.colorScheme.background,
+        contentColor = MaterialTheme.colorScheme.onBackground,
+    ) {
+        Column(
+            modifier = Modifier.fillMaxSize(),
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            CircularProgressIndicator()
         }
     }
 }

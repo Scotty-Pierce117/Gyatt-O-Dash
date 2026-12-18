@@ -50,7 +50,7 @@ internal sealed interface AuthoringRoute {
  * alive because the tab composition is kept alive by the shell.
  */
 internal class AuthoringHostState(
-    val skillPrompt: String?,
+    skillPrompt: String?,
     val store: LibraryStore,
     val conversations: AuthoringConversations,
     val configStore: AuthoringConfigStore,
@@ -58,7 +58,15 @@ internal class AuthoringHostState(
     initialRoute: AuthoringRoute = AuthoringRoute.Home,
     val runManager: AuthoringRunManager? = null,
     val hostKey: String = "main",
+    /** False while the off-main skill read is still in flight (issue #107). */
+    skillLoaded: Boolean = true,
 ) {
+    /** Loaded off the main thread by the in-app shell (issue #107). */
+    var skillPrompt: String? by mutableStateOf(skillPrompt)
+
+    /** True once the skill read completed (successfully or not). */
+    var skillLoaded: Boolean by mutableStateOf(skillLoaded)
+
     private var nextToken: Int = 1
 
     var route: AuthoringRoute by mutableStateOf(
@@ -153,9 +161,11 @@ internal fun AuthoringHost(
     state: AuthoringHostState,
     settings: Settings,
     onSettings: (Settings) -> Unit,
-    authoringConfig: LlmProviderConfig,
+    authoringConfig: LlmProviderConfig?,
     onAuthoringConfig: (LlmProviderConfig) -> Unit,
     active: Boolean = true,
+    /** False while launch store maintenance is still running (issue #107). */
+    libraryReady: Boolean = true,
     onClose: (() -> Unit)? = null,
     onSaveSkill: () -> Unit,
     onShareSkill: () -> Unit,
@@ -168,6 +178,10 @@ internal fun AuthoringHost(
     /** Opens Settings → Definitions from a no-active-definition prompt. */
     onOpenDefinitions: () -> Unit = {},
 ) {
+    if (!libraryReady || !state.skillLoaded) {
+        AuthoringSkillLoading()
+        return
+    }
     val skill = state.skillPrompt
     if (skill == null) {
         AuthoringSkillMissing(onClose)

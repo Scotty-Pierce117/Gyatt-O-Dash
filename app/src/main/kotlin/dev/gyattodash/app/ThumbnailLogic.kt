@@ -97,6 +97,37 @@ object ThumbnailRules {
     }
 }
 
+/**
+ * Pure rules for the library rows' decoded-thumbnail image cache (issue #107):
+ * the cache token that detects a replaced PNG and the power-of-two decode
+ * downsampling for the row's display box. Kept Android-free so both test on
+ * the JVM.
+ */
+object ThumbnailImageRules {
+    /** The identity of one cached bitmap: a replaced file gets a new token. */
+    fun cacheToken(filePath: String, lastModified: Long, byteCount: Long): String =
+        "$filePath:$lastModified:$byteCount"
+
+    /**
+     * The cache key for one row's decoded bitmap: the entry id plus the
+     * display box the bitmap is sampled for, so a density or display-size
+     * change never reuses a differently sampled bitmap.
+     */
+    fun cacheKey(id: String, targetWidthPx: Int, targetHeightPx: Int): String =
+        "$id|${targetWidthPx.coerceAtLeast(1)}x${targetHeightPx.coerceAtLeast(1)}"
+
+    /**
+     * The largest power-of-two `inSampleSize` whose decoded longest edge is
+     * still at least [targetMaxEdge]. Unusable dimensions or a target no
+     * smaller than the source decode at full resolution (1).
+     */
+    fun sampleSize(sourceWidth: Int, sourceHeight: Int, targetMaxEdge: Int): Int {
+        if (sourceWidth <= 0 || sourceHeight <= 0 || targetMaxEdge <= 0) return 1
+        val ratio = maxOf(sourceWidth, sourceHeight) / targetMaxEdge
+        return if (ratio <= 1) 1 else Integer.highestOneBit(ratio)
+    }
+}
+
 /** One queued/active thumbnail render: the entry id and the document fingerprint it renders. */
 data class ThumbnailTicket(val id: String, val fingerprint: String)
 
