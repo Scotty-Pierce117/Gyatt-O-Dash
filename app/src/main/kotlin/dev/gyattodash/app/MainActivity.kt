@@ -27,7 +27,6 @@ import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Settings
@@ -64,6 +63,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import androidx.lifecycle.Lifecycle
@@ -240,13 +240,14 @@ class MainActivity : ComponentActivity() {
 }
 
 /**
- * One row of the bottom navigation shell. Inactive tabs stay composed in a
- * zero-size box so AI chat streaming and home search state survive tab
- * switches; focus is dropped when a tab hides.
+ * One row of the bottom navigation shell. Inactive tabs stay composed so AI
+ * chat streaming and home search state survive tab switches; focus is dropped
+ * when a tab hides.
  *
- * A tab switch plays a short Material shared-axis/fade transition by keeping
- * the panel mounted while its alpha and horizontal offset animate, then
- * collapsing it back to zero size. Compose honours the system animator duration
+ * Hidden tabs stay at full size with alpha 0 and input/semantics cleared rather
+ * than collapsing to `Modifier.size(0.dp)`: measuring a whole hidden tab at
+ * zero width can hand its Material components a negative maxWidth constraint
+ * (the crash class in #105). Compose honours the system animator duration
  * scale, so reduced-motion settings collapse the transition automatically.
  */
 @Composable
@@ -266,15 +267,13 @@ private fun TabSlot(
     val startVisible = active && !enterOnFirstMount
     val visibilityAlpha = remember { Animatable(if (startVisible) 1f else 0f) }
     val slideProgress = remember { Animatable(if (startVisible) 1f else 0f) }
-    var rendered by remember { mutableStateOf(active) }
     var slideSign by remember { mutableStateOf(if (startVisible) 0 else direction) }
 
     LaunchedEffect(active) {
         if (active) {
-            if (rendered && visibilityAlpha.value >= 1f && slideProgress.value >= 1f) {
+            if (visibilityAlpha.value >= 1f && slideProgress.value >= 1f) {
                 return@LaunchedEffect
             }
-            rendered = true
             slideSign = direction
             coroutineScope {
                 launch {
@@ -297,7 +296,7 @@ private fun TabSlot(
                     )
                 }
             }
-        } else if (rendered) {
+        } else {
             slideSign = -direction
             coroutineScope {
                 launch {
@@ -319,23 +318,33 @@ private fun TabSlot(
                     )
                 }
             }
-            rendered = false
         }
     }
 
     Box(
-        modifier = if (rendered) {
-            Modifier
-                .fillMaxSize()
-                .clipToBounds()
-                .zIndex(if (active) 1f else 0f)
-                .graphicsLayer {
-                    alpha = visibilityAlpha.value
-                    translationX = (1f - slideProgress.value) * slideSign * slidePx
-                }
-        } else {
-            Modifier.size(0.dp)
-        },
+        modifier = Modifier
+            .fillMaxSize()
+            .clipToBounds()
+            .zIndex(if (active) 1f else 0f)
+            .graphicsLayer {
+                alpha = visibilityAlpha.value
+                translationX = (1f - slideProgress.value) * slideSign * slidePx
+            }
+            .then(
+                if (!active) {
+                    Modifier
+                        .clearAndSetSemantics {}
+                        .pointerInput(Unit) {
+                            awaitPointerEventScope {
+                                while (true) {
+                                    awaitPointerEvent().changes.forEach { it.consume() }
+                                }
+                            }
+                        }
+                } else {
+                    Modifier
+                },
+            ),
     ) {
         content()
     }
