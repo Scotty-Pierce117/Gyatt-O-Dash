@@ -4,8 +4,10 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
@@ -525,5 +527,582 @@ class DefinitionConversionTest {
             listOf("missing"),
             DefinitionConversion.unresolvedChannels(manifest, dash, gauges),
         )
+    }
+
+    @Test
+    fun `delete gauges removes primary and input gauges, placements and leftover references`() {
+        val source = manifest(
+            channel("rpm", "RPM", 1.0),
+            channel("oldMap", "kPa", 0.1),
+        )
+        val target = manifest(
+            channel("rpm", "RPM", 1.0),
+            channel("map", "kPa", 0.1),
+        )
+        val dash = obj(
+            """
+            {
+              "schema_version": 2,
+              "name": "Dash",
+              "pages": [
+                {"id":"main","name":"Main","items":[
+                  {"gauge_ref":"gPrimary","layout":{"x":0,"y":0,"w":1,"h":1},"channel_override":"oldMap"},
+                  {"gauge_ref":"gInput","layout":{"x":1,"y":0,"w":1,"h":1}},
+                  {"gauge_ref":"gFallback","layout":{"x":0,"y":1,"w":1,"h":1},"channel_override":"oldMap","group":"grpSource"},
+                  {"gauge_ref":"gFallback","layout":{"x":1,"y":1,"w":1,"h":1},"group":"grpKeep"}
+                ]}
+              ],
+              "groups": [
+                {"id":"grpSource","channel":"oldMap","fallbacks":["oldMap"],"warn":100,"crit":110,"members":[]},
+                {"id":"grpKeep","channel":"rpm","fallbacks":["oldMap","rpm"],"warn":100,"crit":110,"members":[]}
+              ]
+            }
+            """.trimIndent(),
+        )
+        val gauges = listOf(
+            obj(
+                """
+                {"schema_version":2,"id":"gPrimary","name":"Primary Gauge","data":{
+                  "channel":"oldMap","range":{"min":0,"max":100}}}
+                """.trimIndent(),
+            ),
+            obj(
+                """
+                {"schema_version":2,"id":"gInput","name":"Input Gauge","data":{
+                  "channel":"rpm","inputs":{"aux":{"channel":" OLDMAP ","fallbacks":["oldMap"],"range":{"min":0,"max":1}}},
+                  "range":{"min":0,"max":100}}}
+                """.trimIndent(),
+            ),
+            obj(
+                """
+                {"schema_version":2,"id":"gFallback","name":"Fallback Gauge","data":{
+                  "channel":"rpm","fallbacks":["oldMap","rpm"],
+                  "inputs":{"aux":{"channel":"rpm","fallbacks":["oldMap"]}},
+                  "range":{"min":0,"max":100}}}
+                """.trimIndent(),
+            ),
+        )
+        val plan = DefinitionConversion.plan(source, target, dash, gauges)
+        assertEquals(listOf("oldMap"), plan.unmatched.map { it.source })
+        val outcome = DefinitionConversion.apply(
+            plan,
+            dash,
+            gauges,
+            mapOf("oldMap" to DefinitionConversion.ConversionChoice.DeletedGauges),
+        )
+
+        assertEquals(1, outcome.gauges.size)
+        val keptGauge = outcome.gauges.single().jsonObject
+        assertEquals("gFallback", keptGauge["id"]!!.jsonPrimitive.content)
+        val keptData = keptGauge["data"]!!.jsonObject
+        assertEquals("rpm", keptData["channel"]!!.jsonPrimitive.content)
+        assertEquals(
+            listOf("rpm"),
+            (keptData["fallbacks"] as JsonArray).map { it.jsonPrimitive.content },
+        )
+        val keptInput = keptData["inputs"]!!.jsonObject["aux"]!!.jsonObject
+        assertEquals("rpm", keptInput["channel"]!!.jsonPrimitive.content)
+        assertFalse(keptInput.containsKey("fallbacks"))
+
+        val items = (outcome.dash["pages"] as JsonArray)[0].jsonObject["items"] as JsonArray
+        assertEquals(2, items.size)
+        val firstKept = items[0].jsonObject
+        assertEquals("gFallback", firstKept["gauge_ref"]!!.jsonPrimitive.content)
+        assertFalse(firstKept.containsKey("channel_override"))
+        assertFalse(firstKept.containsKey("group"))
+        val secondKept = items[1].jsonObject
+        assertEquals("grpKeep", secondKept["group"]!!.jsonPrimitive.content)
+
+        val groups = outcome.dash["groups"] as JsonArray
+        assertEquals(1, groups.size)
+        val keptGroup = groups[0].jsonObject
+        assertEquals("grpKeep", keptGroup["id"]!!.jsonPrimitive.content)
+        assertEquals("rpm", keptGroup["channel"]!!.jsonPrimitive.content)
+        assertEquals(
+            listOf("rpm"),
+            (keptGroup["fallbacks"] as JsonArray).map { it.jsonPrimitive.content },
+        )
+
+        assertEquals(listOf("oldMap"), outcome.summary.dropped)
+        assertEquals(listOf("Primary Gauge", "Input Gauge"), outcome.summary.deletedGauges)
+        assertTrue(outcome.summary.leftUnmapped.isEmpty())
+        assertFalse(outcome.summary.isClean())
+    }
+
+    @Test
+    fun `delete gauges keeps a fallback-only gauge and removes its fallback references`() {
+        val source = manifest(channel("rpm", "RPM", 1.0), channel("oldMap", "kPa", 0.1))
+        val target = manifest(channel("rpm", "RPM", 1.0), channel("map", "kPa", 0.1))
+        val dash = obj("""{"schema_version":2,"name":"Dash","pages":[]}""")
+        val gauges = listOf(
+            obj(
+                """
+                {"schema_version":2,"id":"gFb","name":"Fallback Gauge","data":{
+                  "channel":"rpm","fallbacks":["oldMap"],
+                  "inputs":{"aux":{"channel":"rpm","fallbacks":["oldMap"]}},
+                  "range":{"min":0,"max":100}}}
+                """.trimIndent(),
+            ),
+        )
+        val plan = DefinitionConversion.plan(source, target, dash, gauges)
+        val outcome = DefinitionConversion.apply(
+            plan,
+            dash,
+            gauges,
+            mapOf("oldMap" to DefinitionConversion.ConversionChoice.DeletedGauges),
+        )
+
+        assertEquals(1, outcome.gauges.size)
+        val data = outcome.gauges.single().jsonObject["data"]!!.jsonObject
+        assertEquals("rpm", data["channel"]!!.jsonPrimitive.content)
+        assertFalse(data.containsKey("fallbacks"))
+        assertFalse(data["inputs"]!!.jsonObject["aux"]!!.jsonObject.containsKey("fallbacks"))
+        assertEquals(listOf("oldMap"), outcome.summary.dropped)
+        assertTrue(outcome.summary.deletedGauges.isEmpty())
+        assertFalse(outcome.summary.isClean())
+
+        val usage = DefinitionConversion.usage("oldMap", dash, gauges)
+        assertTrue(usage.primaryGaugeNames.isEmpty())
+        assertEquals(listOf("Fallback Gauge"), usage.gaugeLabels)
+    }
+
+    @Test
+    fun `delete gauges with no primary binding deletes nothing and strips bindings like delete binding`() {
+        val source = manifest(channel("rpm", "RPM", 1.0), channel("oldMap", "kPa", 0.1))
+        val target = manifest(channel("rpm", "RPM", 1.0), channel("map", "kPa", 0.1))
+        val dash = obj(
+            """
+            {
+              "schema_version": 2,
+              "name": "Dash",
+              "pages": [{"id":"main","name":"Main","items":[
+                {"gauge_ref":"g1","channel_override":"oldMap"}
+              ]}],
+              "groups": [
+                {"id":"grp","channel":"rpm","fallbacks":["oldMap"],"warn":100,"crit":110,"members":[]}
+              ]
+            }
+            """.trimIndent(),
+        )
+        val gauges = listOf(
+            obj(
+                """
+                {"schema_version":2,"id":"g1","name":"RPM Gauge","data":{
+                  "channel":"rpm","fallbacks":["oldMap"],
+                  "inputs":{"aux":{"channel":"rpm","fallbacks":["oldMap"]}},
+                  "range":{"min":0,"max":100}}}
+                """.trimIndent(),
+            ),
+        )
+        val plan = DefinitionConversion.plan(source, target, dash, gauges)
+        val outcome = DefinitionConversion.apply(
+            plan,
+            dash,
+            gauges,
+            mapOf("oldMap" to DefinitionConversion.ConversionChoice.DeletedGauges),
+        )
+        val skippedOutcome = DefinitionConversion.apply(
+            plan,
+            dash,
+            gauges,
+            mapOf("oldMap" to DefinitionConversion.ConversionChoice.Skipped),
+        )
+
+        assertEquals(1, outcome.gauges.size)
+        assertEquals(skippedOutcome.gauges, outcome.gauges)
+        assertEquals(skippedOutcome.dash, outcome.dash)
+        val data = outcome.gauges.single().jsonObject["data"]!!.jsonObject
+        assertFalse(data.containsKey("fallbacks"))
+        assertFalse(data["inputs"]!!.jsonObject["aux"]!!.jsonObject.containsKey("fallbacks"))
+        val item = (outcome.dash["pages"] as JsonArray)[0].jsonObject["items"]!!
+            .let { it as JsonArray }[0].jsonObject
+        assertFalse(item.containsKey("channel_override"))
+        val group = (outcome.dash["groups"] as JsonArray)[0].jsonObject
+        assertFalse(group.containsKey("fallbacks"))
+        assertEquals("rpm", group["channel"]!!.jsonPrimitive.content)
+        assertEquals(listOf("oldMap"), outcome.summary.dropped)
+        assertTrue(outcome.summary.deletedGauges.isEmpty())
+        assertFalse(outcome.summary.isClean())
+    }
+
+    @Test
+    fun `mixed choices combine mapping, leaving unmapped, delete binding and delete gauges`() {
+        val source = manifest(
+            channel("rpm", "RPM", 1.0),
+            channel("zzOne", "kPa", 0.1),
+            channel("zzTwo", "kPa", 0.1),
+            channel("zzThree", "kPa", 0.1),
+            channel("zzFour", "kPa", 0.1),
+        )
+        val target = manifest(
+            channel("rpm", "RPM", 1.0),
+            channel("map", "kPa", 0.1),
+        )
+        val dash = obj(
+            """
+            {
+              "schema_version": 2,
+              "name": "Dash",
+              "pages": [
+                {"id":"main","name":"Main","items":[
+                  {"gauge_ref":"gDelPrimary"},
+                  {"gauge_ref":"gDelInput"},
+                  {"gauge_ref":"gMapped","channel_override":"zzOne"},
+                  {"gauge_ref":"gFallback","channel_override":"zzFour","group":"grpDeleted"},
+                  {"gauge_ref":"gFallback","channel_override":"zzThree","group":"grpMapped"}
+                ]}
+              ],
+              "groups": [
+                {"id":"grpMapped","channel":"zzOne","fallbacks":["zzFour","rpm"],"members":[]},
+                {"id":"grpSkip","channel":"zzThree","members":[]},
+                {"id":"grpDeleted","channel":"zzFour","members":[]}
+              ]
+            }
+            """.trimIndent(),
+        )
+        val gauges = listOf(
+            obj(
+                """
+                {"schema_version":2,"id":"gMapped","name":"Mapped Gauge","data":{
+                  "channel":"zzOne","fallbacks":["rpm"],"range":{"min":0,"max":100}}}
+                """.trimIndent(),
+            ),
+            obj(
+                """
+                {"schema_version":2,"id":"gSkipped","name":"Skipped Gauge","data":{
+                  "channel":"zzThree","fallbacks":["zzThree"],
+                  "inputs":{"aux":{"channel":"zzThree"}},"range":{"min":0,"max":100}}}
+                """.trimIndent(),
+            ),
+            obj(
+                """
+                {"schema_version":2,"id":"gLeft","name":"Left Gauge","data":{
+                  "channel":"zzTwo","fallbacks":["zzTwo"],"range":{"min":0,"max":100}}}
+                """.trimIndent(),
+            ),
+            obj(
+                """
+                {"schema_version":2,"id":"gDelPrimary","name":"Del Primary Gauge","data":{
+                  "channel":"zzFour","range":{"min":0,"max":100}}}
+                """.trimIndent(),
+            ),
+            obj(
+                """
+                {"schema_version":2,"id":"gDelInput","name":"Del Input Gauge","data":{
+                  "channel":"rpm","inputs":{"aux":{"channel":"zzFour"}},"range":{"min":0,"max":100}}}
+                """.trimIndent(),
+            ),
+            obj(
+                """
+                {"schema_version":2,"id":"gFallback","name":"Fallback Gauge","data":{
+                  "channel":"zzOne","fallbacks":["zzFour","rpm"],
+                  "inputs":{"aux":{"channel":"rpm","fallbacks":["zzThree","zzFour"]}},
+                  "range":{"min":0,"max":100}}}
+                """.trimIndent(),
+            ),
+        )
+        val plan = DefinitionConversion.plan(source, target, dash, gauges)
+        val outcome = DefinitionConversion.apply(
+            plan,
+            dash,
+            gauges,
+            mapOf(
+                "zzOne" to DefinitionConversion.ConversionChoice.Mapped("map"),
+                "zzTwo" to DefinitionConversion.ConversionChoice.LeftUnmapped,
+                "zzThree" to DefinitionConversion.ConversionChoice.Skipped,
+                "zzFour" to DefinitionConversion.ConversionChoice.DeletedGauges,
+            ),
+        )
+
+        assertEquals(
+            listOf(
+                "rpm" to "rpm",
+                "zzOne" to "map",
+            ),
+            outcome.summary.mapped.map { it.source to it.target },
+        )
+        assertTrue(outcome.summary.mapped.first().automatic)
+        assertFalse(outcome.summary.mapped.last().automatic)
+        assertEquals(listOf("zzTwo"), outcome.summary.leftUnmapped)
+        assertEquals(listOf("zzThree", "zzFour"), outcome.summary.dropped)
+        assertEquals(listOf("Del Primary Gauge", "Del Input Gauge"), outcome.summary.deletedGauges)
+
+        assertEquals(
+            listOf("gMapped", "gSkipped", "gLeft", "gFallback"),
+            outcome.gauges.map { it.jsonObject["id"]!!.jsonPrimitive.content },
+        )
+        val mappedData = outcome.gauges[0].jsonObject["data"]!!.jsonObject
+        assertEquals("map", mappedData["channel"]!!.jsonPrimitive.content)
+        val skippedData = outcome.gauges[1].jsonObject["data"]!!.jsonObject
+        assertFalse(skippedData.containsKey("channel"))
+        assertFalse(skippedData.containsKey("fallbacks"))
+        assertFalse(skippedData["inputs"]!!.jsonObject["aux"]!!.jsonObject.containsKey("channel"))
+        val leftData = outcome.gauges[2].jsonObject["data"]!!.jsonObject
+        assertEquals("zzTwo", leftData["channel"]!!.jsonPrimitive.content)
+        assertEquals(
+            listOf("zzTwo"),
+            (leftData["fallbacks"] as JsonArray).map { it.jsonPrimitive.content },
+        )
+        val fallbackData = outcome.gauges[3].jsonObject["data"]!!.jsonObject
+        assertEquals("map", fallbackData["channel"]!!.jsonPrimitive.content)
+        assertEquals(
+            listOf("rpm"),
+            (fallbackData["fallbacks"] as JsonArray).map { it.jsonPrimitive.content },
+        )
+        val fallbackInput = fallbackData["inputs"]!!.jsonObject["aux"]!!.jsonObject
+        assertEquals("rpm", fallbackInput["channel"]!!.jsonPrimitive.content)
+        assertFalse(fallbackInput.containsKey("fallbacks"))
+
+        val groups = outcome.dash["groups"] as JsonArray
+        assertEquals(1, groups.size)
+        val keptGroup = groups[0].jsonObject
+        assertEquals("grpMapped", keptGroup["id"]!!.jsonPrimitive.content)
+        assertEquals("map", keptGroup["channel"]!!.jsonPrimitive.content)
+        assertEquals(
+            listOf("rpm"),
+            (keptGroup["fallbacks"] as JsonArray).map { it.jsonPrimitive.content },
+        )
+
+        val items = (outcome.dash["pages"] as JsonArray)[0].jsonObject["items"] as JsonArray
+        assertEquals(3, items.size)
+        val mappedItem = items[0].jsonObject
+        assertEquals("gMapped", mappedItem["gauge_ref"]!!.jsonPrimitive.content)
+        assertEquals("map", mappedItem["channel_override"]!!.jsonPrimitive.content)
+        val strippedItem = items[1].jsonObject
+        assertEquals("gFallback", strippedItem["gauge_ref"]!!.jsonPrimitive.content)
+        assertFalse(strippedItem.containsKey("channel_override"))
+        assertFalse(strippedItem.containsKey("group"))
+        val hintKeptItem = items[2].jsonObject
+        assertEquals("grpMapped", hintKeptItem["group"]!!.jsonPrimitive.content)
+        assertFalse(hintKeptItem.containsKey("channel_override"))
+    }
+
+    @Test
+    fun `diffFor compares manual targets case-insensitively and returns null when missing or equal`() {
+        val source = manifest(
+            channel("map", "kPa", 0.1),
+            channel("coolant", "C", 1.0, 0.0),
+            channel("rpm", "RPM", 1.0),
+        )
+        val target = manifest(
+            channel("MAP", "PSI", 0.1),
+            channel("coolant", "C", 0.1, -40.0),
+            channel("RPM", "RPM", 1.0),
+        )
+
+        val unitsDiff = DefinitionConversion.diffFor(source, target, "map", "map")
+        assertNotNull(unitsDiff)
+        assertEquals("kPa", unitsDiff!!.sourceUnits)
+        assertEquals("PSI", unitsDiff.targetUnits)
+        assertTrue(unitsDiff.unitsDiffer)
+        assertFalse(unitsDiff.scaleDiffers)
+
+        val scaleDiff = DefinitionConversion.diffFor(source, target, " COOLANT ", "coolant")
+        assertNotNull(scaleDiff)
+        assertFalse(scaleDiff!!.unitsDiffer)
+        assertTrue(scaleDiff.scaleDiffers)
+        assertEquals(1.0, scaleDiff.sourceScale)
+        assertEquals(0.1, scaleDiff.targetScale)
+        assertEquals(0.0, scaleDiff.sourceTranslate)
+        assertEquals(-40.0, scaleDiff.targetTranslate)
+
+        assertNull(DefinitionConversion.diffFor(source, target, "rpm", "rpm"))
+        assertNull(DefinitionConversion.diffFor(source, target, "missing", "map"))
+        assertNull(DefinitionConversion.diffFor(source, target, "map", "missing"))
+        assertNull(DefinitionConversion.diffFor(source, target, "  ", "map"))
+    }
+
+    @Test
+    fun `usage reports distinct affected gauges, groups, override count and primary gauges`() {
+        val dash = obj(
+            """
+            {
+              "schema_version": 2,
+              "name": "Dash",
+              "groups": [
+                {"id":"grpA","channel":"oldMap","fallbacks":[]},
+                {"id":"grpB","channel":"rpm","fallbacks":["OLDmap"]},
+                {"id":"grpC","channel":"rpm"},
+                {"id":"grpA","channel":"oldMap"},
+                {"channel":"oldMap"}
+              ],
+              "pages": [
+                {"id":"p1","items":[
+                  {"channel_override":"oldMap"},
+                  {"channel_override":" OLDMAP "},
+                  {"channel_override":"rpm"},
+                  {"gauge_ref":"g1"}
+                ]},
+                {"id":"p2","items":[
+                  {"channel_override":"oldMap"}
+                ]}
+              ]
+            }
+            """.trimIndent(),
+        )
+        val gauges = listOf(
+            obj(
+                """
+                {"schema_version":2,"id":"g1","name":"Primary One","data":{
+                  "channel":"oldMap","range":{"min":0,"max":100}}}
+                """.trimIndent(),
+            ),
+            obj(
+                """
+                {"schema_version":2,"id":"g2","name":"  Input Gauge  ","data":{
+                  "channel":"rpm","inputs":{"aux":{"channel":" OLDMAP "}}}}
+                """.trimIndent(),
+            ),
+            obj(
+                """
+                {"schema_version":2,"id":"g3","name":"Fallback Only","data":{
+                  "channel":"rpm","fallbacks":["oldMap"]}}
+                """.trimIndent(),
+            ),
+            obj(
+                """
+                {"schema_version":2,"id":"g4","name":"   ","data":{
+                  "channel":"rpm","fallbacks":["rpm"],
+                  "inputs":{"aux":{"channel":"rpm","fallbacks":["oldmap"]}}}}
+                """.trimIndent(),
+            ),
+            obj(
+                """
+                {"schema_version":2,"id":"g5","name":"Unrelated","data":{
+                  "channel":"rpm"}}
+                """.trimIndent(),
+            ),
+            obj(
+                """
+                {"schema_version":2,"id":"g6","name":"Primary One","data":{
+                  "channel":"oldMap"}}
+                """.trimIndent(),
+            ),
+        )
+
+        val usage = DefinitionConversion.usage("oldMap", dash, gauges)
+
+        assertEquals(
+            listOf("Primary One", "Input Gauge", "Fallback Only", "g4"),
+            usage.gaugeLabels,
+        )
+        assertEquals(listOf("grpA", "grpB"), usage.groupIds)
+        assertEquals(3, usage.overrideCount)
+        assertEquals(listOf("Primary One", "Input Gauge"), usage.primaryGaugeNames)
+        assertEquals(
+            DefinitionConversion.ChannelUsage(emptyList(), emptyList(), 0, emptyList()),
+            DefinitionConversion.usage("missing", dash, gauges),
+        )
+        assertEquals(
+            DefinitionConversion.ChannelUsage(emptyList(), emptyList(), 0, emptyList()),
+            DefinitionConversion.usage("  ", dash, gauges),
+        )
+    }
+
+    @Test
+    fun `summary labels deleted gauges in document order and handles missing ids gracefully`() {
+        val source = manifest(channel("rpm", "RPM", 1.0), channel("oldMap", "kPa", 0.1))
+        val target = manifest(channel("rpm", "RPM", 1.0), channel("map", "kPa", 0.1))
+        val dash = obj(
+            """
+            {
+              "schema_version": 2,
+              "name": "Dash",
+              "pages": [{"id":"main","items":[
+                {"gauge_ref":"g1"},
+                {"gauge_ref":"id-two"},
+                {"gauge_ref":"id-three"},
+                {"gauge_ref":"kept-id"},
+                {"gauge_ref":"unrelated"},
+                {"layout":{"x":0,"y":0,"w":1,"h":1}}
+              ]}]
+            }
+            """.trimIndent(),
+        )
+        val gauges = listOf(
+            obj("""{"schema_version":2,"id":"g1","name":"  Named Gauge  ","data":{"channel":"oldMap"}}"""),
+            obj("""{"schema_version":2,"id":"id-two","name":"   ","data":{"channel":"oldMap"}}"""),
+            obj("""{"schema_version":2,"id":"id-three","data":{"channel":"oldMap"}}"""),
+            obj("""{"schema_version":2,"name":"No Id Gauge","data":{"channel":"oldMap"}}"""),
+            obj("""{"schema_version":2,"id":"kept-id","name":"Kept Gauge","data":{"channel":"rpm"}}"""),
+        )
+        val plan = DefinitionConversion.plan(source, target, dash, gauges)
+        val outcome = DefinitionConversion.apply(
+            plan,
+            dash,
+            gauges,
+            mapOf("oldMap" to DefinitionConversion.ConversionChoice.DeletedGauges),
+        )
+
+        assertEquals(1, outcome.gauges.size)
+        assertEquals("kept-id", outcome.gauges.single().jsonObject["id"]!!.jsonPrimitive.content)
+        assertEquals(
+            listOf("Named Gauge", "id-two", "id-three", "No Id Gauge"),
+            outcome.summary.deletedGauges,
+        )
+        assertEquals(listOf("oldMap"), outcome.summary.dropped)
+        assertFalse(outcome.summary.isClean())
+
+        val items = (outcome.dash["pages"] as JsonArray)[0].jsonObject["items"] as JsonArray
+        assertEquals(3, items.size)
+        assertEquals("kept-id", items[0].jsonObject["gauge_ref"]!!.jsonPrimitive.content)
+        assertEquals("unrelated", items[1].jsonObject["gauge_ref"]!!.jsonPrimitive.content)
+        assertFalse(items[2].jsonObject.containsKey("gauge_ref"))
+    }
+
+    @Test
+    fun `summary is clean only without left unmapped, dropped or deleted gauges and stays three-arg compatible`() {
+        val clean = DefinitionConversion.ConversionSummary(emptyList(), emptyList(), emptyList())
+        assertTrue(clean.deletedGauges.isEmpty())
+        assertTrue(clean.isClean())
+        assertFalse(
+            DefinitionConversion.ConversionSummary(emptyList(), listOf("map"), emptyList()).isClean(),
+        )
+        assertFalse(
+            DefinitionConversion.ConversionSummary(emptyList(), emptyList(), listOf("map")).isClean(),
+        )
+        assertFalse(
+            DefinitionConversion.ConversionSummary(
+                emptyList(),
+                emptyList(),
+                emptyList(),
+                listOf("Gauge"),
+            ).isClean(),
+        )
+    }
+
+    @Test
+    fun `delete binding choice Skipped keeps gauges and strips bindings without deleting documents`() {
+        val source = manifest(channel("oldMap", "kPa", 0.1))
+        val target = manifest(channel("map", "kPa", 0.1))
+        val dash = obj(
+            """
+            {"schema_version":2,"name":"Dash","pages":[
+              {"id":"main","items":[{"gauge_ref":"g1","channel_override":"oldMap"}]}
+            ]}
+            """.trimIndent(),
+        )
+        val gauges = listOf(
+            gauge("oldMap", """"fallbacks":["oldMap"],"""),
+        )
+        val plan = DefinitionConversion.plan(source, target, dash, gauges)
+        val outcome = DefinitionConversion.apply(
+            plan,
+            dash,
+            gauges,
+            mapOf("oldMap" to DefinitionConversion.ConversionChoice.Skipped),
+        )
+
+        assertEquals(1, outcome.gauges.size)
+        val data = outcome.gauges.single().jsonObject["data"]!!.jsonObject
+        assertFalse(data.containsKey("channel"))
+        assertFalse(data.containsKey("fallbacks"))
+        val items = (outcome.dash["pages"] as JsonArray)[0].jsonObject["items"] as JsonArray
+        assertEquals(1, items.size)
+        assertEquals("g1", items[0].jsonObject["gauge_ref"]!!.jsonPrimitive.content)
+        assertFalse(items[0].jsonObject.containsKey("channel_override"))
+        assertEquals(listOf("oldMap"), outcome.summary.dropped)
+        assertTrue(outcome.summary.deletedGauges.isEmpty())
+        assertFalse(outcome.summary.isClean())
     }
 }
