@@ -59,6 +59,18 @@ private data class LoadedDefinitions(
     val status: DefinitionUpdateStatus,
 )
 
+private fun reviewedPendingIni(
+    fileName: String,
+    text: String,
+    expected: String?,
+    definitions: List<EcuDefinition>,
+): PendingIni = PendingIni(
+    fileName = fileName,
+    text = text,
+    result = DefinitionImport.review(text, definitions, expected),
+    expectedSignature = expected,
+)
+
 /** A scanned `.zip` waiting for the user to choose one of its `.ini` entries. */
 private data class PendingPackage(
     val fileName: String,
@@ -189,12 +201,7 @@ internal fun DefinitionsFlow(
                             is PickedDefinitionFile.Ini -> {
                                 val text = IniDefinitionParser.decodeBytes(picked.bytes)
                                 val all = definitions.definitions(includeHidden = true)
-                                PendingIni(
-                                    picked.fileName,
-                                    text,
-                                    DefinitionImport.review(text, all, expected),
-                                    expected,
-                                )
+                                reviewedPendingIni(picked.fileName, text, expected, all)
                             }
                             is PickedDefinitionFile.Zip -> PendingPackage(
                                 fileName = picked.fileName,
@@ -245,15 +252,11 @@ internal fun DefinitionsFlow(
                             is PackageReadResult.Failed -> error(read.message)
                             is PackageReadResult.Ok -> {
                                 val all = definitions.definitions(includeHidden = true)
-                                PendingIni(
-                                    fileName = candidate.fileName,
-                                    text = read.text,
-                                    result = DefinitionImport.review(
-                                        read.text,
-                                        all,
-                                        pkg.expectedSignature,
-                                    ),
-                                    expectedSignature = pkg.expectedSignature,
+                                reviewedPendingIni(
+                                    candidate.fileName,
+                                    read.text,
+                                    pkg.expectedSignature,
+                                    all,
                                 )
                             }
                         }
@@ -266,7 +269,7 @@ internal fun DefinitionsFlow(
                     importError = null
                     pendingIni = pending
                 }.onFailure { failure ->
-                    packageError = failure.message ?: "The .ini could not be read from the package."
+                    packageError = failure.message ?: "The .ini could not be read from the firmware package."
                 }
             }
         }

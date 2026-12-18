@@ -126,7 +126,7 @@ class DefinitionWizardLogicTest {
     fun `release list hides unsupported model and release pairs`() {
         assertTrue(MegaSquirtPackages.models.isNotEmpty())
         for (model in MegaSquirtPackages.models) {
-            val listed = DefinitionWizardLogic.releasesFor(model)
+            val listed = MegaSquirtPackages.releasesFor(model)
             assertEquals(
                 "releases for $model must be exactly the supported ones",
                 MegaSquirtPackages.releases.filter { it.supports(model) }.map { it.key }.toSet(),
@@ -136,7 +136,7 @@ class DefinitionWizardLogicTest {
         }
         assertTrue(
             "no release is offered before a model is chosen",
-            DefinitionWizardLogic.releasesFor(null).isEmpty(),
+            MegaSquirtPackages.releasesFor(null).isEmpty(),
         )
     }
 
@@ -194,7 +194,7 @@ class DefinitionWizardLogicTest {
     @Test
     fun `expected ini helper follows curated mapping and shortcut context has none`() {
         val (model, release) = expectedPair()
-        val names = DefinitionWizardLogic.expectedIniNames(release.key, model)
+        val names = MegaSquirtPackages.expectedIniNames(release.key, model)
         assertTrue(names.isNotEmpty())
         assertEquals(
             MegaSquirtPackages.expectedIniNames(release.key, model),
@@ -218,7 +218,7 @@ class DefinitionWizardLogicTest {
     @Test
     fun `guided navigation back chain walks review definition package controller then exit`() {
         val (model, release) = expectedPair()
-        val expected = DefinitionWizardLogic.expectedIniNames(release.key, model).first()
+        val expected = MegaSquirtPackages.expectedIniNames(release.key, model).first()
         var state = DefinitionWizardLogic.selectRelease(
             DefinitionWizardLogic.selectModel(DefinitionWizardState.EMPTY, model),
             release.key,
@@ -263,7 +263,7 @@ class DefinitionWizardLogicTest {
     @Test
     fun `definition step cannot advance without a candidate selection`() {
         val (model, release) = expectedPair()
-        val expected = DefinitionWizardLogic.expectedIniNames(release.key, model).first()
+        val expected = MegaSquirtPackages.expectedIniNames(release.key, model).first()
         val base = DefinitionWizardLogic.selectRelease(
             DefinitionWizardLogic.selectModel(DefinitionWizardState.EMPTY, model),
             release.key,
@@ -342,7 +342,7 @@ class DefinitionWizardLogicTest {
     @Test
     fun `package auto-select preselects unique expected match and leaves zero or ambiguous matches unselected`() {
         val (model, release) = expectedPair()
-        val expected = DefinitionWizardLogic.expectedIniNames(release.key, model).first()
+        val expected = MegaSquirtPackages.expectedIniNames(release.key, model).first()
         val base = DefinitionWizardLogic.selectRelease(
             DefinitionWizardLogic.selectModel(DefinitionWizardState.EMPTY, model),
             release.key,
@@ -424,7 +424,7 @@ class DefinitionWizardLogicTest {
 
         // Shortcut context ignores any preserved model/release expected filenames.
         val (model, release) = expectedPair()
-        val expected = DefinitionWizardLogic.expectedIniNames(release.key, model).first()
+        val expected = MegaSquirtPackages.expectedIniNames(release.key, model).first()
         val shortcutWithContext = DefinitionWizardLogic.applyPickedZip(
             DefinitionWizardLogic.selectRelease(
                 DefinitionWizardLogic.selectModel(DefinitionWizardState.EMPTY, model),

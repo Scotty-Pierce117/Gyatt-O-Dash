@@ -242,6 +242,36 @@ class MegaSquirtPackagesTest {
     }
 
     @Test
+    fun `a single-model release prefill names the model and expected ini file`() {
+        val onlyModel = MegaSquirtRelease(
+            key = "custom-1",
+            family = EcuFamily.MS3,
+            version = "1",
+            label = "MS3 1",
+            pageUrl = "https://www.msextra.com/download/custom/",
+            signatures = listOf("MS3 Format 9999.00P"),
+            expectedIniByModel = mapOf(MegaSquirtModel.MS3_PRO to listOf("ms3pro.ini")),
+        )
+        val prefill = MegaSquirtPackages.prefillForConnectedSignature(
+            "MS3 Format 9999.00P",
+            table = listOf(onlyModel),
+        )
+        assertNotNull(prefill)
+        assertEquals("custom-1", prefill.release.key)
+        assertEquals(MegaSquirtModel.MS3_PRO, prefill.model)
+        assertEquals(listOf("ms3pro.ini"), prefill.expectedIniNames)
+
+        val ambiguous = onlyModel.copy(signatures = emptyList())
+            .let { release ->
+                listOf(
+                    release.copy(key = "dup-a", signatures = listOf("MS3 Format 8888.00P")),
+                    release.copy(key = "dup-b", signatures = listOf("MS3 Format 8888.00P")),
+                )
+            }
+        assertNull(MegaSquirtPackages.prefillForConnectedSignature("MS3 Format 8888.00P", table = ambiguous))
+    }
+
+    @Test
     fun `unknown or blank connected signatures have no prefill`() {
         assertNull(MegaSquirtPackages.prefillForConnectedSignature(null))
         assertNull(MegaSquirtPackages.prefillForConnectedSignature(""))

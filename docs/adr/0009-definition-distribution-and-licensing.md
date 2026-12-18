@@ -2,7 +2,7 @@
 
 > **Amended by the definition wizard (Dec 2026):** the app links to the vendor's firmware-package page and reads the user's own downloaded **firmware package** archive (`.zip`) or `.ini` on device; it still never hosts, bundles or redistributes MegaSquirt definitions.
 
-The app wants definitions for rusEFI, FOME, Speeduino and MegaSquirt MS2/MS3 out of the box, but the files are not equally redistributable. Speeduino's `speeduino.ini` is GPL-2.0, the same licence family as this app, so it ships bundled. rusEFI and FOME definitions are GPL-3.0 with additional terms, which a GPL-2.0-only APK should not redistribute, so the app fetches them from upstream at runtime (rusEFI publishes signature-addressed files at `rusefi.com/online/ini/`). MegaSquirt MS2/MS3 definitions are proprietary and explicitly not redistributable outside MegaSquirt hardware sales, so the app only links to the firmware package and imports the user's own `.ini`. A connected ECU's reported **signature** drives lookup and download where upstream publishes a signature-addressed file; it never supplies the file itself.
+The app wants definitions for rusEFI, FOME, Speeduino and MegaSquirt MS2/MS3 out of the box, but the files are not equally redistributable. Speeduino's `speeduino.ini` is GPL-2.0, the same licence family as this app, so it ships bundled. rusEFI and FOME definitions are GPL-3.0 with additional terms, which a GPL-2.0-only APK should not redistribute, so the app fetches them from upstream at runtime (rusEFI publishes signature-addressed files at `rusefi.com/online/ini/`). MegaSquirt MS2/MS3 definitions are proprietary and explicitly not redistributable outside MegaSquirt hardware sales, so the app only links to the firmware package and reads the user's own downloaded `.zip` or `.ini` on device. A connected ECU's reported **signature** drives lookup and download where upstream publishes a signature-addressed file; it never supplies the file itself.
 
 ## Considered Options
 
@@ -13,6 +13,6 @@ The app wants definitions for rusEFI, FOME, Speeduino and MegaSquirt MS2/MS3 out
 ## Consequences
 
 - The APK carries only GPL-2.0-compatible definition data (Speeduino), with its licence and attribution in `NOTICE.md`.
-- The definition catalogue is a mix of one-tap downloads (open families) and external firmware-package links (MS2/MS3); the manifest that drives update badges lists only what may be fetched.
+- The definition catalogue offers one-tap downloads (open families) and a MegaSquirt MS2/MS3 **definition wizard** that links to the official release page and reads the user's own firmware package; the manifest that drives update badges lists only what may be fetched.
 - Every definition records its family, signature, source URL or import origin and licence, so provenance is visible in the detail sheet and About notices.
 - rusEFI/FOME remain available to every user without the app hosting or redistributing their files.

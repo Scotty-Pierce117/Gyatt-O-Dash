@@ -1,4 +1,4 @@
-﻿package dev.gyattodash.app
+package dev.gyattodash.app
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -34,7 +34,6 @@ import androidx.compose.ui.unit.dp
 import dev.gyattodash.app.ui.InfoHint
 import dev.gyattodash.decoder.CatalogueDownloadState
 import dev.gyattodash.decoder.CatalogueEntry
-import dev.gyattodash.decoder.CatalogueEntryKind
 import dev.gyattodash.decoder.DefinitionAcquisition
 import dev.gyattodash.decoder.DefinitionCatalogue
 import dev.gyattodash.decoder.DefinitionCatalogueDownloader
@@ -198,8 +197,8 @@ private fun MegaSquirtWizardCard(onOpenDefinitionWizard: () -> Unit) {
             }
             Spacer(Modifier.height(6.dp))
             Text(
-                "Guided setup suggests your firmware package and reads its .ini on device. " +
-                    "Not hosted or distributed with this app.",
+                "The definition wizard suggests your firmware package and reads its .ini on " +
+                    "device. Not hosted or distributed with this app.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -263,10 +262,7 @@ private fun CatalogueEntryCard(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Spacer(Modifier.height(10.dp))
-            when (entry.kind) {
-                is CatalogueEntryKind.Download -> DownloadEntryActions(state, onDownload, onCancel)
-                else -> Unit
-            }
+            DownloadEntryActions(state, onDownload, onCancel)
         }
     }
 }

@@ -185,21 +185,10 @@ internal sealed interface DefinitionWizardFinish {
  */
 internal object DefinitionWizardLogic {
 
-    fun modelsFor(family: EcuFamily): List<MegaSquirtModel> =
-        MegaSquirtPackages.modelsFor(family)
-
-    fun releasesFor(model: MegaSquirtModel?): List<MegaSquirtRelease> =
-        if (model == null) emptyList() else MegaSquirtPackages.releasesFor(model)
-
-    fun release(key: String?): MegaSquirtRelease? = MegaSquirtPackages.release(key)
-
     /** The curated expected `.ini` names for the current guided context. */
     fun expectedIniNames(state: DefinitionWizardState): List<String> =
         if (state.storageShortcut) emptyList()
-        else expectedIniNames(state.releaseKey, state.model)
-
-    fun expectedIniNames(releaseKey: String?, model: MegaSquirtModel?): List<String> =
-        MegaSquirtPackages.expectedIniNames(releaseKey, model)
+        else MegaSquirtPackages.expectedIniNames(state.releaseKey, state.model)
 
     /** Suggested package line: the curated filename, or the release label when unknown. */
     fun packageHint(release: MegaSquirtRelease?): String = when {

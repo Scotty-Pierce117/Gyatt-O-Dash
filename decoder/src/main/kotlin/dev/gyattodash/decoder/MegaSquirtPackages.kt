@@ -186,10 +186,13 @@ object MegaSquirtPackages {
      * metadata (trimmed, case-insensitive). Returns a prefill only when exactly
      * one release declares it.
      */
-    fun prefillForConnectedSignature(signature: String?): MegaSquirtPrefill? {
+    fun prefillForConnectedSignature(
+        signature: String?,
+        table: List<MegaSquirtRelease> = releases,
+    ): MegaSquirtPrefill? {
         val clean = signature?.trim().orEmpty()
         if (clean.isEmpty()) return null
-        val matched = releases.filter { release ->
+        val matched = table.filter { release ->
             release.signatures.any { DefinitionMatching.sameSignature(it, clean) }
         }
         val release = matched.singleOrNull() ?: return null

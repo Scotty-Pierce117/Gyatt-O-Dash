@@ -173,10 +173,10 @@ internal fun DefinitionWizard(
                             IniDefinitionParser.decodeBytes(file.bytes)
                     }
                     is PickedDefinitionFile.Zip -> {
-                        val path = selectedPath ?: error("Choose a .ini file from the package.")
+                        val path = selectedPath ?: error("Choose a .ini file from the firmware package.")
                         val candidate = state.candidates.firstOrNull { it.entryPath == path }
                             ?: file.candidates.firstOrNull { it.entryPath == path }
-                            ?: error("The selected .ini is no longer in the package.")
+                            ?: error("The selected .ini is no longer in the firmware package.")
                         when (val read = FirmwarePackage.readIni(file.bytes, path)) {
                             is PackageReadResult.Failed -> error(read.message)
                             is PackageReadResult.Ok -> {
@@ -346,10 +346,10 @@ internal fun DefinitionWizard(
                         onClick = { onState(DefinitionWizardLogic.next(state)) },
                     )
                     DefinitionWizardStep.PACKAGE -> WizardBottomBar(
-                        actionLabel = "Select downloaded package",
+                        actionLabel = "Select downloaded firmware package",
                         busy = pickBusy,
                         busyLabel = "Reading file…",
-                        enabled = DefinitionWizardLogic.release(state.releaseKey) != null,
+                        enabled = MegaSquirtPackages.release(state.releaseKey) != null,
                         onClick = { launchPicker(false) },
                     )
                     DefinitionWizardStep.DEFINITION -> WizardBottomBar(
@@ -406,6 +406,7 @@ internal fun DefinitionWizard(
                     pickBusy = pickBusy,
                     pickError = pickError,
                     pageError = pageError,
+                    onPickFromStorage = { launchPicker(true) },
                     onOpenFirmwarePage = { url ->
                         pageError = null
                         val opened = runCatching {
@@ -780,7 +781,7 @@ private fun WizardModelGroups(
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         for (family in listOf(EcuFamily.MS3, EcuFamily.MS2)) {
-            val models = DefinitionWizardLogic.modelsFor(family)
+            val models = MegaSquirtPackages.modelsFor(family)
             if (models.isEmpty()) continue
             Surface(
                 modifier = Modifier.fillMaxWidth(),
@@ -832,8 +833,8 @@ private fun WizardConnectedCard(
                 InfoHint(
                     title = "Connected ECU prefill",
                     detail = "Reads the live link's signature when available, otherwise " +
-                        "opens the transport briefly. A curated match prefills the family, " +
-                        "release and model when unambiguous; the choices stay overridable.",
+                        "opens the transport briefly. A curated match prefills the family " +
+                        "and matching release; the choices stay overridable.",
                 )
             }
             val signature = state.connectedSignature
@@ -852,10 +853,11 @@ private fun WizardConnectedCard(
                     fontFamily = FontFamily.Monospace,
                 )
                 val prefill = MegaSquirtPackages.prefillForConnectedSignature(signature)
+                val knownFamily = DefinitionWizardLogic.knownFamily(signature)
                 val status = when {
                     prefill != null -> "Recognized: ${prefill.family.label} · ${prefill.release.label}"
-                    DefinitionWizardLogic.knownFamily(signature) != null ->
-                        "Detected ${DefinitionWizardLogic.knownFamily(signature)!!.label}; " +
+                    knownFamily != null ->
+                        "Detected ${knownFamily.label}; " +
                             "signature is not in the curated release table."
                     else -> "Signature is not in the curated release table."
                 }
@@ -914,7 +916,7 @@ private fun WizardReleaseList(
         )
         return
     }
-    val releases = DefinitionWizardLogic.releasesFor(model)
+    val releases = MegaSquirtPackages.releasesFor(model)
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -932,7 +934,7 @@ private fun WizardReleaseList(
                 title = "Firmware release",
                 detail = "Only stable releases whose curated metadata supports the " +
                     "selected controller are listed. Development, alpha and pre-release " +
-                    "packages are excluded.",
+                    "builds are excluded.",
             )
         }
         if (releases.isEmpty()) {
@@ -969,9 +971,10 @@ private fun WizardPackageStep(
     pickBusy: Boolean,
     pickError: String?,
     pageError: String?,
+    onPickFromStorage: () -> Unit,
     onOpenFirmwarePage: (String) -> Unit,
 ) {
-    val release = DefinitionWizardLogic.release(state.releaseKey)
+    val release = MegaSquirtPackages.release(state.releaseKey)
     WizardScrollBody {
         WizardProgressHeader(DefinitionWizardStep.PACKAGE, detail = release?.label)
         Surface(
@@ -1028,6 +1031,16 @@ private fun WizardPackageStep(
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = onPickFromStorage, enabled = !pickBusy) {
+                Text("Select file from storage")
+            }
+            InfoHint(
+                title = "Select file from storage",
+                detail = "Skips the guided firmware package steps for a file you already " +
+                    "have: a single .ini goes to Review, a .zip lists its .ini files.",
+            )
+        }
         if (pickBusy) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
@@ -1051,7 +1064,7 @@ private fun WizardDefinitionStep(
         WizardProgressHeader(DefinitionWizardStep.DEFINITION, detail = state.pickedFileName)
         val contextLine = buildString {
             append(state.pickedFileName ?: "Firmware package")
-            DefinitionWizardLogic.release(state.releaseKey)?.let { append(" · ${it.label}") }
+            MegaSquirtPackages.release(state.releaseKey)?.let { append(" · ${it.label}") }
         }
         Text(
             contextLine,
@@ -1070,16 +1083,20 @@ private fun WizardDefinitionStep(
                 Text("Choose another .ini")
             }
         } else {
-            val expectedMatches = state.candidates.count { candidate ->
+            val expectedCandidates = state.candidates.filter { candidate ->
                 expected.any { it.equals(candidate.fileName, ignoreCase = true) }
             }
+            val expectedMatches = expectedCandidates.count { it.error == null }
             val notice = when {
                 expected.isNotEmpty() && expectedMatches > 1 ->
                     "Several .ini files match ${expected.joinToString(" or ")}. " +
                         "Choose the .ini to import."
-                expected.isNotEmpty() ->
-                    "Expected ${expected.joinToString(" or ")} was not found in this package. " +
+                expected.isNotEmpty() && expectedCandidates.any { it.error != null } ->
+                    "Expected ${expected.joinToString(" or ")} could not be read. " +
                         "Choose the .ini to import."
+                expected.isNotEmpty() ->
+                    "Expected ${expected.joinToString(" or ")} was not found in this " +
+                        "firmware package. Choose the .ini to import."
                 state.storageShortcut && state.connectedSignature != null ->
                     "No single .ini matches the connected ECU signature. Choose the .ini to import."
                 else -> "The .ini could not be chosen automatically. Choose the .ini to import."
@@ -1098,7 +1115,7 @@ private fun WizardDefinitionStep(
             }
             val candidates = state.candidates
             if (candidates.isEmpty()) {
-                ErrorSurface("The package has no .ini files to choose from.")
+                ErrorSurface("The firmware package has no .ini files to choose from.")
             } else {
                 for (candidate in candidates) {
                     PackageCandidateRow(
@@ -1123,7 +1140,7 @@ private fun WizardDefinitionStep(
                 )
                 InfoHint(
                     title = "Storage import",
-                    detail = "Every .ini in the package is listed. Entries missing a " +
+                    detail = "Every .ini in the firmware package is listed. Entries missing a " +
                         "signature or unparseable stay selectable and show their refusal " +
                         "reason on Review; a connected-ECU mismatch needs explicit confirmation.",
                 )
@@ -1151,7 +1168,7 @@ private fun WizardCandidateSheet(
         ) {
             Text("Choose .ini file", style = MaterialTheme.typography.titleLarge)
             Text(
-                "${candidates.size} .ini files in the package",
+                "${candidates.size} .ini files in the firmware package",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

@@ -304,6 +304,17 @@ class FirmwarePackageTest {
     }
 
     @Test
+    fun `autoSelect guided mode never auto-picks an unreadable expected entry`() {
+        val expectedButBroken = listOf(
+            candidate("firmware/ms3.ini", null, error = "No [MegaTune] signature line."),
+            candidate("firmware/ms3pro.ini", "MS3 Format 0601.16P"),
+        )
+        assertNull(
+            PackageSelection.autoSelect(expectedButBroken, expectedIniNames = listOf("ms3.ini")),
+        )
+    }
+
+    @Test
     fun `autoSelect guided mode returns null on ambiguous filename matches`() {
         val duplicates = listOf(
             candidate("one/ms3.ini", "MS3 Format 0601.16P"),

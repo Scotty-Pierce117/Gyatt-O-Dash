@@ -107,7 +107,7 @@ internal fun readPickedDefinitionFile(
         is PackageScanResult.Failed -> error(scanned.message)
         is PackageScanResult.Ok -> {
             if (scanned.candidates.isEmpty()) {
-                error("No .ini files were found in the package.")
+                error("No .ini files were found in the firmware package.")
             }
             PickedDefinitionFile.Zip(
                 fileName = fileName,
@@ -115,7 +115,6 @@ internal fun readPickedDefinitionFile(
                 candidates = scanned.candidates,
             )
         }
-        else -> error("The package could not be read.")
     }
 }
 
