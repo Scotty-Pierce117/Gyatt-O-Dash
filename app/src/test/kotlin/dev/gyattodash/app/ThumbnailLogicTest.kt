@@ -75,6 +75,31 @@ class ThumbnailLogicTest {
     }
 
     @Test
+    fun `image cache token changes when the png is replaced`() {
+        val original = ThumbnailImageRules.cacheToken("/thumbs/a.png", 1_000L, 500L)
+        assertEquals(original, ThumbnailImageRules.cacheToken("/thumbs/a.png", 1_000L, 500L))
+        assertTrue(original != ThumbnailImageRules.cacheToken("/thumbs/a.png", 1_001L, 500L))
+        assertTrue(original != ThumbnailImageRules.cacheToken("/thumbs/a.png", 1_000L, 501L))
+        assertTrue(original != ThumbnailImageRules.cacheToken("/thumbs/b.png", 1_000L, 500L))
+    }
+
+    @Test
+    fun `decode sample size keeps the decoded longest edge at or above the row box`() {
+        // 480px row PNGs: a 100px target decodes at 120px (sample 4), not 60.
+        assertEquals(4, ThumbnailImageRules.sampleSize(480, 222, 100))
+        assertEquals(8, ThumbnailImageRules.sampleSize(222, 480, 50))
+        // Already near/under the target box: full resolution.
+        assertEquals(1, ThumbnailImageRules.sampleSize(480, 222, 300))
+        assertEquals(1, ThumbnailImageRules.sampleSize(120, 80, 300))
+        // Non-power-of-two ratios round down to the next power of two.
+        assertEquals(2, ThumbnailImageRules.sampleSize(480, 222, 200))
+        // Unusable dimensions never crash the decoder.
+        assertEquals(1, ThumbnailImageRules.sampleSize(0, 222, 100))
+        assertEquals(1, ThumbnailImageRules.sampleSize(480, -1, 100))
+        assertEquals(1, ThumbnailImageRules.sampleSize(480, 222, 0))
+    }
+
+    @Test
     fun `queue runs one ticket at a time and drains in order`() {
         val queue = ThumbnailRenderQueue()
         val a = ThumbnailTicket("a", "fp-a")

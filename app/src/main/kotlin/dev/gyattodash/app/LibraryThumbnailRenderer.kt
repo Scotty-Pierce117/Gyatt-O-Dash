@@ -215,30 +215,52 @@ internal class LibraryThumbnailRenderer(private val context: Context) {
             finish(false)
             return
         }
-        var bitmap: Bitmap? = null
-        val ok = try {
-            val frame = Bitmap.createBitmap(
+        var frame: Bitmap? = null
+        val drawn = try {
+            val bitmap = Bitmap.createBitmap(
                 bitmapSize.width,
                 bitmapSize.height,
                 Bitmap.Config.ARGB_8888,
             )
-            bitmap = frame
-            val canvas = Canvas(frame)
+            frame = bitmap
+            val canvas = Canvas(bitmap)
             canvas.scale(
                 bitmapSize.width / layoutWidth.toFloat(),
                 bitmapSize.height / layoutHeight.toFloat(),
             )
             view.draw(canvas)
-            out.parentFile?.mkdirs()
-            out.outputStream().use { stream ->
-                frame.compress(Bitmap.CompressFormat.PNG, 100, stream)
-            }
+            true
         } catch (e: Exception) {
             false
-        } finally {
-            runCatching { bitmap?.recycle() }
         }
-        finish(ok)
+        if (!drawn || frame == null) {
+            runCatching { frame?.recycle() }
+            finish(false)
+            return
+        }
+        // The frame is captured; detach the software WebView before encoding so
+        // its animation loop cannot keep drawing behind the home screen.
+        disposeView()
+        val bitmap = frame
+        Thread({
+            val ok = try {
+                out.parentFile?.mkdirs()
+                out.outputStream().use { stream ->
+                    bitmap.compress(Bitmap.CompressFormat.PNG, 100, stream)
+                }
+            } catch (e: Exception) {
+                false
+            } finally {
+                runCatching { bitmap.recycle() }
+            }
+            main.post {
+                if (finished) {
+                    runCatching { out.delete() }
+                } else {
+                    finish(ok)
+                }
+            }
+        }, "library-thumbnail-png").start()
     }
 
     private fun finish(ok: Boolean) {

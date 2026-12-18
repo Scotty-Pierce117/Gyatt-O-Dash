@@ -144,10 +144,19 @@ internal fun SettingsScreen(
     val scope = rememberCoroutineScope()
     val maxFps = remember(context) { frameRateCeiling(displayRefreshRate(context)) }
     val dynamicSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
-    var crashText by remember { mutableStateOf(CrashLog.read(context)) }
+    // Hidden tabs stay composed in the shell; read the crash report and
+    // diagnostics stats off the main thread so cold launch never does disk IO
+    // for a tab the user is not on (issue #107).
+    var crashText by remember { mutableStateOf<String?>(null) }
+    var diagSummary by remember { mutableStateOf(diagnosticsSummary(null, null)) }
     var diagMessage by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(refreshToken) {
-        crashText = CrashLog.read(context)
+        val loaded = withContext(Dispatchers.IO) {
+            val crash = CrashLog.read(context)
+            crash to diagnosticsSummary(Diag.file(context), crash)
+        }
+        crashText = loaded.first
+        diagSummary = loaded.second
     }
 
     Surface(
@@ -718,7 +727,7 @@ internal fun SettingsScreen(
                     title = "Diagnostics",
                     icon = { Icon(Icons.Filled.Build, contentDescription = null, modifier = Modifier.size(18.dp)) },
                 ) {
-                    val summary = diagnosticsSummary(Diag.file(context), crashText)
+                    val summary = diagSummary
                     Surface(
                         modifier = Modifier.fillMaxWidth(),
                         shape = MaterialTheme.shapes.medium,
@@ -774,10 +783,17 @@ internal fun SettingsScreen(
                         OutlinedButton(
                             enabled = crashText != null,
                             onClick = {
-                                CrashLog.clear(context)
-                                crashText = CrashLog.read(context)
-                                diagMessage = "Crash log cleared."
-                                onCrashLogCleared()
+                                scope.launch {
+                                    val cleared = withContext(Dispatchers.IO) {
+                                        CrashLog.clear(context)
+                                        val crash = CrashLog.read(context)
+                                        crash to diagnosticsSummary(Diag.file(context), crash)
+                                    }
+                                    crashText = cleared.first
+                                    diagSummary = cleared.second
+                                    diagMessage = "Crash log cleared."
+                                    onCrashLogCleared()
+                                }
                             },
                         ) {
                             Icon(

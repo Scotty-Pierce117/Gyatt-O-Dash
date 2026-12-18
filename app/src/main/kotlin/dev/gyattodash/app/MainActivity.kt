@@ -48,6 +48,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -55,6 +56,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
@@ -108,47 +110,9 @@ class MainActivity : ComponentActivity() {
             intent.removeExtra(EXTRA_OPEN_DEFINITIONS)
         }
         val store = LibraryStore(this)
-        // ADR 0004's one-time upgrade: every frozen <id>.gdash +
-        // <id>.overrides.json pair thaws into documents with its patches
-        // baked in. Idempotent and interrupt-safe, so it runs at every
-        // launch and only acts when the old files are still there. Every skip
-        // is logged with its reason: a silently skipped entry is a dashboard
-        // the user will find frozen on the next launch with no explanation.
-        val migration = runCatching { store.migrate() }
-            .onFailure { Diag.event("library", "migration failed: $it") }
-            .getOrNull()
-        migration?.migrated?.forEach { id ->
-            Diag.event("library", "migrated $id")
-        }
-        migration?.skipped?.forEach { skip ->
-            Diag.event("library", "migration skipped ${skip.id}: ${skip.reason}")
-        }
-        // Issue #68: every launch seeds the curated factory gauges, filling
-        // only missing files. Never overwrites a factory file or a user copy;
-        // a damaged asset is logged and skipped rather than aborting launch.
-        val seeded = runCatching { FactoryGauges.seed(this, store) }
-            .onFailure { Diag.event("palette", "factory gauge seeding failed: $it") }
-            .getOrNull()
-        seeded?.added?.forEach { id -> Diag.event("palette", "seeded factory gauge $id") }
-        seeded?.refused?.forEach { (id, why) ->
-            Diag.event("palette", "factory gauge $id refused: $why")
-        }
-        // Spec #98: seed the bundled Speeduino definition (fill-missing only)
-        // and link existing unlinked dashboards to matching stored definitions.
-        runCatching { BundledDefinitions.seed(this, store.definitions) }
-            .onFailure { Diag.event("definitions", "bundled definition seeding failed: $it") }
-            .getOrNull()
-            ?.let { report ->
-                report.added.forEach { id -> Diag.event("definitions", "seeded bundled definition $id") }
-                report.refused.forEach { (name, why) ->
-                    Diag.event("definitions", "bundled definition $name refused: $why")
-                }
-            }
-        runCatching { store.migrateDefinitionLinks() }
-            .onFailure { Diag.event("definitions", "definition link migration failed: $it") }
-            .getOrNull()
-            ?.takeIf { it > 0 }
-            ?.let { count -> Diag.event("definitions", "linked $count dashboard(s) to stored definitions") }
+        // Store migrations and bundled seeding used to run here on the main
+        // thread before the first frame; [App] runs them on Dispatchers.IO
+        // before loading entries/definitions (issue #107).
         val settingsStore = SettingsStore(this)
         val initialSettings = settingsStore.load()
         applyGyattWindowBackground(initialSettings.dynamicColor)
@@ -157,7 +121,7 @@ class MainActivity : ComponentActivity() {
         // The embedded AI tab shares its persisted conversation store, skill,
         // config and process-lifetime run manager with the standalone wrapper.
         val authoringState = AuthoringHostState(
-            skillPrompt = AuthoringPack.read(this),
+            skillPrompt = null,
             store = store,
             conversations = authoringRuns.conversations,
             configStore = authoringConfigStore,
@@ -166,8 +130,23 @@ class MainActivity : ComponentActivity() {
         )
         setContent {
             var settings by remember { mutableStateOf(initialSettings) }
-            var authoringConfig by remember { mutableStateOf(authoringConfigStore.load()) }
+            // Keystore-backed config load can be slow on cold launch; start
+            // with an unconfigured provider and load it off the main thread.
+            var authoringConfig by remember {
+                mutableStateOf(LlmProviderConfig(provider = ""))
+            }
             GyattTheme(dynamicColor = settings.dynamicColor) {
+                LaunchedEffect(Unit) {
+                    authoringConfig = withContext(Dispatchers.IO) {
+                        authoringConfigStore.load()
+                    }
+                }
+                LaunchedEffect(Unit) {
+                    val skill = withContext(Dispatchers.IO) {
+                        AuthoringPack.read(this@MainActivity)
+                    }
+                    authoringState.skillPrompt = skill
+                }
                 LaunchedEffect(settings.dynamicColor) {
                     applyGyattWindowBackground(settings.dynamicColor)
                 }
@@ -330,6 +309,11 @@ private fun TabSlot(
                 alpha = visibilityAlpha.value
                 translationX = (1f - slideProgress.value) * slideSign * slidePx
             }
+            // Keep hidden tabs laid out at full size (issue #105) without
+            // rasterizing their content once their fade-out has finished.
+            .drawWithContent {
+                if (visibilityAlpha.value > 0f) drawContent()
+            }
             .then(
                 if (!active) {
                     Modifier
@@ -381,6 +365,55 @@ private fun FullScreenReveal(scrim: Color, content: @Composable () -> Unit) {
 private fun crashBannerText(report: String): String =
     "The last run crashed:\n" + report.lineSequence().take(6).joinToString("\n")
 
+/**
+ * Launch-time store maintenance, run on Dispatchers.IO before entries or
+ * definitions are read (issue #107): legacy thaw migration, factory gauge
+ * seeding, bundled definition seeding and definition-link migration.
+ */
+private fun prepareLibrary(context: Context, store: LibraryStore) {
+    // ADR 0004's one-time upgrade: every frozen <id>.gdash +
+    // <id>.overrides.json pair from before becomes documents with its patches
+    // baked in. Idempotent and interrupt-safe, so it runs at every
+    // launch and only acts when the old files are still there. Every skip
+    // is logged with its reason: a silently skipped entry is a dashboard
+    // the user will find frozen on the next launch with no explanation.
+    val migration = runCatching { store.migrate() }
+        .onFailure { Diag.event("library", "migration failed: $it") }
+        .getOrNull()
+    migration?.migrated?.forEach { id ->
+        Diag.event("library", "migrated $id")
+    }
+    migration?.skipped?.forEach { skip ->
+        Diag.event("library", "migration skipped ${skip.id}: ${skip.reason}")
+    }
+    // Issue #68: every launch seeds the curated factory gauges, filling
+    // only missing files. Never overwrites a factory file or a user copy;
+    // a damaged asset is logged and skipped rather than aborting launch.
+    val seeded = runCatching { FactoryGauges.seed(context, store) }
+        .onFailure { Diag.event("palette", "factory gauge seeding failed: $it") }
+        .getOrNull()
+    seeded?.added?.forEach { id -> Diag.event("palette", "seeded factory gauge $id") }
+    seeded?.refused?.forEach { (id, why) ->
+        Diag.event("palette", "factory gauge $id refused: $why")
+    }
+    // Spec #98: seed the bundled Speeduino definition (fill-missing only)
+    // and link existing unlinked dashboards to matching stored definitions.
+    runCatching { BundledDefinitions.seed(context, store.definitions) }
+        .onFailure { Diag.event("definitions", "bundled definition seeding failed: $it") }
+        .getOrNull()
+        ?.let { report ->
+            report.added.forEach { id -> Diag.event("definitions", "seeded bundled definition $id") }
+            report.refused.forEach { (name, why) ->
+                Diag.event("definitions", "bundled definition $name refused: $why")
+            }
+        }
+    runCatching { store.migrateDefinitionLinks() }
+        .onFailure { Diag.event("definitions", "definition link migration failed: $it") }
+        .getOrNull()
+        ?.takeIf { it > 0 }
+        ?.let { count -> Diag.event("definitions", "linked $count dashboard(s) to stored definitions") }
+}
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 internal fun App(
@@ -396,8 +429,13 @@ internal fun App(
     openDefinitionsRequest: MutableState<Boolean> = remember { mutableStateOf(false) },
     definitionFetcher: DefinitionFetcher = remember { UrlConnectionDefinitionFetcher() },
 ) {
-    var entries by remember { mutableStateOf(store.entries()) }
-    var thumbnailRevision by remember { mutableStateOf(0) }
+    // The index and thumbnails are read off the main thread (issue #107);
+    // libraryLoaded keeps the home tab from flashing "No dashboards yet"
+    // while the first read is in flight.
+    var entries by remember { mutableStateOf<List<LibraryEntry>>(emptyList()) }
+    var libraryLoaded by remember { mutableStateOf(false) }
+    var storeReady by remember { mutableStateOf(false) }
+    val thumbnailRevisions = remember { mutableStateMapOf<String, Int>() }
     // Cold launch lands on the Dashboards tab (issue #46); opening still uses
     // the library state switch below rather than a navigation library.
     var openId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -448,9 +486,7 @@ internal fun App(
     // A crash in the car has no adb: home shows the previous report until
     // dismissed, and its dismiss clears CrashLog. Ordinary messages never
     // touch CrashLog (overhaul phase 1A note); they are snackbars below.
-    var crashBanner by remember {
-        mutableStateOf(CrashLog.read(context)?.let(::crashBannerText))
-    }
+    var crashBanner by remember { mutableStateOf<String?>(null) }
     var message by remember { mutableStateOf<String?>(null) }
     var conversionNotice by remember { mutableStateOf<ConversionSummaryNotice?>(null) }
     var pendingUndo by remember { mutableStateOf<PendingUndo?>(null) }
@@ -463,20 +499,6 @@ internal fun App(
     }
     var definitionsOpen by rememberSaveable { mutableStateOf(false) }
     var definitionsRevision by remember { mutableStateOf(0) }
-    // Issue #104: library thumbnails render from stored documents off the
-    // library screen, not from a timed capture of the live dashboard surface.
-    LibraryThumbnailEffects(
-        store = store,
-        entries = entries,
-        visible = selectedTab == AppTab.Dashboards &&
-            openId == null &&
-            !pasteOpen &&
-            staged == null &&
-            !definitionsOpen &&
-            !authoringFullScreen,
-        backgroundArgb = MaterialTheme.colorScheme.background.toArgb(),
-        onChanged = { thumbnailRevision += 1 },
-    )
     var definitionsAutoAdd by remember { mutableStateOf<String?>(null) }
     var connectedSignature by remember { mutableStateOf<String?>(null) }
     var definitionsById by remember { mutableStateOf<Map<String, EcuDefinition>>(emptyMap()) }
@@ -499,11 +521,40 @@ internal fun App(
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
+    // Issue #104: library thumbnails render from stored documents off the
+    // library screen, not from a timed capture of the live dashboard surface.
+    // Hidden/backgrounded tabs pause rendering so offscreen WebViews do not
+    // compete with the visible tab (issue #107).
+    LibraryThumbnailEffects(
+        store = store,
+        entries = entries,
+        visible = selectedTab == AppTab.Dashboards &&
+            appResumed &&
+            openId == null &&
+            !pasteOpen &&
+            staged == null &&
+            !definitionsOpen &&
+            !authoringFullScreen,
+        backgroundArgb = MaterialTheme.colorScheme.background.toArgb(),
+        onChanged = { id ->
+            thumbnailRevisions[id] = (thumbnailRevisions[id] ?: 0) + 1
+        },
+    )
 
+    suspend fun reloadEntries() {
+        entries = withContext(Dispatchers.IO) { store.entries() }
+        libraryLoaded = true
+    }
+
+    LaunchedEffect(Unit) {
+        withContext(Dispatchers.IO) { prepareLibrary(context, store) }
+        storeReady = true
+    }
     LaunchedEffect(selectedTab) {
         if (selectedTab == AppTab.AI) aiVisited = true
     }
-    LaunchedEffect(settings.activeDefinitionId, definitionsRevision) {
+    LaunchedEffect(settings.activeDefinitionId, definitionsRevision, storeReady) {
+        if (!storeReady) return@LaunchedEffect
         val loaded = withContext(Dispatchers.IO) {
             val all = runCatching { store.definitions.definitions(includeHidden = true) }
                 .getOrDefault(emptyList())
@@ -512,7 +563,13 @@ internal fun App(
         definitionsById = loaded.first.associateBy { it.id }
         activeDefinition = loaded.second
     }
-    LaunchedEffect(connectedSignature, settings.activeDefinitionId, definitionsRevision) {
+    LaunchedEffect(
+        connectedSignature,
+        settings.activeDefinitionId,
+        definitionsRevision,
+        storeReady,
+    ) {
+        if (!storeReady) return@LaunchedEffect
         val signature = connectedSignature?.trim()?.takeIf { it.isNotEmpty() }
         if (signature == null) {
             mismatchDecision = null
@@ -531,36 +588,48 @@ internal fun App(
     }
     // Spec #93: returning to / landing on the Dashboards list re-reads entries,
     // covering a staged dashboard accepted in standalone AuthoringActivity.
-    LaunchedEffect(selectedTab, appResumed, openId, pasteOpen, staged?.stagedId) {
+    LaunchedEffect(
+        selectedTab,
+        appResumed,
+        openId,
+        pasteOpen,
+        staged?.stagedId,
+        storeReady,
+    ) {
+        if (!storeReady) return@LaunchedEffect
         if (openId == null && !pasteOpen && staged == null &&
             AcceptNavigation.shouldRefreshEntries(selectedTab, resumed = appResumed)
         ) {
-            entries = store.entries()
+            reloadEntries()
         }
     }
     // Re-read the crash report when returning to the home tab so a crash log
     // cleared from Settings → Diagnostics does not leave a stale banner.
     LaunchedEffect(selectedTab, openId, pasteOpen, staged?.stagedId) {
         if (selectedTab == AppTab.Dashboards && openId == null && !pasteOpen && staged == null) {
-            crashBanner = CrashLog.read(context)?.let(::crashBannerText)
+            val report = withContext(Dispatchers.IO) { CrashLog.read(context) }
+            crashBanner = report?.let(::crashBannerText)
         }
     }
-    LaunchedEffect(openPasteRequest.value) {
+    LaunchedEffect(openPasteRequest.value, storeReady) {
+        if (!storeReady) return@LaunchedEffect
         if (openPasteRequest.value) {
             pasteOpen = true
             pasteError = null
             openPasteRequest.value = false
         }
     }
-    LaunchedEffect(openDefinitionsRequest.value) {
+    LaunchedEffect(openDefinitionsRequest.value, storeReady) {
+        if (!storeReady) return@LaunchedEffect
         if (openDefinitionsRequest.value) {
             definitionsOpen = true
             openDefinitionsRequest.value = false
         }
     }
-    LaunchedEffect(openEntryRequest.value) {
+    LaunchedEffect(openEntryRequest.value, storeReady) {
+        if (!storeReady) return@LaunchedEffect
         val id = openEntryRequest.value ?: return@LaunchedEffect
-        entries = store.entries()
+        reloadEntries()
         if (entries.any { it.id == id }) {
             staged = null
             pasteOpen = false
@@ -592,7 +661,7 @@ internal fun App(
         if (result == SnackbarResult.ActionPerformed) {
             scope.launch {
                 val restored = withContext(Dispatchers.IO) { store.restoreDeleted(undo.token) }
-                entries = store.entries()
+                reloadEntries()
                 message = when (restored) {
                     is RestoreResult.Ok -> "Restored \"${restored.entry.name}\"."
                     is RestoreResult.Failed -> restored.message
@@ -606,7 +675,7 @@ internal fun App(
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
             val result = withContext(Dispatchers.IO) { store.import(uri, context.contentResolver) }
-            entries = store.entries()
+            reloadEntries()
             when (result) {
                 is ImportResult.Ok ->
                     message = if (result.replaced) {
@@ -753,7 +822,7 @@ internal fun App(
         pendingImport = null
         scope.launch {
             val result = withContext(Dispatchers.IO) { store.resolve(pending, choice) }
-            entries = store.entries()
+            reloadEntries()
             message = when (result) {
                 is ImportResult.Ok ->
                     if (choice == ReimportChoice.KeepBoth) {
@@ -770,7 +839,7 @@ internal fun App(
     val duplicateEntry: (LibraryEntry) -> Unit = { entry ->
         scope.launch {
             val result = withContext(Dispatchers.IO) { store.duplicate(entry.id) }
-            entries = store.entries()
+            reloadEntries()
             message = when (result) {
                 is DuplicateResult.Ok -> "Duplicated as \"${result.entry.name}\"."
                 is DuplicateResult.Failed -> result.message
@@ -780,7 +849,7 @@ internal fun App(
     val deleteEntry: (LibraryEntry) -> Unit = { entry ->
         scope.launch {
             val result = withContext(Dispatchers.IO) { store.deleteForUndo(entry.id) }
-            entries = store.entries()
+            reloadEntries()
             when (result) {
                 is DeleteResult.Ok -> pendingUndo = latestPendingUndo(
                     pendingUndo,
@@ -818,7 +887,7 @@ internal fun App(
             closeReveal = true
             // Returning refreshes entries; invalidated thumbnails re-render
             // from the stored documents while the library is visible.
-            entries = store.entries()
+            reloadEntries()
         }
     }
     LaunchedEffect(closeReveal) {
@@ -857,7 +926,7 @@ internal fun App(
                         previewMessageIsError = true
                     }
                     is AcceptNavigationDecision.OpenAccepted -> {
-                        if (decision.refreshEntries) entries = store.entries()
+                        if (decision.refreshEntries) reloadEntries()
                         staged = null
                         previewMessage = null
                         previewMessageIsError = true
@@ -1085,18 +1154,21 @@ internal fun App(
                 ) {
                     LibraryScreen(
                         entries = entries,
+                        libraryLoaded = libraryLoaded,
                         definitionsById = definitionsById,
                         activeDefinition = activeDefinition,
                         crashBanner = crashBanner,
                         onDismissCrashBanner = {
                             crashBanner = null
-                            CrashLog.clear(context)
-                            crashLogEpoch += 1
+                            scope.launch {
+                                withContext(Dispatchers.IO) { CrashLog.clear(context) }
+                                crashLogEpoch += 1
+                            }
                         },
                         exportError = exportError,
                         pendingImport = pendingImport,
                         thumbnailFor = { id -> store.thumbnail(id) },
-                        thumbnailRevision = thumbnailRevision,
+                        thumbnailRevisions = thumbnailRevisions,
                         newDashboardOpen = newDashboardOpen,
                         onNewDashboardOpenChange = { newDashboardOpen = it },
                         onDismissExportError = { exportError = null },
@@ -1119,7 +1191,7 @@ internal fun App(
                                 val result = withContext(Dispatchers.IO) {
                                     store.create(name, settings.activeDefinitionId)
                                 }
-                                entries = store.entries()
+                                reloadEntries()
                                 message = when (result) {
                                     is CreateResult.Ok -> "Created \"${result.entry.name}\"."
                                     is CreateResult.Failed -> result.message
@@ -1202,7 +1274,7 @@ internal fun App(
                                 }
                                 // The library sorts by name, so a rename is also a
                                 // re-order: re-read rather than patching the list.
-                                entries = store.entries()
+                                reloadEntries()
                                 message = when (result) {
                                     is RenameResult.Ok -> "Renamed to \"${result.entry.name}\"."
                                     is RenameResult.Failed -> result.message
@@ -1231,16 +1303,18 @@ internal fun App(
                             onShareSkill = onShareAuthoringSkill,
                             onPasteDashboard = onPasteDashboard,
                             onFullScreen = { authoringFullScreen = it },
-                            onLibraryChanged = { entries = store.entries() },
+                            onLibraryChanged = { scope.launch { reloadEntries() } },
                             onOpenDashboard = { entryId ->
-                                entries = store.entries()
-                                staged = null
-                                previewMessage = null
-                                previewMessageIsError = true
-                                pendingPreviewSave = null
-                                selectedTab = AppTab.Dashboards
-                                openId = entryId
-                                scope.launch(Dispatchers.IO) { store.markOpened(entryId) }
+                                scope.launch {
+                                    reloadEntries()
+                                    staged = null
+                                    previewMessage = null
+                                    previewMessageIsError = true
+                                    pendingPreviewSave = null
+                                    selectedTab = AppTab.Dashboards
+                                    openId = entryId
+                                    scope.launch(Dispatchers.IO) { store.markOpened(entryId) }
+                                }
                             },
                             onOpenDefinitions = { definitionsOpen = true },
                         )
@@ -1383,11 +1457,13 @@ internal fun App(
                     activeDefinition = activeDefinition,
                     storedDefinitions = definitionsById.values.toList(),
                     onOpenConverted = { converted, summary ->
-                        entries = store.entries()
-                        openId = converted.id
-                        selectedTab = AppTab.Dashboards
-                        conversionNotice = ConversionSummaryNotice(converted.name, summary)
-                        scope.launch(Dispatchers.IO) { store.markOpened(converted.id) }
+                        scope.launch {
+                            reloadEntries()
+                            openId = converted.id
+                            selectedTab = AppTab.Dashboards
+                            conversionNotice = ConversionSummaryNotice(converted.name, summary)
+                            scope.launch(Dispatchers.IO) { store.markOpened(converted.id) }
+                        }
                     },
                 )
             }

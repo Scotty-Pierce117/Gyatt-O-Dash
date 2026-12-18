@@ -50,7 +50,7 @@ internal sealed interface AuthoringRoute {
  * alive because the tab composition is kept alive by the shell.
  */
 internal class AuthoringHostState(
-    val skillPrompt: String?,
+    skillPrompt: String?,
     val store: LibraryStore,
     val conversations: AuthoringConversations,
     val configStore: AuthoringConfigStore,
@@ -59,6 +59,9 @@ internal class AuthoringHostState(
     val runManager: AuthoringRunManager? = null,
     val hostKey: String = "main",
 ) {
+    /** Loaded off the main thread by the in-app shell (issue #107). */
+    var skillPrompt: String? by mutableStateOf(skillPrompt)
+
     private var nextToken: Int = 1
 
     var route: AuthoringRoute by mutableStateOf(

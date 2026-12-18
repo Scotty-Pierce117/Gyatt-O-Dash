@@ -23,7 +23,7 @@ import java.util.concurrent.Executors
 internal class LibraryThumbnailCoordinator(
     private val context: Context,
     private val store: LibraryStore,
-    private val onChanged: () -> Unit,
+    private val onChanged: (String) -> Unit,
 ) {
     private data class PreparedThumbnail(
         val bundleJson: String,
@@ -39,15 +39,22 @@ internal class LibraryThumbnailCoordinator(
     private var entries: List<LibraryEntry> = emptyList()
     private var backgroundArgb: Int = 0xFF121212.toInt()
     private var disposed = false
+    private var visible = false
     private var scanScheduled = false
     private var scanRunning = false
     private var rescanNeeded = false
     private var active: ThumbnailTicket? = null
+    private var activeTemp: File? = null
     private var renderer: LibraryThumbnailRenderer? = null
+    private val scanTask = Runnable {
+        scanScheduled = false
+        startScan()
+    }
 
     /** Requests a fresh scan for [entries]; call on library visibility/entry changes. */
     fun refresh(entries: List<LibraryEntry>, backgroundArgb: Int) {
         if (disposed) return
+        visible = true
         this.entries = entries
         this.backgroundArgb = backgroundArgb
         queue.clearFailures()
@@ -58,28 +65,47 @@ internal class LibraryThumbnailCoordinator(
         }
     }
 
+    /**
+     * Stops rendering while the library is hidden or backgrounded: cancels the
+     * active offscreen WebView and keeps pending tickets for the next [refresh]
+     * instead of doing main-thread work offscreen (issue #107).
+     */
+    fun pause() {
+        if (disposed || !visible) return
+        visible = false
+        main.removeCallbacks(scanTask)
+        scanScheduled = false
+        val ticket = active
+        renderer?.cancel()
+        renderer = null
+        active = null
+        activeTemp?.let { temp -> runCatching { temp.delete() } }
+        activeTemp = null
+        if (ticket != null) queue.finish(ticket, ThumbnailOutcome.Stale)
+    }
+
     fun dispose() {
         if (disposed) return
         disposed = true
+        visible = false
         main.removeCallbacksAndMessages(null)
         renderer?.cancel()
         renderer = null
         active = null
+        activeTemp?.let { temp -> runCatching { temp.delete() } }
+        activeTemp = null
         prepared.clear()
         io.shutdownNow()
     }
 
     private fun scheduleScan() {
-        if (disposed || scanScheduled || scanRunning) return
+        if (disposed || !visible || scanScheduled || scanRunning) return
         scanScheduled = true
-        main.postDelayed({
-            scanScheduled = false
-            startScan()
-        }, SCAN_DEBOUNCE_MS)
+        main.postDelayed(scanTask, SCAN_DEBOUNCE_MS)
     }
 
     private fun startScan() {
-        if (disposed) return
+        if (disposed || !visible) return
         val snapshot = entries
         scanRunning = true
         io.execute {
@@ -113,7 +139,7 @@ internal class LibraryThumbnailCoordinator(
     }
 
     private fun startNext() {
-        if (disposed || active != null) return
+        if (disposed || !visible || active != null) return
         val ticket = queue.take() ?: return
         val payload = prepared[ticket.id]
         if (payload == null) {
@@ -132,6 +158,7 @@ internal class LibraryThumbnailCoordinator(
             return
         }
         active = ticket
+        activeTemp = temp
         val view = LibraryThumbnailRenderer(context)
         renderer = view
         val size = ThumbnailRules.sizeFor(payload.aspect)
@@ -141,6 +168,7 @@ internal class LibraryThumbnailCoordinator(
     }
 
     private fun onRendered(ticket: ThumbnailTicket, temp: File, ok: Boolean) {
+        if (activeTemp == temp) activeTemp = null
         if (disposed) {
             temp.delete()
             return
@@ -167,7 +195,7 @@ internal class LibraryThumbnailCoordinator(
                 if (disposed) return@post
                 if (committed) {
                     queue.finish(ticket, ThumbnailOutcome.Written)
-                    onChanged()
+                    onChanged(ticket.id)
                     startNext()
                 } else {
                     queue.finish(ticket, ThumbnailOutcome.Stale)
@@ -194,17 +222,21 @@ internal fun LibraryThumbnailEffects(
     entries: List<LibraryEntry>,
     visible: Boolean,
     backgroundArgb: Int,
-    onChanged: () -> Unit,
+    onChanged: (String) -> Unit,
 ) {
     val context = LocalContext.current
     val latestChanged = rememberUpdatedState(onChanged)
     val coordinator = remember(context, store) {
-        LibraryThumbnailCoordinator(context, store) { latestChanged.value() }
+        LibraryThumbnailCoordinator(context, store) { id -> latestChanged.value(id) }
     }
     DisposableEffect(coordinator) {
         onDispose { coordinator.dispose() }
     }
     LaunchedEffect(coordinator, entries, visible, backgroundArgb) {
-        if (visible) coordinator.refresh(entries, backgroundArgb)
+        if (visible) {
+            coordinator.refresh(entries, backgroundArgb)
+        } else {
+            coordinator.pause()
+        }
     }
 }
