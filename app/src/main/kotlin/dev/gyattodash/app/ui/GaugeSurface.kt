@@ -4,8 +4,6 @@ import dev.gyattodash.app.Diag
 import dev.gyattodash.app.FirstPaintGate
 
 import android.annotation.SuppressLint
-import android.graphics.Bitmap
-import android.graphics.Canvas
 import android.view.ViewGroup
 import android.webkit.JavascriptInterface
 import android.webkit.WebResourceRequest
@@ -25,7 +23,6 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.webkit.WebViewAssetLoader
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
-import java.io.File
 
 /**
  * The gauge surface: `gauge-core` running in a WebView, one canvas per instance.
@@ -303,30 +300,5 @@ private fun WebView.setGauges(texts: List<String>) {
         "window.GyattHost && GyattHost.setGauges(${JSONObject.quote(array)})",
         null,
     )
-}
-
-/**
- * Captures the current surface into [target] as a PNG.
- *
- * Runs the WebView's software draw, so it must be called on the UI thread with
- * the view attached and laid out. Returns false when the view has no size yet.
- */
-fun captureThumbnail(webView: WebView, target: File, width: Int = 640): Boolean {
-    if (webView.width <= 0 || webView.height <= 0) return false
-    val height = (width * webView.height / webView.width.toFloat()).toInt().coerceAtLeast(1)
-    val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-    val canvas = Canvas(bitmap)
-    canvas.scale(width / webView.width.toFloat(), height / webView.height.toFloat())
-    webView.draw(canvas)
-
-    return try {
-        target.parentFile?.mkdirs()
-        target.outputStream().use { out -> bitmap.compress(Bitmap.CompressFormat.PNG, 90, out) }
-        true
-    } catch (e: Exception) {
-        false
-    } finally {
-        bitmap.recycle()
-    }
 }
 

@@ -80,7 +80,6 @@ import dev.gyattodash.app.transport.isBluetoothAddress
 import dev.gyattodash.app.transport.lossDialogVisible
 import dev.gyattodash.app.transport.normaliseBluetoothAddress
 import dev.gyattodash.app.ui.GaugeSurface
-import dev.gyattodash.app.ui.captureThumbnail
 import dev.gyattodash.decoder.Backgrounds
 import dev.gyattodash.decoder.Bundle
 import dev.gyattodash.decoder.ChannelEntry
@@ -492,16 +491,9 @@ fun DashboardScreen(
         view.evaluateJavascript("window.GyattHost && GyattHost.setFrameRate($fps)", null)
     }
 
-    // The library's picture is taken once the first frames have settled. It is
-    // a composition-scoped wait rather than a `postDelayed` on the view: a Back
-    // inside the delay would otherwise draw a WebView the surface has already
-    // destroyed (GaugeSurface disposes it on the way out).
-    LaunchedEffect(surfaceReady, previewMode) {
-        if (previewMode || !surfaceReady || captured) return@LaunchedEffect
-        delay(1_500)
-        val view = webViewRef.value ?: return@LaunchedEffect
-        captured = captureThumbnail(view, store.thumbFile(entry.id))
-    }
+    // Issue #104: the library thumbnail is rendered by the dedicated offscreen
+    // renderer from stored documents when the library shows, never captured
+    // from this live surface's current page, values or theme background.
 
     // While the chrome is up, follow the page the host is showing so the
     // indicator can highlight it after a tap-advance. Nothing to do otherwise.
@@ -1145,7 +1137,6 @@ private class DashboardState(
     onBack: () -> Unit,
     context: Context,
     previewMode: Boolean,
-    capturedInitial: Boolean,
     testSignalOnState: MutableState<Boolean>,
     sessionState: MutableState<DashboardSession>,
     gridOnState: MutableState<Boolean>,
@@ -1176,7 +1167,6 @@ private class DashboardState(
 
     var error by mutableStateOf<String?>(null)
     val webViewRef = mutableStateOf<WebView?>(null)
-    var captured by mutableStateOf(capturedInitial)
     var chromeVisible by mutableStateOf(false)
     // The chrome's More sheet (issue #87); transient like the revealed chrome.
     var moreOpen by mutableStateOf(false)
@@ -1598,9 +1588,8 @@ private class DashboardState(
             dashJson = store.dashJson(entry.id).orEmpty()
         }
         if (sessionTouched) {
-            // The library's existing first-load capture regenerates it.
-            store.thumbFile(entry.id).delete()
-            captured = false
+            // The library's offscreen renderer regenerates it on return.
+            store.invalidateThumbnail(entry.id)
         }
         sessionTouched = false
         dirty = false
@@ -1642,8 +1631,7 @@ private class DashboardState(
         dirty = false
         savedFlash = true
         sessionTouched = true
-        store.thumbFile(entry.id).delete()
-        captured = false
+        store.invalidateThumbnail(entry.id)
         if (thenExit) finishExit(discardBuffer = false)
     }
 
@@ -1751,8 +1739,7 @@ private class DashboardState(
 
     fun leaveDashboard() {
         if (sessionTouched) {
-            store.thumbFile(entry.id).delete()
-            captured = false
+            store.invalidateThumbnail(entry.id)
             sessionTouched = false
         }
         onBack()
@@ -1805,7 +1792,6 @@ private fun rememberDashboardState(
             onBack = onBack,
             context = context,
             previewMode = previewMode,
-            capturedInitial = previewMode || store.thumbnail(entry.id) != null,
             testSignalOnState = testSignalOnState,
             sessionState = sessionState,
             gridOnState = gridOnState,

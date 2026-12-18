@@ -58,6 +58,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -387,6 +388,7 @@ internal fun App(
     definitionFetcher: DefinitionFetcher = remember { UrlConnectionDefinitionFetcher() },
 ) {
     var entries by remember { mutableStateOf(store.entries()) }
+    var thumbnailRevision by remember { mutableStateOf(0) }
     // Cold launch lands on the Dashboards tab (issue #46); opening still uses
     // the library state switch below rather than a navigation library.
     var openId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -452,6 +454,20 @@ internal fun App(
     }
     var definitionsOpen by rememberSaveable { mutableStateOf(false) }
     var definitionsRevision by remember { mutableStateOf(0) }
+    // Issue #104: library thumbnails render from stored documents off the
+    // library screen, not from a timed capture of the live dashboard surface.
+    LibraryThumbnailEffects(
+        store = store,
+        entries = entries,
+        visible = selectedTab == AppTab.Dashboards &&
+            openId == null &&
+            !pasteOpen &&
+            staged == null &&
+            !definitionsOpen &&
+            !authoringFullScreen,
+        backgroundArgb = MaterialTheme.colorScheme.background.toArgb(),
+        onChanged = { thumbnailRevision += 1 },
+    )
     var definitionsAutoAdd by remember { mutableStateOf<String?>(null) }
     var connectedSignature by remember { mutableStateOf<String?>(null) }
     var definitionsById by remember { mutableStateOf<Map<String, EcuDefinition>>(emptyMap()) }
@@ -791,7 +807,8 @@ internal fun App(
             reportConnectedSignature(null)
             selectedTab = AppTab.Dashboards
             closeReveal = true
-            // The surface may have cached a thumbnail while it was open.
+            // Returning refreshes entries; invalidated thumbnails re-render
+            // from the stored documents while the library is visible.
             entries = store.entries()
         }
     }
@@ -1070,6 +1087,7 @@ internal fun App(
                         exportError = exportError,
                         pendingImport = pendingImport,
                         thumbnailFor = { id -> store.thumbnail(id) },
+                        thumbnailRevision = thumbnailRevision,
                         newDashboardOpen = newDashboardOpen,
                         onNewDashboardOpenChange = { newDashboardOpen = it },
                         onDismissExportError = { exportError = null },
