@@ -60,6 +60,16 @@ fun tabTransitionDirection(from: AppTab, to: AppTab): Int = when {
 }
 
 /**
+ * Horizontal placement for a shell tab slot. A hidden tab keeps its full-size
+ * measurement (issue #105) but, once its fade-out has finished, is placed just
+ * outside the left edge so its inert input-clearing pointerInput node cannot
+ * compete with a full-screen surface laid over the shell — notably the
+ * dashboard WebView's swipe-down chrome gesture.
+ */
+fun tabSlotPlacementX(active: Boolean, hiddenOffscreen: Boolean, widthPx: Int): Int =
+    if (!active && hiddenOffscreen && widthPx > 0) -widthPx - 1 else 0
+
+/**
  * Back on a top-level tab goes to Dashboards before it leaves the app (the
  * second Back on Dashboards exits). Null means this handler does not consume
  * Back.

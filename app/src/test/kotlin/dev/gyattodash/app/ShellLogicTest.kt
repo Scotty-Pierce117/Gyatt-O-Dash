@@ -78,6 +78,14 @@ class ShellLogicTest {
     }
 
     @Test
+    fun `hidden tab slots leave the window after fading so overlays keep their gestures`() {
+        assertEquals(-1441, tabSlotPlacementX(active = false, hiddenOffscreen = true, widthPx = 1440))
+        assertEquals(0, tabSlotPlacementX(active = false, hiddenOffscreen = false, widthPx = 1440))
+        assertEquals(0, tabSlotPlacementX(active = true, hiddenOffscreen = true, widthPx = 1440))
+        assertEquals(0, tabSlotPlacementX(active = false, hiddenOffscreen = true, widthPx = 0))
+    }
+
+    @Test
     fun `bottom bar is visible only on top-level tabs`() {
         assertTrue(bottomBarVisible(false, false, false, false))
         assertFalse("open dashboard hides bar", bottomBarVisible(true, false, false, false))

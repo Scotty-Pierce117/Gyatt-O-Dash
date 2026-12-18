@@ -61,6 +61,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
@@ -240,9 +241,16 @@ private fun TabSlot(
     val visibilityAlpha = remember { Animatable(if (startVisible) 1f else 0f) }
     val slideProgress = remember { Animatable(if (startVisible) 1f else 0f) }
     var slideSign by remember { mutableStateOf(if (startVisible) 0 else direction) }
+    // Once a hidden tab has finished fading out, place it outside the window
+    // while keeping its full-size measure (issue #105). A full-size inert tab
+    // left in place still carries an input-clearing pointerInput node, which
+    // can shadow the full-screen dashboard's WebView against dashboard gestures
+    // such as the swipe-down chrome reveal; offscreen placement cannot hit.
+    var hiddenOffscreen by remember { mutableStateOf(!active) }
 
     LaunchedEffect(active) {
         if (active) {
+            hiddenOffscreen = false
             if (visibilityAlpha.value >= 1f && slideProgress.value >= 1f) {
                 return@LaunchedEffect
             }
@@ -290,12 +298,26 @@ private fun TabSlot(
                     )
                 }
             }
+            hiddenOffscreen = true
         }
     }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
+            .layout { measurable, constraints ->
+                val placeable = measurable.measure(constraints)
+                layout(placeable.width, placeable.height) {
+                    placeable.place(
+                        x = tabSlotPlacementX(
+                            active = active,
+                            hiddenOffscreen = hiddenOffscreen,
+                            widthPx = placeable.width,
+                        ),
+                        y = 0,
+                    )
+                }
+            }
             .clipToBounds()
             .zIndex(if (active) 1f else 0f)
             .graphicsLayer {
