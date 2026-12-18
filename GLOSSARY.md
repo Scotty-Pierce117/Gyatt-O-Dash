@@ -282,3 +282,7 @@ _Avoid_: AI account, built-in bot, API key setting
 **Test signal**:
 A synthetic value sweep that drives every **gauge** with no ECU attached.
 _Avoid_: demo mode, preview, simulation
+
+**Info hint**:
+The tappable info icon beside a control or section label whose persistent Material 3 rich tooltip/popover holds the fuller explanation; the visible caption stays a concise actionable line, and the hint closes on a second tap, an outside tap, Back, or leaving the screen.
+_Avoid_: help bubble, tooltip popup, more info link

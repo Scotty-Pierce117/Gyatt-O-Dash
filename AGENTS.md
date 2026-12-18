@@ -69,6 +69,14 @@ intact. The main checkout's untracked `docs/research/google-ui-material3-toolcha
 and `google-ui-overhaul-audit.md` hold the verified BOM 2024.10.01 component/API
 facts and the obsolete-control audit.
 
+**Copy and Info hints:** assume technical users. Keep visible supporting copy to
+one concise actionable caption or essential constraint; move rationale, caveats
+and advanced detail behind a tappable **Info hint** (`ui/InfoHint.kt`, a curated
+`ic_info` icon with a persistent Material 3 rich tooltip/popover) next to the
+label or section that owns it, and delete filler/beginner handholding. Leave
+button/field labels, runtime errors/status messages, destructive confirmation
+facts and the exported authoring-skill markdown unchanged.
+
 ## Agent orchestration (how this repo gets built)
 
 Subagents on the pinned model `opencode-go/deepseek-v4.1-flash#high` carry
