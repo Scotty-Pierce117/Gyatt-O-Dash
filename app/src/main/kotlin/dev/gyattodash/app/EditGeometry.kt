@@ -239,8 +239,14 @@ object EditGeometry {
         threshold: Double = SNAP_THRESHOLD,
         snap: Boolean = true,
     ): SnapResult {
-        var x = if (snap) snapToGrid(start.x + dx) else rawPosition(start.x, dx)
-        var y = if (snap) snapToGrid(start.y + dy) else rawPosition(start.y, dy)
+        val movedX = start.x + dx
+        val movedY = start.y + dy
+        // A non-finite drag delta means no movement in either snap mode,
+        // rather than teleporting a snapped rect to the frame origin.
+        val baseX = if (movedX.isFinite()) movedX else start.x
+        val baseY = if (movedY.isFinite()) movedY else start.y
+        var x = if (snap) snapToGrid(baseX) else rawPosition(start.x, dx)
+        var y = if (snap) snapToGrid(baseY) else rawPosition(start.y, dy)
         var vertical: Double? = null
         var horizontal: Double? = null
 
@@ -509,11 +515,18 @@ object EditGeometry {
         dy: Double,
         mode: AspectMode = AspectMode.Free,
         snap: Boolean = true,
-    ): LayoutRect = when (mode) {
-        AspectMode.Free -> freeResize(start, corner, dx, dy, snap)
-        AspectMode.Width -> axisResize(start, corner, dx, horizontal = true, snap = snap)
-        AspectMode.Height -> axisResize(start, corner, dy, horizontal = false, snap = snap)
-        AspectMode.Locked -> lockedResize(start, corner, dx, dy, snap)
+    ): LayoutRect {
+        // A non-finite gesture delta cannot describe a drag: treat it as no
+        // movement (matching snap-off move's rawPosition fallback) rather than
+        // letting NaN/Infinity poison the rect's edges.
+        val safeDx = if (dx.isFinite()) dx else 0.0
+        val safeDy = if (dy.isFinite()) dy else 0.0
+        return when (mode) {
+            AspectMode.Free -> freeResize(start, corner, safeDx, safeDy, snap)
+            AspectMode.Width -> axisResize(start, corner, safeDx, horizontal = true, snap = snap)
+            AspectMode.Height -> axisResize(start, corner, safeDy, horizontal = false, snap = snap)
+            AspectMode.Locked -> lockedResize(start, corner, safeDx, safeDy, snap)
+        }
     }
 
     /**

@@ -1556,7 +1556,13 @@ class LibraryStore(
         targetGaugeIds: List<String>,
         source: JsonObject,
         subset: AttributeSubset,
-    ): DocumentStore.AttributePaste? = documents.pasteGaugeAttributes(id, targetGaugeIds, source, subset)
+    ): DocumentStore.AttributePaste? {
+        // A factory-placed gauge is read-only at the store until the first-edit
+        // fork re-points the placement at a user copy; skip its id like a missing
+        // target instead of mutating the factory placement's document.
+        val editable = targetGaugeIds.filterNot { gaugePalette.isFactoryGauge(it) }
+        return documents.pasteGaugeAttributes(id, editable, source, subset)
+    }
 
     fun clearInstanceOverrides(id: String, pageId: String, gaugeRef: String): EditSession.State? =
         documents.clearInstanceOverrides(id, pageId, gaugeRef)

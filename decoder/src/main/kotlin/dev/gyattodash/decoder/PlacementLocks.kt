@@ -55,7 +55,8 @@ object PlacementLocks {
         val root = runCatching { json.parseToJsonElement(text) as? JsonObject }.getOrNull()
             ?: return null
         if ((root["kind"] as? JsonPrimitive)?.contentOrNull != KIND) return null
-        if ((root["version"] as? JsonPrimitive)?.intOrNull != VERSION) return null
+        val version = root["version"] as? JsonPrimitive ?: return null
+        if (version.isString || version.intOrNull != VERSION) return null
         val locked = root["locked"] as? JsonArray ?: return null
         val keys = LinkedHashSet<String>()
         for (element in locked) {

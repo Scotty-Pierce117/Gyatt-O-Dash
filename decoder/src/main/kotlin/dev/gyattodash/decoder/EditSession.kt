@@ -546,6 +546,7 @@ class EditSession internal constructor(
     fun resetInstance(pageId: String, gaugeRef: String): String {
         val baselineItem = baselineDash?.let { DocumentStore.instanceOf(it, pageId, gaugeRef) }
         if (!isDocumentLayout) {
+            val baseline = baselineItem ?: return dashJson()
             action {
                 val wasUnedited = altPages == null
                 val targetAspect = if (wasUnedited) {
@@ -560,33 +561,31 @@ class EditSession internal constructor(
                         alternateDefaultAspect(),
                     )
                 }
-                if (baselineItem != null) {
-                    val existingItem = DocumentStore.instanceOf(dash, pageId, gaugeRef)
-                    val existingLayout = existingItem?.get("layout") as? JsonObject
-                    val replacement = if (existingLayout != null) {
-                        JsonObject(baselineItem + ("layout" to existingLayout))
-                    } else {
-                        baselineItem
-                    }
-                    val nextDash = DocumentStore.withInstance(dash, pageId, gaugeRef, replacement)
-                    if (nextDash !== dash) {
-                        dash = nextDash
-                        dashText = null
-                        differsFromBaselineCache = null
-                    }
-                    val baselineLayout = baselineItem["layout"] as? JsonObject
-                    if (baselineLayout != null && altPages != null) {
-                        altPages = withPageRect(
-                            altPages!!,
-                            pageId,
-                            gaugeRef,
-                            OrientationLayouts.fitCopyRect(
-                                baselineLayout,
-                                documentBaselineAspect,
-                                targetAspect,
-                            ),
-                        )
-                    }
+                val existingItem = DocumentStore.instanceOf(dash, pageId, gaugeRef)
+                val existingLayout = existingItem?.get("layout") as? JsonObject
+                val replacement = if (existingLayout != null) {
+                    JsonObject(baseline + ("layout" to existingLayout))
+                } else {
+                    baseline
+                }
+                val nextDash = DocumentStore.withInstance(dash, pageId, gaugeRef, replacement)
+                if (nextDash !== dash) {
+                    dash = nextDash
+                    dashText = null
+                    differsFromBaselineCache = null
+                }
+                val baselineLayout = baseline["layout"] as? JsonObject
+                if (baselineLayout != null && altPages != null) {
+                    altPages = withPageRect(
+                        altPages!!,
+                        pageId,
+                        gaugeRef,
+                        OrientationLayouts.fitCopyRect(
+                            baselineLayout,
+                            documentBaselineAspect,
+                            targetAspect,
+                        ),
+                    )
                 }
                 invalidateRender()
             }
@@ -1350,7 +1349,11 @@ class EditSession internal constructor(
     }
 
     /** Gauge ids the buffer removes from the document set. */
-    fun gaugesToDelete(): Set<String> = removed.toSet()
+    fun gaugesToDelete(): Set<String> =
+        // A redo checkpoint taken after an intervening Save may carry no tombstone
+        // for a gauge that Save re-committed after Undo; any committed document the
+        // buffer no longer carries must still be removed on the next Save.
+        (removed + committedGaugeTexts.keys.filter { it !in gauges }).toSet()
 
     private fun normalizedStoredLayouts(): OrientationLayouts.StoredLayouts {
         val alternate = altPages?.let { pages ->
