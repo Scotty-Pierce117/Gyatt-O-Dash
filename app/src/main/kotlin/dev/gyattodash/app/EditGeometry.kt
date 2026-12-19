@@ -22,6 +22,17 @@ data class LayoutRect(
     val bottom: Double get() = y + h
 }
 
+/**
+ * A [LayoutRect] expressed as frame percentages (0..100) for the Transform
+ * page's numeric inputs.
+ */
+data class PercentRect(
+    val x: Double,
+    val y: Double,
+    val w: Double,
+    val h: Double,
+)
+
 /** The four grab targets; the opposite corner stays put while scaling. */
 enum class Corner { TopLeft, TopRight, BottomLeft, BottomRight }
 
@@ -107,6 +118,32 @@ enum class AlignCommand(val label: String) {
         get() = this == Left || this == Center || this == Right
 }
 
+/**
+ * One multi-select alignment command: the first-held gauge is the anchor, and
+ * each other selected gauge moves to match it. The axis names follow the
+ * anchor's edges and centre lines:
+ *
+ * - [Left]/[Right] match left/right edges (x moves).
+ * - [CenterVertically] shares the anchor's vertical axis (x centres move).
+ * - [Top]/[Bottom] match top/bottom edges (y moves).
+ * - [CenterHorizontally] shares the anchor's horizontal axis (y centres move).
+ */
+enum class AnchorAlignCommand {
+    Left,
+    Right,
+    CenterVertically,
+    Top,
+    Bottom,
+    CenterHorizontally,
+}
+
+/** Which side(s) a multi-select match takes from the anchor gauge. */
+enum class MatchSize {
+    Width,
+    Height,
+    Size,
+}
+
 /** Full-canvas lines shown while a drag is snapped to a neighbour. */
 data class Guides(
     val vertical: Double? = null,
@@ -190,6 +227,9 @@ object EditGeometry {
      * The 1% grid is the base; a neighbour edge or centre within
      * [SNAP_THRESHOLD] wins, and the line it aligned to is returned so the
      * canvas can draw it. A clamp to the page drops a guide that would lie.
+     * With [snap] false neither the grid nor the neighbours pull, so the raw
+     * position is kept (cleaned to the stored precision) and no guide is
+     * returned; the page clamp still applies.
      */
     fun move(
         start: LayoutRect,
@@ -197,21 +237,24 @@ object EditGeometry {
         dy: Double,
         neighbours: List<LayoutRect> = emptyList(),
         threshold: Double = SNAP_THRESHOLD,
+        snap: Boolean = true,
     ): SnapResult {
-        var x = snapToGrid(start.x + dx)
-        var y = snapToGrid(start.y + dy)
+        var x = if (snap) snapToGrid(start.x + dx) else rawPosition(start.x, dx)
+        var y = if (snap) snapToGrid(start.y + dy) else rawPosition(start.y, dy)
         var vertical: Double? = null
         var horizontal: Double? = null
 
-        val verticalLines = neighbours.flatMap { listOf(it.x, it.centerX, it.right) }
-        bestAlign(x, start.w, verticalLines, threshold)?.let { (delta, line) ->
-            x += delta
-            vertical = line
-        }
-        val horizontalLines = neighbours.flatMap { listOf(it.y, it.centerY, it.bottom) }
-        bestAlign(y, start.h, horizontalLines, threshold)?.let { (delta, line) ->
-            y += delta
-            horizontal = line
+        if (snap) {
+            val verticalLines = neighbours.flatMap { listOf(it.x, it.centerX, it.right) }
+            bestAlign(x, start.w, verticalLines, threshold)?.let { (delta, line) ->
+                x += delta
+                vertical = line
+            }
+            val horizontalLines = neighbours.flatMap { listOf(it.y, it.centerY, it.bottom) }
+            bestAlign(y, start.h, horizontalLines, threshold)?.let { (delta, line) ->
+                y += delta
+                horizontal = line
+            }
         }
 
         // A rect wider (or taller) than the page is legitimate (ADR 0005 clips
@@ -267,6 +310,185 @@ object EditGeometry {
     }
 
     /**
+     * Multi-select alignment against the anchor gauge (issue #128).
+     *
+     * The target's width and height are never changed. The command's axis is
+     * computed from the anchor's matching edge or centre, snapped to the 1%
+     * grid, and then clamped so the whole rect stays on the page — snapping
+     * first and clamping second means containment wins at a frame edge. The
+     * other axis is left exactly as the target had it (no snap) and is only
+     * clamped onto the page if it was already out of bounds. An anchor whose
+     * edge is off-grid (a locked-aspect side, for example) therefore lands on
+     * the grid; grid-aligned anchors produce exactly equal edges or centres.
+     */
+    fun alignToAnchor(
+        anchor: LayoutRect,
+        rect: LayoutRect,
+        command: AnchorAlignCommand,
+    ): LayoutRect {
+        val x = when (command) {
+            AnchorAlignCommand.Left -> snapToGrid(anchor.x)
+            AnchorAlignCommand.Right -> snapToGrid(anchor.right - rect.w)
+            AnchorAlignCommand.CenterVertically -> snapToGrid(anchor.centerX - rect.w / 2.0)
+            AnchorAlignCommand.Top,
+            AnchorAlignCommand.Bottom,
+            AnchorAlignCommand.CenterHorizontally,
+            -> rect.x
+        }
+        val y = when (command) {
+            AnchorAlignCommand.Top -> snapToGrid(anchor.y)
+            AnchorAlignCommand.Bottom -> snapToGrid(anchor.bottom - rect.h)
+            AnchorAlignCommand.CenterHorizontally -> snapToGrid(anchor.centerY - rect.h / 2.0)
+            AnchorAlignCommand.Left,
+            AnchorAlignCommand.Right,
+            AnchorAlignCommand.CenterVertically,
+            -> rect.y
+        }
+        return LayoutRect(
+            clean(x.coerceIn(0.0, originCap(rect.w))),
+            clean(y.coerceIn(0.0, originCap(rect.h))),
+            clean(rect.w),
+            clean(rect.h),
+        )
+    }
+
+    /**
+     * Multi-select match size (issue #128): the other selected gauges take the
+     * anchor's width, height or both (issue: "size" = both sides).
+     *
+     * The copied dimension(s) are exact — an anchor shaped by a locked resize
+     * keeps its off-grid side instead of being rounded to the 1% grid, since
+     * that would not be a match. The target keeps its origin when the resized
+     * rect fits and is shifted inward just enough to stay on the page when it
+     * would overflow. The anchor itself is never modified.
+     */
+    fun matchSize(anchor: LayoutRect, rect: LayoutRect, match: MatchSize): LayoutRect {
+        val w = when (match) {
+            MatchSize.Width, MatchSize.Size -> anchor.w
+            MatchSize.Height -> rect.w
+        }
+        val h = when (match) {
+            MatchSize.Height, MatchSize.Size -> anchor.h
+            MatchSize.Width -> rect.h
+        }
+        return LayoutRect(
+            clean(rect.x.coerceIn(0.0, originCap(w))),
+            clean(rect.y.coerceIn(0.0, originCap(h))),
+            clean(w),
+            clean(h),
+        )
+    }
+
+    /**
+     * Multi-select distribute (issue #128): spaces the selected gauges evenly
+     * along the chosen axis with equal gaps between the outermost two, which
+     * stay fixed.
+     *
+     * The list is returned in its input order and length. Spatially the gauges
+     * are sorted by centre along the axis (x centres when [horizontal], y
+     * centres otherwise), ties broken by input index, so the first and last in
+     * that sorted order are the fixed outer pair. The free span between the
+     * first's trailing edge and the last's leading edge, minus the interior
+     * sizes, is split into `n - 1` equal gaps; overlapping gauges can therefore
+     * produce a negative gap and share the overlap evenly. Each interior
+     * gauge's new coordinate is snapped to the 1% grid (positions, not widths,
+     * so the snapped positions do not accumulate error), then clamped to the
+     * page; the other axis, every width/height and both outer gauges are left
+     * exactly as authored. Lists shorter than three gauges are returned
+     * unchanged.
+     */
+    fun distribute(selected: List<LayoutRect>, horizontal: Boolean): List<LayoutRect> {
+        if (selected.size < 3) return selected
+        val order = selected.indices.sortedWith(
+            compareBy<Int> {
+                if (horizontal) selected[it].centerX else selected[it].centerY
+            }.thenBy { it },
+        )
+        val first = selected[order.first()]
+        val last = selected[order.last()]
+        val firstEdge = if (horizontal) first.right else first.bottom
+        val lastStart = if (horizontal) last.x else last.y
+        val interior = order.subList(1, order.size - 1)
+        var interiorSpan = 0.0
+        for (index in interior) {
+            interiorSpan += if (horizontal) selected[index].w else selected[index].h
+        }
+        val gap = (lastStart - firstEdge - interiorSpan) / (selected.size - 1).toDouble()
+        val result = selected.toMutableList()
+        var cursor = firstEdge
+        for (index in interior) {
+            val rect = selected[index]
+            val size = if (horizontal) rect.w else rect.h
+            val position = snapToGrid(cursor + gap)
+            cursor += gap + size
+            result[index] = if (horizontal) {
+                val x = clean(position.coerceIn(0.0, originCap(rect.w)))
+                LayoutRect(x, rect.y, rect.w, rect.h)
+            } else {
+                val y = clean(position.coerceIn(0.0, originCap(rect.h)))
+                LayoutRect(rect.x, y, rect.w, rect.h)
+            }
+        }
+        return result
+    }
+
+    /**
+     * The Transform page's read model: the stored rect as frame percentages
+     * (0..100), cleaned to the six decimals the store uses.
+     */
+    fun toPercent(rect: LayoutRect): PercentRect = PercentRect(
+        x = clean(rect.x * 100.0),
+        y = clean(rect.y * 100.0),
+        w = clean(rect.w * 100.0),
+        h = clean(rect.h * 100.0),
+    )
+
+    /**
+     * The Transform page's numeric entry (issue #131): converts frame-percent
+     * fields to the stored `0..1` rect, validates/clamps it onto the page.
+     *
+     * A `null` field keeps [current]'s value; any provided field that is
+     * non-finite returns `null`, and a provided width or height that is `<= 0`
+     * is refused with `null` rather than silently resized. After conversion,
+     * when [snap] is true all four values are rounded to the 1% grid; when it
+     * is false they are only cleaned to six decimals. Width and height are then
+     * clamped to `[MIN_SIDE, 1.0]`, and x/y are clamped to
+     * `0..1 - w` / `0..1 - h`, so a valid entered size is never shrunk merely
+     * because x/w or y/h would cross the frame edge — the origin is pulled
+     * inward instead. A side larger than the full page clamps to 1.0 and the
+     * origin follows to 0.0.
+     */
+    fun transformRect(
+        current: LayoutRect,
+        xPct: Double? = null,
+        yPct: Double? = null,
+        wPct: Double? = null,
+        hPct: Double? = null,
+        snap: Boolean = true,
+    ): LayoutRect? {
+        if (xPct != null && !xPct.isFinite()) return null
+        if (yPct != null && !yPct.isFinite()) return null
+        if (wPct != null && (!wPct.isFinite() || wPct <= 0.0)) return null
+        if (hPct != null && (!hPct.isFinite() || hPct <= 0.0)) return null
+
+        val rawX = if (xPct != null) xPct / 100.0 else current.x
+        val rawY = if (yPct != null) yPct / 100.0 else current.y
+        val rawW = if (wPct != null) wPct / 100.0 else current.w
+        val rawH = if (hPct != null) hPct / 100.0 else current.h
+
+        val x = if (snap) snapToGrid(rawX) else clean(rawX)
+        val y = if (snap) snapToGrid(rawY) else clean(rawY)
+        val w = (if (snap) snapToGrid(rawW) else clean(rawW)).coerceIn(MIN_SIDE, 1.0)
+        val h = (if (snap) snapToGrid(rawH) else clean(rawH)).coerceIn(MIN_SIDE, 1.0)
+        return LayoutRect(
+            clean(x.coerceIn(0.0, 1.0 - w)),
+            clean(y.coerceIn(0.0, 1.0 - h)),
+            clean(w),
+            clean(h),
+        )
+    }
+
+    /**
      * Drags one corner under [mode]. The opposite corner is fixed; the sides
      * keep at least [MIN_SIDE] and the rect stays on the page.
      *
@@ -276,7 +498,9 @@ object EditGeometry {
      * scales both sides by one factor, so the w/h ratio at gesture start
      * survives. The finger's dominant axis leads and the 1% grid snaps it; a
      * locked gesture's other side follows the ratio and is therefore not on
-     * the grid — [clamp] is what stores it.
+     * the grid — [clamp] is what stores it. With [snap] false the moved axis
+     * is not grid-rounded; the page clamp, [MIN_SIDE] floor and mode shaping
+     * still hold.
      */
     fun resize(
         start: LayoutRect,
@@ -284,11 +508,12 @@ object EditGeometry {
         dx: Double,
         dy: Double,
         mode: AspectMode = AspectMode.Free,
+        snap: Boolean = true,
     ): LayoutRect = when (mode) {
-        AspectMode.Free -> freeResize(start, corner, dx, dy)
-        AspectMode.Width -> axisResize(start, corner, dx, horizontal = true)
-        AspectMode.Height -> axisResize(start, corner, dy, horizontal = false)
-        AspectMode.Locked -> lockedResize(start, corner, dx, dy)
+        AspectMode.Free -> freeResize(start, corner, dx, dy, snap)
+        AspectMode.Width -> axisResize(start, corner, dx, horizontal = true, snap = snap)
+        AspectMode.Height -> axisResize(start, corner, dy, horizontal = false, snap = snap)
+        AspectMode.Locked -> lockedResize(start, corner, dx, dy, snap)
     }
 
     /**
@@ -296,19 +521,22 @@ object EditGeometry {
      * it. [mode] shapes it as [resize] does: [AspectMode.Width] scales the
      * width only, [AspectMode.Height] the height only, and [AspectMode.Locked]
      * scales both by one factor so the ratio survives — which is what a pinch
-     * already looks like in [AspectMode.Free].
+     * already looks like in [AspectMode.Free]. With [snap] false the scaled
+     * side is not grid-rounded; the page clamp, [MIN_SIDE] floor and ratio
+     * still hold.
      */
     fun scaleBy(
         start: LayoutRect,
         factor: Double,
         mode: AspectMode = AspectMode.Free,
+        snap: Boolean = true,
     ): LayoutRect {
         val f = if (factor.isFinite()) factor.coerceAtLeast(0.0) else 1.0
         return when (mode) {
-            AspectMode.Free -> freeScale(start, f)
-            AspectMode.Width -> axisScale(start, f, horizontal = true)
-            AspectMode.Height -> axisScale(start, f, horizontal = false)
-            AspectMode.Locked -> lockedScale(start, f)
+            AspectMode.Free -> freeScale(start, f, snap)
+            AspectMode.Width -> axisScale(start, f, horizontal = true, snap = snap)
+            AspectMode.Height -> axisScale(start, f, horizontal = false, snap = snap)
+            AspectMode.Locked -> lockedScale(start, f, snap)
         }
     }
 
@@ -318,6 +546,7 @@ object EditGeometry {
         corner: Corner,
         dx: Double,
         dy: Double,
+        snap: Boolean,
     ): LayoutRect {
         var left = start.x
         var top = start.y
@@ -370,7 +599,7 @@ object EditGeometry {
         right = right.coerceIn(left + MIN_SIDE, 1.0)
         bottom = bottom.coerceIn(top + MIN_SIDE, 1.0)
 
-        return normalize(LayoutRect(left, top, right - left, bottom - top))
+        return finish(LayoutRect(left, top, right - left, bottom - top), snap)
     }
 
     /**
@@ -382,20 +611,21 @@ object EditGeometry {
         corner: Corner,
         delta: Double,
         horizontal: Boolean,
+        snap: Boolean,
     ): LayoutRect = if (horizontal) {
         if (corner == Corner.TopLeft || corner == Corner.BottomLeft) {
-            val left = leftEdge(start.x + delta, start.right)
+            val left = leftEdge(start.x + delta, start.right, snap)
             LayoutRect(clean(left), start.y, clean(start.right - left), start.h)
         } else {
-            val right = rightEdge(start.right + delta, start.x)
+            val right = rightEdge(start.right + delta, start.x, snap)
             LayoutRect(start.x, start.y, clean(right - start.x), start.h)
         }
     } else {
         if (corner == Corner.TopLeft || corner == Corner.TopRight) {
-            val top = topEdge(start.y + delta, start.bottom)
+            val top = topEdge(start.y + delta, start.bottom, snap)
             LayoutRect(start.x, clean(top), start.w, clean(start.bottom - top))
         } else {
-            val bottom = bottomEdge(start.bottom + delta, start.y)
+            val bottom = bottomEdge(start.bottom + delta, start.y, snap)
             LayoutRect(start.x, start.y, start.w, clean(bottom - start.y))
         }
     }
@@ -410,19 +640,20 @@ object EditGeometry {
         corner: Corner,
         dx: Double,
         dy: Double,
+        snap: Boolean,
     ): LayoutRect {
-        if (start.w <= 0.0 || start.h <= 0.0) return normalize(start)
+        if (start.w <= 0.0 || start.h <= 0.0) return finish(start, snap)
         val left = corner == Corner.TopLeft || corner == Corner.BottomLeft
         val top = corner == Corner.TopLeft || corner == Corner.TopRight
 
         // The free-form candidate says which way the finger went; the locked
         // rect follows that axis and derives the other one from the ratio.
-        val candidate = freeResize(start, corner, dx, dy)
+        val candidate = freeResize(start, corner, dx, dy, snap)
         val horizontal = abs(candidate.w / start.w - 1.0) >= abs(candidate.h / start.h - 1.0)
         val scale = if (horizontal) {
-            snapToGrid(candidate.w) / start.w
+            drivenSize(candidate.w, snap) / start.w
         } else {
-            snapToGrid(candidate.h) / start.h
+            drivenSize(candidate.h, snap) / start.h
         }
 
         val spanX = if (left) start.right else 1.0 - start.x
@@ -446,22 +677,22 @@ object EditGeometry {
     }
 
     /** Both sides scale by one factor; only the page and the floor limit it. */
-    private fun freeScale(start: LayoutRect, f: Double): LayoutRect {
+    private fun freeScale(start: LayoutRect, f: Double, snap: Boolean): LayoutRect {
         val w = (start.w * f).coerceIn(MIN_SIDE, 1.0)
         val h = (start.h * f).coerceIn(MIN_SIDE, 1.0)
         val x = (start.centerX - w / 2).coerceIn(0.0, 1.0 - w)
         val y = (start.centerY - h / 2).coerceIn(0.0, 1.0 - h)
-        return normalize(LayoutRect(x, y, w, h))
+        return finish(LayoutRect(x, y, w, h), snap)
     }
 
     /** One axis scales; the other keeps the start's side and origin. */
-    private fun axisScale(start: LayoutRect, f: Double, horizontal: Boolean): LayoutRect =
+    private fun axisScale(start: LayoutRect, f: Double, horizontal: Boolean, snap: Boolean): LayoutRect =
         if (horizontal) {
-            val w = snapToGrid(start.w * f).coerceIn(MIN_SIDE, 1.0)
+            val w = drivenSize(start.w * f, snap).coerceIn(MIN_SIDE, 1.0)
             val x = (start.centerX - w / 2).coerceIn(0.0, (1.0 - w).coerceAtLeast(0.0))
             LayoutRect(clean(x), start.y, clean(w), start.h)
         } else {
-            val h = snapToGrid(start.h * f).coerceIn(MIN_SIDE, 1.0)
+            val h = drivenSize(start.h * f, snap).coerceIn(MIN_SIDE, 1.0)
             val y = (start.centerY - h / 2).coerceIn(0.0, (1.0 - h).coerceAtLeast(0.0))
             LayoutRect(start.x, clean(y), start.w, clean(h))
         }
@@ -470,12 +701,13 @@ object EditGeometry {
      * One factor for both sides, so a locked pinch cannot distort the gauge at
      * the page edge the way two independent clamps would.
      */
-    private fun lockedScale(start: LayoutRect, f: Double): LayoutRect {
-        if (start.w <= 0.0 || start.h <= 0.0) return normalize(start)
+    private fun lockedScale(start: LayoutRect, f: Double, snap: Boolean): LayoutRect {
+        if (start.w <= 0.0 || start.h <= 0.0) return finish(start, snap)
         val floor = maxOf(MIN_SIDE / start.w, MIN_SIDE / start.h)
         val ceiling = minOf(1.0 / start.w, 1.0 / start.h)
         val scale = if (ceiling > floor) {
-            (snapToGrid(start.w * f) / start.w).coerceIn(floor, ceiling)
+            val desired = if (snap) snapToGrid(start.w * f) / start.w else f
+            desired.coerceIn(floor, ceiling)
         } else {
             floor
         }
@@ -486,29 +718,46 @@ object EditGeometry {
         return LayoutRect(clean(x), clean(y), clean(w), clean(h))
     }
 
-    /** A grid-snapped left edge, on the page and clear of [anchor]. */
-    private fun leftEdge(value: Double, anchor: Double): Double {
+    /** A left edge snapped (or raw), on the page and clear of [anchor]. */
+    private fun leftEdge(value: Double, anchor: Double, snap: Boolean): Double {
         val cap = anchor - MIN_SIDE
-        return if (cap >= 0.0) snapToGrid(value).coerceIn(0.0, cap) else 0.0
+        return if (cap >= 0.0) drivenSize(value, snap).coerceIn(0.0, cap) else 0.0
     }
 
-    /** A grid-snapped right edge, on the page and clear of [anchor]. */
-    private fun rightEdge(value: Double, anchor: Double): Double {
+    /** A right edge snapped (or raw), on the page and clear of [anchor]. */
+    private fun rightEdge(value: Double, anchor: Double, snap: Boolean): Double {
         val floor = anchor + MIN_SIDE
-        return if (floor <= 1.0) snapToGrid(value).coerceIn(floor, 1.0) else 1.0
+        return if (floor <= 1.0) drivenSize(value, snap).coerceIn(floor, 1.0) else 1.0
     }
 
-    /** A grid-snapped top edge, on the page and clear of [anchor]. */
-    private fun topEdge(value: Double, anchor: Double): Double {
+    /** A top edge snapped (or raw), on the page and clear of [anchor]. */
+    private fun topEdge(value: Double, anchor: Double, snap: Boolean): Double {
         val cap = anchor - MIN_SIDE
-        return if (cap >= 0.0) snapToGrid(value).coerceIn(0.0, cap) else 0.0
+        return if (cap >= 0.0) drivenSize(value, snap).coerceIn(0.0, cap) else 0.0
     }
 
-    /** A grid-snapped bottom edge, on the page and clear of [anchor]. */
-    private fun bottomEdge(value: Double, anchor: Double): Double {
+    /** A bottom edge snapped (or raw), on the page and clear of [anchor]. */
+    private fun bottomEdge(value: Double, anchor: Double, snap: Boolean): Double {
         val floor = anchor + MIN_SIDE
-        return if (floor <= 1.0) snapToGrid(value).coerceIn(floor, 1.0) else 1.0
+        return if (floor <= 1.0) drivenSize(value, snap).coerceIn(floor, 1.0) else 1.0
     }
+
+    /** A dragged edge or side: 1% grid when snapping, otherwise raw and clean. */
+    private fun drivenSize(value: Double, snap: Boolean): Double = when {
+        snap -> snapToGrid(value)
+        value.isFinite() -> clean(value)
+        else -> 0.0
+    }
+
+    /** A moved origin: the raw start plus delta, falling back to the start. */
+    private fun rawPosition(origin: Double, delta: Double): Double {
+        val moved = origin + delta
+        return if (moved.isFinite()) clean(moved) else clean(origin)
+    }
+
+    /** A gesture result: the grid when snapping, raw sides clamped otherwise. */
+    private fun finish(rect: LayoutRect, snap: Boolean): LayoutRect =
+        if (snap) normalize(rect) else clamp(rect)
 
     /** The closest (delta, line) that makes one of our edges/centre meet a line. */
     private fun bestAlign(
