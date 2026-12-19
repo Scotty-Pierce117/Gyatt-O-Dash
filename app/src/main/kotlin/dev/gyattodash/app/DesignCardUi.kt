@@ -136,6 +136,7 @@ private fun DesignCardActionSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .padding(bottom = 20.dp),
         ) {
             ListItem(
@@ -216,7 +217,6 @@ private fun DesignSaveToLibrarySheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
-                .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))
                 .padding(horizontal = 24.dp)
                 .padding(bottom = 24.dp),
         ) {

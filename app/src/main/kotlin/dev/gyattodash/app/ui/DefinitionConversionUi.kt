@@ -32,7 +32,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.gyattodash.app.ui.InfoHint
 import dev.gyattodash.decoder.Bundle
 import dev.gyattodash.decoder.DefinitionConversion
 import dev.gyattodash.decoder.EcuDefinition
@@ -217,7 +219,13 @@ internal fun DefinitionConversionHost(
                         Spacer(Modifier.width(8.dp))
                         Text(
                             "Unmapped channels",
+                            modifier = Modifier.weight(1f),
                             style = MaterialTheme.typography.titleSmall,
+                        )
+                        InfoHint(
+                            title = "Unmapped channels",
+                            detail = "Not in ${target.label}: " +
+                                unmappedChannels.joinToString(", "),
                         )
                     }
                     Text(
@@ -226,6 +234,8 @@ internal fun DefinitionConversionHost(
                             "the active definition (${target.label}).",
                         style = MaterialTheme.typography.bodySmall,
                         modifier = Modifier.padding(top = 4.dp),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
                     )
                     Spacer(Modifier.height(4.dp))
                     FlowRow(

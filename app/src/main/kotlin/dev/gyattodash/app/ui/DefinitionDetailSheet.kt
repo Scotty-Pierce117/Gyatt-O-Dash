@@ -202,13 +202,15 @@ internal fun DefinitionDetailSheet(
             onDismissRequest = { renaming = false },
             title = { Text("Edit definition name") },
             text = {
-                OutlinedTextField(
-                    value = nameDraft,
-                    onValueChange = { nameDraft = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true,
-                    label = { Text("Name") },
-                )
+                DialogTextColumn {
+                    OutlinedTextField(
+                        value = nameDraft,
+                        onValueChange = { nameDraft = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        label = { Text("Name") },
+                    )
+                }
             },
             confirmButton = {
                 TextButton(
@@ -231,7 +233,11 @@ internal fun DefinitionDetailSheet(
         AlertDialog(
             onDismissRequest = { confirmDelete = false },
             title = { Text("Delete definition") },
-            text = { Text(deleteWarning(definition, linkedDashboards)) },
+            text = {
+                DialogTextColumn {
+                    Text(deleteWarning(definition, linkedDashboards))
+                }
+            },
             confirmButton = {
                 TextButton(
                     onClick = {

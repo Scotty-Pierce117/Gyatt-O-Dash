@@ -73,7 +73,11 @@ internal fun ActiveDefinitionPromptDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Active ECU definition") },
-        text = { Text(message, style = MaterialTheme.typography.bodyMedium) },
+        text = {
+            DialogTextColumn {
+                Text(message, style = MaterialTheme.typography.bodyMedium)
+            }
+        },
         confirmButton = {
             TextButton(onClick = onOpenDefinitions) { Text("Add definitions") }
         },

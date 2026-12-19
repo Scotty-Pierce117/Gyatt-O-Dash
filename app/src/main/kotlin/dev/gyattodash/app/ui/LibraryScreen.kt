@@ -174,7 +174,11 @@ fun LibraryScreen(
         AlertDialog(
             onDismissRequest = onDismissExportError,
             title = { Text("Export failed") },
-            text = { Text(exportError) },
+            text = {
+                DialogTextColumn {
+                    Text(exportError)
+                }
+            },
             confirmButton = {
                 TextButton(onClick = onDismissExportError) { Text("OK") }
             },
@@ -357,6 +361,7 @@ fun LibraryScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
                     .padding(bottom = 16.dp),
             ) {
                 Text(
@@ -456,6 +461,8 @@ private fun CrashBanner(text: String, onDismiss: () -> Unit) {
                 text,
                 modifier = Modifier.weight(1f),
                 style = MaterialTheme.typography.bodySmall,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
             )
             TextButton(onClick = onDismiss) {
                 Text("Dismiss", color = MaterialTheme.colorScheme.onErrorContainer)
@@ -731,7 +738,7 @@ private fun ReimportDialog(
         onDismissRequest = onDismiss,
         title = { Text("Re-import \"$name\"") },
         text = {
-            Column {
+            DialogTextColumn {
                 Text(
                     "This dashboard is already installed and has documents on this phone.",
                     style = MaterialTheme.typography.bodyMedium,
@@ -827,20 +834,22 @@ private fun RenameDialog(
             }
         },
         text = {
-            OutlinedTextField(
-                value = name,
-                // Extra characters are refused, not silently trimmed: the
-                // cap is the id cap, so it is not a suggestion.
-                onValueChange = {
-                    if (it.length <= MAX_DASHBOARD_NAME_LENGTH) name = it
-                },
-                modifier = Modifier.fillMaxWidth(),
-                singleLine = true,
-                label = { Text("Name") },
-                supportingText = {
-                    Text("${name.length} / $MAX_DASHBOARD_NAME_LENGTH")
-                },
-            )
+            DialogTextColumn {
+                OutlinedTextField(
+                    value = name,
+                    // Extra characters are refused, not silently trimmed: the
+                    // cap is the id cap, so it is not a suggestion.
+                    onValueChange = {
+                        if (it.length <= MAX_DASHBOARD_NAME_LENGTH) name = it
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    label = { Text("Name") },
+                    supportingText = {
+                        Text("${name.length} / $MAX_DASHBOARD_NAME_LENGTH")
+                    },
+                )
+            }
         },
         confirmButton = {
             // A blank dialog is a no-op, never a nameless entry.
@@ -859,13 +868,7 @@ private fun RenameDialog(
 
 @Composable
 private fun EmptyState(onImport: () -> Unit) {
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(32.dp),
-        verticalArrangement = Arrangement.Center,
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
+    CenteredScrollColumn(contentPadding = PaddingValues(32.dp)) {
         Surface(
             shape = RoundedCornerShape(24.dp),
             color = MaterialTheme.colorScheme.primaryContainer,
@@ -906,13 +909,7 @@ private fun EmptyState(onImport: () -> Unit) {
 
 @Composable
 private fun SearchEmptyState(query: String, onClear: () -> Unit) {
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(32.dp),
-        verticalArrangement = Arrangement.Center,
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
+    CenteredScrollColumn(contentPadding = PaddingValues(32.dp)) {
         Text(
             "No dashboards match \"${query.trim()}\"",
             style = MaterialTheme.typography.titleMedium,

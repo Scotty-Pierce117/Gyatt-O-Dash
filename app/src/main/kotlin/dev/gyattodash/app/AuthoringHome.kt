@@ -453,10 +453,12 @@ internal fun AuthoringHomeScreen(
             onDismissRequest = { deleteFor = null },
             title = { Text("Delete \"${target.title}\"?") },
             text = {
-                Text(
-                    "This removes the conversation and its stored photos from this device. " +
-                        "Library gauges and dashboards it produced are not deleted.",
-                )
+                DialogTextColumn {
+                    Text(
+                        "This removes the conversation and its stored photos from this device. " +
+                            "Library gauges and dashboards it produced are not deleted.",
+                    )
+                }
             },
             confirmButton = {
                 TextButton(
@@ -490,7 +492,7 @@ internal fun AuthoringHomeScreen(
             onDismissRequest = { reviseOpen = false },
             title = { Text("Revise existing…") },
             text = {
-                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                DialogTextColumn {
                     if (loadingRevise) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             CircularProgressIndicator(
@@ -709,14 +711,16 @@ private fun RenameConversationDialog(
         onDismissRequest = onDismiss,
         title = { Text("Rename conversation") },
         text = {
-            OutlinedTextField(
-                value = title,
-                onValueChange = { title = it },
-                modifier = Modifier.fillMaxWidth(),
-                singleLine = true,
-                shape = MaterialTheme.shapes.medium,
-                label = { Text("Title") },
-            )
+            DialogTextColumn {
+                OutlinedTextField(
+                    value = title,
+                    onValueChange = { title = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    shape = MaterialTheme.shapes.medium,
+                    label = { Text("Title") },
+                )
+            }
         },
         confirmButton = {
             TextButton(onClick = { onRename(title) }) { Text("Rename") }

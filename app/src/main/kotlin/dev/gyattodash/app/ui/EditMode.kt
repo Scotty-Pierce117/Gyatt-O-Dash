@@ -14,16 +14,20 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -725,7 +729,11 @@ internal fun UnsavedChangesDialog(
     AlertDialog(
         onDismissRequest = onStay,
         title = { Text(title) },
-        text = { Text(message) },
+        text = {
+            DialogTextColumn {
+                Text(message)
+            }
+        },
         confirmButton = {
             TextButton(onClick = onSave) { Text("Save") }
         },
@@ -761,7 +769,11 @@ internal fun RemapWarningDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Different quantity") },
-        text = { Text(pending.message) },
+        text = {
+            DialogTextColumn {
+                Text(pending.message)
+            }
+        },
         confirmButton = {
             TextButton(onClick = { onConfirm(pending.target) }) { Text("Switch anyway") }
         },
@@ -802,63 +814,108 @@ internal fun ChannelPicker(
             color = MaterialTheme.colorScheme.background,
             contentColor = MaterialTheme.colorScheme.onBackground,
         ) {
-            Scaffold(
-                containerColor = MaterialTheme.colorScheme.background,
-                topBar = {
-                    TopAppBar(
-                        title = {
-                            Text(
-                                "Channel · $gaugeName",
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        },
-                        navigationIcon = {
+            BoxWithConstraints(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .windowInsetsPadding(WindowInsets.safeDrawing),
+            ) {
+                val compact = compactSurfaceFor(
+                    widthDp = maxWidth.value,
+                    heightDp = maxHeight.value,
+                    imeVisible = rememberImeVisible(),
+                )
+                Column(modifier = Modifier.fillMaxSize()) {
+                    if (compact) {
+                        // Landscape with the keyboard: one compact row in
+                        // place of the top app bar + search field so the
+                        // filtered channel list keeps most of the height above
+                        // the IME.
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
                             IconButton(onClick = onDismiss) {
                                 Icon(
                                     Icons.AutoMirrored.Filled.ArrowBack,
                                     contentDescription = "Back",
                                 )
                             }
-                        },
-                        colors = TopAppBarDefaults.topAppBarColors(
-                            containerColor = MaterialTheme.colorScheme.background,
-                            titleContentColor = MaterialTheme.colorScheme.onBackground,
-                            navigationIconContentColor = MaterialTheme.colorScheme.onBackground,
-                        ),
-                    )
-                },
-            ) { padding ->
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(padding),
-                ) {
-                    OutlinedTextField(
-                        value = query,
-                        onValueChange = { query = it },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 6.dp),
-                        singleLine = true,
-                        shape = RoundedCornerShape(28.dp),
-                        placeholder = { Text("Search channels") },
-                        leadingIcon = {
-                            Icon(Icons.Filled.Search, contentDescription = null)
-                        },
-                        trailingIcon = if (query.isNotEmpty()) {
-                            {
-                                IconButton(onClick = { query = "" }) {
+                            OutlinedTextField(
+                                value = query,
+                                onValueChange = { query = it },
+                                modifier = Modifier.weight(1f),
+                                singleLine = true,
+                                shape = RoundedCornerShape(28.dp),
+                                placeholder = { Text("Search channels") },
+                                leadingIcon = {
+                                    Icon(Icons.Filled.Search, contentDescription = null)
+                                },
+                                trailingIcon = if (query.isNotEmpty()) {
+                                    {
+                                        IconButton(onClick = { query = "" }) {
+                                            Icon(
+                                                Icons.Filled.Close,
+                                                contentDescription = "Clear search",
+                                            )
+                                        }
+                                    }
+                                } else {
+                                    null
+                                },
+                            )
+                        }
+                    } else {
+                        TopAppBar(
+                            title = {
+                                Text(
+                                    "Channel · $gaugeName",
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            },
+                            navigationIcon = {
+                                IconButton(onClick = onDismiss) {
                                     Icon(
-                                        Icons.Filled.Close,
-                                        contentDescription = "Clear search",
+                                        Icons.AutoMirrored.Filled.ArrowBack,
+                                        contentDescription = "Back",
                                     )
                                 }
-                            }
-                        } else {
-                            null
-                        },
-                    )
+                            },
+                            windowInsets = WindowInsets(0, 0, 0, 0),
+                            colors = TopAppBarDefaults.topAppBarColors(
+                                containerColor = MaterialTheme.colorScheme.background,
+                                titleContentColor = MaterialTheme.colorScheme.onBackground,
+                                navigationIconContentColor = MaterialTheme.colorScheme.onBackground,
+                            ),
+                        )
+                        OutlinedTextField(
+                            value = query,
+                            onValueChange = { query = it },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 6.dp),
+                            singleLine = true,
+                            shape = RoundedCornerShape(28.dp),
+                            placeholder = { Text("Search channels") },
+                            leadingIcon = {
+                                Icon(Icons.Filled.Search, contentDescription = null)
+                            },
+                            trailingIcon = if (query.isNotEmpty()) {
+                                {
+                                    IconButton(onClick = { query = "" }) {
+                                        Icon(
+                                            Icons.Filled.Close,
+                                            contentDescription = "Clear search",
+                                        )
+                                    }
+                                }
+                            } else {
+                                null
+                            },
+                        )
+                    }
 
                     val latestDeviceNote = deviceNote
                     var lastDeviceNote by remember { mutableStateOf(latestDeviceNote) }
@@ -929,7 +986,8 @@ internal fun ChannelPicker(
 
                     LazyColumn(
                         modifier = Modifier
-                            .fillMaxSize()
+                            .weight(1f)
+                            .fillMaxWidth()
                             .padding(top = 4.dp),
                     ) {
                         groups.forEach { (units, entries) ->
