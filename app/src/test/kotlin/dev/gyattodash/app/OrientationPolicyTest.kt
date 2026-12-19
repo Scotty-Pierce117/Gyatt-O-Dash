@@ -35,9 +35,8 @@ class OrientationPolicyTest {
             it == OrientationSurface.DashboardViewer
         }
         // Shell tabs, edit mode, settings overlay, definitions overlay,
-        // conversion wizard, paste editor, staged previews, preview window and
-        // authoring window.
-        assertEquals(9, nonViewer.size)
+        // conversion wizard, paste editor and staged previews.
+        assertEquals(7, nonViewer.size)
         for (surface in nonViewer) {
             for (setting in settings) {
                 assertEquals(

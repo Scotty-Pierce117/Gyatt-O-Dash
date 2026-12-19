@@ -1,6 +1,7 @@
 package dev.gyattodash.app
 
 import android.content.pm.ActivityInfo
+import dev.gyattodash.decoder.OrientationLayouts
 
 /** The three values of the global Orientation setting. */
 internal const val ORIENTATION_SENSOR = "sensor"
@@ -13,9 +14,16 @@ internal val ORIENTATION_VALUES = listOf(
     ORIENTATION_LANDSCAPE,
 )
 
-/** Any stored or supplied value outside the three known choices falls back to sensor. */
-internal fun normalizeOrientationSetting(value: String?): String =
-    if (value in ORIENTATION_VALUES) value!! else ORIENTATION_SENSOR
+/**
+ * Any stored or supplied value outside the three known choices falls back to
+ * sensor. Portrait and landscape use the shared orientation-layout
+ * normalization; a non-canonical spelling (whitespace, capitals) is still
+ * outside the stored choices and falls back to sensor.
+ */
+internal fun normalizeOrientationSetting(value: String?): String {
+    val orientation = OrientationLayouts.normalizeOrientation(value) ?: return ORIENTATION_SENSOR
+    return if (value == orientation) orientation else ORIENTATION_SENSOR
+}
 
 /**
  * The app's visible surfaces as far as the global Orientation setting is
@@ -32,8 +40,6 @@ enum class OrientationSurface {
     PasteEditor,
     StagedPreview,
     Shell,
-    PreviewWindow,
-    AuthoringWindow,
 }
 
 /**
@@ -52,9 +58,9 @@ internal fun requestedOrientationFor(
     orientationSetting: String,
     editTargetLock: String? = null,
 ): Int = when (surface) {
-    OrientationSurface.EditMode -> when (normalizeOrientationSetting(editTargetLock)) {
-        ORIENTATION_PORTRAIT -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-        ORIENTATION_LANDSCAPE -> ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+    OrientationSurface.EditMode -> when (OrientationLayouts.normalizeOrientation(editTargetLock)) {
+        OrientationLayouts.PORTRAIT -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        OrientationLayouts.LANDSCAPE -> ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
         else -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
     }
     OrientationSurface.DashboardViewer -> when (normalizeOrientationSetting(orientationSetting)) {

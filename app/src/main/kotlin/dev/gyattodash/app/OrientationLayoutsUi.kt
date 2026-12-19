@@ -16,9 +16,6 @@ internal fun windowOrientationOf(widthDp: Int, heightDp: Int): String =
         OrientationLayouts.PORTRAIT
     }
 
-/** The other target of the Portrait | Landscape selector. */
-internal fun otherLayoutTarget(target: String): String = OrientationLayouts.other(target)
-
 /** The selector's label for one target. */
 internal fun layoutTargetLabel(target: String): String =
     if (OrientationLayouts.normalizeOrientation(target) == OrientationLayouts.PORTRAIT) {
@@ -101,6 +98,47 @@ internal fun resolveTargetSwitch(
             commitCurrent = false,
             discardCurrent = false,
         )
+    }
+}
+
+/** What the sensor-rotation effect should do for the current window state. */
+internal enum class SensorSwitchAction {
+    /** Leave the session and any open prompt alone. */
+    None,
+    /** The window returned to the current target: cancel the sensor prompt. */
+    CancelPrompt,
+    /** The window rotated to the other orientation: request that switch. */
+    RequestSwitch,
+}
+
+/**
+ * The sensor-rotation decision while editing. The window rotating to the
+ * other orientation requests a switch (which prompts if dirty); rotating back
+ * to the current target cancels a sensor-driven prompt so its Save / Discard
+ * side effects never run. An explicit Portrait | Landscape tap's prompt is
+ * independent of the window and is left alone.
+ */
+internal fun sensorTargetSwitchAction(
+    windowOrientation: String,
+    currentTarget: String,
+    pending: TargetSwitchRequest?,
+): SensorSwitchAction {
+    val window = OrientationLayouts.normalizeOrientation(windowOrientation)
+        ?: return SensorSwitchAction.None
+    val current = OrientationLayouts.normalizeOrientation(currentTarget)
+        ?: return SensorSwitchAction.None
+    return when {
+        window == current -> {
+            if (pending != null && !pending.explicit &&
+                OrientationLayouts.normalizeOrientation(pending.target) != current
+            ) {
+                SensorSwitchAction.CancelPrompt
+            } else {
+                SensorSwitchAction.None
+            }
+        }
+        pending != null -> SensorSwitchAction.None
+        else -> SensorSwitchAction.RequestSwitch
     }
 }
 

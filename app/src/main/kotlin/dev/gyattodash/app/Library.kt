@@ -572,6 +572,15 @@ class LibraryStore(
         val requested = OrientationLayouts.normalizeOrientation(orientation) ?: return
         if (documents.isStaged(id)) return
         val documentOrientation = documents.documentOrientation(id)
+        // Writing an alternate override creates the layout file: carry a legacy
+        // index-only document override into it first so it is not shadowed.
+        if (!documents.layoutsFile(id).isFile &&
+            requested != documentOrientation &&
+            OrientationLayouts.usableAspect(aspect) != null
+        ) {
+            val legacy = entry(id)?.aspect?.takeIf(USABLE_ASPECT)
+            if (legacy != null) documents.setDocumentFrameAspect(id, legacy)
+        }
         documents.setOrientationFrameAspect(id, requested, aspect)
         if (requested == documentOrientation) {
             val next = aspect?.takeIf(USABLE_ASPECT)
@@ -596,18 +605,11 @@ class LibraryStore(
      * The entry's durable phone-side layouts: the alternate orientation layout
      * and both frame-aspect overrides. A legacy index-only document override
      * (from before the layout file existed) is still honoured until written.
+     * An unreadable layout file throws [DocumentException] rather than
+     * silently falling back to the unedited fit view.
      */
-    fun storedLayouts(entry: LibraryEntry): OrientationLayouts.StoredLayouts {
-        val docs = documentsFor(entry.id)
-        val loaded = runCatching { docs.loadLayouts(entry.id) }
-            .getOrDefault(OrientationLayouts.StoredLayouts())
-        val legacyDocument = entry.aspect?.takeIf(USABLE_ASPECT)
-        return if (!docs.layoutsFile(entry.id).isFile && legacyDocument != null) {
-            loaded.copy(documentFrameAspect = legacyDocument)
-        } else {
-            loaded
-        }
-    }
+    fun storedLayouts(entry: LibraryEntry): OrientationLayouts.StoredLayouts =
+        documentsFor(entry.id).storedLayouts(entry.id, entry.aspect)
 
     /** Which orientation layout the document layout belongs to. */
     fun documentOrientation(entry: LibraryEntry): String =
@@ -645,21 +647,8 @@ class LibraryStore(
     fun resolvedLayout(
         entry: LibraryEntry,
         orientation: String,
-    ): OrientationLayouts.ResolvedLayout? {
-        val docs = documentsFor(entry.id)
-        val dash = runCatching { docs.dashDocument(entry.id) }.getOrNull() ?: return null
-        val baseline = baselineAspect(entry)
-        return OrientationLayouts.resolve(
-            dash = dash,
-            stored = storedLayouts(entry),
-            documentOrientation = OrientationLayouts.documentOrientation(
-                recordedOrientation(entry),
-                baseline,
-            ),
-            documentBaselineAspect = baseline,
-            orientation = orientation,
-        )
-    }
+    ): OrientationLayouts.ResolvedLayout? =
+        documentsFor(entry.id).resolvedLayout(entry.id, orientation, entry.aspect)
 
     /**
      * Resolves [id] to a visible stored ECU definition, or null when no
@@ -846,6 +835,17 @@ class LibraryStore(
                 "This dashboard's gauge documents could not be read: ${e.message}",
             )
         }
+        try {
+            docs.loadLayouts(entryId)
+        } catch (e: DocumentException) {
+            return ConversionPrep.Refused(
+                e.message ?: "This dashboard's orientation layouts could not be read.",
+            )
+        } catch (e: Exception) {
+            return ConversionPrep.Refused(
+                "This dashboard's orientation layouts could not be read: ${e.message}",
+            )
+        }
         val snapshot = docs.storedManifest(entryId)
             ?: return ConversionPrep.Refused(
                 "This dashboard has no readable channel snapshot to convert from.",
@@ -908,7 +908,13 @@ class LibraryStore(
         // Definition conversion copies the phone-side layouts too: the
         // document override stays and the alternate layout's rects are pruned
         // to the gauges/placements the converted dash still carries.
-        val sourceLayouts = storedLayouts(prep.entry)
+        val sourceLayouts = try {
+            storedLayouts(prep.entry)
+        } catch (e: DocumentException) {
+            return ConvertResult.Failed(
+                e.message ?: "This dashboard's orientation layouts could not be read.",
+            )
+        }
         val convertedLayouts = OrientationLayouts.StoredLayouts(
             documentFrameAspect = sourceLayouts.documentFrameAspect,
             alternate = sourceLayouts.alternate?.let { alternate ->
@@ -978,6 +984,9 @@ class LibraryStore(
      * than falling back to a render that silently lost the user's edits.
      */
     fun open(id: String): OpenResult = try {
+        // A layout file that exists and cannot be read refuses the viewer by
+        // name instead of silently rendering the unedited fit view.
+        documentsFor(id).loadLayouts(id)
         val text = documentsFor(id).composeBundle(id)
         if (text == null) {
             OpenResult.Unreadable(
@@ -1097,8 +1106,8 @@ class LibraryStore(
             index.entries.any { it.name.equals(candidate, ignoreCase = true) }
         }
         val newId = documents.freshIdForName(name)
-        val layouts = storedLayouts(source)
         val summary = try {
+            val layouts = storedLayouts(source)
             val copied = documents.duplicate(id, newId, name)
             if (!layouts.isEmpty) documents.saveLayouts(newId, layouts)
             copied
@@ -1370,7 +1379,13 @@ class LibraryStore(
      * one exists), or null when there is no dash document to edit.
      */
     fun openEditSession(id: String, orientation: String? = null): EditSession.State? =
-        if (documents.isStaged(id)) null else documents.openSession(id, orientation)
+        if (documents.isStaged(id)) {
+            null
+        } else {
+            // A legacy index-only document aspect reaches the session as the
+            // document layout's override so viewer and editor agree.
+            documents.openSession(id, orientation, entry(id)?.aspect)
+        }
 
     /** The committed gauge documents' text, for re-rendering after Discard. */
     fun gaugeJsonTexts(id: String): List<String> =
@@ -1395,7 +1410,13 @@ class LibraryStore(
 
     /** Mirrors the durable document-layout override into the index entry. */
     private fun syncDocumentAspectFromLayouts(id: String) {
-        val override = runCatching { documents.loadLayouts(id).documentFrameAspect }.getOrNull()
+        // An unreadable layout file must never be read as "no override": that
+        // would clear the index aspect and lose the user's frame override.
+        val override = try {
+            documents.loadLayouts(id).documentFrameAspect
+        } catch (e: Exception) {
+            return
+        }
         synchronized(indexLock) {
             val index = readIndex()
             if (index.entries.none { it.id == id && it.aspect != override }) return
@@ -2314,7 +2335,11 @@ class LibraryStore(
         val link = resolveLink(facts?.signature)
         // The document-layout frame-aspect override is durable entry data in
         // the layout file, so an index rebuild keeps it (Spec #112).
-        val documentOverride = documents.loadLayoutsOrEmpty(id).documentFrameAspect
+        val documentOverride = try {
+            documents.storedLayouts(id).documentFrameAspect
+        } catch (e: DocumentException) {
+            null
+        }
         return LibraryEntry(
             id = id,
             name = summary.name,

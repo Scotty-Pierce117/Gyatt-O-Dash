@@ -2,6 +2,7 @@ package dev.gyattodash.app
 
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.mapSaver
+import dev.gyattodash.decoder.OrientationLayouts
 
 /**
  * The dashboard's transient session: what the user was doing, as opposed to
@@ -66,8 +67,8 @@ internal data class DashboardSession(
         }
         val selection = selectedKey?.takeIf { it.isNotBlank() }
         val picker = selection != null && pickerOpen
-        val target = normalizeOrientationValue(editTarget)
-        val lock = normalizeOrientationValue(editOrientationLock)
+        val target = OrientationLayouts.normalizeOrientation(editTarget)
+        val lock = OrientationLayouts.normalizeOrientation(editOrientationLock)
         return DashboardSession(
             editMode = true,
             selectedKey = selection,
@@ -127,9 +128,6 @@ internal data class DashboardSession(
             editTarget = saved[KEY_EDIT_TARGET] as? String,
             editOrientationLock = saved[KEY_EDIT_LOCK] as? String,
         ).normalized()
-
-        private fun normalizeOrientationValue(value: String?): String? =
-            value?.trim()?.lowercase()?.takeIf { it == "portrait" || it == "landscape" }
 
         /** What `rememberSaveable` keeps across a recreation. */
         val Saver: Saver<DashboardSession, Any> = mapSaver(

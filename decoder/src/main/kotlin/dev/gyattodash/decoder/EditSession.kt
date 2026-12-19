@@ -65,17 +65,38 @@ class EditSession internal constructor(
     private val baselineGauges: Map<String, JsonObject>?,
     draft: Restored?,
     draftProblem: String? = null,
-    /** The orientation layout this session edits: portrait or landscape. */
-    val layoutOrientation: String = OrientationLayouts.LANDSCAPE,
-    /** The orientation the document layout belongs to (recorded ownership). */
-    private val documentOrientation: String = layoutOrientation,
-    /** The document layout's baseline frame aspect (Baseline/manifest or fallback). */
-    private val documentBaselineAspect: Double = Frames.LANDSCAPE,
-    /** The committed document-layout frame-aspect override, if any. */
-    committedDocumentFrameAspect: Double? = null,
-    /** The committed alternate layout on disk, if any (pruned to the dash). */
-    storedAlternate: OrientationLayouts.AlternateLayout? = null,
+    private val layout: Layout = Layout(),
 ) {
+
+    /**
+     * Which orientation layout the session edits, where the document layout
+     * belongs, its baseline frame aspect and what is durably stored beside it.
+     */
+    data class Layout(
+        /** The orientation layout this session edits: portrait or landscape. */
+        val layoutOrientation: String = OrientationLayouts.LANDSCAPE,
+        /** The orientation the document layout belongs to (recorded ownership). */
+        val documentOrientation: String = layoutOrientation,
+        /** The document layout's baseline frame aspect (Baseline/manifest or fallback). */
+        val documentBaselineAspect: Double = Frames.LANDSCAPE,
+        /** What the durable layout file carries (alternate pruned to the dash). */
+        val storedLayouts: OrientationLayouts.StoredLayouts = OrientationLayouts.StoredLayouts(),
+        /** A legacy index-only document override, honoured until Save migrates it. */
+        val legacyDocumentFrameAspect: Double? = null,
+    )
+
+    /** The buffer's orientation-layout edits: alternate rects and both overrides. */
+    internal data class LayoutEdits(
+        val altPages: JsonObject? = null,
+        val altOverride: Double? = null,
+        val docOverride: Double? = null,
+    )
+
+    /** The orientation-layout state a recovery draft restored. */
+    internal data class RestoredLayout(
+        val layoutOrientation: String,
+        val edits: LayoutEdits,
+    )
 
     /** What a scratch file carries: the buffer and when it was written. */
     internal data class Restored(
@@ -85,9 +106,7 @@ class EditSession internal constructor(
         val serial: Long,
         val actions: Int,
         /** Null only for a v1 draft written before orientation layouts existed. */
-        val layoutOrientation: String? = null,
-        val documentFrameAspect: Double? = null,
-        val alternate: OrientationLayouts.AlternateLayout? = null,
+        val layout: RestoredLayout? = null,
     )
 
     /**
@@ -104,9 +123,7 @@ class EditSession internal constructor(
         val dash: JsonObject,
         val gauges: Map<String, JsonObject>,
         val removed: Set<String>,
-        val altPages: JsonObject?,
-        val altOverride: Double?,
-        val docOverride: Double?,
+        val edits: LayoutEdits,
         var dashText: String? = null,
     ) {
         val gaugeTexts = HashMap<String, String>()
@@ -127,9 +144,7 @@ class EditSession internal constructor(
         val gauges: List<JsonObject>,
         val removed: List<String>,
         val layoutOrientation: String,
-        val altPages: JsonObject?,
-        val altOverride: Double?,
-        val docOverride: Double?,
+        val edits: LayoutEdits,
         val alternateOrientation: String,
     )
 
@@ -157,7 +172,18 @@ class EditSession internal constructor(
         val frameAspectOverride: Double? = null,
         /** Whether "Reset to baseline" would change this orientation's layout. */
         val layoutDiffersFromBaseline: Boolean = false,
+        /** Whether "Reset to baseline" applies to this layout now. */
+        val canReset: Boolean = false,
     )
+
+    /** The orientation layout this session edits: portrait or landscape. */
+    val layoutOrientation: String = layout.layoutOrientation
+    private val documentOrientation: String = layout.documentOrientation
+    private val documentBaselineAspect: Double = layout.documentBaselineAspect
+    /** The committed document-layout frame-aspect override as it is on disk. */
+    private var diskDocumentFrameAspect: Double? = layout.storedLayouts.documentFrameAspect
+    private val storedAlternate: OrientationLayouts.AlternateLayout? =
+        layout.storedLayouts.alternate
 
     private var dash: JsonObject = dash
     private val gauges = LinkedHashMap<String, JsonObject>(gauges)
@@ -176,9 +202,6 @@ class EditSession internal constructor(
     private var committedAltPages: JsonObject? = null
     private var committedAltOverride: Double? = null
     private var committedDocOverride: Double? = null
-
-    /** Set while a reset-to-unedited alternate action runs, so record() does not re-seed. */
-    private var resetAlternatePending = false
 
     // What the documents on disk say: the comparison that makes Save's write
     // set "every touched document, and only those" and that answers "dirty?".
@@ -217,19 +240,20 @@ class EditSession internal constructor(
     val isDocumentLayout: Boolean
         get() = layoutOrientation == documentOrientation
 
-    private val isDocumentLayoutSession: Boolean
-        get() = isDocumentLayout
-
     init {
         for ((id, gauge) in gauges) {
             committedGaugeTexts[id] = gauge.toString()
         }
-        committedDocOverride = committedDocumentFrameAspect
+        // A legacy index-only override is the document layout's committed
+        // value for dirty/reset purposes; diskDocumentFrameAspect stays what
+        // the layout file actually carries, so a Save migrates it.
+        committedDocOverride = layout.storedLayouts.documentFrameAspect
+            ?: OrientationLayouts.usableAspect(layout.legacyDocumentFrameAspect)
         committedAltPages = storedAlternate?.pages
         committedAltOverride = storedAlternate?.frameAspect
         altPages = storedAlternate?.pages
         altOverride = storedAlternate?.frameAspect
-        docOverride = committedDocumentFrameAspect
+        docOverride = committedDocOverride
         if (draft != null) {
             this.dash = draft.dash
             dashText = null
@@ -237,10 +261,10 @@ class EditSession internal constructor(
             this.gauges.putAll(draft.gauges)
             removed.addAll(draft.removed)
             serial = draft.serial
-            if (draft.layoutOrientation != null) {
-                altPages = draft.alternate?.pages
-                altOverride = draft.alternate?.frameAspect
-                docOverride = draft.documentFrameAspect
+            draft.layout?.let { restored ->
+                altPages = restored.edits.altPages
+                altOverride = restored.edits.altOverride
+                docOverride = restored.edits.docOverride
             }
             invalidateRender()
             note = if (dirty) "Unsaved edits restored." else null
@@ -271,7 +295,7 @@ class EditSession internal constructor(
 
     /** The dash document as the host consumes it — this session's layout rects. */
     fun dashJson(): String {
-        if (isDocumentLayoutSession || altPages == null) return sharedDashJson()
+        if (isDocumentLayout || altPages == null) return sharedDashJson()
         renderedText?.let { return it }
         val pages = altPages ?: return sharedDashJson()
         val rendered = OrientationLayouts.overlayLayout(
@@ -288,7 +312,7 @@ class EditSession internal constructor(
 
     /** The effective dash as an object (for patch math); never null. */
     private fun renderedDash(): JsonObject {
-        if (isDocumentLayoutSession || altPages == null) return dash
+        if (isDocumentLayout || altPages == null) return dash
         renderedValue?.let { return it }
         val pages = altPages ?: return dash
         return OrientationLayouts.overlayLayout(
@@ -314,7 +338,7 @@ class EditSession internal constructor(
         altOverride ?: alternateDefaultAspect()
 
     private fun alternateOrientationName(): String =
-        if (isDocumentLayoutSession) {
+        if (isDocumentLayout) {
             OrientationLayouts.other(documentOrientation)
         } else {
             layoutOrientation
@@ -333,24 +357,25 @@ class EditSession internal constructor(
         gaugesJson = gauges.keys.mapNotNull { id -> gaugeJson(id) },
         serial = serial,
         layoutOrientation = layoutOrientation,
-        isDocumentLayout = isDocumentLayoutSession,
+        isDocumentLayout = isDocumentLayout,
         frameAspect = stateFrameAspect(),
         frameAspectDefault = stateFrameDefault(),
         frameAspectOverride = stateFrameOverride(),
         layoutDiffersFromBaseline = layoutDiffersFromBaseline(),
+        canReset = canReset(),
     )
 
     private fun stateFrameAspect(): Double = when {
-        isDocumentLayoutSession -> docOverride ?: documentBaselineAspect
+        isDocumentLayout -> docOverride ?: documentBaselineAspect
         altPages == null -> docOverride ?: documentBaselineAspect
         else -> altOverride ?: alternateDefaultAspect()
     }
 
     private fun stateFrameDefault(): Double =
-        if (isDocumentLayoutSession) documentBaselineAspect else alternateDefaultAspect()
+        if (isDocumentLayout) documentBaselineAspect else alternateDefaultAspect()
 
     private fun stateFrameOverride(): Double? = when {
-        isDocumentLayoutSession -> docOverride
+        isDocumentLayout -> docOverride
         altPages == null -> null
         else -> altOverride
     }
@@ -369,11 +394,24 @@ class EditSession internal constructor(
 
     /** Whether "Reset to baseline" changes the orientation layout being edited. */
     fun layoutDiffersFromBaseline(): Boolean {
-        if (!isDocumentLayoutSession) {
-            return altPages != null || altOverride != null
+        if (!isDocumentLayout) {
+            if (altOverride != null) return true
+            val pages = altPages ?: return false
+            return pages != OrientationLayouts.fitCopyPages(
+                dash,
+                documentEffectiveAspect(),
+                alternateDefaultAspect(),
+            )
         }
         return differsFromBaseline() || docOverride != null
     }
+
+    /**
+     * Whether "Reset to baseline" applies now: the document layout needs a
+     * Baseline, while the alternate layout always resets to its fit-copy seed.
+     */
+    fun canReset(): Boolean =
+        if (isDocumentLayout) baselineDash != null && layoutDiffersFromBaseline() else layoutDiffersFromBaseline()
 
     // -- actions ---------------------------------------------------------------
 
@@ -463,7 +501,7 @@ class EditSession internal constructor(
                     alternateDefaultAspect(),
                 )
             } else {
-                pagesFromDash(afterRender)
+                OrientationLayouts.pagesFromDash(afterRender)
             }
             altPages = newPages
             if (wasUnedited) altOverride = null
@@ -483,7 +521,7 @@ class EditSession internal constructor(
     /** "Reset this placement": the Baseline's item replaces the buffer's. */
     fun resetInstance(pageId: String, gaugeRef: String): String {
         val baselineItem = baselineDash?.let { DocumentStore.instanceOf(it, pageId, gaugeRef) }
-        if (!isDocumentLayoutSession) {
+        if (!isDocumentLayout) {
             action {
                 val wasUnedited = altPages == null
                 val targetAspect = if (wasUnedited) {
@@ -560,7 +598,7 @@ class EditSession internal constructor(
         var added: String? = null
         action {
             val placed: JsonObject
-            if (isDocumentLayoutSession) {
+            if (isDocumentLayout) {
                 placed = DocumentStore.withAddedInstance(dash, pageId, id, layout)
                     ?: return@action
                 if (altPages != null) {
@@ -641,20 +679,22 @@ class EditSession internal constructor(
      * Save deletes their files. False when the entry has no Baseline.
      */
     fun resetAll(): Boolean {
-        if (baselineDash == null) return false
-        if (!isDocumentLayoutSession) {
-            resetAlternatePending = true
-            try {
-                action {
-                    altPages = null
-                    altOverride = null
-                    invalidateRender()
-                }
-            } finally {
-                resetAlternatePending = false
+        if (!isDocumentLayout) {
+            // The alternate layout's baseline is its unedited fit-copy seed:
+            // the document layout uniformly fitted into the reciprocal frame,
+            // with no frame-aspect override. No imported Baseline is needed.
+            action {
+                altPages = OrientationLayouts.fitCopyPages(
+                    dash,
+                    documentEffectiveAspect(),
+                    alternateDefaultAspect(),
+                )
+                altOverride = null
+                invalidateRender()
             }
             return true
         }
+        if (baselineDash == null) return false
         val baseDash = baselineDash
         val baseGauges = baselineGauges ?: emptyMap()
         // `name` is phone-owned (issue #57): the Baseline predates a rename, so
@@ -729,7 +769,7 @@ class EditSession internal constructor(
 
     private fun committedStoredLayouts(): OrientationLayouts.StoredLayouts =
         OrientationLayouts.StoredLayouts(
-            documentFrameAspect = committedDocOverride,
+            documentFrameAspect = diskDocumentFrameAspect,
             alternate = committedAltPages?.let { pages ->
                 OrientationLayouts.AlternateLayout(
                     orientation = alternateOrientationName(),
@@ -763,6 +803,7 @@ class EditSession internal constructor(
         committedAltPages = altPages
         committedAltOverride = altOverride
         committedDocOverride = docOverride
+        diskDocumentFrameAspect = stored.documentFrameAspect
         invalidateRender()
         note = null
     }
@@ -793,9 +834,7 @@ class EditSession internal constructor(
             gauges = gauges.values.toList(),
             removed = removed.toList(),
             layoutOrientation = layoutOrientation,
-            altPages = altPages,
-            altOverride = altOverride,
-            docOverride = docOverride,
+            edits = LayoutEdits(altPages, altOverride, docOverride),
             alternateOrientation = alternateOrientationName(),
         )
         pendingScratch.set(snapshot)
@@ -824,11 +863,11 @@ class EditSession internal constructor(
     }
 
     private fun writeScratch(snapshot: ScratchSnapshot) {
-        val alternate = snapshot.altPages?.let { pages ->
+        val alternate = snapshot.edits.altPages?.let { pages ->
             JsonObject(
                 buildMap {
                     put("orientation", JsonPrimitive(snapshot.alternateOrientation))
-                    snapshot.altOverride?.let { put("frame_aspect", JsonPrimitive(it)) }
+                    snapshot.edits.altOverride?.let { put("frame_aspect", JsonPrimitive(it)) }
                     put("pages", pages)
                 },
             )
@@ -844,7 +883,7 @@ class EditSession internal constructor(
                 put("layout_orientation", JsonPrimitive(snapshot.layoutOrientation))
                 put(
                     "document_frame_aspect",
-                    snapshot.docOverride?.let { JsonPrimitive(it) } ?: JsonNull,
+                    snapshot.edits.docOverride?.let { JsonPrimitive(it) } ?: JsonNull,
                 )
                 put("alternate", alternate)
                 put("dash", snapshot.dash)
@@ -893,9 +932,7 @@ class EditSession internal constructor(
             dash,
             LinkedHashMap(gauges),
             LinkedHashSet(removed),
-            altPages,
-            altOverride,
-            docOverride,
+            LayoutEdits(altPages, altOverride, docOverride),
             dashText,
         ).also { c -> c.gaugeTexts.putAll(gaugeTexts) }
 
@@ -908,9 +945,9 @@ class EditSession internal constructor(
         gaugeTexts.clear()
         removed.clear()
         removed.addAll(state.removed)
-        altPages = state.altPages
-        altOverride = state.altOverride
-        docOverride = state.docOverride
+        altPages = state.edits.altPages
+        altOverride = state.edits.altOverride
+        docOverride = state.edits.docOverride
         invalidateRender()
         serial += 1
         persistScratch()
@@ -928,8 +965,8 @@ class EditSession internal constructor(
         if (unchanged) return
         // The first completed edit in the alternate orientation creates the
         // alternate layout in the reciprocal frame, every rect fit-copied from
-        // the document frame (a reset to unedited is not an edit to re-seed).
-        if (!isDocumentLayoutSession && altPages == null && !resetAlternatePending) {
+        // the document frame.
+        if (!isDocumentLayout && altPages == null) {
             altPages = OrientationLayouts.fitCopyPages(
                 dash,
                 documentEffectiveAspect(),
@@ -961,9 +998,9 @@ class EditSession internal constructor(
             val other = b.gauges[id] ?: return false
             if (gauge !== other && a.gaugeText(id) != b.gaugeText(id)) return false
         }
-        if (a.altPages != b.altPages) return false
-        if (a.altOverride != b.altOverride) return false
-        if (a.docOverride != b.docOverride) return false
+        if (a.edits.altPages != b.edits.altPages) return false
+        if (a.edits.altOverride != b.edits.altOverride) return false
+        if (a.edits.docOverride != b.edits.docOverride) return false
         return true
     }
 
@@ -971,26 +1008,6 @@ class EditSession internal constructor(
         gaugeTexts.getOrPut(id) { gauges.getValue(id).toString() }
 
     // -- patch / layout helpers ------------------------------------------------
-
-    private fun pagesFromDash(source: JsonObject): JsonObject {
-        val pages = source["pages"] as? JsonArray ?: return JsonObject(emptyMap())
-        val out = LinkedHashMap<String, kotlinx.serialization.json.JsonElement>()
-        for (element in pages) {
-            val page = element as? JsonObject ?: continue
-            val pageId = (page["id"] as? JsonPrimitive)?.contentOrNull ?: continue
-            val items = page["items"] as? JsonArray ?: continue
-            val rects = LinkedHashMap<String, kotlinx.serialization.json.JsonElement>()
-            for (itemElement in items) {
-                val item = itemElement as? JsonObject ?: continue
-                val ref = (item["gauge_ref"] as? JsonPrimitive)?.contentOrNull ?: continue
-                val layout = item["layout"] as? JsonObject
-                    ?: OrientationLayouts.rectJson(0.0, 0.0, 1.0, 1.0)
-                rects[ref] = layout
-            }
-            out[pageId] = JsonObject(rects)
-        }
-        return JsonObject(out)
-    }
 
     private fun withPageRect(
         pages: JsonObject,
@@ -1093,6 +1110,7 @@ class EditSession internal constructor(
                     actions = actions,
                 )
             }
+
             val layoutOrientation = OrientationLayouts.normalizeOrientation(
                 (root["layout_orientation"] as? JsonPrimitive)?.contentOrNull,
             ) ?: return null
@@ -1135,9 +1153,14 @@ class EditSession internal constructor(
                 removed = removed,
                 serial = serial,
                 actions = actions,
-                layoutOrientation = layoutOrientation,
-                documentFrameAspect = docFrameAspect,
-                alternate = alternate,
+                layout = RestoredLayout(
+                    layoutOrientation = layoutOrientation,
+                    edits = LayoutEdits(
+                        altPages = alternate?.pages,
+                        altOverride = alternate?.frameAspect,
+                        docOverride = docFrameAspect,
+                    ),
+                ),
             )
         }
     }

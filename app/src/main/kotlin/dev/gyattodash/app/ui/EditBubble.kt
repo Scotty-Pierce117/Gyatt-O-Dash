@@ -70,6 +70,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.gyattodash.decoder.OrientationLayouts
 import kotlin.math.roundToInt
 
 /**
@@ -199,7 +200,7 @@ private const val BUBBLE_GLIDE_MS = 180
 
 /** The layout target normalized to portrait or landscape. */
 private fun orientationTargetOf(value: String): String =
-    if (value.trim().lowercase() == "portrait") "portrait" else "landscape"
+    OrientationLayouts.normalizeOrientation(value) ?: OrientationLayouts.LANDSCAPE
 
 /**
  * The Edit bubble (issue #63): a floating handle that carries every edit

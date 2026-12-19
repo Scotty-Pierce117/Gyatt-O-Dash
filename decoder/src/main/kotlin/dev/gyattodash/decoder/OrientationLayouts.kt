@@ -95,7 +95,7 @@ object OrientationLayouts {
      * portrait; landscape when there is no usable frame).
      */
     fun documentOrientation(recordedHint: String?, documentBaselineAspect: Double): String =
-        when (recordedHint?.trim()?.lowercase()) {
+        when (normalizeOrientation(recordedHint)) {
             PORTRAIT -> PORTRAIT
             LANDSCAPE -> LANDSCAPE
             else -> {
@@ -154,14 +154,10 @@ object OrientationLayouts {
     }
 
     /**
-     * Every instance's layout in [dash] mapped through the uniform fit from
-     * [documentAspect] into [targetAspect], as the alternate-layout pages map.
+     * Every instance's normalized rect in [dash] as the alternate-layout pages
+     * map (`page id -> gauge_ref -> {x,y,w,h}`), without transforming them.
      */
-    fun fitCopyPages(
-        dash: JsonObject,
-        documentAspect: Double,
-        targetAspect: Double,
-    ): JsonObject {
+    fun pagesFromDash(dash: JsonObject): JsonObject {
         val pages = dash["pages"] as? JsonArray ?: return JsonObject(emptyMap())
         val out = LinkedHashMap<String, JsonElement>()
         for (element in pages) {
@@ -173,9 +169,32 @@ object OrientationLayouts {
                 val item = itemElement as? JsonObject ?: continue
                 val ref = item.string("gauge_ref") ?: continue
                 val layout = item["layout"] as? JsonObject ?: defaultRect()
-                rects[ref] = fitCopyRect(layout, documentAspect, targetAspect)
+                rects[ref] = layout
             }
             out[pageId] = JsonObject(rects)
+        }
+        return JsonObject(out)
+    }
+
+    /**
+     * Every instance's layout in [dash] mapped through the uniform fit from
+     * [documentAspect] into [targetAspect], as the alternate-layout pages map.
+     */
+    fun fitCopyPages(
+        dash: JsonObject,
+        documentAspect: Double,
+        targetAspect: Double,
+    ): JsonObject {
+        val pages = pagesFromDash(dash)
+        val out = LinkedHashMap<String, JsonElement>()
+        for ((pageId, rectsElement) in pages) {
+            val rects = rectsElement as? JsonObject ?: continue
+            val fitted = LinkedHashMap<String, JsonElement>()
+            for ((ref, rectElement) in rects) {
+                val layout = rectElement as? JsonObject ?: continue
+                fitted[ref] = fitCopyRect(layout, documentAspect, targetAspect)
+            }
+            out[pageId] = JsonObject(fitted)
         }
         return JsonObject(out)
     }

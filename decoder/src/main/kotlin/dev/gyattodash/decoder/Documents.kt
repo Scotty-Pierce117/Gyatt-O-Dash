@@ -113,9 +113,21 @@ class DocumentStore(private val root: File) {
         )
     }
 
-    /** The stored layouts when readable, else an empty store (index rebuilds). */
-    fun loadLayoutsOrEmpty(id: String): OrientationLayouts.StoredLayouts =
-        runCatching { loadLayouts(id) }.getOrDefault(OrientationLayouts.StoredLayouts())
+    /**
+     * The entry's durable layouts, with a legacy index-only document override
+     * honoured while no layout file exists yet. The legacy value is only a
+     * fallback: a readable layout file's own override takes precedence, and an
+     * unreadable layout file still throws [DocumentException].
+     */
+    fun storedLayouts(
+        id: String,
+        legacyDocumentFrameAspect: Double? = null,
+    ): OrientationLayouts.StoredLayouts {
+        val loaded = loadLayouts(id)
+        if (layoutsFile(id).isFile) return loaded
+        val legacy = OrientationLayouts.usableAspect(legacyDocumentFrameAspect) ?: return loaded
+        return loaded.copy(documentFrameAspect = legacy)
+    }
 
     /** Writes the layout file atomically; an empty store removes the file. */
     fun saveLayouts(id: String, stored: OrientationLayouts.StoredLayouts) {
@@ -208,7 +220,12 @@ class DocumentStore(private val root: File) {
      * as the read paths do — an edit surface over a half-read document is the
      * silent loss this design exists to prevent.
      */
-    fun openSession(id: String, orientation: String? = null): EditSession.State? {
+    fun openSession(
+        id: String,
+        orientation: String? = null,
+        /** A legacy index-only document override, honoured until Save migrates it. */
+        legacyDocumentFrameAspect: Double? = null,
+    ): EditSession.State? {
         val requested = OrientationLayouts.normalizeOrientation(orientation)
         val existing = sessions[id]
         if (existing != null) {
@@ -277,17 +294,23 @@ class DocumentStore(private val root: File) {
         // A restored draft names the orientation layout it edits; otherwise the
         // caller's window orientation picks the layout (the document layout
         // when no orientation is given, preserving the pre-#114 contract).
+        val draftLayout = draft?.layout
         val chosenOrientation = when {
             draft == null -> requested ?: documentOrientation
-            draft.layoutOrientation != null ->
-                OrientationLayouts.normalizeOrientation(draft.layoutOrientation)
+            draftLayout != null ->
+                OrientationLayouts.normalizeOrientation(draftLayout.layoutOrientation)
                     ?: requested ?: documentOrientation
             else -> documentOrientation
         }
+        // The session needs what the layout file itself carries (so Save can
+        // migrate a legacy index-only override), with the legacy value passed
+        // separately as the committed document override until then.
         val stored = loadLayouts(id)
         val storedAlternate = stored.alternate?.let { alternate ->
             alternate.copy(pages = OrientationLayouts.prunePages(alternate.pages, dash))
         }
+        // The legacy index value is only a fallback while no layout file exists.
+        val legacy = if (layoutsFile(id).isFile) null else legacyDocumentFrameAspect
         val session = EditSession(
             entryId = id,
             scratchFile = draftFile,
@@ -297,11 +320,13 @@ class DocumentStore(private val root: File) {
             baselineGauges = baselineGauges,
             draft = draft,
             draftProblem = draftProblem,
-            layoutOrientation = chosenOrientation,
-            documentOrientation = documentOrientation,
-            documentBaselineAspect = baselineAspect,
-            committedDocumentFrameAspect = stored.documentFrameAspect,
-            storedAlternate = storedAlternate,
+            layout = EditSession.Layout(
+                layoutOrientation = chosenOrientation,
+                documentOrientation = documentOrientation,
+                documentBaselineAspect = baselineAspect,
+                storedLayouts = stored.copy(alternate = storedAlternate),
+                legacyDocumentFrameAspect = legacy,
+            ),
         )
         sessions[id] = session
         return session.state()
@@ -2239,17 +2264,22 @@ class DocumentStore(private val root: File) {
      * committed dash document and the phone-side layout file; a torn document
      * or layout file throws [DocumentException].
      */
-    fun resolvedLayout(id: String, orientation: String): OrientationLayouts.ResolvedLayout? {
+    fun resolvedLayout(
+        id: String,
+        orientation: String,
+        legacyDocumentFrameAspect: Double? = null,
+    ): OrientationLayouts.ResolvedLayout? {
         val dash = readDash(id) ?: return null
-        val stored = loadLayouts(id)
+        val baseline = frameAspect(id)
+        val stored = storedLayouts(id, legacyDocumentFrameAspect)
         return OrientationLayouts.resolve(
             dash = dash,
             stored = stored,
             documentOrientation = OrientationLayouts.documentOrientation(
                 recordedOrientation(id),
-                frameAspect(id),
+                baseline,
             ),
-            documentBaselineAspect = frameAspect(id),
+            documentBaselineAspect = baseline,
             orientation = orientation,
         )
     }

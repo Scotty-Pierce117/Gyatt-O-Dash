@@ -4,6 +4,7 @@ import android.content.pm.ActivityInfo
 import androidx.compose.runtime.saveable.SaverScope
 import dev.gyattodash.decoder.Bundle
 import dev.gyattodash.decoder.DefinitionConversion
+import dev.gyattodash.decoder.DocumentException
 import dev.gyattodash.decoder.DocumentStore
 import dev.gyattodash.decoder.EcuDefinitionsStore
 import dev.gyattodash.decoder.OrientationLayouts
@@ -126,8 +127,6 @@ class OrientationLayoutsAppTest {
         assertEquals("portrait", windowOrientationOf(411, 891))
         assertEquals("landscape", windowOrientationOf(891, 411))
         assertEquals("portrait", windowOrientationOf(500, 500))
-        assertEquals("portrait", otherLayoutTarget("landscape"))
-        assertEquals("landscape", otherLayoutTarget("portrait"))
         assertEquals("Portrait", layoutTargetLabel("portrait"))
         assertEquals("Landscape", layoutTargetLabel("landscape"))
     }
@@ -191,6 +190,47 @@ class OrientationLayoutsAppTest {
         assertFalse(clean.commitCurrent)
         assertFalse(clean.discardCurrent)
         assertNull(cleanTargetSwitch("landscape", explicit = false).orientationLock)
+    }
+
+    @Test
+    fun `rotating back to the current target cancels a sensor-driven switch prompt`() {
+        // The window rotated to the other orientation: request that target.
+        assertEquals(
+            SensorSwitchAction.RequestSwitch,
+            sensorTargetSwitchAction("portrait", "landscape", null),
+        )
+        // Already prompting for that rotation: leave the prompt open.
+        val sensorPrompt = TargetSwitchRequest(target = "portrait", explicit = false)
+        assertEquals(
+            SensorSwitchAction.None,
+            sensorTargetSwitchAction("portrait", "landscape", sensorPrompt),
+        )
+        // Rotating back to the current target cancels the sensor prompt.
+        assertEquals(
+            SensorSwitchAction.CancelPrompt,
+            sensorTargetSwitchAction("landscape", "landscape", sensorPrompt),
+        )
+        // An explicit Portrait | Landscape tap's prompt is not cancelled by the
+        // window staying on the current target (or rotating away and back).
+        val explicitPrompt = TargetSwitchRequest(target = "portrait", explicit = true)
+        assertEquals(
+            SensorSwitchAction.None,
+            sensorTargetSwitchAction("landscape", "landscape", explicitPrompt),
+        )
+        assertEquals(
+            SensorSwitchAction.None,
+            sensorTargetSwitchAction("portrait", "landscape", explicitPrompt),
+        )
+        // Window already at the current target with no prompt: nothing to do.
+        assertEquals(
+            SensorSwitchAction.None,
+            sensorTargetSwitchAction("landscape", "landscape", null),
+        )
+        // Garbage orientations never move the session.
+        assertEquals(
+            SensorSwitchAction.None,
+            sensorTargetSwitchAction("sensor", "landscape", sensorPrompt),
+        )
     }
 
     @Test
@@ -264,16 +304,27 @@ class OrientationLayoutsAppTest {
         assertEquals("Frame aspect · Portrait layout", frameAspectRowTitle("portrait"))
         assertEquals(
             "Landscape layout · Aspect: match · tap to change.",
-            frameAspectRowSupport("landscape", null, baselineAspect),
+            frameAspectRowSupport("landscape", null, baselineAspect, isDocumentLayout = true),
+        )
+        assertEquals(
+            "Portrait layout · Default · 9:19.5 · tap to change.",
+            frameAspectRowSupport(
+                "portrait",
+                null,
+                1.0 / baselineAspect,
+                isDocumentLayout = false,
+            ),
         )
         assertEquals(
             "Portrait layout · Aspect: 16:9 · tap to change.",
-            frameAspectRowSupport("portrait", 16.0 / 9.0, baselineAspect),
+            frameAspectRowSupport("portrait", 16.0 / 9.0, 1.0 / baselineAspect, false),
         )
         assertEquals(
             "Frame aspect — Landscape layout",
             frameAspectDialogTitle("landscape"),
         )
+        assertEquals("Match Baseline · 19.5:9", frameAspectDefaultLabel(true, baselineAspect))
+        assertEquals("Default · 9:19.5", frameAspectDefaultLabel(false, 1.0 / baselineAspect))
     }
 
     // -- orientation ownership and defaults ------------------------------------
@@ -549,5 +600,109 @@ class OrientationLayoutsAppTest {
         // The source entry keeps its layout untouched.
         assertNotNull(store.storedLayouts(store.entry(sourceId)!!).alternate!!.pages["page-main"]!!.jsonObject["fixture-tach"])
         assertEquals("landscape", store.documentOrientation(store.entry(converted.id)!!))
+    }
+
+    // -- legacy index aspect and torn layout files -----------------------------
+
+    @Test
+    fun `a legacy index aspect override is shared by viewer and editor and migrated on save`() {
+        val store = newStore()
+        val entry = (store.importText(fixtureText()) as ImportResult.Ok).entry
+        store.setAspect(entry.id, 1.5)
+        // Simulate the pre-#114 state: the index carries the override and no
+        // durable layout file exists yet.
+        val layoutsFile = File(library, "${entry.id}/orientation-layouts.json")
+        assertTrue(layoutsFile.delete())
+        val legacy = store.entry(entry.id)!!
+        near(1.5, legacy.aspect!!, 1e-9)
+
+        val viewer = store.resolvedLayout(legacy, "landscape")!!
+        near(1.5, viewer.frameAspect, 1e-9)
+        near(1.5, viewer.frameAspectOverride!!, 1e-9)
+
+        val opened = store.openEditSession(entry.id, "landscape")!!
+        near(1.5, opened.frameAspect, 1e-9)
+        near(1.5, opened.frameAspectOverride!!, 1e-9)
+
+        store.patchDash(entry.id, """{"pages":{"page-main":{"fixture-tach":{"channel":"fuelTankLevel"}}}}""")
+        assertTrue(store.saveEditSession(entry.id))
+        near(1.5, store.entry(entry.id)!!.aspect!!, 1e-9)
+        val migrated = store.storedLayouts(store.entry(entry.id)!!)
+        near(1.5, migrated.documentFrameAspect!!, 1e-9)
+        assertTrue(layoutsFile.isFile)
+
+        // Reset clears the override; Save clears both the file and the index.
+        assertTrue(store.resetToBaseline(entry.id))
+        assertNull(store.editSessionState(entry.id)!!.frameAspectOverride)
+        assertTrue(store.saveEditSession(entry.id))
+        assertNull(store.entry(entry.id)!!.aspect)
+        assertNull(store.storedLayouts(store.entry(entry.id)!!).documentFrameAspect)
+        near(baselineAspect, store.resolvedLayout(store.entry(entry.id)!!, "landscape")!!.frameAspect, 1e-9)
+    }
+
+    @Test
+    fun `setting an alternate override on a legacy aspect entry migrates the document override`() {
+        val store = newStore()
+        val entry = (store.importText(fixtureText()) as ImportResult.Ok).entry
+        store.setAspect(entry.id, 1.5)
+        val layoutsFile = File(library, "${entry.id}/orientation-layouts.json")
+        assertTrue(layoutsFile.delete())
+
+        store.setOrientationAspect(entry.id, "portrait", 0.75)
+        val stored = store.storedLayouts(store.entry(entry.id)!!)
+        near(1.5, stored.documentFrameAspect!!, 1e-9)
+        near(0.75, stored.alternate!!.frameAspect!!, 1e-9)
+        near(1.5, store.resolvedLayout(store.entry(entry.id)!!, "landscape")!!.frameAspect, 1e-9)
+    }
+
+    @Test
+    fun `a torn layout file is surfaced by the viewer and refuses conversion and duplicate`() {
+        val store = newStore()
+        val entry = (store.importText(fixtureText()) as ImportResult.Ok).entry
+        store.setOrientationAspect(entry.id, "landscape", 1.5)
+        val layoutsFile = File(library, "${entry.id}/orientation-layouts.json")
+        layoutsFile.writeText("{ not a layout file")
+
+        val opened = store.open(entry.id)
+        assertTrue("expected unreadable, got $opened", opened is OpenResult.Unreadable)
+        assertNotNull((opened as OpenResult.Unreadable).message)
+
+        val thrown = runCatching { store.storedLayouts(store.entry(entry.id)!!) }.exceptionOrNull()
+        assertTrue("expected DocumentException, got $thrown", thrown is DocumentException)
+
+        assertTrue(store.duplicate(entry.id) is DuplicateResult.Failed)
+
+        installDefinition(store, fixtureSignature, "rpm = scalar, U16, 0, \"RPM\", 1, 0")
+        val target = installDefinition(
+            store,
+            "rusEFI 2026.target.board.1",
+            "coolant = scalar, S16, 12, \"deg C\", 0.01, 0",
+        )
+        assertTrue(store.conversionPlan(entry.id, target.id) is ConversionPlanResult.Refused)
+        assertTrue(
+            store.convert(
+                entry.id,
+                target.id,
+                mapOf("rpm" to DefinitionConversion.ConversionChoice.Mapped("coolant")),
+            ) is ConvertResult.Failed,
+        )
+
+        // Export and the thumbnail render the document layout and stay coherent.
+        assertTrue(store.exportText(entry.id).text.isNotBlank())
+        assertNotNull(store.thumbnailDocument(store.entry(entry.id)!!))
+    }
+
+    @Test
+    fun `save and sync never clear the index aspect because the layout file is unreadable`() {
+        val store = newStore()
+        val entry = (store.importText(fixtureText()) as ImportResult.Ok).entry
+        store.setOrientationAspect(entry.id, "landscape", 1.5)
+        store.openEditSession(entry.id, "landscape")!!
+        store.patchDash(entry.id, """{"pages":{"page-main":{"fixture-tach":{"channel":"fuelTankLevel"}}}}""")
+        // Corrupt the layout file while the session is open; the buffer has no
+        // layout change, so Save writes only the dash and then syncs the index.
+        File(library, "${entry.id}/orientation-layouts.json").writeText("{ not a layout file")
+        assertTrue(store.saveEditSession(entry.id))
+        near(1.5, store.entry(entry.id)!!.aspect!!, 1e-9)
     }
 }

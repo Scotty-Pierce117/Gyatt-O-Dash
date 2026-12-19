@@ -1,5 +1,6 @@
 package dev.gyattodash.app
 
+import dev.gyattodash.decoder.OrientationLayouts
 import kotlin.math.abs
 import kotlin.math.max
 
@@ -51,13 +52,28 @@ internal fun ratioLabel(aspect: Double): String {
     return "%.3f:1".format(aspect)
 }
 
-/** The chip's label on the dash-options surface. */
-internal fun aspectSummary(override: Double?, baseline: Double): String =
-    if (override == null) "Aspect: match" else "Aspect: ${ratioLabel(override)}"
+/**
+ * The chip's label on the dash-options surface. The document layout defaults
+ * to matching the Baseline; the alternate layout has no Baseline of its own,
+ * so its default names the reciprocal ratio it resolves to.
+ */
+internal fun aspectSummary(
+    override: Double?,
+    baseline: Double,
+    isDocumentLayout: Boolean = true,
+): String = when {
+    override != null -> "Aspect: ${ratioLabel(override)}"
+    isDocumentLayout -> "Aspect: match"
+    else -> "Default · ${ratioLabel(baseline)}"
+}
 
 /** The orientation layout's name, so Frame aspect says which layout it edits. */
 internal fun orientationLayoutName(orientation: String): String =
-    if (orientation.trim().lowercase() == "portrait") "Portrait layout" else "Landscape layout"
+    if (OrientationLayouts.normalizeOrientation(orientation) == OrientationLayouts.PORTRAIT) {
+        "Portrait layout"
+    } else {
+        "Landscape layout"
+    }
 
 /** The More sheet's Frame aspect row title for the shown orientation layout. */
 internal fun frameAspectRowTitle(orientation: String): String =
@@ -68,7 +84,18 @@ internal fun frameAspectRowSupport(
     orientation: String,
     override: Double?,
     default: Double,
-): String = "${orientationLayoutName(orientation)} · ${aspectSummary(override, default)} · tap to change."
+    isDocumentLayout: Boolean = true,
+): String =
+    "${orientationLayoutName(orientation)} · " +
+        "${aspectSummary(override, default, isDocumentLayout)} · tap to change."
+
+/** The Frame aspect dialog's default chip: Match Baseline for the document layout, else Default. */
+internal fun frameAspectDefaultLabel(isDocumentLayout: Boolean, default: Double): String =
+    if (isDocumentLayout) {
+        "Match Baseline · ${ratioLabel(default)}"
+    } else {
+        "Default · ${ratioLabel(default)}"
+    }
 
 /** The Frame aspect dialog's title for the shown orientation layout. */
 internal fun frameAspectDialogTitle(orientation: String): String =

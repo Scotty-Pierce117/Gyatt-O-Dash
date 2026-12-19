@@ -86,6 +86,8 @@ internal fun ChromeBar(
     orientation: String,
     /** The orientation layout currently shown (portrait or landscape). */
     layoutOrientation: String,
+    /** True when that shown layout is the document layout (else the alternate). */
+    isDocumentLayout: Boolean,
     /** The shown orientation layout's frame-aspect override; null is its default. */
     aspect: Double?,
     /** What the shown layout's default resolves to, for the label. */
@@ -236,6 +238,7 @@ internal fun ChromeBar(
                 name = name,
                 orientation = orientation,
                 layoutOrientation = layoutOrientation,
+                isDocumentLayout = isDocumentLayout,
                 aspect = aspect,
                 baselineAspect = baselineAspect,
                 testSignalOn = testSignalOn,
@@ -268,6 +271,7 @@ private fun MoreSheetContent(
     name: String,
     orientation: String,
     layoutOrientation: String,
+    isDocumentLayout: Boolean,
     aspect: Double?,
     baselineAspect: Double,
     testSignalOn: Boolean,
@@ -368,7 +372,12 @@ private fun MoreSheetContent(
         )
         MoreActionRow(
             title = frameAspectRowTitle(layoutOrientation),
-            supporting = frameAspectRowSupport(layoutOrientation, aspect, baselineAspect),
+            supporting = frameAspectRowSupport(
+                layoutOrientation,
+                aspect,
+                baselineAspect,
+                isDocumentLayout,
+            ),
             icon = {
                 Icon(painterResource(R.drawable.ic_aspect), contentDescription = null)
             },
@@ -532,6 +541,8 @@ private fun statusColoursFor(state: LinkState): StatusColours {
 internal fun FrameAspectDialog(
     /** The shown orientation layout (portrait or landscape). */
     layoutOrientation: String,
+    /** True when that shown layout is the document layout (else the alternate). */
+    isDocumentLayout: Boolean,
     /** The shown layout's override, or null for its default. */
     current: Double?,
     /** What the shown layout's default resolves to, for its label. */
@@ -549,10 +560,10 @@ internal fun FrameAspectDialog(
                 InfoHint(
                     title = "Frame aspect",
                     detail = "The page frame is the normalized canvas every gauge is " +
-                        "placed in for this orientation layout. Default follows the " +
-                        "dashboard's design aspect (or its reciprocal for the alternate " +
-                        "layout); an override re-maps the frame, its letterbox and its " +
-                        "backgrounds on this phone only.",
+                        "placed in for this orientation layout. Match Baseline follows " +
+                        "the dashboard's design aspect; the alternate layout's default is " +
+                        "its reciprocal. An override re-maps the frame, its letterbox " +
+                        "and its backgrounds on this phone only.",
                 )
             }
         },
@@ -561,7 +572,7 @@ internal fun FrameAspectDialog(
                 FilterChip(
                     selected = current == null,
                     onClick = { onPick(null) },
-                    label = { Text("Default · ${ratioLabel(baseline)}") },
+                    label = { Text(frameAspectDefaultLabel(isDocumentLayout, baseline)) },
                 )
                 Spacer(Modifier.height(4.dp))
                 FlowRow(

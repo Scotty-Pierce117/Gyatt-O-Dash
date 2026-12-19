@@ -34,14 +34,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -843,42 +840,12 @@ internal fun ChannelPicker(
                         // place of the top app bar + search field so the
                         // filtered channel list keeps most of the height above
                         // the IME.
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 8.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            IconButton(onClick = onDismiss) {
-                                Icon(
-                                    Icons.AutoMirrored.Filled.ArrowBack,
-                                    contentDescription = "Back",
-                                )
-                            }
-                            OutlinedTextField(
-                                value = query,
-                                onValueChange = { query = it },
-                                modifier = Modifier.weight(1f),
-                                singleLine = true,
-                                shape = RoundedCornerShape(28.dp),
-                                placeholder = { Text("Search channels") },
-                                leadingIcon = {
-                                    Icon(Icons.Filled.Search, contentDescription = null)
-                                },
-                                trailingIcon = if (query.isNotEmpty()) {
-                                    {
-                                        IconButton(onClick = { query = "" }) {
-                                            Icon(
-                                                Icons.Filled.Close,
-                                                contentDescription = "Clear search",
-                                            )
-                                        }
-                                    }
-                                } else {
-                                    null
-                                },
-                            )
-                        }
+                        CompactSearchHeader(
+                            onBack = onDismiss,
+                            query = query,
+                            onQueryChange = { query = it },
+                            placeholder = "Search channels",
+                        )
                     } else {
                         TopAppBar(
                             title = {
@@ -903,30 +870,13 @@ internal fun ChannelPicker(
                                 navigationIconContentColor = MaterialTheme.colorScheme.onBackground,
                             ),
                         )
-                        OutlinedTextField(
-                            value = query,
-                            onValueChange = { query = it },
+                        ChannelSearchField(
+                            query = query,
+                            onQueryChange = { query = it },
+                            placeholder = "Search channels",
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 16.dp, vertical = 6.dp),
-                            singleLine = true,
-                            shape = RoundedCornerShape(28.dp),
-                            placeholder = { Text("Search channels") },
-                            leadingIcon = {
-                                Icon(Icons.Filled.Search, contentDescription = null)
-                            },
-                            trailingIcon = if (query.isNotEmpty()) {
-                                {
-                                    IconButton(onClick = { query = "" }) {
-                                        Icon(
-                                            Icons.Filled.Close,
-                                            contentDescription = "Clear search",
-                                        )
-                                    }
-                                }
-                            } else {
-                                null
-                            },
                         )
                     }
 

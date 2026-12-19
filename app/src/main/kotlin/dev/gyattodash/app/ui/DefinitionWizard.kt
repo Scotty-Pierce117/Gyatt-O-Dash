@@ -784,39 +784,12 @@ internal fun WizardProgressHeader(state: DefinitionWizardState, detail: String? 
         rememberImeVisible(),
     )
     if (compact) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    DefinitionWizardLogic.stepTitle(state),
-                    modifier = Modifier.weight(1f),
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    DefinitionWizardLogic.progressLabel(state),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.primary,
-                    maxLines = 1,
-                )
-            }
-            if (detail != null) {
-                Text(
-                    detail,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            Spacer(Modifier.height(4.dp))
-            LinearProgressIndicator(
-                progress = { DefinitionWizardLogic.progressFraction(state) },
-                modifier = Modifier.fillMaxWidth(),
-            )
-        }
+        CompactWizardHeader(
+            title = DefinitionWizardLogic.stepTitle(state),
+            progressLabel = DefinitionWizardLogic.progressLabel(state),
+            detail = detail,
+            fraction = DefinitionWizardLogic.progressFraction(state),
+        )
         return
     }
     Column(modifier = Modifier.fillMaxWidth()) {

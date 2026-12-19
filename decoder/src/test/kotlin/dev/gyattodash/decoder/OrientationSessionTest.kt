@@ -350,7 +350,7 @@ class OrientationSessionTest {
     // -- reset scope ------------------------------------------------------------
 
     @Test
-    fun `reset in the alternate session returns to the unedited state and leaves shared documents alone`() {
+    fun `reset in the alternate session restores the fit-copy seed and clears its override`() {
         val store = thawed()
         val original = dashObject(store)
         store.openSession(id, "portrait")!!
@@ -361,22 +361,29 @@ class OrientationSessionTest {
         store.patchDash(id, patch(0.42))
         store.patchDash(id, channelPatch())
         val beforeReset = store.sessionState(id)!!.dashJson
+        assertTrue(store.sessionState(id)!!.canReset)
         assertTrue(store.resetToBaseline(id))
 
         val state = store.sessionState(id)!!
         assertTrue(state.dirty)
         assertFalse(state.layoutDiffersFromBaseline)
+        assertFalse(state.canReset)
         assertNull(state.frameAspectOverride)
-        // Back to the fit view aspect.
-        near(baseline, state.frameAspect, 1e-9)
+        // Back to the reciprocal frame default, with every rect fit-copied from
+        // the document layout (the same state first-edit seeding produces).
+        near(alternateAspect, state.frameAspect, 1e-9)
+        near(alternateAspect, state.frameAspectDefault, 1e-9)
         val render = Json.parseToJsonElement(state.dashJson).jsonObject
-        // The shared channel edit survives; the alternate rect does not.
+        // The shared channel edit survives; the edited alternate rect does not.
         assertEquals(
             "fuelTankLevel",
             DocumentStore.instanceOf(render, "page-main", "fixture-tach")!!
                 ["channel_override"]!!.jsonPrimitive.content,
         )
-        assertRectsNear(layoutOf(original), layoutOf(render))
+        assertRectsNear(
+            OrientationLayouts.fitCopyRect(layoutOf(original), baseline, alternateAspect),
+            layoutOf(render),
+        )
 
         // Undo restores the alternate layout and the frame override, as one step.
         assertNotNull(store.undoSession(id))
@@ -385,8 +392,14 @@ class OrientationSessionTest {
         assertNotNull(store.redoSession(id))
 
         assertTrue(store.saveSession(id))
-        assertTrue(store.loadLayouts(id).isEmpty)
-        assertFalse(store.layoutsFile(id).exists())
+        val savedLayouts = store.loadLayouts(id)
+        assertNull(savedLayouts.documentFrameAspect)
+        val alternate = assertNotNull(savedLayouts.alternate)
+        assertNull(alternate.frameAspect)
+        assertRectsNear(
+            OrientationLayouts.fitCopyRect(layoutOf(original), baseline, alternateAspect),
+            alternate.pages["page-main"]!!.jsonObject["fixture-tach"]!!.jsonObject,
+        )
         // The shared edit committed; the document layout is untouched.
         val saved = dashObject(store)
         assertEquals(
@@ -395,7 +408,130 @@ class OrientationSessionTest {
                 ["channel_override"]!!.jsonPrimitive.content,
         )
         assertRectsNear(layoutOf(original), layoutOf(saved))
-        assertFalse(store.resolvedLayout(id, "portrait")!!.edited)
+        val portrait = store.resolvedLayout(id, "portrait")!!
+        assertTrue(portrait.edited)
+        near(alternateAspect, portrait.frameAspect, 1e-9)
+        assertNull(portrait.frameAspectOverride)
+    }
+
+    @Test
+    fun `alternate reset leaves the document layout and its override untouched and persists the seed`() {
+        val store = thawed()
+        store.setOrientationFrameAspect(id, "landscape", 1.25)
+        store.setOrientationFrameAspect(id, "portrait", 0.75)
+        store.openSession(id, "landscape")!!
+        store.patchDash(id, patch(0.55))
+        assertTrue(store.saveSession(id))
+        store.discardSession(id)
+        val documentLayout = layoutOf(dashObject(store))
+
+        store.openSession(id, "portrait")!!
+        store.patchDash(id, patch(0.42))
+        val beforeReset = store.sessionState(id)!!.dashJson
+        assertTrue(store.resetToBaseline(id))
+
+        val state = store.sessionState(id)!!
+        assertNull(state.frameAspectOverride)
+        near(alternateAspect, state.frameAspect, 1e-9)
+        assertFalse(state.layoutDiffersFromBaseline)
+        assertRectsNear(
+            OrientationLayouts.fitCopyRect(documentLayout, 1.25, alternateAspect),
+            layoutOf(Json.parseToJsonElement(state.dashJson).jsonObject),
+        )
+        // The document layout and its frame override are untouched.
+        near(1.25, store.resolvedLayout(id, "landscape")!!.frameAspect, 1e-9)
+        assertRectsNear(documentLayout, layoutOf(dashObject(store)))
+
+        // Undo restores the edited alternate and its override.
+        assertNotNull(store.undoSession(id))
+        assertEquals(beforeReset, store.sessionState(id)!!.dashJson)
+        near(0.75, store.sessionState(id)!!.frameAspect, 1e-9)
+        assertNotNull(store.redoSession(id))
+
+        assertTrue(store.saveSession(id))
+        val savedLayouts = store.loadLayouts(id)
+        near(1.25, savedLayouts.documentFrameAspect!!, 1e-9)
+        val alternate = assertNotNull(savedLayouts.alternate)
+        assertNull(alternate.frameAspect)
+        assertRectsNear(
+            OrientationLayouts.fitCopyRect(documentLayout, 1.25, alternateAspect),
+            alternate.pages["page-main"]!!.jsonObject["fixture-tach"]!!.jsonObject,
+        )
+        val portrait = store.resolvedLayout(id, "portrait")!!
+        near(alternateAspect, portrait.frameAspect, 1e-9)
+        assertNull(portrait.frameAspectOverride)
+    }
+
+    @Test
+    fun `alternate reset works on a phone-authored entry with no baseline`() {
+        val store = newStore()
+        val fixture = Bundle.parse(fixtureFile().readText())
+        val definition = EcuDefinition(
+            id = "bundled-demo",
+            family = EcuFamily.RUSEFI,
+            name = "demo",
+            signature = fixture.iniSignature!!,
+            revision = 1,
+            provenance = DefinitionProvenance.BUNDLED,
+            channels = fixture.channels,
+            channelCount = fixture.channels.catalogue.size,
+        )
+        val authored = store.createAuthored("Phone Dash", definition)
+        val authoredId = authored.id
+        assertNull(store.baselineDash(authoredId))
+        store.setOrientationFrameAspect(authoredId, "portrait", 0.75)
+
+        val opened = store.openSession(authoredId, "portrait")!!
+        assertFalse(opened.isDocumentLayout)
+        assertTrue(opened.canReset)
+        assertTrue(store.resetToBaseline(authoredId))
+
+        val state = store.sessionState(authoredId)!!
+        assertNull(state.frameAspectOverride)
+        near(OrientationLayouts.reciprocal(Frames.LANDSCAPE), state.frameAspect, 1e-9)
+        assertFalse(state.layoutDiffersFromBaseline)
+        assertFalse(state.canReset)
+        assertTrue(store.saveSession(authoredId))
+        val savedLayouts = store.loadLayouts(authoredId)
+        assertNull(savedLayouts.documentFrameAspect)
+        val alternate = assertNotNull(savedLayouts.alternate)
+        assertNull(alternate.frameAspect)
+
+        // The document layout still has no Baseline to reset to.
+        store.discardSession(authoredId)
+        val document = store.openSession(authoredId, "landscape")!!
+        assertTrue(document.isDocumentLayout)
+        assertFalse(document.canReset)
+        assertFalse(store.resetToBaseline(authoredId))
+    }
+
+    @Test
+    fun `a legacy index document override reaches the session and is migrated on save then cleared by reset`() {
+        val store = thawed()
+        assertFalse(store.layoutsFile(id).exists())
+        val state = store.openSession(id, "landscape", legacyDocumentFrameAspect = 1.25)!!
+        near(1.25, state.frameAspect, 1e-9)
+        near(1.25, state.frameAspectOverride!!, 1e-9)
+        assertFalse(state.dirty)
+
+        store.patchDash(id, channelPatch())
+        assertTrue(store.saveSession(id))
+        val migrated = store.loadLayouts(id)
+        near(1.25, migrated.documentFrameAspect!!, 1e-9)
+        assertTrue(store.layoutsFile(id).isFile)
+
+        assertTrue(store.resetToBaseline(id))
+        assertNull(store.sessionState(id)!!.frameAspectOverride)
+        assertTrue(store.saveSession(id))
+        assertTrue(store.loadLayouts(id).isEmpty)
+        assertFalse(store.layoutsFile(id).isFile)
+
+        // A durable layout-file override takes precedence over the legacy index value.
+        val other = thawed("other")
+        other.setOrientationFrameAspect(id, "landscape", 1.5)
+        val current = other.openSession(id, "landscape", legacyDocumentFrameAspect = 1.25)!!
+        near(1.5, current.frameAspect, 1e-9)
+        near(1.5, current.frameAspectOverride!!, 1e-9)
     }
 
     @Test

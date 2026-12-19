@@ -30,7 +30,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -42,7 +41,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -454,45 +452,15 @@ private fun ConversionProgressHeader(
         else -> (pageIndex + 1).toFloat() / count
     }
     if (compact) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    state.entryName,
-                    modifier = Modifier.weight(1f),
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    if (review) "Review" else "Channel ${pageIndex + 1} of $count",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.primary,
-                    maxLines = 1,
-                )
-                if (!review && count > 0) {
-                    Spacer(Modifier.width(4.dp))
-                    Text(
-                        "${pageIndex + 1}/$count",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-            Text(
-                "Target: ${state.target.label}",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Spacer(Modifier.height(4.dp))
-            LinearProgressIndicator(
-                progress = { fraction },
-                modifier = Modifier.fillMaxWidth(),
-            )
-        }
+        CompactWizardHeader(
+            title = state.entryName,
+            progressLabel = if (review) "Review" else "Channel ${pageIndex + 1} of $count",
+            progressExtra = if (!review && count > 0) "${pageIndex + 1}/$count" else null,
+            detail = "Target: ${state.target.label}",
+            fraction = fraction,
+            progressLabelStyle = MaterialTheme.typography.labelMedium,
+            detailStyle = MaterialTheme.typography.bodySmall,
+        )
         return
     }
     Column(modifier = Modifier.fillMaxWidth()) {
@@ -1332,39 +1300,12 @@ private fun ConversionChannelPicker(
                 // Short landscape/IME window: fold the title bar away and put
                 // the back button beside a compact search field so the results
                 // list keeps most of the remaining height.
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 8.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    IconButton(onClick = onBack) {
-                        Icon(
-                            Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = "Back",
-                        )
-                    }
-                    OutlinedTextField(
-                        value = query,
-                        onValueChange = { query = it },
-                        modifier = Modifier.weight(1f),
-                        singleLine = true,
-                        shape = RoundedCornerShape(28.dp),
-                        placeholder = { Text("Search channels (${targetNames.size})") },
-                        leadingIcon = {
-                            Icon(Icons.Filled.Search, contentDescription = null)
-                        },
-                        trailingIcon = if (query.isNotEmpty()) {
-                            {
-                                IconButton(onClick = { query = "" }) {
-                                    Icon(Icons.Filled.Close, contentDescription = "Clear search")
-                                }
-                            }
-                        } else {
-                            null
-                        },
-                    )
-                }
+                CompactSearchHeader(
+                    onBack = onBack,
+                    query = query,
+                    onQueryChange = { query = it },
+                    placeholder = "Search channels (${targetNames.size})",
+                )
             } else {
                 TopAppBar(
                     title = {
@@ -1390,28 +1331,14 @@ private fun ConversionChannelPicker(
                         navigationIconContentColor = MaterialTheme.colorScheme.onBackground,
                     ),
                 )
-                OutlinedTextField(
-                    value = query,
-                    onValueChange = { query = it },
+                ChannelSearchField(
+                    query = query,
+                    onQueryChange = { query = it },
+                    placeholder = "${targetNames.size} channels",
+                    label = "Search channels",
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 6.dp),
-                    singleLine = true,
-                    shape = RoundedCornerShape(28.dp),
-                    label = { Text("Search channels") },
-                    placeholder = { Text("${targetNames.size} channels") },
-                    leadingIcon = {
-                        Icon(Icons.Filled.Search, contentDescription = null)
-                    },
-                    trailingIcon = if (query.isNotEmpty()) {
-                        {
-                            IconButton(onClick = { query = "" }) {
-                                Icon(Icons.Filled.Close, contentDescription = "Clear search")
-                            }
-                        }
-                    } else {
-                        null
-                    },
                 )
             }
             if (filtered.isEmpty()) {

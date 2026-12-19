@@ -87,6 +87,7 @@ import dev.gyattodash.app.transport.isBluetoothAddress
 import dev.gyattodash.app.transport.lossDialogVisible
 import dev.gyattodash.app.transport.normaliseBluetoothAddress
 import dev.gyattodash.app.ui.GaugeSurface
+import dev.gyattodash.app.ui.setOrientationLayout
 import dev.gyattodash.decoder.Backgrounds
 import dev.gyattodash.decoder.Bundle
 import dev.gyattodash.decoder.ChannelEntry
@@ -213,14 +214,23 @@ fun DashboardScreen(
             latestOnEditLock.value(if (editMode) session.editOrientationLock else null)
         }
         // Sensor rotation while editing switches the target to the new window
-        // orientation (prompting if dirty); an explicit target lock suppresses
+        // orientation (prompting if dirty); rotating back to the current target
+        // cancels a sensor-driven prompt; an explicit target lock suppresses
         // the sensor until the user picks a target or the lock clears.
-        LaunchedEffect(editMode, windowOrientation, session.editTarget, session.editOrientationLock) {
+        LaunchedEffect(
+            editMode,
+            windowOrientation,
+            session.editTarget,
+            session.editOrientationLock,
+            pendingSwitch,
+        ) {
             if (!editMode) return@LaunchedEffect
             val target = session.editTarget ?: return@LaunchedEffect
             if (session.editOrientationLock != null) return@LaunchedEffect
-            if (windowOrientation != target) {
-                requestTargetSwitch(windowOrientation, explicit = false)
+            when (sensorTargetSwitchAction(windowOrientation, target, pendingSwitch)) {
+                SensorSwitchAction.CancelPrompt -> pendingSwitch = null
+                SensorSwitchAction.RequestSwitch -> requestTargetSwitch(windowOrientation, explicit = false)
+                SensorSwitchAction.None -> Unit
             }
         }
         LaunchedEffect(editMode) {
@@ -306,9 +316,11 @@ fun DashboardScreen(
     val baselineAspect = remember(entry.id) {
         store.baselineAspect(entry)
     }
-    val storedLayouts = remember(entry.id, entry.aspect, layoutRevision) {
-        store.storedLayouts(entry)
+    val storedLayoutsResult = remember(entry.id, entry.aspect, layoutRevision) {
+        runCatching { store.storedLayouts(entry) }
     }
+    val layoutError = storedLayoutsResult.exceptionOrNull()?.message
+    val storedLayouts = storedLayoutsResult.getOrElse { OrientationLayouts.StoredLayouts() }
     val documentOrientation = remember(entry.id, baselineAspect) {
         store.documentOrientation(entry)
     }
@@ -770,9 +782,11 @@ fun DashboardScreen(
             imeVisible = rememberImeVisible(),
         )
         DashboardStageSurface(
-            bundleJson = bundleJson,
+            // An unreadable layout file shows the existing failure surface
+            // instead of silently rendering the unedited fit view.
+            bundleJson = if (layoutError == null) bundleJson else null,
             bundle = bundle,
-            openError = openError,
+            openError = openError ?: layoutError,
             frameAspect = frameAspect,
             testSignalOn = testSignalOn,
             previewMode = previewMode,
@@ -863,7 +877,7 @@ fun DashboardScreen(
                 expanded = bubbleExpanded,
                 onExpandedChange = { bubbleExpanded = it },
                 gaugeName = selectedGauge?.name,
-                canReset = hasBaseline && canResetLayout,
+                canReset = canResetLayout,
                 gridOn = gridOn,
                 canAlign = selected != null,
                 canUndo = canUndo,
@@ -906,6 +920,7 @@ fun DashboardScreen(
             entry = entry,
             orientation = settings.orientation,
             layoutOrientation = windowOrientation,
+            isDocumentLayout = windowOrientation == documentOrientation,
             aspect = viewerLayout?.frameAspectOverride,
             baselineAspect = viewerLayout?.frameAspectDefault ?: baselineAspect,
             testSignalOn = testSignalOn,
@@ -975,6 +990,7 @@ fun DashboardScreen(
             val layoutOrientation = windowOrientation
             FrameAspectDialog(
                 layoutOrientation = layoutOrientation,
+                isDocumentLayout = layoutOrientation == documentOrientation,
                 current = viewerLayout?.frameAspectOverride,
                 baseline = viewerLayout?.frameAspectDefault
                     ?: store.orientationAspectDefault(entry, layoutOrientation),
@@ -1451,14 +1467,7 @@ private class DashboardState(
      * values happens to match what the host already had.
      */
     fun pushOrientationLayout(aspect: Double, dash: String) {
-        val view = webViewRef.value ?: return
-        if (!aspect.isFinite() || aspect <= 0.0) return
-        val body = if (dash.isBlank()) "{}" else dash
-        val payload = "{\"aspect\":$aspect,\"dash\":$body}"
-        view.evaluateJavascript(
-            "window.GyattHost && GyattHost.setOrientationLayout(${JSONObject.quote(payload)})",
-            null,
-        )
+        webViewRef.value?.setOrientationLayout(aspect, dash)
     }
 
     /**
@@ -1474,7 +1483,7 @@ private class DashboardState(
         canRedo = state.canRedo
         sessionNote = state.note
         editFrameAspect = state.frameAspect
-        canResetLayout = state.layoutDiffersFromBaseline
+        canResetLayout = state.canReset
         // A new edit after a Save ends the "Saved" confirmation immediately.
         if (state.dirty) savedFlash = false
         if (state.canUndo || state.canRedo || state.dirty || state.restored) {
@@ -2262,6 +2271,7 @@ private fun BoxScope.DashboardChromeHost(
     entry: LibraryEntry,
     orientation: String,
     layoutOrientation: String,
+    isDocumentLayout: Boolean,
     aspect: Double?,
     baselineAspect: Double,
     testSignalOn: Boolean,
@@ -2308,6 +2318,7 @@ private fun BoxScope.DashboardChromeHost(
             name = entry.name,
             orientation = orientation,
             layoutOrientation = layoutOrientation,
+            isDocumentLayout = isDocumentLayout,
             aspect = aspect,
             baselineAspect = baselineAspect,
             testSignalOn = testSignalOn,

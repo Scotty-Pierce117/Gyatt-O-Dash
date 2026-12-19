@@ -273,7 +273,7 @@ private fun safeInsetCss(top: Float): Float = if (top.isFinite() && top > 0f) to
  * updates its frame, page, gauge boxes and published overlay rects together.
  * Pushed on load and on commits/target switches only, never per drag tick.
  */
-private fun WebView.setOrientationLayout(frameAspect: Double, dashJson: String) {
+internal fun WebView.setOrientationLayout(frameAspect: Double, dashJson: String) {
     if (!frameAspect.isFinite() || frameAspect <= 0.0) return
     val dash = if (dashJson.isBlank()) "{}" else dashJson
     val payload = "{\"aspect\":$frameAspect,\"dash\":$dash}"

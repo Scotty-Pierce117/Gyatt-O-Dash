@@ -37,6 +37,9 @@ class FrameAspectTest {
     fun `the chip says whether the frame matches or is overridden`() {
         assertEquals("Aspect: match", aspectSummary(null, 2.1667))
         assertEquals("Aspect: 16:9", aspectSummary(16.0 / 9.0, 2.1667))
+        // The alternate layout has no Baseline; its default names the ratio.
+        assertEquals("Default · 9:19.5", aspectSummary(null, 1.0 / 2.1667, isDocumentLayout = false))
+        assertEquals("Aspect: 16:9", aspectSummary(16.0 / 9.0, 1.0 / 2.1667, false))
         // A recorded aspect is rounded: 2.1667 is the reference panel's 19.5:9
         // as a bundle stores it, and it still reads as that shape.
         assertEquals("19.5:9", ratioLabel(2.1667))
