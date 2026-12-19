@@ -4,6 +4,7 @@ import java.math.BigDecimal
 import java.math.RoundingMode
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.doubleOrNull
 
 /** What the Transform page's Apply decided: a rect to write or an inline refusal. */
 internal sealed interface TransformOutcome {
@@ -74,3 +75,15 @@ internal fun LayoutRect.toLayoutJson(): JsonObject = JsonObject(
         "h" to JsonPrimitive(h),
     ),
 )
+
+/** Reads a stored layout JSON object back as a finite [LayoutRect], or null. */
+internal fun JsonObject.toLayoutRect(): LayoutRect? {
+    fun number(key: String): Double? = (this[key] as? JsonPrimitive)?.doubleOrNull
+    val x = number("x") ?: return null
+    val y = number("y") ?: return null
+    val w = number("w") ?: return null
+    val h = number("h") ?: return null
+    val values = listOf(x, y, w, h)
+    if (values.any { !it.isFinite() }) return null
+    return LayoutRect(x, y, w, h)
+}

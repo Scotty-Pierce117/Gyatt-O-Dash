@@ -86,7 +86,8 @@ object ZOrder {
     private fun effectiveIndices(items: List<JsonObject>): List<Int> =
         items.indices.sortedWith(compareBy({ zOf(items[it]) }, { it }))
 
-    private fun zOf(item: JsonObject): Int {
+    /** One item's draw order: a non-negative integer, defaulting missing/bad values to 0. */
+    fun zOf(item: JsonObject): Int {
         val primitive = item["z"] as? JsonPrimitive ?: return 0
         return primitive.intOrNull ?: primitive.doubleOrNull?.toInt() ?: 0
     }

@@ -242,8 +242,8 @@ class EditGeometryMultiTest {
         val right = EditGeometry.alignToAnchor(anchor, shaped, AnchorAlignCommand.Right)
         assertEquals(0.123456, right.w, 1e-9)
         assertEquals(0.234567, right.h, 1e-9)
-        // 0.50 - 0.123456 = 0.376544 snaps to 0.38; the sides stay exact.
-        assertEquals(0.38, right.x, 1e-9)
+        // 0.50 - 0.123456 = 0.376544 exactly; the sides stay exact too.
+        assertEquals(0.376544, right.x, 1e-9)
         assertEquals(0.70, right.y, 1e-9)
 
         val centered = EditGeometry.alignToAnchor(
@@ -251,48 +251,73 @@ class EditGeometryMultiTest {
             shaped,
             AnchorAlignCommand.CenterVertically,
         )
-        // 0.35 - 0.123456 / 2 = 0.288272 snaps to 0.29.
-        assertEquals(0.29, centered.x, 1e-9)
+        // 0.35 - 0.123456 / 2 = 0.288272 exactly.
+        assertEquals(0.288272, centered.x, 1e-9)
         assertEquals(0.123456, centered.w, 1e-9)
         assertEquals(0.70, centered.y, 1e-9)
 
         val bottom = EditGeometry.alignToAnchor(anchor, shaped, AnchorAlignCommand.Bottom)
-        // 0.50 - 0.234567 = 0.265433 snaps to 0.27.
-        assertEquals(0.27, bottom.y, 1e-9)
+        // 0.50 - 0.234567 = 0.265433 exactly.
+        assertEquals(0.265433, bottom.y, 1e-9)
         assertEquals(0.234567, bottom.h, 1e-9)
         assertEquals(0.60, bottom.x, 1e-9)
     }
 
     @Test
-    fun `align to anchor snaps the moved coordinate and leaves the other axis alone`() {
+    fun `align to anchor honors an off-grid anchor exactly and leaves the other axis alone`() {
         val anchor = LayoutRect(0.204, 0.307, 0.20, 0.20)
         val target = LayoutRect(0.612345, 0.723456, 0.20, 0.20)
 
         val left = EditGeometry.alignToAnchor(anchor, target, AnchorAlignCommand.Left)
-        assertEquals(0.20, left.x, 1e-9)
+        assertEquals(0.204, left.x, 1e-9)
+        assertEquals(left.x, anchor.x, 1e-9)
         assertEquals(0.723456, left.y, 1e-9)
 
         val top = EditGeometry.alignToAnchor(anchor, target, AnchorAlignCommand.Top)
         assertEquals(0.612345, top.x, 1e-9)
-        assertEquals(0.31, top.y, 1e-9)
+        assertEquals(0.307, top.y, 1e-9)
+        assertEquals(top.y, anchor.y, 1e-9)
 
-        // Wide target: the derived x (0.404 - 0.21 = 0.194) snaps to 0.19.
+        // Wide target: the derived x is 0.404 - 0.21 = 0.194 exactly (no snap).
         val wideTarget = LayoutRect(0.60, 0.70, 0.21, 0.10)
         val right = EditGeometry.alignToAnchor(anchor, wideTarget, AnchorAlignCommand.Right)
-        assertEquals(0.19, right.x, 1e-9)
+        assertEquals(0.194, right.x, 1e-9)
+        assertEquals(anchor.right, right.right, 1e-9)
     }
 
     @Test
-    fun `align to anchor clamps after snapping so containment wins`() {
+    fun `align to anchor honors a shaped anchor's centre line exactly`() {
+        val anchor = LayoutRect(0.123456, 0.234567, 0.345678, 0.456789)
+        val target = LayoutRect(0.80, 0.70, 0.123, 0.234)
+
+        val vertical = EditGeometry.alignToAnchor(
+            anchor,
+            target,
+            AnchorAlignCommand.CenterVertically,
+        )
+        assertEquals(anchor.centerX, vertical.centerX, 1e-6)
+        assertEquals(target.y, vertical.y, 1e-9)
+
+        val horizontal = EditGeometry.alignToAnchor(
+            anchor,
+            target,
+            AnchorAlignCommand.CenterHorizontally,
+        )
+        assertEquals(anchor.centerY, horizontal.centerY, 1e-6)
+        assertEquals(target.x, horizontal.x, 1e-9)
+    }
+
+    @Test
+    fun `align to anchor clamps after computing so containment wins`() {
         val anchor = LayoutRect(0.0, 0.0, 0.01, 0.01) // right edge 0.01, centre 0.005
         val target = LayoutRect(0.50, 0.50, 0.30, 0.30)
 
-        // Desired x = 0.01 - 0.30 = -0.29, snapped then clamped to 0.
+        // Desired x = 0.01 - 0.30 = -0.29, clamped to 0.
         val right = EditGeometry.alignToAnchor(anchor, target, AnchorAlignCommand.Right)
         assertEquals(0.0, right.x, 1e-9)
         assertEquals(0.30, right.w, 1e-9)
 
-        // Desired x = 0.005 - 0.15 = -0.145 -> snapped -0.14 -> clamped 0.
+        // Desired x = 0.005 - 0.15 = -0.145 -> clamped 0.
         val centred = EditGeometry.alignToAnchor(
             anchor,
             target,
@@ -300,6 +325,26 @@ class EditGeometryMultiTest {
         )
         assertEquals(0.0, centred.x, 1e-9)
         assertEquals(0.30, centred.w, 1e-9)
+    }
+
+    @Test
+    fun `align to anchor keeps containment precedence for an off-grid anchor near the frame edge`() {
+        val anchor = LayoutRect(0.97, 0.02, 0.02, 0.02)
+        val target = LayoutRect(0.10, 0.10, 0.20, 0.20)
+
+        val left = EditGeometry.alignToAnchor(anchor, target, AnchorAlignCommand.Left)
+        assertEquals(0.80, left.x, 1e-9) // desired 0.97 clamps to 1.0 - 0.20
+        val right = EditGeometry.alignToAnchor(anchor, target, AnchorAlignCommand.Right)
+        assertEquals(0.79, right.x, 1e-9) // 0.99 - 0.20 shares the exact right edge
+        assertEquals(anchor.right, right.right, 1e-9)
+        val centred = EditGeometry.alignToAnchor(anchor, target, AnchorAlignCommand.CenterVertically)
+        assertEquals(0.80, centred.x, 1e-9)
+        val top = EditGeometry.alignToAnchor(anchor, target, AnchorAlignCommand.Top)
+        assertEquals(0.02, top.y, 1e-9)
+        val bottom = EditGeometry.alignToAnchor(anchor, target, AnchorAlignCommand.Bottom)
+        assertEquals(0.0, bottom.y, 1e-9)
+        val middle = EditGeometry.alignToAnchor(anchor, target, AnchorAlignCommand.CenterHorizontally)
+        assertEquals(0.0, middle.y, 1e-9)
     }
 
     @Test

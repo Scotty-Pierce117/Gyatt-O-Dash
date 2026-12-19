@@ -505,53 +505,27 @@ object GroupEdits {
      * has no members left and clears the placements' `group` hints. No-op safe:
      * an untouched dash is returned by reference.
      */
-    fun ungroupSelection(dash: JsonObject, pageId: String, refs: List<String>): Outcome {
-        val selected = refs.distinct().toSet()
-        if (selected.isEmpty()) return Outcome.Written(dash)
-        var groupsChanged = false
-        val keptGroups = ArrayList<JsonObject>()
-        for (group in groupsOf(dash)) {
-            val members = membersOf(group)
-            val kept = members.filterNot { it.pageId == pageId && it.gaugeRef in selected }
-            if (kept.size == members.size) {
-                keptGroups += group
-            } else {
-                groupsChanged = true
-                if (kept.isNotEmpty()) keptGroups += withMembers(group, kept)
-            }
-        }
-        var next = if (groupsChanged) withGroups(dash, keptGroups) else dash
-        var hintsChanged = false
-        val pages = next["pages"] as? JsonArray
-        if (pages != null) {
-            val nextPages = pages.map { element ->
-                val page = element as? JsonObject ?: return@map element
-                if (page.text("id") != pageId) return@map page
-                val items = page["items"] as? JsonArray ?: return@map page
-                var pageChanged = false
-                val nextItems = items.map { itemElement ->
-                    val item = itemElement as? JsonObject ?: return@map itemElement
-                    if (item.text("gauge_ref") in selected && item["group"] != null) {
-                        pageChanged = true
-                        hintsChanged = true
-                        JsonObject(item - "group")
-                    } else {
-                        item
-                    }
-                }
-                if (pageChanged) JsonObject(page + ("items" to JsonArray(nextItems))) else page
-            }
-            if (hintsChanged) next = JsonObject(next + ("pages" to JsonArray(nextPages)))
-        }
-        return Outcome.Written(next)
-    }
+    fun ungroupSelection(dash: JsonObject, pageId: String, refs: List<String>): Outcome =
+        Outcome.Written(pruneMembership(dash, pageId, refs))
 
     /**
      * Removes memberships for placements that are being deleted (group members
      * are pruned, empty groups are dropped, and any surviving hint for those
      * refs is cleared).
      */
-    fun removeMembers(dash: JsonObject, pageId: String, refs: Collection<String>): JsonObject {
+    fun removeMembers(dash: JsonObject, pageId: String, refs: Collection<String>): JsonObject =
+        pruneMembership(dash, pageId, refs)
+
+    /**
+     * Shared membership pruning for Ungroup and Delete: removes the placements
+     * from every group's `members`, drops emptied groups, and clears the
+     * placements' `group` hints. No-op safe (same reference when untouched).
+     */
+    private fun pruneMembership(
+        dash: JsonObject,
+        pageId: String,
+        refs: Collection<String>,
+    ): JsonObject {
         val removed = refs.toSet()
         if (removed.isEmpty()) return dash
         var groupsChanged = false

@@ -269,15 +269,20 @@ private fun orientationTargetOf(value: String): String =
  * Collapsed it is one circular button; a drag anywhere on it moves it, and on
  * release it glides to the nearest screen edge ([magnetTarget]) and reports
  * where it landed as a [BubbleSpot] the session saves. Expanded it shows the
- * panel — Done, Save, Undo, Redo, Grid, Align, Background, Reset to baseline
- * and Add gauge — with the "Editing <name>" hint in its header. The panel is anchored beside the handle, flipping to whichever
- * side has room.
+ * panel: the Root page carries the global controls (layout target, Done, Save,
+ * Undo, Redo, Grid, frame Align, Background, Reset to baseline, Add gauge and
+ * the contextual Paste row for a non-empty placement clipboard) with the
+ * baseline "Editing <name>" title (or "Edit layout" without an anchor), while
+ * the selection-driven pages host Gauge actions, the multi Selection,
+ * Transform and Paste special. The panel is anchored beside the handle,
+ * flipping to whichever side has room.
  *
  * The layer is additive: only the handle and the open panel take pointer input,
- * so a touch anywhere else still reaches the gauges beneath. Collapsing on a
- * gauge interaction is [DashboardScreen]'s call (it watches the edit surface),
- * not this layer's, which is what keeps the bubble's own drag from collapsing
- * it mid-gesture.
+ * so a touch anywhere else still reaches the gauges beneath. A gauge press
+ * collapses the panel only while it is on the Root page; that is
+ * [DashboardScreen]'s call (it watches the edit surface), not this layer's,
+ * which is what keeps the bubble's own drag from collapsing it mid-gesture.
+ * The handle tap/Back collapse the panel from any page.
  */
 @Composable
 internal fun EditBubble(
@@ -528,8 +533,10 @@ internal fun EditBubble(
 /**
  * The panel the bubble opens (issue #63): the Root page carries the global
  * controls (Portrait/Landscape target, Done, Save, Undo, Redo, Grid, the
- * single frame Align, Background, Reset to baseline and Add gauge); the
- * selection pages are drawn by their own composables in EditBubblePages.kt.
+ * single frame Align, Background, Reset to baseline, Add gauge and the
+ * contextual Paste row); the selection pages (Gauge actions, Selection,
+ * Transform, Paste special) are drawn by their own composables in
+ * EditBubblePages.kt.
  */
 @Composable
 private fun EditBubblePanel(
@@ -585,7 +592,7 @@ private fun RootBubblePage(ui: EditBubbleUi, actions: EditBubbleActions) {
             .padding(horizontal = 4.dp, vertical = 2.dp),
     ) {
         Text(
-            "Edit layout",
+            editBubbleRootTitle(ui.anchorName),
             style = MaterialTheme.typography.titleMedium,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -721,6 +728,17 @@ private fun RootBubblePage(ui: EditBubbleUi, actions: EditBubbleActions) {
         tone = BubbleTone.Tonal,
         modifier = Modifier.fillMaxWidth(),
     ) { BubbleIcon(Icons.Filled.Add) }
+
+    // Pasting a copied selection works on an empty page too: the root row uses
+    // the current host page when no gauge is selected.
+    if (ui.placementClipboardCount > 0) {
+        BubbleAction(
+            label = pasteRowLabel(ui.placementClipboardCount),
+            onClick = actions.onPaste,
+            tone = BubbleTone.Tonal,
+            modifier = Modifier.fillMaxWidth(),
+        ) { BubbleIcon(painterResource(R.drawable.ic_content_copy)) }
+    }
 }
 
 @Composable

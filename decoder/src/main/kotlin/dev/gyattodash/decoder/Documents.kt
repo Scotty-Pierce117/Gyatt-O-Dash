@@ -2735,7 +2735,8 @@ class DocumentStore(private val root: File) {
         private fun JsonObject.string(key: String): String? =
             (this[key] as? JsonPrimitive)?.contentOrNull
 
-        private fun placementKeys(dash: JsonObject): Set<String> {
+        /** Every `pageId::gaugeRef` placement key the dash document carries. */
+        fun placementKeys(dash: JsonObject): Set<String> {
             val out = HashSet<String>()
             val pages = dash["pages"] as? JsonArray ?: return out
             for (pageElement in pages) {
@@ -2748,6 +2749,42 @@ class DocumentStore(private val root: File) {
                 }
             }
             return out
+        }
+
+        /** The placement-key set of a rendered dash JSON text; empty when unreadable. */
+        fun placementKeysIn(dashJson: String): Set<String> {
+            val root = runCatching { Json.parseToJsonElement(dashJson) as? JsonObject }.getOrNull()
+                ?: return emptySet()
+            return placementKeys(root)
+        }
+
+        /** One page's item objects, in document order; empty when the page is absent. */
+        fun pageItems(dash: JsonObject, pageId: String): List<JsonObject> {
+            val pages = dash["pages"] as? JsonArray ?: return emptyList()
+            val page = pages.mapNotNull { it as? JsonObject }
+                .firstOrNull { it.string("id") == pageId }
+                ?: return emptyList()
+            return (page["items"] as? JsonArray)?.mapNotNull { it as? JsonObject } ?: emptyList()
+        }
+
+        /** A page's `gauge_ref -> z` draw orders, parsed from rendered dash JSON. */
+        fun zValuesIn(dashJson: String, pageId: String): Map<String, Int> {
+            val root = runCatching { Json.parseToJsonElement(dashJson) as? JsonObject }.getOrNull()
+                ?: return emptyMap()
+            val out = LinkedHashMap<String, Int>()
+            for (item in pageItems(root, pageId)) {
+                val ref = item.string("gauge_ref") ?: continue
+                out[ref] = ZOrder.zOf(item)
+            }
+            return out
+        }
+
+        /** One placement's active-layout rect JSON, read back from rendered dash JSON. */
+        fun instanceLayoutJsonIn(dashJson: String, pageId: String, gaugeRef: String): JsonObject? {
+            val root = runCatching { Json.parseToJsonElement(dashJson) as? JsonObject }.getOrNull()
+                ?: return null
+            val item = instanceOf(root, pageId, gaugeRef) ?: return null
+            return item["layout"] as? JsonObject
         }
 
         /**

@@ -7,16 +7,20 @@ import kotlinx.serialization.json.doubleOrNull
 import kotlin.math.round
 
 /**
- * One copied placement for the edit-session clipboard: the instance JSON as it
- * was at copy time and the gauge document snapshot it referenced. The
- * clipboard itself lives only in the edit surface (never persisted); each
- * Paste mints a fresh gauge document from [gauge].
+ * One copied placement for the edit-session clipboard: the document-layout
+ * instance JSON as it was at copy time, the gauge document snapshot it
+ * referenced, and the source's alternate-layout rect at copy time ([alternateRect]
+ * is null while the alternate layout is unedited). The clipboard itself lives
+ * only in the edit surface (never persisted); each Paste mints a fresh gauge
+ * document from [gauge] and uses the snapshotted rects rather than reading the
+ * source later.
  */
 data class ClipboardEntry(
     val pageId: String,
     val gaugeRef: String,
     val instance: JsonObject,
     val gauge: JsonObject,
+    val alternateRect: JsonObject? = null,
 )
 
 /** Pure naming and placement rules shared by Duplicate and Paste. */

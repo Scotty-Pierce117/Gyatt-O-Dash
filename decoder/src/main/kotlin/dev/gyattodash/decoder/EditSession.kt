@@ -621,45 +621,35 @@ class EditSession internal constructor(
         for (ref in refs.distinct()) {
             val item = byRef[ref] ?: continue
             val gauge = gauges[ref] ?: continue
-            entries.add(ClipboardEntry(pageId, ref, item, gauge))
+            val alternateRect = altPages?.let { altRectOf(it, pageId, ref) }
+            entries.add(ClipboardEntry(pageId, ref, item, gauge, alternateRect))
         }
         return entries
     }
 
     /**
-     * Duplicates the selected placements in one action. Each copy gets a
-     * fresh ULID gauge document (never the source id), a unique copy name,
-     * the source's instance fields and z with the `group` hint dropped, and a
-     * +3% grid-snapped clamped rect in the active layout and (when stored) the
-     * other orientation layout. The source stays untouched.
+     * Duplicates the selected placements in one action. It snapshots the
+     * current live document-layout and alternate-layout state exactly as
+     * [copySelection] does, then pastes those snapshots through the same rules
+     * as [pasteInstances]. Each copy gets a fresh ULID gauge document (never
+     * the source id), a unique copy name, the source's instance fields and z
+     * with the `group` hint dropped, and a +3% grid-snapped clamped rect in the
+     * active layout and (when stored) the other orientation layout. The source
+     * stays untouched.
      */
     fun duplicateInstances(pageId: String, refs: List<String>): List<String> {
-        val page = pageObject(pageId) ?: return emptyList()
-        val items = (page["items"] as? JsonArray)?.mapNotNull { it as? JsonObject } ?: emptyList()
-        val byRef = items.associateBy { it.textOrNull("gauge_ref") ?: "" }
-        val requests = ArrayList<Pair<String, Pair<JsonObject, JsonObject>>>()
-        for (ref in refs.distinct()) {
-            val item = byRef[ref] ?: continue
-            val gauge = gauges[ref] ?: continue
-            requests.add(ref to (item to gauge))
-        }
-        if (requests.isEmpty()) return emptyList()
-        val created = ArrayList<String>()
-        action {
-            val taken = gauges.values.mapNotNull { GaugeFiles.name(it) }.toMutableSet()
-            for ((ref, pair) in requests) {
-                val newId = placeCopy(pageId, pageId, ref, pair.first, pair.second, taken) ?: continue
-                created.add(newId)
-            }
-        }
-        return created
+        val entries = copySelection(pageId, refs)
+        if (entries.isEmpty()) return emptyList()
+        return pasteInstances(pageId, entries)
     }
 
     /**
      * Pastes clipboard snapshots as fresh, independent gauge documents (one
      * fresh ULID per paste even when the same clipboard is pasted twice) in
      * one action, with the same naming, offset, clamping and dual-layout rules
-     * as [duplicateInstances]. Source documents are never touched.
+     * as [duplicateInstances]. Both the document-layout rect and the source's
+     * alternate-layout rect come from the snapshot; the live source placement
+     * is never re-read. Source documents are never touched.
      */
     fun pasteInstances(pageId: String, entries: List<ClipboardEntry>): List<String> {
         if (entries.isEmpty() || pageIndex(pageId) == null) return emptyList()
@@ -669,10 +659,10 @@ class EditSession internal constructor(
             for (entry in entries) {
                 val newId = placeCopy(
                     pageId = pageId,
-                    sourcePageId = entry.pageId,
                     sourceRef = entry.gaugeRef,
                     sourceItem = entry.instance,
                     sourceGauge = entry.gauge,
+                    sourceAltRect = entry.alternateRect,
                     takenNames = taken,
                 ) ?: continue
                 created.add(newId)
@@ -683,10 +673,10 @@ class EditSession internal constructor(
 
     private fun placeCopy(
         pageId: String,
-        sourcePageId: String,
         sourceRef: String,
         sourceItem: JsonObject,
         sourceGauge: JsonObject,
+        sourceAltRect: JsonObject?,
         takenNames: MutableSet<String>,
     ): String? {
         if (pageIndex(pageId) == null) return null
@@ -701,27 +691,23 @@ class EditSession internal constructor(
         val itemWithRef = JsonObject(baseItem + ("gauge_ref" to JsonPrimitive(newId)))
         val newItem: JsonObject
         val newAltRect: JsonObject
+        // The alternate layout is also snapshotted at copy time; only an
+        // unedited/absent snapshot falls back to fitting the copied document
+        // rect into the alternate frame.
+        val baseAlt = sourceAltRect ?: OrientationLayouts.fitCopyRect(
+            sourceDocLayout,
+            documentEffectiveAspect(),
+            alternateEffectiveAspect(),
+        )
         if (isDocumentLayout) {
             newItem = JsonObject(itemWithRef + ("layout" to InstanceCopies.offsetLayout(sourceDocLayout)))
-            val sourceAlt = altPages?.let { altRectOf(it, sourcePageId, sourceRef) }
             newAltRect = if (altPages != null) {
-                val baseAlt = sourceAlt ?: OrientationLayouts.fitCopyRect(
-                    sourceDocLayout,
-                    documentEffectiveAspect(),
-                    alternateEffectiveAspect(),
-                )
                 InstanceCopies.offsetLayout(baseAlt)
             } else {
                 JsonObject(emptyMap())
             }
         } else {
-            val sourceAlt = altPages?.let { altRectOf(it, sourcePageId, sourceRef) }
-                ?: OrientationLayouts.fitCopyRect(
-                    sourceDocLayout,
-                    documentEffectiveAspect(),
-                    alternateEffectiveAspect(),
-                )
-            newAltRect = InstanceCopies.offsetLayout(sourceAlt)
+            newAltRect = InstanceCopies.offsetLayout(baseAlt)
             newItem = JsonObject(itemWithRef + ("layout" to InstanceCopies.offsetLayout(sourceDocLayout)))
         }
         val appended = DocumentStore.withAppendedInstance(dash, pageId, newItem) ?: return null

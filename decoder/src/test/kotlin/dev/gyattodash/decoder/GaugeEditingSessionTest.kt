@@ -328,6 +328,72 @@ class GaugeEditingSessionTest {
     }
 
     @Test
+    fun `clipboard snapshots the alternate rect at copy time and paste ignores a later source move`() {
+        val store = thawed()
+        store.openSession(id, "portrait")!!
+        val altAtCopy = OrientationLayouts.rectJson(0.21, 0.22, 0.31, 0.32)
+        val altAfterCopy = OrientationLayouts.rectJson(0.61, 0.62, 0.21, 0.22)
+        assertNotNull(store.applyLayouts(id, page, mapOf(tach to altAtCopy)))
+
+        val clipboard = store.copySelection(id, page, listOf(tach))!!
+        assertEquals(altAtCopy, clipboard.single().alternateRect)
+
+        // Move the source's live alternate rect after the copy.
+        assertNotNull(store.applyLayouts(id, page, mapOf(tach to altAfterCopy)))
+
+        val pasted = store.pasteInstances(id, page, clipboard) as DocumentStore.CopyInstancesOutcome.Copied
+        val ref = pasted.refs.single()
+        val rendered = dashObject(store)
+        assertEquals(
+            layoutValues(InstanceCopies.offsetLayout(altAtCopy)),
+            layoutValues(layoutOf(rendered, ref)),
+            "copy's active alternate rect offsets the copy-time snapshot, not the moved source",
+        )
+        assertEquals(
+            layoutValues(altAfterCopy),
+            layoutValues(layoutOf(rendered, tach)),
+            "source alternate rect keeps its later move",
+        )
+        // The shared document gets the document-layout copy offset, not either alt rect.
+        assertTrue(store.saveSession(id))
+        val savedDash = committedDash(store)
+        assertEquals(listOf(0.05, 0.09, 0.4, 0.88), layoutValues(layoutOf(savedDash, ref)))
+        val savedAlt = store.loadLayouts(id).alternate!!.pages[page]!!.jsonObject
+        assertEquals(
+            layoutValues(InstanceCopies.offsetLayout(altAtCopy)),
+            layoutValues(savedAlt[ref]!!.jsonObject),
+        )
+    }
+
+    @Test
+    fun `duplicate snapshots the current live alternate rect and unedited alternate copy has null snapshot`() {
+        val store = thawed()
+        store.openSession(id, "portrait")!!
+        // Before any action the alternate is unedited: copy snapshots null and
+        // paste falls back to fitting the document rect.
+        val unedited = store.copySelection(id, page, listOf(tach))!!
+        assertNull(unedited.single().alternateRect)
+
+        val movedAlt = OrientationLayouts.rectJson(0.41, 0.42, 0.21, 0.22)
+        assertNotNull(store.applyLayouts(id, page, mapOf(tach to movedAlt)))
+        val duplicated = store.duplicateInstances(id, page, listOf(tach))
+            as DocumentStore.CopyInstancesOutcome.Copied
+        val ref = duplicated.refs.single()
+        val rendered = dashObject(store)
+        assertEquals(
+            layoutValues(InstanceCopies.offsetLayout(movedAlt)),
+            layoutValues(layoutOf(rendered, ref)),
+        )
+        assertTrue(store.saveSession(id))
+        val savedAlt = store.loadLayouts(id).alternate!!.pages[page]!!.jsonObject
+        assertEquals(
+            layoutValues(InstanceCopies.offsetLayout(movedAlt)),
+            layoutValues(savedAlt[ref]!!.jsonObject),
+        )
+        assertEquals(listOf(0.05, 0.09, 0.4, 0.88), layoutValues(layoutOf(committedDash(store), ref)))
+    }
+
+    @Test
     fun `paste refuses empty clipboard and still works with empty refs copy`() {
         val store = thawed()
         store.openSession(id)

@@ -94,18 +94,20 @@ class GaugeEditingLibraryAdversarialTest {
         val copyDoc = store.gaugeDocument(entry.id, copyRef)!!
         assertEquals(copyRef, GaugeFiles.id(copyDoc))
         assertEquals("Coolant copy", GaugeFiles.name(copyDoc))
-        val copyOrigin = store.paletteOriginFor(copyRef)
-        assertNotNull("the duplicated factory gauge has a palette entry", copyOrigin)
-        assertFalse(copyOrigin!!.readOnly)
-        assertEquals("Coolant copy", copyOrigin.name)
-        assertEquals(copyRef, GaugeFiles.id(copyOrigin.document))
+        assertNull("no palette entry before Save", store.paletteOriginFor(copyRef))
         // The factory palette entry and the factory placement remain pristine.
         assertTrue(store.isFactoryGauge(factoryDocId))
         assertEquals("Coolant", store.paletteOriginFor(factoryDocId)!!.name)
         assertTrue(factoryFile.readBytes().contentEquals(factoryBytes))
         assertTrue(store.factoryPaletteEntries().all { it.readOnly })
+        assertTrue(store.saveEditSession(entry.id))
+        val copyOrigin = store.paletteOriginFor(copyRef)
+        assertNotNull("the saved duplicated factory gauge has a palette entry", copyOrigin)
+        assertFalse(copyOrigin!!.readOnly)
+        assertEquals("Coolant copy", copyOrigin.name)
+        assertEquals(copyRef, GaugeFiles.id(copyOrigin.document))
 
-        // Repeated pastes of the copied factory snapshot each mint fresh editable palette + dash docs.
+        // Repeated pastes of the copied factory snapshot each queue fresh editable palette + dash docs.
         val clipboard = store.copySelection(entry.id, page, listOf(added.gaugeId))!!
         val firstPaste = store.pasteInstances(entry.id, page, clipboard) as DocumentStore.CopyInstancesOutcome.Copied
         val secondPaste = store.pasteInstances(entry.id, page, clipboard) as DocumentStore.CopyInstancesOutcome.Copied
@@ -117,10 +119,16 @@ class GaugeEditingLibraryAdversarialTest {
         for (ref in pasteRefs) {
             freshUlid(ref)
             assertFalse(store.isFactoryGauge(ref))
+            assertNull("pasted $ref is not in Your gauges before Save", store.paletteOriginFor(ref))
+        }
+        assertTrue(store.saveEditSession(entry.id))
+        for (ref in pasteRefs) {
             val origin = store.paletteOriginFor(ref)
             assertNotNull("pasted $ref has an editable palette origin", origin)
             assertFalse(origin!!.readOnly)
             assertEquals(ref, GaugeFiles.id(origin.document))
+        }
+        for (ref in pasteRefs) {
             // Editable through the store path that refuses factory placements.
             assertTrue(
                 "pasted factory copy $ref must be editable",
@@ -135,13 +143,15 @@ class GaugeEditingLibraryAdversarialTest {
     }
 
     @Test
-    fun `delete prunes the dashboard gauge doc and palette entry stays`() {
+    fun `delete prunes the dashboard gauge doc while a saved palette copy stays`() {
         val (store, root) = importedStore()
         val entry = store.entries().single()
         assertNotNull(store.openEditSession(entry.id))
         val duplicated = store.duplicateInstances(entry.id, page, listOf(tach))
             as DocumentStore.CopyInstancesOutcome.Copied
         val copyRef = duplicated.refs.single()
+        assertNull("copy is not in Your gauges before Save", store.paletteOriginFor(copyRef))
+        assertTrue(store.saveEditSession(entry.id))
         assertNotNull(store.paletteOriginFor(copyRef))
         val deleted = store.deleteInstances(entry.id, page, listOf(copyRef))
         assertTrue(deleted is DocumentStore.DeleteInstancesOutcome.Deleted)
@@ -221,7 +231,8 @@ class GaugeEditingLibraryAdversarialTest {
             duplicated.paletteProblem!!.contains("threshold", ignoreCase = true) ||
                 duplicated.paletteProblem!!.contains("not a gauge", ignoreCase = true),
         )
-        // The buffered dashboard copy still exists and can be undone; the palette was not written.
+        // The buffered dashboard copy still exists and can be undone; the invalid
+        // copy was never queued, so Save leaves the palette unchanged too.
         assertNotNull(store.gaugeDocument(entry.id, ref))
         assertNotNull(DocumentStore.instanceOf(
             Json.parseToJsonElement(store.editSessionState(entry.id)!!.dashJson).jsonObject,

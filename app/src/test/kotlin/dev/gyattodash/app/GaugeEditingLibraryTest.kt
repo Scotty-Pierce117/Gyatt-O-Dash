@@ -16,9 +16,10 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
 /**
- * App-side gauge-editing wrappers over [LibraryStore]: Duplicate/Paste also
- * register each fresh independent copy in Your gauges, and the new session
- * actions are exposed cleanly.
+ * App-side gauge-editing wrappers over [LibraryStore]: Duplicate/Paste queue
+ * fresh independent copies for Your gauges but write no palette file until the
+ * edit session Saves (Discard leaves Your gauges untouched), and the new
+ * session actions are exposed cleanly.
  */
 class GaugeEditingLibraryTest {
 
@@ -41,7 +42,7 @@ class GaugeEditingLibraryTest {
     }
 
     @Test
-    fun `duplicate and paste save fresh independent palette entries with no shared-id replace breakage`() {
+    fun `duplicate and paste buffer palette entries until Save with no shared-id replace breakage`() {
         val store = newStore()
         val entry = (store.importText(fixtureText()) as ImportResult.Ok).entry
         val sourceDoc = store.gaugeDocument(entry.id, tach)!!
@@ -56,12 +57,17 @@ class GaugeEditingLibraryTest {
         val copyRef = duplicated.refs.single()
         assertEquals("Tach copy", dev.gyattodash.decoder.GaugeFiles.name(store.gaugeDocument(entry.id, copyRef)!!))
 
+        // No palette file is written before Save: Discard must leave Your gauges alone.
+        assertEquals(1, store.paletteEntries().size)
+        assertNull("the copy is not in Your gauges before Save", store.paletteOriginFor(copyRef))
+
+        assertTrue(store.saveEditSession(entry.id))
         val paletteAfterDuplicate = store.paletteEntries()
         assertEquals(2, paletteAfterDuplicate.size)
         val sourceEntry = store.paletteOriginFor(tach)
         val copyEntry = store.paletteOriginFor(copyRef)
         assertNotNull("source palette entry stays", sourceEntry)
-        assertNotNull("the copied gauge has its own palette origin", copyEntry)
+        assertNotNull("the saved copied gauge has its own palette origin", copyEntry)
         assertEquals("Tach", sourceEntry!!.name)
         assertEquals(tach, dev.gyattodash.decoder.GaugeFiles.id(sourceEntry.document))
         assertEquals("Tach copy", copyEntry!!.name)
@@ -73,7 +79,7 @@ class GaugeEditingLibraryTest {
         assertEquals(sourceEntry.id, store.paletteOriginFor(tach)!!.id)
         assertEquals(copyEntry.id, store.paletteOriginFor(copyRef)!!.id)
 
-        // Pasting the snapshot twice saves two more independent palette entries.
+        // Pasting the snapshot twice queues two more entries, flushed on Save.
         val clipboard = store.copySelection(entry.id, page, listOf(tach))!!
         val firstPaste = store.pasteInstances(entry.id, page, clipboard) as DocumentStore.CopyInstancesOutcome.Copied
         val secondPaste = store.pasteInstances(entry.id, page, clipboard) as DocumentStore.CopyInstancesOutcome.Copied
@@ -83,6 +89,10 @@ class GaugeEditingLibraryTest {
         assertEquals(2, pasteRefs.size)
         assertTrue(pasteRefs.all { it != tach && it != copyRef && it.length == 26 })
         assertEquals(pasteRefs.size, pasteRefs.toSet().size)
+        assertEquals(2, store.paletteEntries().size)
+        for (ref in pasteRefs) assertNull(store.paletteOriginFor(ref))
+
+        assertTrue(store.saveEditSession(entry.id))
         val paletteAfterPaste = store.paletteEntries()
         assertEquals(4, paletteAfterPaste.size)
         for (ref in pasteRefs) {
@@ -91,6 +101,71 @@ class GaugeEditingLibraryTest {
         }
         assertEquals("Tach copy 2", store.paletteOriginFor(pasteRefs[0])!!.name)
         assertEquals("Tach copy 3", store.paletteOriginFor(pasteRefs[1])!!.name)
+    }
+
+    @Test
+    fun `discard undo and delete before Save leave no palette copies behind`() {
+        val store = newStore()
+        val entry = (store.importText(fixtureText()) as ImportResult.Ok).entry
+
+        // Discard drops queued copies with the session.
+        assertNotNull(store.openEditSession(entry.id))
+        val discarded = store.duplicateInstances(entry.id, page, listOf(tach))
+            as DocumentStore.CopyInstancesOutcome.Copied
+        assertTrue(store.paletteEntries().isEmpty())
+        store.discardEditSession(entry.id)
+        assertTrue(store.paletteEntries().isEmpty())
+        assertNull(store.paletteOriginFor(discarded.refs.single()))
+
+        // Undo before Save drops the undone copy's pending entry too.
+        assertNotNull(store.openEditSession(entry.id))
+        val undone = store.duplicateInstances(entry.id, page, listOf(tach))
+            as DocumentStore.CopyInstancesOutcome.Copied
+        assertNotNull(store.undoEditSession(entry.id))
+        assertTrue(store.saveEditSession(entry.id))
+        assertTrue("undo-before-save copy never reaches Your gauges", store.paletteEntries().isEmpty())
+        assertNull(store.paletteOriginFor(undone.refs.single()))
+
+        // Deleting a copy before Save tombstones the doc and skips its palette entry.
+        val deleted = store.duplicateInstances(entry.id, page, listOf(tach))
+            as DocumentStore.CopyInstancesOutcome.Copied
+        val deletedRef = deleted.refs.single()
+        assertTrue(store.deleteInstances(entry.id, page, listOf(deletedRef)) is DocumentStore.DeleteInstancesOutcome.Deleted)
+        assertTrue(store.saveEditSession(entry.id))
+        assertTrue("delete-before-save copy never reaches Your gauges", store.paletteEntries().isEmpty())
+        assertNull(store.paletteOriginFor(deletedRef))
+    }
+
+    @Test
+    fun `deleting a dashboard entry drops its pending palette copies`() {
+        val store = newStore()
+        val entry = (store.importText(fixtureText()) as ImportResult.Ok).entry
+        assertNotNull(store.openEditSession(entry.id))
+        val duplicated = store.duplicateInstances(entry.id, page, listOf(tach))
+            as DocumentStore.CopyInstancesOutcome.Copied
+        assertTrue(store.paletteEntries().isEmpty())
+        assertTrue(store.deleteForUndo(entry.id) is DeleteResult.Ok)
+        assertTrue("entry deletion clears queued palette copies", store.paletteEntries().isEmpty())
+        assertNull(store.paletteOriginFor(duplicated.refs.single()))
+    }
+
+    @Test
+    fun `a copy saved to Your gauges then deleted from the dashboard keeps its palette entry`() {
+        val store = newStore()
+        val entry = (store.importText(fixtureText()) as ImportResult.Ok).entry
+        assertNotNull(store.openEditSession(entry.id))
+        val duplicated = store.duplicateInstances(entry.id, page, listOf(tach))
+            as DocumentStore.CopyInstancesOutcome.Copied
+        val copyRef = duplicated.refs.single()
+        assertTrue(store.saveEditSession(entry.id))
+        assertNotNull(store.paletteOriginFor(copyRef))
+
+        val deleted = store.deleteInstances(entry.id, page, listOf(copyRef))
+        assertTrue(deleted is DocumentStore.DeleteInstancesOutcome.Deleted)
+        assertNotNull("palette copy survives dashboard delete", store.paletteOriginFor(copyRef))
+        assertTrue(store.saveEditSession(entry.id))
+        assertNull(store.gaugeDocument(entry.id, copyRef))
+        assertNotNull("palette copy still survives after the deleting Save", store.paletteOriginFor(copyRef))
     }
 
     @Test

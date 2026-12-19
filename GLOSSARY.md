@@ -94,8 +94,10 @@ binding (channel, display range, units), its motion preset, its thresholds and
 family), its pictogram art where applicable, and its palette copy when
 allowed. Its top jump chips move between the ordered sections without dropping
 in-progress fields, sticky section headers track the current section, and its
-header carries an explicit **Done** action. Held open by a long press on the
-**instance**'s body in edit mode; a long press on a corner handle still cycles
+header carries an explicit **Done** action. Opened from **Attributes** on the
+**Edit bubble**'s Gauge actions page; a long press on the **instance**'s body
+in edit mode selects that gauge, gives the platform long-press haptic feedback
+and opens the Gauge actions page, a long press on a corner handle still cycles
 the **aspect mode**, and a tap only selects.
 _Avoid_: properties sheet, attribute sheet, inspector
 
@@ -126,22 +128,30 @@ The **edit session**'s undo/redo log: one entry per completed action (a drag
 commit, an Apply, an align, a group lifecycle, a background, a rename, a reset),
 100 entries deep, cleared forward by a new action. It is session-scoped — one
 history per orientation layout, dropped when the target switches — and the
-**recovery draft** restores the buffer, not the undo trail.
+**recovery draft** restores the buffer, not the undo trail. The edit surface
+mirrors each completed action's selection, anchor and **Edit bubble** page so
+Undo/Redo restore them too, revalidating against the live placements and
+normalizing the page when the selection vanished.
 _Avoid_: undo stack, changelog, revision list
 
 **Edit clipboard**:
-The **edit session**'s in-memory Copy payload: the selected **instances** and
-their **gauge** documents as they were at copy time. Each Paste mints fresh
-independent **gauges** and placements; it works across that dashboard's pages,
-never persists, and clears on Save, Discard or leaving edit mode.
+The **edit session**'s in-memory Copy payload: the selected **instances**
+(document-layout and alternate-layout rects) and their **gauge** documents as
+they were at copy time. Each Paste mints fresh independent **gauges** and
+placements; it works across that dashboard's pages, never persists, and clears
+on Save, Discard or leaving edit mode. A dirty layout-target switch clears it
+when answered Save or Discard; a clean switch keeps it.
 _Avoid_: system clipboard, persistent clipboard
 
 **Placement lock**:
 A phone-side entry-metadata flag on one **instance** (`pageId::gaugeRef`),
 kept in `placement-locks.json` beside the documents and never exported. A
 locked **instance** stays selectable and editable from the **edit bubble** but
-cannot be dragged or resized. Lock and unlock are **edit session** actions:
-undoable, mirrored in the **recovery draft**, and committed with Save.
+cannot be dragged, resized, or moved/resized by Transform, Align, Match size
+or Distribute commands; copying, duplicating, deleting, grouping, z-order,
+attribute paste and lock/unlock remain available. Lock and unlock are **edit
+session** actions: undoable, mirrored in the **recovery draft**, and committed
+with Save.
 _Avoid_: instance lock, document lock, read-only gauge
 
 **Renderer**:
@@ -299,7 +309,7 @@ never clears the crash log — and its Dismiss clears the report.
 _Avoid_: log button, debug menu
 
 **Edit bubble**:
-The floating, draggable handle that carries the edit surface's controls — tap to expand into a compact panel, tap again (or touch a gauge, or Back) to collapse. Released, it glides to the nearest screen edge and remembers where you left it for the session. The panel's **Add gauge** action opens the **palette window**, and its Portrait | Landscape layout target control switches which **orientation layout** is being edited, turning the window to that orientation.
+The floating, draggable handle that carries the edit surface's controls — tap to expand into a compact panel, tap again (or Back) to collapse; while the Root layout panel is showing, touching a gauge also collapses it. Released, it glides to the nearest screen edge and remembers where you left it for the session. Its Root page carries the global controls (layout target, Done, Save, Undo, Redo, Grid, frame Align, Background, Reset to baseline, **Add gauge**, and a contextual Paste row when the **edit clipboard** is non-empty); the selection-driven pages host Gauge actions, Selection, Transform and Paste special. A gauge body hold opens Gauge actions, and **Attributes** there opens the **gauge editor**. The panel's **Add gauge** action opens the **palette window**, and its Portrait | Landscape layout target control switches which **orientation layout** is being edited, turning the window to that orientation. Its header reads "Editing <name>" when an anchor gauge is selected, else "Edit layout".
 _Avoid_: toolbar, FAB, menu
 
 **More sheet**:

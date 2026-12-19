@@ -160,9 +160,11 @@ private val frameJson = Json { ignoreUnknownKeys = true }
  * routing and pinch obey it, and the readout says which one is active.
  *
  * A long press on the gauge **body** is the other long press (issues #37,
- * #60): it opens the gauge editor. Body and corner are separate hit targets, so
- * a body hold never cycles a resize mode and a corner hold never opens an
- * editor; a tap only ever selects.
+ * #60; map #117): it selects that gauge, gives the platform long-press haptic
+ * and opens the Edit bubble's Gauge actions page. The Gauge editor sheet later
+ * opens from Attributes on that page. Body and corner are separate hit targets,
+ * so a body hold never cycles a resize mode and a corner hold never opens the
+ * bubble page; a tap only ever selects.
  *
  * A grid ([grid], issue #61) is drawn over the frame for the eyes only: the
  * 5% and 10% lines never snap a gesture, and dragging keeps the 1% grid and the
@@ -321,11 +323,12 @@ internal fun EditOverlay(
                             }
                             startHit != null -> {
                                 // A tap toggles in selection mode or selects
-                                // singly otherwise; a hold promotes this gauge
-                                // and opens the single page; past-slop motion
-                                // promotes it singly and starts a move. The
-                                // screen owns those transitions; a locked hit
-                                // still selects/holds but a drag does nothing.
+                                // singly otherwise; a hold selects this gauge,
+                                // haptics and opens the Edit bubble's Gauge
+                                // actions page; past-slop motion promotes it
+                                // singly and starts a move. The screen owns
+                                // those transitions; a locked hit still
+                                // selects/holds but a drag does nothing.
                                 when (holdForLongPress(down, touchSlop)) {
                                     Hold.Pressed -> {
                                         view.performHapticFeedback(

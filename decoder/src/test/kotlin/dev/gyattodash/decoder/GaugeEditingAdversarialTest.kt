@@ -327,6 +327,34 @@ class GaugeEditingAdversarialTest {
     }
 
     @Test
+    fun `copy after moving the alternate source pastes the copied alternate rect snapshot`() {
+        val store = thawed()
+        store.openSession(id, "portrait")!!
+        val first = OrientationLayouts.rectJson(0.12, 0.14, 0.22, 0.24)
+        val second = OrientationLayouts.rectJson(0.62, 0.64, 0.22, 0.24)
+        assertNotNull(store.applyLayouts(id, page, mapOf(tach to first)))
+        val clipboard = store.copySelection(id, page, listOf(tach))!!
+        assertEquals(first, clipboard.single().alternateRect)
+        assertNotNull(store.applyLayouts(id, page, mapOf(tach to second)))
+
+        val pasted = store.pasteInstances(id, page, clipboard) as DocumentStore.CopyInstancesOutcome.Copied
+        val ref = pasted.refs.single()
+        val rendered = dashObject(store)
+        assertEquals(
+            layoutValues(InstanceCopies.offsetLayout(first)),
+            layoutValues(layoutOf(rendered, ref)),
+        )
+        assertEquals(
+            layoutValues(second),
+            layoutValues(layoutOf(rendered, tach)),
+        )
+        // An unedited alternate snapshots null rather than reading alt pages later.
+        val fresh = thawed()
+        fresh.openSession(id, "portrait")!!
+        assertNull(fresh.copySelection(id, page, listOf(tach))!!.single().alternateRect)
+    }
+
+    @Test
     fun `cross page paste creates copies on the target page and leaves an unedited alternate unseeded`() {
         val store = thawed()
         replaceCommittedDash(store) { dash -> withSecondPage(dash) }
@@ -398,6 +426,11 @@ class GaugeEditingAdversarialTest {
 
         store.openSession(id, "landscape")
         val clipboard = store.copySelection(id, page, listOf(tach))!!
+        assertEquals(
+            sourceAltRect,
+            clipboard.single().alternateRect,
+            "the document-layout copy snapshots the stored alternate rect",
+        )
         val pasted = store.pasteInstances(id, "page-two", clipboard) as DocumentStore.CopyInstancesOutcome.Copied
         val ref = pasted.refs.single()
         freshUlid(ref)

@@ -10,6 +10,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -64,6 +68,12 @@ internal data class EditBubbleUi(
     val locked: Boolean = false,
     val anchorLocked: Boolean = false,
     val canPastePlacement: Boolean = false,
+    /** How many copied gauges the placement clipboard holds (root Paste row). */
+    val placementClipboardCount: Int = 0,
+    val canAlignToAnchor: Boolean = false,
+    val canDistribute: Boolean = false,
+    val canMatchSize: Boolean = false,
+    val selectionLocked: Boolean = false,
     val canPasteAttributes: Boolean = false,
     val canResetOverrides: Boolean = false,
     val zOrder: ZOrderEnablement = ZOrderEnablement(),
@@ -197,13 +207,7 @@ private fun LockAction(ui: EditBubbleUi, actions: EditBubbleActions, modifier: M
         active = ui.locked,
         onClick = actions.onToggleLock,
         modifier = modifier,
-    ) {
-        BubbleIcon(
-            painterResource(
-                if (ui.locked) R.drawable.ic_lock_open else R.drawable.ic_lock,
-            ),
-        )
-    }
+    ) { BubbleIcon(Icons.Filled.Lock) }
 }
 
 @Composable
@@ -213,7 +217,7 @@ private fun SnapAction(ui: EditBubbleUi, actions: EditBubbleActions, modifier: M
         active = ui.snapOn,
         onClick = actions.onToggleSnap,
         modifier = modifier,
-    ) { BubbleIcon(painterResource(R.drawable.ic_snap)) }
+    ) { BubbleIcon(painterResource(R.drawable.ic_grid)) }
 }
 
 @Composable
@@ -231,13 +235,13 @@ private fun ZOrderActions(
             enabled = ui.zOrder.bringForward,
             onClick = actions.onBringForward,
             modifier = Modifier.weight(1f),
-        ) { BubbleIcon(painterResource(R.drawable.ic_forward)) }
+        ) { BubbleIcon(Icons.Filled.KeyboardArrowUp) }
         BubbleAction(
             label = "Send backward",
             enabled = ui.zOrder.sendBackward,
             onClick = actions.onSendBackward,
             modifier = Modifier.weight(1f),
-        ) { BubbleIcon(painterResource(R.drawable.ic_backward)) }
+        ) { BubbleIcon(Icons.Filled.KeyboardArrowDown) }
     }
     Row(
         modifier = modifier.fillMaxWidth(),
@@ -248,13 +252,110 @@ private fun ZOrderActions(
             enabled = ui.zOrder.bringToFront,
             onClick = actions.onBringToFront,
             modifier = Modifier.weight(1f),
-        ) { BubbleIcon(painterResource(R.drawable.ic_to_front)) }
+        ) { BubbleIcon(painterResource(R.drawable.ic_upload)) }
         BubbleAction(
             label = "Send to back",
             enabled = ui.zOrder.sendToBack,
             onClick = actions.onSendToBack,
             modifier = Modifier.weight(1f),
-        ) { BubbleIcon(painterResource(R.drawable.ic_to_back)) }
+        ) { BubbleIcon(painterResource(R.drawable.ic_download)) }
+    }
+}
+
+@Composable
+private fun AttributesSection(
+    ui: EditBubbleUi,
+    actions: EditBubbleActions,
+) {
+    BubbleSection("Attributes")
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        BubbleAction(
+            label = "Copy attributes",
+            onClick = actions.onCopyAttributes,
+            modifier = Modifier.weight(1f),
+        ) { BubbleIcon(painterResource(R.drawable.ic_content_copy)) }
+        BubbleAction(
+            label = "Paste attributes",
+            enabled = ui.canPasteAttributes,
+            onClick = actions.onPasteAttributes,
+            modifier = Modifier.weight(1f),
+        ) { BubbleIcon(painterResource(R.drawable.ic_content_copy)) }
+    }
+    BubbleAction(
+        label = "Paste special…",
+        enabled = ui.canPasteAttributes,
+        onClick = actions.onPasteSpecial,
+        modifier = Modifier.fillMaxWidth(),
+    ) { BubbleIcon(painterResource(R.drawable.ic_auto_awesome)) }
+}
+
+@Composable
+private fun ClipboardSection(ui: EditBubbleUi, actions: EditBubbleActions) {
+    BubbleSection("Clipboard")
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        BubbleAction(
+            label = "Copy",
+            onClick = actions.onCopy,
+            modifier = Modifier.weight(1f),
+        ) { BubbleIcon(painterResource(R.drawable.ic_content_copy)) }
+        BubbleAction(
+            label = "Paste",
+            enabled = ui.canPastePlacement,
+            onClick = actions.onPaste,
+            modifier = Modifier.weight(1f),
+        ) { BubbleIcon(painterResource(R.drawable.ic_content_copy)) }
+    }
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        BubbleAction(
+            label = "Duplicate",
+            onClick = actions.onDuplicate,
+            modifier = Modifier.weight(1f),
+        ) { BubbleIcon(painterResource(R.drawable.ic_add)) }
+        BubbleAction(
+            label = "Delete",
+            tone = BubbleTone.Destructive,
+            onClick = actions.onDelete,
+            modifier = Modifier.weight(1f),
+        ) { BubbleIcon(painterResource(R.drawable.ic_delete)) }
+    }
+}
+
+@Composable
+private fun ArrangeSection(ui: EditBubbleUi, actions: EditBubbleActions) {
+    BubbleSection("Arrange")
+    ZOrderActions(ui, actions)
+}
+
+@Composable
+private fun PlacementSection(
+    ui: EditBubbleUi,
+    actions: EditBubbleActions,
+    showResetOverrides: Boolean,
+) {
+    BubbleSection("Placement")
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        LockAction(ui, actions, Modifier.weight(1f))
+        SnapAction(ui, actions, Modifier.weight(1f))
+    }
+    if (showResetOverrides) {
+        BubbleAction(
+            label = "Reset overrides",
+            enabled = ui.canResetOverrides,
+            onClick = actions.onResetOverrides,
+            modifier = Modifier.fillMaxWidth(),
+        ) { BubbleIcon(painterResource(R.drawable.ic_reset)) }
     }
 }
 
@@ -283,81 +384,10 @@ internal fun GaugeActionsBubblePage(ui: EditBubbleUi, actions: EditBubbleActions
         ) { BubbleIcon(painterResource(R.drawable.ic_aspect)) }
     }
 
-    BubbleSection("Attributes")
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
-    ) {
-        BubbleAction(
-            label = "Copy attributes",
-            onClick = actions.onCopyAttributes,
-            modifier = Modifier.weight(1f),
-        ) { BubbleIcon(painterResource(R.drawable.ic_content_copy)) }
-        BubbleAction(
-            label = "Paste attributes",
-            enabled = ui.canPasteAttributes,
-            onClick = actions.onPasteAttributes,
-            modifier = Modifier.weight(1f),
-        ) { BubbleIcon(painterResource(R.drawable.ic_paste)) }
-    }
-    BubbleAction(
-        label = "Paste special…",
-        enabled = ui.canPasteAttributes,
-        onClick = actions.onPasteSpecial,
-        modifier = Modifier.fillMaxWidth(),
-    ) { BubbleIcon(painterResource(R.drawable.ic_auto_awesome)) }
-
-    BubbleSection("Clipboard")
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
-    ) {
-        BubbleAction(
-            label = "Copy",
-            onClick = actions.onCopy,
-            modifier = Modifier.weight(1f),
-        ) { BubbleIcon(painterResource(R.drawable.ic_content_copy)) }
-        BubbleAction(
-            label = "Paste",
-            enabled = ui.canPastePlacement,
-            onClick = actions.onPaste,
-            modifier = Modifier.weight(1f),
-        ) { BubbleIcon(painterResource(R.drawable.ic_paste)) }
-    }
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
-    ) {
-        BubbleAction(
-            label = "Duplicate",
-            onClick = actions.onDuplicate,
-            modifier = Modifier.weight(1f),
-        ) { BubbleIcon(painterResource(R.drawable.ic_duplicate)) }
-        BubbleAction(
-            label = "Delete",
-            tone = BubbleTone.Destructive,
-            onClick = actions.onDelete,
-            modifier = Modifier.weight(1f),
-        ) { BubbleIcon(painterResource(R.drawable.ic_delete)) }
-    }
-
-    BubbleSection("Arrange")
-    ZOrderActions(ui, actions)
-
-    BubbleSection("Placement")
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
-    ) {
-        LockAction(ui, actions, Modifier.weight(1f))
-        SnapAction(ui, actions, Modifier.weight(1f))
-    }
-    BubbleAction(
-        label = "Reset overrides",
-        enabled = ui.canResetOverrides,
-        onClick = actions.onResetOverrides,
-        modifier = Modifier.fillMaxWidth(),
-    ) { BubbleIcon(painterResource(R.drawable.ic_reset)) }
+    AttributesSection(ui, actions)
+    ClipboardSection(ui, actions)
+    ArrangeSection(ui, actions)
+    PlacementSection(ui, actions, showResetOverrides = true)
 }
 
 @Composable
@@ -370,26 +400,26 @@ internal fun SelectionBubblePage(ui: EditBubbleUi, actions: EditBubbleActions) {
 
     BubbleSection("Align & group")
     var alignOpen by remember { mutableStateOf(false) }
-    LaunchedEffect(ui.selectionCount) {
-        if (ui.selectionCount < 2) alignOpen = false
+    LaunchedEffect(ui.selectionCount, ui.canAlignToAnchor) {
+        if (!ui.canAlignToAnchor) alignOpen = false
     }
     Box(modifier = Modifier.fillMaxWidth()) {
         BubbleAction(
             label = "Align",
-            enabled = ui.selectionCount >= 2,
+            enabled = ui.canAlignToAnchor,
             active = alignOpen,
             onClick = { alignOpen = true },
             tone = BubbleTone.Tonal,
             modifier = Modifier.fillMaxWidth(),
         ) { BubbleIcon(painterResource(R.drawable.ic_align)) }
         DropdownMenu(
-            expanded = alignOpen && ui.selectionCount >= 2,
+            expanded = alignOpen && ui.canAlignToAnchor,
             onDismissRequest = { alignOpen = false },
         ) {
             AnchorAlignCommand.entries.forEach { command ->
                 BubbleMenuItem(
                     label = anchorAlignLabel(command),
-                    enabled = ui.selectionCount >= 2,
+                    enabled = ui.canAlignToAnchor,
                     onClick = {
                         actions.onAlignToAnchor(command)
                         alignOpen = false
@@ -399,7 +429,7 @@ internal fun SelectionBubblePage(ui: EditBubbleUi, actions: EditBubbleActions) {
             HorizontalDivider()
             BubbleMenuItem(
                 label = "Distribute horizontally",
-                enabled = ui.selectionCount >= 3,
+                enabled = ui.canDistribute,
                 onClick = {
                     actions.onDistribute(true)
                     alignOpen = false
@@ -407,7 +437,7 @@ internal fun SelectionBubblePage(ui: EditBubbleUi, actions: EditBubbleActions) {
             )
             BubbleMenuItem(
                 label = "Distribute vertically",
-                enabled = ui.selectionCount >= 3,
+                enabled = ui.canDistribute,
                 onClick = {
                     actions.onDistribute(false)
                     alignOpen = false
@@ -417,7 +447,7 @@ internal fun SelectionBubblePage(ui: EditBubbleUi, actions: EditBubbleActions) {
             MatchSize.entries.forEach { match ->
                 BubbleMenuItem(
                     label = matchSizeLabel(match),
-                    enabled = ui.selectionCount >= 2,
+                    enabled = ui.canMatchSize,
                     onClick = {
                         actions.onMatchSize(match)
                         alignOpen = false
@@ -435,85 +465,21 @@ internal fun SelectionBubblePage(ui: EditBubbleUi, actions: EditBubbleActions) {
             enabled = ui.groupState?.canGroup == true,
             onClick = actions.onGroup,
             modifier = Modifier.weight(1f),
-        ) { BubbleIcon(painterResource(R.drawable.ic_group)) }
+        ) { BubbleIcon(painterResource(R.drawable.ic_dashboard)) }
         BubbleAction(
             label = "Ungroup",
             enabled = ui.groupState?.canUngroup == true,
             onClick = actions.onUngroup,
             modifier = Modifier.weight(1f),
-        ) { BubbleIcon(painterResource(R.drawable.ic_ungroup)) }
+        ) { BubbleIcon(Icons.Filled.Clear) }
     }
+    if (ui.selectionLocked) BubbleCaption(LOCKED_SELECTION_CAPTION)
     groupCaption(ui.groupState)?.let { BubbleCaption(it) }
 
-    BubbleSection("Clipboard")
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
-    ) {
-        BubbleAction(
-            label = "Copy",
-            onClick = actions.onCopy,
-            modifier = Modifier.weight(1f),
-        ) { BubbleIcon(painterResource(R.drawable.ic_content_copy)) }
-        BubbleAction(
-            label = "Paste",
-            enabled = ui.canPastePlacement,
-            onClick = actions.onPaste,
-            modifier = Modifier.weight(1f),
-        ) { BubbleIcon(painterResource(R.drawable.ic_paste)) }
-    }
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
-    ) {
-        BubbleAction(
-            label = "Duplicate",
-            onClick = actions.onDuplicate,
-            modifier = Modifier.weight(1f),
-        ) { BubbleIcon(painterResource(R.drawable.ic_duplicate)) }
-        BubbleAction(
-            label = "Delete",
-            tone = BubbleTone.Destructive,
-            onClick = actions.onDelete,
-            modifier = Modifier.weight(1f),
-        ) { BubbleIcon(painterResource(R.drawable.ic_delete)) }
-    }
-
-    BubbleSection("Attributes")
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
-    ) {
-        BubbleAction(
-            label = "Copy attributes",
-            onClick = actions.onCopyAttributes,
-            modifier = Modifier.weight(1f),
-        ) { BubbleIcon(painterResource(R.drawable.ic_content_copy)) }
-        BubbleAction(
-            label = "Paste attributes",
-            enabled = ui.canPasteAttributes,
-            onClick = actions.onPasteAttributes,
-            modifier = Modifier.weight(1f),
-        ) { BubbleIcon(painterResource(R.drawable.ic_paste)) }
-    }
-    BubbleAction(
-        label = "Paste special…",
-        enabled = ui.canPasteAttributes,
-        onClick = actions.onPasteSpecial,
-        modifier = Modifier.fillMaxWidth(),
-    ) { BubbleIcon(painterResource(R.drawable.ic_auto_awesome)) }
-
-    BubbleSection("Arrange")
-    ZOrderActions(ui, actions)
-
-    BubbleSection("Placement")
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
-    ) {
-        LockAction(ui, actions, Modifier.weight(1f))
-        SnapAction(ui, actions, Modifier.weight(1f))
-    }
+    ClipboardSection(ui, actions)
+    AttributesSection(ui, actions)
+    ArrangeSection(ui, actions)
+    PlacementSection(ui, actions, showResetOverrides = false)
 }
 
 @Composable
@@ -549,6 +515,7 @@ internal fun TransformBubblePage(ui: EditBubbleUi, actions: EditBubbleActions) {
         note = ui.note,
     )
     val current = ui.transformRect
+    val editable = current != null && !ui.anchorLocked
     var xText by remember { mutableStateOf("") }
     var yText by remember { mutableStateOf("") }
     var wText by remember { mutableStateOf("") }
@@ -576,11 +543,11 @@ internal fun TransformBubblePage(ui: EditBubbleUi, actions: EditBubbleActions) {
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
-        PercentField("X %", xText, current != null, Modifier.weight(1f)) {
+        PercentField("X %", xText, editable, Modifier.weight(1f)) {
             xText = it
             message = null
         }
-        PercentField("Y %", yText, current != null, Modifier.weight(1f)) {
+        PercentField("Y %", yText, editable, Modifier.weight(1f)) {
             yText = it
             message = null
         }
@@ -589,11 +556,11 @@ internal fun TransformBubblePage(ui: EditBubbleUi, actions: EditBubbleActions) {
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
-        PercentField("W %", wText, current != null, Modifier.weight(1f)) {
+        PercentField("W %", wText, editable, Modifier.weight(1f)) {
             wText = it
             message = null
         }
-        PercentField("H %", hText, current != null, Modifier.weight(1f)) {
+        PercentField("H %", hText, editable, Modifier.weight(1f)) {
             hText = it
             message = null
         }
@@ -623,18 +590,18 @@ internal fun TransformBubblePage(ui: EditBubbleUi, actions: EditBubbleActions) {
                 is TransformOutcome.Rect -> message = actions.onApplyTransform(outcome.rect)
             }
         },
-        enabled = current != null,
+        enabled = editable,
         modifier = Modifier.fillMaxWidth(),
     ) { Text("Apply") }
 
     OutlinedButton(
         onClick = actions.onResetLayout,
-        enabled = current != null,
+        enabled = editable,
         modifier = Modifier.fillMaxWidth(),
     ) { Text("Reset position & size") }
 
     if (ui.anchorLocked) {
-        BubbleCaption("Locked placement — unlock to drag or resize.")
+        BubbleCaption(LOCKED_TRANSFORM_CAPTION)
     }
 
     Text(

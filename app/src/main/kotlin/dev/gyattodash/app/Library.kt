@@ -356,6 +356,23 @@ class LibraryStore(
     val gaugePalette = GaugeLibrary(gaugeRoot)
 
     /**
+     * One copied gauge waiting to become a Your-gauges entry when its edit
+     * session Saves. Duplicate/Paste register the copy in the session buffer
+     * and queue this snapshot; no palette file is written until Save confirms
+     * the gauge is still in the saved buffer (not undone, deleted or
+     * discarded).
+     */
+    private data class PendingPaletteCopy(
+        val gaugeId: String,
+        val name: String,
+        val document: JsonObject,
+    )
+
+    private val palettePendingLock = Any()
+    private val pendingPaletteCopies = LinkedHashMap<String, MutableList<PendingPaletteCopy>>()
+    private val pendingPaletteProblems = HashMap<String, String>()
+
+    /**
      * One lock around every index read-modify-write. Index writers arrive from
      * concurrent `Dispatchers.IO` calls (`setAspect`, `markOpened`, `rename`,
      * import/resolve/create, duplicate/delete/restore);
@@ -1167,6 +1184,7 @@ class LibraryStore(
         try {
             // Uncommitted edits are dropped with the entry; the documents
             // moved to the trash are the committed ones.
+            clearPendingPaletteCopies(id)
             documents.discardSession(id)
             documents.quarantineEntry(id, metadata, token)
             movePath(thumbFile(id), trashThumbFile(token))
@@ -1400,15 +1418,81 @@ class LibraryStore(
 
     /**
      * Commits the buffer atomically, writes only the documents that changed,
-     * and deletes the recovery draft. Returns false when no session is open.
+     * deletes the recovery draft, and flushes queued Duplicate/Paste copies
+     * into Your gauges for copies still present in the saved buffer. Returns
+     * false when no session is open. A Save-time palette refusal leaves that
+     * copy pending for a later Save and is surfaced through
+     * [takeEditSessionPaletteProblem].
      */
     fun saveEditSession(id: String): Boolean {
         val saved = documents.saveSession(id)
         if (saved) {
             syncDocumentAspectFromLayouts(id)
             invalidateThumbnail(id)
+            flushPendingPaletteCopies(id)
         }
         return saved
+    }
+
+    /**
+     * Flushes queued Duplicate/Paste palette copies for [id] now that its
+     * buffer is saved. A pending copy is written only when its gauge document
+     * still exists in the saved buffer (an undone or deleted copy is skipped)
+     * and no palette entry already carries that fresh id (a Save-to-palette
+     * that happened first); a refusal leaves that copy pending so a later Save
+     * can retry it, and the refusal is available through
+     * [takeEditSessionPaletteProblem] for the edit surface to report.
+     */
+    private fun flushPendingPaletteCopies(id: String) {
+        val pending = synchronized(palettePendingLock) {
+            pendingPaletteCopies[id]?.toList() ?: emptyList()
+        }
+        if (pending.isEmpty()) {
+            synchronized(palettePendingLock) { pendingPaletteProblems.remove(id) }
+            return
+        }
+        val remaining = ArrayList<PendingPaletteCopy>()
+        val problems = LinkedHashSet<String>()
+        for (entry in pending) {
+            val live = try {
+                documents.gaugeDocument(id, entry.gaugeId)
+            } catch (e: DocumentException) {
+                null
+            }
+            if (live == null) continue
+            val already = runCatching { gaugePalette.entryForGauge(entry.gaugeId) }.getOrNull()
+            if (already != null) continue
+            when (val saved = gaugePalette.save(entry.document, entry.name, null)) {
+                is GaugeLibrary.Outcome.Ok -> Unit
+                is GaugeLibrary.Outcome.Refused -> {
+                    problems.add(saved.message)
+                    remaining.add(entry)
+                }
+            }
+        }
+        synchronized(palettePendingLock) {
+            if (remaining.isEmpty()) {
+                pendingPaletteCopies.remove(id)
+            } else {
+                pendingPaletteCopies[id] = remaining
+            }
+            if (problems.isEmpty()) {
+                pendingPaletteProblems.remove(id)
+            } else {
+                pendingPaletteProblems[id] = problems.joinToString(" ")
+            }
+        }
+    }
+
+    /** Reads and clears the last Save-time palette refusal for [id], if any. */
+    fun takeEditSessionPaletteProblem(id: String): String? =
+        synchronized(palettePendingLock) { pendingPaletteProblems.remove(id) }
+
+    private fun clearPendingPaletteCopies(id: String) {
+        synchronized(palettePendingLock) {
+            pendingPaletteCopies.remove(id)
+            pendingPaletteProblems.remove(id)
+        }
     }
 
     /** Mirrors the durable document-layout override into the index entry. */
@@ -1433,8 +1517,15 @@ class LibraryStore(
         }
     }
 
-    /** Drops the buffer and its recovery draft; the documents were untouched. */
-    fun discardEditSession(id: String) = documents.discardSession(id)
+    /**
+     * Drops the buffer and its recovery draft; the documents were untouched.
+     * Any pending Duplicate/Paste palette copies for the entry are dropped
+     * with the session, so Discard never leaves copies in Your gauges.
+     */
+    fun discardEditSession(id: String) {
+        clearPendingPaletteCopies(id)
+        documents.discardSession(id)
+    }
 
     fun undoEditSession(id: String): EditSession.State? =
         documents.undoSession(id)
@@ -1462,11 +1553,15 @@ class LibraryStore(
 
     /**
      * Duplicate placements in one action, minting fresh independent gauge
-     * documents in the dashboard and saving each new document as its own
-     * Your-gauges palette entry (`gaugePalette.save(document, name, null)`).
-     * A palette save refusal is reported in
-     * [DocumentStore.CopyInstancesOutcome.Copied.paletteProblem] and never
-     * rolls back the buffered dashboard copies or the source entries.
+     * documents in the dashboard and queueing each new document as its own
+     * pending Your-gauges palette entry. No palette file is written here:
+     * [saveEditSession] flushes the pending entries for documents still in the
+     * saved buffer, and [discardEditSession] / entry deletion drop them, so a
+     * Discard leaves Your gauges unchanged while a saved copy stays a
+     * palette entry (and survives a later dashboard Delete). Still-invalid
+     * copies are refused immediately in
+     * [DocumentStore.CopyInstancesOutcome.Copied.paletteProblem] without
+     * rolling back the buffered dashboard copies or source entries.
      */
     fun duplicateInstances(
         id: String,
@@ -1474,12 +1569,13 @@ class LibraryStore(
         refs: List<String>,
     ): DocumentStore.CopyInstancesOutcome {
         val outcome = documents.duplicateInstances(id, pageId, refs)
-        return registerCopiesInPalette(id, outcome)
+        return queueCopiesInPalette(id, outcome)
     }
 
     /**
-     * Paste clipboard snapshots as fresh independent gauge docs and their
-     * palette entries; same failure rules as [duplicateInstances].
+     * Paste clipboard snapshots as fresh independent gauge docs and queue
+     * their pending palette entries; same buffering and failure rules as
+     * [duplicateInstances].
      */
     fun pasteInstances(
         id: String,
@@ -1487,25 +1583,33 @@ class LibraryStore(
         entries: List<ClipboardEntry>,
     ): DocumentStore.CopyInstancesOutcome {
         val outcome = documents.pasteInstances(id, pageId, entries)
-        return registerCopiesInPalette(id, outcome)
+        return queueCopiesInPalette(id, outcome)
     }
 
-    private fun registerCopiesInPalette(
+    private fun queueCopiesInPalette(
         id: String,
         outcome: DocumentStore.CopyInstancesOutcome,
     ): DocumentStore.CopyInstancesOutcome {
         if (outcome !is DocumentStore.CopyInstancesOutcome.Copied) return outcome
         val problems = LinkedHashSet<String>()
+        val pending = ArrayList<PendingPaletteCopy>()
         for (ref in outcome.refs) {
             val document = try {
                 documents.gaugeDocument(id, ref)
             } catch (e: DocumentException) {
                 null
             } ?: continue
+            val problem = GaugeFiles.problem(document, "That gauge")
+            if (problem != null) {
+                problems.add(problem)
+                continue
+            }
             val name = GaugeFiles.name(document) ?: ref
-            when (val saved = gaugePalette.save(document, name, null)) {
-                is GaugeLibrary.Outcome.Ok -> Unit
-                is GaugeLibrary.Outcome.Refused -> problems.add(saved.message)
+            pending.add(PendingPaletteCopy(ref, name, document))
+        }
+        if (pending.isNotEmpty()) {
+            synchronized(palettePendingLock) {
+                pendingPaletteCopies.getOrPut(id) { ArrayList() }.addAll(pending)
             }
         }
         return if (problems.isEmpty()) {

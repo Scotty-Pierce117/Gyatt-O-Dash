@@ -319,13 +319,13 @@ object EditGeometry {
      * Multi-select alignment against the anchor gauge (issue #128).
      *
      * The target's width and height are never changed. The command's axis is
-     * computed from the anchor's matching edge or centre, snapped to the 1%
-     * grid, and then clamped so the whole rect stays on the page — snapping
-     * first and clamping second means containment wins at a frame edge. The
-     * other axis is left exactly as the target had it (no snap) and is only
-     * clamped onto the page if it was already out of bounds. An anchor whose
-     * edge is off-grid (a locked-aspect side, for example) therefore lands on
-     * the grid; grid-aligned anchors produce exactly equal edges or centres.
+     * computed from the anchor's matching edge or centre exactly — no grid
+     * snap — so an off-grid anchor (a locked-aspect side or Snap off, for
+     * example) shares its edge or centre line precisely; a grid-aligned anchor
+     * naturally stays on the grid. The computed position is clamped so the
+     * whole rect stays on the page, with containment as precedence at a frame
+     * edge. The other axis is left exactly as the target had it and is only
+     * clamped onto the page if it was already out of bounds.
      */
     fun alignToAnchor(
         anchor: LayoutRect,
@@ -333,18 +333,18 @@ object EditGeometry {
         command: AnchorAlignCommand,
     ): LayoutRect {
         val x = when (command) {
-            AnchorAlignCommand.Left -> snapToGrid(anchor.x)
-            AnchorAlignCommand.Right -> snapToGrid(anchor.right - rect.w)
-            AnchorAlignCommand.CenterVertically -> snapToGrid(anchor.centerX - rect.w / 2.0)
+            AnchorAlignCommand.Left -> anchor.x
+            AnchorAlignCommand.Right -> anchor.right - rect.w
+            AnchorAlignCommand.CenterVertically -> anchor.centerX - rect.w / 2.0
             AnchorAlignCommand.Top,
             AnchorAlignCommand.Bottom,
             AnchorAlignCommand.CenterHorizontally,
             -> rect.x
         }
         val y = when (command) {
-            AnchorAlignCommand.Top -> snapToGrid(anchor.y)
-            AnchorAlignCommand.Bottom -> snapToGrid(anchor.bottom - rect.h)
-            AnchorAlignCommand.CenterHorizontally -> snapToGrid(anchor.centerY - rect.h / 2.0)
+            AnchorAlignCommand.Top -> anchor.y
+            AnchorAlignCommand.Bottom -> anchor.bottom - rect.h
+            AnchorAlignCommand.CenterHorizontally -> anchor.centerY - rect.h / 2.0
             AnchorAlignCommand.Left,
             AnchorAlignCommand.Right,
             AnchorAlignCommand.CenterVertically,

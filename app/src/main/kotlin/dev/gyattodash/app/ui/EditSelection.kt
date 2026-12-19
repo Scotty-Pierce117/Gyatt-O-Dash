@@ -116,4 +116,8 @@ internal object EditSelection {
     /** Whether every selected placement is locked (an empty selection is not). */
     fun allLocked(keys: List<String>, locked: Set<String>): Boolean =
         keys.isNotEmpty() && keys.all { it in locked }
+
+    /** Whether any selected placement is locked (an empty selection is not). */
+    fun anyLocked(keys: List<String>, locked: Set<String>): Boolean =
+        keys.any { it in locked }
 }
