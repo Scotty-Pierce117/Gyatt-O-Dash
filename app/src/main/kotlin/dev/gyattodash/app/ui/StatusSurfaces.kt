@@ -63,7 +63,11 @@ internal fun LinkFailureDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Link failed") },
-        text = { Text(message) },
+        text = {
+            DialogTextColumn {
+                Text(message)
+            }
+        },
         confirmButton = {
             Row {
                 TextButton(onClick = onShareDiagnostics) { Text("Share diagnostics") }

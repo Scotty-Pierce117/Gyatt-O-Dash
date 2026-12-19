@@ -44,7 +44,11 @@ internal fun BluetoothRationaleDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Bluetooth permission") },
-        text = { Text(BLUETOOTH_PERMISSION_RATIONALE) },
+        text = {
+            DialogTextColumn {
+                Text(BLUETOOTH_PERMISSION_RATIONALE)
+            }
+        },
         confirmButton = {
             TextButton(onClick = onContinue) { Text("Continue") }
         },
@@ -70,7 +74,7 @@ internal fun BluetoothPickerDialog(
         onDismissRequest = onDismiss,
         title = { Text("Bluetooth adapter") },
         text = {
-            Column {
+            DialogTextColumn {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         "Pair the SPP adapter in Android Settings → Bluetooth, then pick it here.",
@@ -140,7 +144,7 @@ internal fun BluetoothSlowerWarningDialog(
         onDismissRequest = onDismiss,
         title = { Text("Bluetooth is slower than a cable") },
         text = {
-            Column {
+            DialogTextColumn {
                 Text(
                     bondedDeviceLabel(device),
                     style = MaterialTheme.typography.titleSmall,

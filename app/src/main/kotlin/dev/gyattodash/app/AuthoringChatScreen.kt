@@ -30,6 +30,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -43,6 +44,7 @@ import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
@@ -101,6 +103,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -948,90 +952,110 @@ internal fun AuthoringChatScreen(
         onBack()
     }
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = {
-                    Column {
-                        Text(
-                            conversation?.title ?: "New chat",
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            targetSubtitle(target),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                },
-                navigationIcon = {
-                    IconButton(
-                        onClick = {
-                            if (busy) stopStreaming()
-                            onBack()
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val chatLayout = authoringChatLayoutFor(
+            widthDp = maxWidth.value,
+            heightDp = maxHeight.value,
+            imeVisible = rememberImeVisible(),
+        )
+        Scaffold(
+            modifier = Modifier.fillMaxSize(),
+            topBar = {
+                if (chatLayout.showTopBar) {
+                    TopAppBar(
+                        title = {
+                            Column {
+                                Text(
+                                    conversation?.title ?: "New chat",
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    targetSubtitle(target),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
                         },
-                    ) {
-                        Icon(
-                            Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = "Back to authoring",
-                        )
-                    }
-                },
-                actions = {
-                    IconButton(onClick = { chatMenuOpen = true }) {
-                        Icon(
-                            Icons.Filled.MoreVert,
-                            contentDescription = "Authoring actions",
-                        )
-                    }
-                    DropdownMenu(
-                        expanded = chatMenuOpen,
-                        onDismissRequest = { chatMenuOpen = false },
-                    ) {
-                        AuthoringTabModel.items().forEach { item ->
-                            DropdownMenuItem(
-                                text = { Text(item.label) },
-                                leadingIcon = { AuthoringMenuIcon(item.action) },
+                        navigationIcon = {
+                            IconButton(
                                 onClick = {
-                                    chatMenuOpen = false
-                                    when (item.action) {
-                                        AuthoringMenuAction.SaveSkill -> onSaveSkill()
-                                        AuthoringMenuAction.ShareSkill -> onShareSkill()
-                                        AuthoringMenuAction.PasteDashboard -> onPasteDashboard()
-                                    }
+                                    if (busy) stopStreaming()
+                                    onBack()
                                 },
-                            )
-                        }
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.surface,
-                ),
-            )
-        },
-        // The outer shell Scaffold already supplies the bottom-bar inset (and
-        // consumes it), and the standalone AuthoringActivity has no outer bar.
-        // Zeroing the inner bottom inset and padding by the union of IME and
-        // navigation bars keeps the composer directly on the keyboard without
-        // stacking a nav-bar gap above the IME, while still clearing the
-        // gesture/navigation bar when the keyboard is closed.
-        contentWindowInsets = WindowInsets(0, 0, 0, 0),
-    ) { padding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
-                .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars)),
-        ) {
-            LazyColumn(
-                state = listState,
-                modifier = Modifier.weight(1f).fillMaxWidth(),
-                contentPadding = PaddingValues(16.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Icon(
+                                    Icons.AutoMirrored.Filled.ArrowBack,
+                                    contentDescription = "Back to authoring",
+                                )
+                            }
+                        },
+                        actions = {
+                            IconButton(onClick = { chatMenuOpen = true }) {
+                                Icon(
+                                    Icons.Filled.MoreVert,
+                                    contentDescription = "Authoring actions",
+                                )
+                            }
+                            DropdownMenu(
+                                expanded = chatMenuOpen,
+                                onDismissRequest = { chatMenuOpen = false },
+                            ) {
+                                AuthoringTabModel.items().forEach { item ->
+                                    DropdownMenuItem(
+                                        text = { Text(item.label) },
+                                        leadingIcon = { AuthoringMenuIcon(item.action) },
+                                        onClick = {
+                                            chatMenuOpen = false
+                                            when (item.action) {
+                                                AuthoringMenuAction.SaveSkill -> onSaveSkill()
+                                                AuthoringMenuAction.ShareSkill -> onShareSkill()
+                                                AuthoringMenuAction.PasteDashboard -> onPasteDashboard()
+                                            }
+                                        },
+                                    )
+                                }
+                            }
+                        },
+                        colors = TopAppBarDefaults.topAppBarColors(
+                            containerColor = MaterialTheme.colorScheme.surface,
+                        ),
+                    )
+                }
+            },
+            // The outer shell Scaffold already supplies the bottom-bar inset (and
+            // consumes it), and the standalone AuthoringActivity has no outer bar.
+            // Zeroing the inner bottom inset and padding by the union of IME and
+            // navigation bars keeps the composer directly on the keyboard without
+            // stacking a nav-bar gap above the IME, while still clearing the
+            // gesture/navigation bar when the keyboard is closed.
+            contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        ) { padding ->
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(padding)
+                    .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))
+                    .then(
+                        if (chatLayout.showTopBar) {
+                            Modifier
+                        } else {
+                            Modifier.windowInsetsPadding(WindowInsets.statusBars)
+                        },
+                    ),
             ) {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    contentPadding = if (chatLayout.compact) {
+                        PaddingValues(horizontal = 16.dp, vertical = 6.dp)
+                    } else {
+                        PaddingValues(16.dp)
+                    },
+                    verticalArrangement = Arrangement.spacedBy(if (chatLayout.compact) 4.dp else 8.dp),
+                ) {
                 if (showWelcome) {
                     item(key = "welcome") {
                         Box(
@@ -1142,6 +1166,8 @@ internal fun AuthoringChatScreen(
             PendingPhotoStrip(
                 photos = pendingPhotos,
                 enabled = !busy,
+                compact = chatLayout.compact,
+                chipSizeDp = chatLayout.photoChipSizeDp,
                 onRemove = { photo -> pendingPhotos = pendingPhotos - photo },
             )
             val composerContainer by animateColorAsState(
@@ -1165,19 +1191,28 @@ internal fun AuthoringChatScreen(
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                    .padding(
+                        horizontal = if (chatLayout.compact) 8.dp else 12.dp,
+                        vertical = if (chatLayout.compact) 2.dp else 8.dp,
+                    ),
                 shape = RoundedCornerShape(28.dp),
                 color = composerContainer,
                 tonalElevation = 2.dp,
             ) {
                 Row(
-                    modifier = Modifier.padding(start = 4.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+                    modifier = Modifier.padding(
+                        start = 4.dp,
+                        end = 6.dp,
+                        top = if (chatLayout.compact) 0.dp else 4.dp,
+                        bottom = if (chatLayout.compact) 0.dp else 4.dp,
+                    ),
                     verticalAlignment = Alignment.Bottom,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     IconButton(
                         onClick = { attachMenuOpen = true },
                         enabled = !busy,
+                        modifier = if (chatLayout.compact) Modifier.size(40.dp) else Modifier,
                     ) {
                         Icon(
                             painterResource(R.drawable.ic_attach_file),
@@ -1190,9 +1225,9 @@ internal fun AuthoringChatScreen(
                         onValueChange = { input = it },
                         modifier = Modifier
                             .weight(1f)
-                            .padding(vertical = 4.dp)
+                            .padding(vertical = if (chatLayout.compact) 0.dp else 4.dp)
                             .onFocusChanged { composerFocused = it.isFocused },
-                        maxLines = 6,
+                        maxLines = chatLayout.composerMaxLines,
                         placeholder = { Text("Describe a gauge or dashboard…") },
                         shape = RoundedCornerShape(24.dp),
                         colors = TextFieldDefaults.colors(
@@ -1258,6 +1293,7 @@ internal fun AuthoringChatScreen(
                     }
                 }
             }
+        }
         }
     }
 
@@ -1378,6 +1414,8 @@ private data class PendingPhotoSlot(val id: Int, val photo: PreparedPhoto)
 private fun PendingPhotoStrip(
     photos: List<PreparedPhoto>,
     enabled: Boolean,
+    compact: Boolean,
+    chipSizeDp: Int,
     onRemove: (PreparedPhoto) -> Unit,
 ) {
     val identity = remember {
@@ -1414,7 +1452,7 @@ private fun PendingPhotoStrip(
             modifier = Modifier
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 12.dp, vertical = 4.dp),
+                .padding(horizontal = 12.dp, vertical = if (compact) 2.dp else 4.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -1424,6 +1462,8 @@ private fun PendingPhotoStrip(
                         slot = slot,
                         active = slot.id in currentIds,
                         enabled = enabled,
+                        compact = compact,
+                        chipSizeDp = chipSizeDp,
                         onRemove = onRemove,
                     )
                 }
@@ -1437,6 +1477,8 @@ private fun AnimatedPendingPhotoChip(
     slot: PendingPhotoSlot,
     active: Boolean,
     enabled: Boolean,
+    compact: Boolean,
+    chipSizeDp: Int,
     onRemove: (PreparedPhoto) -> Unit,
 ) {
     val visibleState = remember { MutableTransitionState(false) }
@@ -1463,6 +1505,8 @@ private fun AnimatedPendingPhotoChip(
         PendingPhotoChip(
             photo = slot.photo,
             enabled = enabled && active,
+            compact = compact,
+            chipSizeDp = chipSizeDp,
             onRemove = { onRemove(slot.photo) },
         )
     }
@@ -1472,34 +1516,58 @@ private fun AnimatedPendingPhotoChip(
 private fun PendingPhotoChip(
     photo: PreparedPhoto,
     enabled: Boolean,
+    compact: Boolean,
+    chipSizeDp: Int,
     onRemove: () -> Unit,
 ) {
     Surface(
         shape = MaterialTheme.shapes.medium,
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
     ) {
-        Row(
-            modifier = Modifier.padding(4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            PreparedPhotoThumb(photo)
-            Column(
-                modifier = Modifier.padding(horizontal = 6.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
+        if (compact) {
+            Row(
+                modifier = Modifier.padding(2.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(
-                    photo.name,
-                    style = MaterialTheme.typography.labelSmall,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.width(72.dp),
-                )
-                TextButton(
-                    onClick = onRemove,
-                    enabled = enabled,
-                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
+                PreparedPhotoThumb(photo, Modifier.size(chipSizeDp.dp))
+                Box(
+                    modifier = Modifier
+                        .size(chipSizeDp.dp)
+                        .clickable(enabled = enabled, onClick = onRemove)
+                        .semantics { contentDescription = "Remove ${photo.name}" },
+                    contentAlignment = Alignment.Center,
                 ) {
-                    Text("Remove", style = MaterialTheme.typography.labelSmall)
+                    Icon(
+                        Icons.Filled.Close,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
+        } else {
+            Row(
+                modifier = Modifier.padding(4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                PreparedPhotoThumb(photo, Modifier.size(chipSizeDp.dp))
+                Column(
+                    modifier = Modifier.padding(horizontal = 6.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text(
+                        photo.name,
+                        style = MaterialTheme.typography.labelSmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.width(72.dp),
+                    )
+                    TextButton(
+                        onClick = onRemove,
+                        enabled = enabled,
+                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
+                    ) {
+                        Text("Remove", style = MaterialTheme.typography.labelSmall)
+                    }
                 }
             }
         }

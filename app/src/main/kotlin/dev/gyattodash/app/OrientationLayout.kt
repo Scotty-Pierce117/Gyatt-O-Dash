@@ -60,7 +60,7 @@ internal fun authoringChatLayoutFor(
     val compact = compactSurfaceFor(widthDp, heightDp, imeVisible)
     return AuthoringChatLayout(
         compact = compact,
-        composerMaxLines = if (compact) 2 else 6,
+        composerMaxLines = if (compact) 1 else 6,
         showTopBar = !compact,
         photoChipSizeDp = if (compact) 32 else 64,
     )

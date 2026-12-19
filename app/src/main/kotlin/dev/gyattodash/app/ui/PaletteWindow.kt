@@ -32,6 +32,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
@@ -139,9 +140,11 @@ internal fun routePaletteAddOption(
 }
 
 /**
- * The palette window's content (issue #71, ADR 0006): a landscape split with
- * the catalogue on the left (~40%) and the live preview pane with Place on
- * the right (~60%).
+ * The palette window's content (issue #71, ADR 0006; issue #115): a landscape
+ * split with the catalogue on the left (~40%) and the live preview pane with
+ * Edit / Place on the right (~60%), or a portrait stack with the preview pane
+ * (and its actions) above the scrolling catalogue, chosen from the window's
+ * current size by [paletteArrangementFor].
  *
  * - Every section — the factory renderer-family sections from
  *   [GaugeFamilies.sections], Your gauges, Start from type — opens collapsed.
@@ -380,24 +383,8 @@ internal fun PaletteWindowScreen(
     val userEntries = remember(entries) { entries.filterNot { it.readOnly } }
     val factorySections = remember(factoryEntries) { GaugeFamilies.sections(factoryEntries) }
 
-    Surface(
-        modifier = Modifier.fillMaxSize(),
-        color = MaterialTheme.colorScheme.background,
-        contentColor = MaterialTheme.colorScheme.onBackground,
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxSize()
-                .safeDrawingPadding()
-                .imePadding(),
-        ) {
-        // -- left: the catalogue (~40%) -------------------------------------
-        Column(
-            modifier = Modifier
-                .weight(0.4f)
-                .fillMaxHeight()
-                .padding(start = 12.dp, top = 8.dp, bottom = 8.dp, end = 8.dp),
-        ) {
+    val catalogue: @Composable (Modifier) -> Unit = { columnModifier ->
+        Column(modifier = columnModifier) {
             // The catalogue's compact + (issues #72, #74): upper-left corner,
             // Import and Paste live in a small anchored popup instead of eating
             // the list's space.
@@ -644,20 +631,10 @@ internal fun PaletteWindowScreen(
             }
         }
 
-        Box(
-            modifier = Modifier
-                .width(1.dp)
-                .fillMaxHeight()
-                .background(MaterialTheme.colorScheme.outlineVariant),
-        )
-
-        // -- right: the preview pane and Place (~60%) -----------------------
-        Column(
-            modifier = Modifier
-                .weight(0.6f)
-                .fillMaxHeight()
-                .padding(start = 8.dp, top = 8.dp, bottom = 8.dp, end = 12.dp),
-        ) {
+    }
+    // -- the preview pane with Edit / Place ---------------------------------
+    val previewPane: @Composable (Modifier) -> Unit = { columnModifier ->
+        Column(modifier = columnModifier) {
             val preview = selection.preview
             Surface(
                 modifier = Modifier
@@ -861,6 +838,56 @@ internal fun PaletteWindowScreen(
                 }
             }
         }
+    }
+
+    Surface(
+        modifier = Modifier.fillMaxSize(),
+        color = MaterialTheme.colorScheme.background,
+        contentColor = MaterialTheme.colorScheme.onBackground,
+    ) {
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxSize()
+                .safeDrawingPadding()
+                .imePadding(),
+        ) {
+            when (paletteArrangementFor(maxWidth.value, maxHeight.value)) {
+                PaletteArrangement.Split -> Row(modifier = Modifier.fillMaxSize()) {
+                    catalogue(
+                        Modifier
+                            .weight(0.4f)
+                            .fillMaxHeight()
+                            .padding(start = 12.dp, top = 8.dp, bottom = 8.dp, end = 8.dp),
+                    )
+                    Box(
+                        modifier = Modifier
+                            .width(1.dp)
+                            .fillMaxHeight()
+                            .background(MaterialTheme.colorScheme.outlineVariant),
+                    )
+                    previewPane(
+                        Modifier
+                            .weight(0.6f)
+                            .fillMaxHeight()
+                            .padding(start = 8.dp, top = 8.dp, bottom = 8.dp, end = 12.dp),
+                    )
+                }
+                PaletteArrangement.Stacked -> Column(modifier = Modifier.fillMaxSize()) {
+                    previewPane(
+                        Modifier
+                            .weight(0.46f)
+                            .fillMaxWidth()
+                            .padding(start = 12.dp, top = 8.dp, bottom = 4.dp, end = 12.dp),
+                    )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    catalogue(
+                        Modifier
+                            .weight(0.54f)
+                            .fillMaxWidth()
+                            .padding(start = 12.dp, top = 8.dp, bottom = 8.dp, end = 12.dp),
+                    )
+                }
+            }
         }
     }
 
@@ -955,10 +982,12 @@ internal fun PaletteWindowScreen(
             onDismissRequest = { deleteFor = null },
             title = { Text("Delete \"${entry.name}\"?") },
             text = {
-                Text(
-                    "It leaves the palette. Gauges already placed in a dashboard keep " +
-                        "their own documents.",
-                )
+                DialogTextColumn {
+                    Text(
+                        "It leaves the palette. Gauges already placed in a dashboard keep " +
+                            "their own documents.",
+                    )
+                }
             },
             confirmButton = {
                 TextButton(
@@ -1420,7 +1449,7 @@ private fun GaugePasteDialog(
         onDismissRequest = onDismiss,
         title = { Text("Paste gauge JSON") },
         text = {
-            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+            DialogTextColumn {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -1502,7 +1531,7 @@ internal fun GaugeNameDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
         text = {
-            Column {
+            DialogTextColumn {
                 OutlinedTextField(
                     value = text,
                     onValueChange = {

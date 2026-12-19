@@ -495,6 +495,7 @@ internal fun downloadProgressLabel(state: CatalogueDownloadState.Downloading): S
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun DefinitionRow(
     definition: EcuDefinition,
@@ -539,9 +540,9 @@ private fun DefinitionRow(
                     )
                 }
                 Spacer(Modifier.height(4.dp))
-                Row(
+                FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     Badge(definition.provenance.label, MaterialTheme.colorScheme.secondaryContainer, MaterialTheme.colorScheme.onSecondaryContainer)
                     if (active) {
@@ -597,7 +598,7 @@ internal fun ConnectedMismatchDialog(
         onDismissRequest = onKeep,
         title = { Text("Connected ECU differs") },
         text = {
-            Column {
+            DialogTextColumn {
                 Text(
                     "The ECU reports:",
                     style = MaterialTheme.typography.bodySmall,

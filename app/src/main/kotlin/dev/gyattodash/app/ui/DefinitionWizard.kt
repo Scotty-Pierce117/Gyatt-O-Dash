@@ -59,6 +59,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
@@ -639,7 +640,11 @@ private fun WizardMismatchConfirmDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
-        text = { Text(body) },
+        text = {
+            DialogTextColumn {
+                Text(body)
+            }
+        },
         confirmButton = {
             TextButton(
                 enabled = !busy,
@@ -772,6 +777,48 @@ private fun WizardBottomBar(
 
 @Composable
 internal fun WizardProgressHeader(state: DefinitionWizardState, detail: String? = null) {
+    val config = LocalConfiguration.current
+    val compact = wizardCompactHeaderFor(
+        config.screenWidthDp.toFloat(),
+        config.screenHeightDp.toFloat(),
+        rememberImeVisible(),
+    )
+    if (compact) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    DefinitionWizardLogic.stepTitle(state),
+                    modifier = Modifier.weight(1f),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    DefinitionWizardLogic.progressLabel(state),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    maxLines = 1,
+                )
+            }
+            if (detail != null) {
+                Text(
+                    detail,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Spacer(Modifier.height(4.dp))
+            LinearProgressIndicator(
+                progress = { DefinitionWizardLogic.progressFraction(state) },
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+        return
+    }
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(

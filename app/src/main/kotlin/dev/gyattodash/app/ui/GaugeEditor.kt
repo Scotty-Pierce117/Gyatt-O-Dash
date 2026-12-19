@@ -19,6 +19,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -291,59 +292,79 @@ internal fun GaugeEditorSheet(
         containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
         showCloseButton = false,
     ) {
-        Column(
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
                 .fillMaxHeight(),
         ) {
-            Row(
+            // With the keyboard in landscape the sheet is only ~160-200 dp
+            // tall; collapse the header to one line and drop the jump chips so
+            // the focused section keeps a usable scroll body (sections remain
+            // reachable through the sticky headers).
+            val compactSheet = compactSurfaceFor(
+                widthDp = maxWidth.value,
+                heightDp = maxHeight.value,
+                imeVisible = rememberImeVisible(),
+            )
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 20.dp, end = 8.dp, top = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                    .fillMaxHeight(),
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        gauge.name,
-                        style = MaterialTheme.typography.headlineSmall,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Spacer(Modifier.height(2.dp))
-                    Text(
-                        when {
-                            transient -> "Copy only — applies when placed."
-                            readOnly -> "Factory gauge"
-                            canReset -> "Saves to the dashboard · Baseline unchanged."
-                            else -> "Saves to the dashboard."
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = if (layout.showFactoryNotice) {
-                            MaterialTheme.colorScheme.tertiary
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                    )
-                }
-                TextButton(onClick = dismiss) {
-                    Icon(
-                        Icons.Filled.Close,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Spacer(Modifier.width(4.dp))
-                    Text("Done")
-                }
-            }
-
-            if (layout.sections.isNotEmpty()) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 16.dp, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        .padding(start = 20.dp, end = 8.dp, top = if (compactSheet) 0.dp else 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            gauge.name,
+                            style = if (compactSheet) {
+                                MaterialTheme.typography.titleLarge
+                            } else {
+                                MaterialTheme.typography.headlineSmall
+                            },
+                            maxLines = if (compactSheet) 1 else 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (!compactSheet) Spacer(Modifier.height(2.dp))
+                        Text(
+                            when {
+                                transient -> "Copy only — applies when placed."
+                                readOnly -> "Factory gauge"
+                                canReset -> "Saves to the dashboard · Baseline unchanged."
+                                else -> "Saves to the dashboard."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (layout.showFactoryNotice) {
+                                MaterialTheme.colorScheme.tertiary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            maxLines = if (compactSheet) 1 else Int.MAX_VALUE,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    TextButton(onClick = dismiss) {
+                        Icon(
+                            Icons.Filled.Close,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text("Done")
+                    }
+                }
+
+                if (!compactSheet && layout.sections.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 16.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
                     layout.sections.forEachIndexed { index, section ->
                         FilterChip(
                             selected = activeSection == section,
@@ -617,6 +638,7 @@ internal fun GaugeEditorSheet(
                 }
             }
         }
+        }
     }
 
     // Save to palette: a gauge saved from a library entry offers Replace, Save
@@ -627,10 +649,12 @@ internal fun GaugeEditorSheet(
             onDismissRequest = { paletteChoice = false },
             title = { Text("Save to palette") },
             text = {
-                Text(
-                    "Replace the palette entry \"${origin?.name.orEmpty()}\", or save " +
-                        "this tuning as a new entry?",
-                )
+                DialogTextColumn {
+                    Text(
+                        "Replace the palette entry \"${origin?.name.orEmpty()}\", or save " +
+                            "this tuning as a new entry?",
+                    )
+                }
             },
             confirmButton = {
                 Row(horizontalArrangement = Arrangement.End) {
@@ -1602,7 +1626,7 @@ private fun ColourPickerDialog(
         onDismissRequest = onDismiss,
         title = { Text("${stateLabel(token)} colour") },
         text = {
-            Column {
+            DialogTextColumn {
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),

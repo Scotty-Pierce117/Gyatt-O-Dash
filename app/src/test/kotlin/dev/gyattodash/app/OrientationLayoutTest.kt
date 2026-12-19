@@ -81,6 +81,7 @@ class OrientationLayoutTest {
         assertFalse(portrait.compact)
         assertTrue(portrait.showTopBar)
         assertEquals(6, portrait.composerMaxLines)
+        assertEquals(64, portrait.photoChipSizeDp)
     }
 
     @Test
@@ -88,7 +89,8 @@ class OrientationLayoutTest {
         val compact = authoringChatLayoutFor(891f, 411f, imeVisible = true)
         assertTrue(compact.compact)
         assertFalse(compact.showTopBar)
-        assertEquals(2, compact.composerMaxLines)
+        assertEquals(1, compact.composerMaxLines)
+        assertEquals(32, compact.photoChipSizeDp)
     }
 
     @Test
