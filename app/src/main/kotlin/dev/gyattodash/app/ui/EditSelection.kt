@@ -113,6 +113,22 @@ internal object EditSelection {
             }
         }
 
+    /**
+     * The ordered keys of freshly created copies on [pageId]: every copy is
+     * selected, in the order the sources were selected, so the first copy is
+     * the anchor.
+     */
+    fun copyKeys(pageId: String, refs: List<String>): List<String> =
+        refs.filter { it.isNotBlank() }.map { "$pageId::$it" }
+
+    /**
+     * The Edit bubble page shown after creating [copyCount] copies: Selection
+     * for two or more copies, Gauge actions for one. The result is never Root,
+     * so Paste/Duplicate always reveal the new selection's page.
+     */
+    fun pageAfterCopies(copyCount: Int): EditBubblePage =
+        if (copyCount >= 2) EditBubblePage.Selection else EditBubblePage.GaugeActions
+
     /** Whether every selected placement is locked (an empty selection is not). */
     fun allLocked(keys: List<String>, locked: Set<String>): Boolean =
         keys.isNotEmpty() && keys.all { it in locked }

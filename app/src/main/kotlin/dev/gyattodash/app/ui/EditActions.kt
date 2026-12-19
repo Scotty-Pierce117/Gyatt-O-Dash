@@ -55,6 +55,27 @@ internal fun DashboardState.replaceSelection(keys: List<String>) {
     syncAspect()
 }
 
+/**
+ * Selects every freshly created copy after Paste or Duplicate: all copies
+ * only (the originals drop out), in copy order so the first copy is the
+ * anchor, and opens the matching Edit bubble page (Selection for two or more,
+ * Gauge actions for one) even when the action started from Root or an empty
+ * page. The bubble is expanded so the new selection's page is visible.
+ */
+internal fun DashboardState.selectCopiedRefs(pageId: String, refs: List<String>) {
+    val keys = EditSelection.copyKeys(pageId, refs)
+    if (keys.isEmpty()) return
+    session = session.copy(
+        selectedKeys = keys,
+        bubblePage = EditSelection.pageAfterCopies(keys.size),
+        editorOpen = false,
+        groupEditorOpen = false,
+        pickerOpen = false,
+    ).normalized()
+    syncAspect()
+    bubbleExpanded = true
+}
+
 internal fun DashboardState.tapGauge(instance: PlacedInstance, selectionMode: Boolean) {
     val old = session.selectedKeys
     val next = if (selectionMode) {
@@ -202,10 +223,9 @@ internal fun DashboardState.pasteSelected() {
                 applySession(outcome.state, pushGauges = true)
                 paletteVersion += 1
                 outcome.paletteProblem?.let { toast(it) }
-                val keys = outcome.refs.map { "$pageId::$it" }
-                replaceSelection(keys)
+                selectCopiedRefs(pageId, outcome.refs)
                 if (sessionSerial != serialBefore) selectionHistory.record(before)
-                toast(if (keys.size == 1) "Pasted gauge" else "Pasted ${keys.size} gauges")
+                toast(if (outcome.refs.size == 1) "Pasted gauge" else "Pasted ${outcome.refs.size} gauges")
             }
         }
     }
@@ -242,9 +262,8 @@ internal fun DashboardState.duplicateSelected() {
                 applySession(outcome.state, pushGauges = true)
                 paletteVersion += 1
                 outcome.paletteProblem?.let { toast(it) }
-                val keys = outcome.refs.map { "$pageId::$it" }
-                replaceSelection(keys)
-                toast(if (keys.size == 1) "Duplicated gauge" else "Duplicated ${keys.size} gauges")
+                selectCopiedRefs(pageId, outcome.refs)
+                toast(if (outcome.refs.size == 1) "Duplicated gauge" else "Duplicated ${outcome.refs.size} gauges")
             }
         }
     }

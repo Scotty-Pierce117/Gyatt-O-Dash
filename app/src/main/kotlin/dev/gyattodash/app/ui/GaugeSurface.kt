@@ -86,6 +86,16 @@ fun GaugeSurface(
         webViewRef.value?.setBackgroundColor(backgroundArgb)
     }
 
+    // The rest of the buffer: a restore, undo/redo, reset-all or a paste can
+    // move every gauge document at once, and the bundle the page fetched
+    // carries only the committed ones. Pushed BEFORE the dash so a rebuild
+    // triggered by a newly added instance already finds the gauge document it
+    // names instead of briefly reporting a missing gauge.
+    LaunchedEffect(gaugesJson) {
+        if (gaugesJson.isEmpty()) return@LaunchedEffect
+        webViewRef.value?.setGauges(gaugesJson)
+    }
+
     // The active orientation layout is pushed atomically: its pinned frame
     // aspect and its dash rects together (Spec #112), so a layout switch moves
     // the page frame, gauges and edit overlay in one step. The aspect is
@@ -100,14 +110,6 @@ fun GaugeSurface(
             "window.GyattHost && GyattHost.setTestSignal($testSignalOn)",
             null,
         )
-    }
-
-    // The rest of the buffer: a restore, undo/redo or reset-all can move every
-    // gauge document at once, and the bundle the page fetched carries only the
-    // committed ones. Pushed after the dash so a rebuild sees both.
-    LaunchedEffect(gaugesJson) {
-        if (gaugesJson.isEmpty()) return@LaunchedEffect
-        webViewRef.value?.setGauges(gaugesJson)
     }
 
     // A drag preview is geometry only. The document — with its background

@@ -896,11 +896,16 @@ fun DashboardScreen(
             onInstances = { json ->
                 if (editMode && !manipulating) {
                     placed = parseInstances(json)
-                    // Revalidate the ordered selection against the surface's
-                    // report, keeping every valid key in selection order. A
-                    // stale/restored key is dropped and the session normalized
+                    // Revalidate the ordered selection against the buffered
+                    // dash as well as the surface's report. A paste/duplicate
+                    // updates the document synchronously while the host is
+                    // still reporting its previous page; checking only the
+                    // host list would drop the freshly pasted copies before
+                    // they appear, leaving one or none selected. Keep every
+                    // valid key in selection order and normalize the session
                     // so sheets and pages never hang off nothing.
-                    val valid = EditSelection.retainValid(session.selectedKeys, placed.map { it.key })
+                    val present = DocumentStore.placementKeysIn(dashJson) + placed.map { it.key }
+                    val valid = EditSelection.retainValid(session.selectedKeys, present)
                     // A recovered selection must not be wiped by the not-yet-
                     // built host's empty first report before the surface is loaded.
                     val prematureEmpty = placed.isEmpty() && !surfaceReady

@@ -265,4 +265,50 @@ class EditWorkflowTest {
         assertTrue(recoveredEmpty.selectedKeys.isEmpty())
         assertEquals(EditBubblePage.Root, recoveredEmpty.bubblePage)
     }
+
+    @Test
+    fun `paste or duplicate selects every new copy in order with the first copy as anchor and the matching page`() {
+        // Two or more copies: every copy is selected, originals are not, the
+        // first copy (source-selection order) is the anchor, and the bubble
+        // opens Selection.
+        val keys = EditSelection.copyKeys("p2", listOf("copyB", "copyA", "copyC"))
+        assertEquals(listOf("p2::copyB", "p2::copyA", "p2::copyC"), keys)
+        assertEquals(EditBubblePage.Selection, EditSelection.pageAfterCopies(keys.size))
+        val multi = DashboardSession(
+            editMode = true,
+            selectedKeys = keys,
+            bubblePage = EditSelection.pageAfterCopies(keys.size),
+        ).normalized()
+        assertEquals(keys, multi.selectedKeys)
+        assertEquals("p2::copyB", multi.selectedKey)
+        assertEquals(EditBubblePage.Selection, multi.bubblePage)
+
+        // One copy: Gauge actions page, first copy anchors.
+        val singleKeys = EditSelection.copyKeys("p1", listOf("copyOnly"))
+        assertEquals(listOf("p1::copyOnly"), singleKeys)
+        assertEquals(EditBubblePage.GaugeActions, EditSelection.pageAfterCopies(singleKeys.size))
+        val single = DashboardSession(
+            editMode = true,
+            selectedKeys = singleKeys,
+            bubblePage = EditSelection.pageAfterCopies(singleKeys.size),
+        ).normalized()
+        assertEquals(singleKeys, single.selectedKeys)
+        assertEquals("p1::copyOnly", single.selectedKey)
+        assertEquals(EditBubblePage.GaugeActions, single.bubblePage)
+
+        // A stale host report (old placements only) must not drop the freshly
+        // pasted copies: revalidation includes the buffered dash's placements.
+        val staleHostKeys = listOf("p2::sourceA", "p2::sourceB")
+        val bufferedDash = """{"pages":[{"id":"p2","items":[
+            {"gauge_ref":"sourceA","layout":{"x":0,"y":0,"w":0.2,"h":0.2}},
+            {"gauge_ref":"sourceB","layout":{"x":0.3,"y":0,"w":0.2,"h":0.2}},
+            {"gauge_ref":"copyB","layout":{"x":0.06,"y":0.06,"w":0.2,"h":0.2}},
+            {"gauge_ref":"copyA","layout":{"x":0.36,"y":0.06,"w":0.2,"h":0.2}}
+        ]}]}"""
+        val present = dev.gyattodash.decoder.DocumentStore.placementKeysIn(bufferedDash) + staleHostKeys
+        assertEquals(
+            listOf("p2::copyB", "p2::copyA"),
+            EditSelection.retainValid(listOf("p2::copyB", "p2::copyA"), present),
+        )
+    }
 }

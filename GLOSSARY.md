@@ -140,7 +140,10 @@ The **edit session**'s in-memory Copy payload: the selected **instances**
 they were at copy time. Each Paste mints fresh independent **gauges** and
 placements; it works across that dashboard's pages, never persists, and clears
 on Save, Discard or leaving edit mode. A dirty layout-target switch clears it
-when answered Save or Discard; a clean switch keeps it.
+when answered Save or Discard; a clean switch keeps it. A Paste or Duplicate
+selects all of its new copies (only the copies, in copy order, so the first
+copy is the anchor) and shows the Selection page for two or more copies or
+Gauge actions for one, even when started from the Root page or an empty page.
 _Avoid_: system clipboard, persistent clipboard
 
 **Placement lock**:
