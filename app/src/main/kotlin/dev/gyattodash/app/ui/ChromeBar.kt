@@ -84,9 +84,11 @@ internal fun ChromeBar(
     name: String,
     /** The current value of the global Orientation setting. */
     orientation: String,
-    /** The entry's frame-aspect override; null is "match baseline". */
+    /** The orientation layout currently shown (portrait or landscape). */
+    layoutOrientation: String,
+    /** The shown orientation layout's frame-aspect override; null is its default. */
     aspect: Double?,
-    /** What "match baseline" resolves to on this entry, for the label. */
+    /** What the shown layout's default resolves to, for the label. */
     baselineAspect: Double,
     testSignalOn: Boolean,
     linkState: LinkState,
@@ -233,6 +235,7 @@ internal fun ChromeBar(
             MoreSheetContent(
                 name = name,
                 orientation = orientation,
+                layoutOrientation = layoutOrientation,
                 aspect = aspect,
                 baselineAspect = baselineAspect,
                 testSignalOn = testSignalOn,
@@ -264,6 +267,7 @@ internal fun ChromeBar(
 private fun MoreSheetContent(
     name: String,
     orientation: String,
+    layoutOrientation: String,
     aspect: Double?,
     baselineAspect: Double,
     testSignalOn: Boolean,
@@ -363,8 +367,8 @@ private fun MoreSheetContent(
             onCheckedChange = { onToggleTestSignal() },
         )
         MoreActionRow(
-            title = "Frame aspect",
-            supporting = "${aspectSummary(aspect, baselineAspect)} · tap to change.",
+            title = frameAspectRowTitle(layoutOrientation),
+            supporting = frameAspectRowSupport(layoutOrientation, aspect, baselineAspect),
             icon = {
                 Icon(painterResource(R.drawable.ic_aspect), contentDescription = null)
             },
@@ -526,9 +530,11 @@ private fun statusColoursFor(state: LinkState): StatusColours {
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun FrameAspectDialog(
-    /** The entry's override, or null for "match Baseline". */
+    /** The shown orientation layout (portrait or landscape). */
+    layoutOrientation: String,
+    /** The shown layout's override, or null for its default. */
     current: Double?,
-    /** What "match Baseline" resolves to on this entry, for its label. */
+    /** What the shown layout's default resolves to, for its label. */
     baseline: Double,
     onPick: (Double?) -> Unit,
     onDismiss: () -> Unit,
@@ -539,13 +545,14 @@ internal fun FrameAspectDialog(
         onDismissRequest = onDismiss,
         title = {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Frame aspect", modifier = Modifier.weight(1f))
+                Text(frameAspectDialogTitle(layoutOrientation), modifier = Modifier.weight(1f))
                 InfoHint(
                     title = "Frame aspect",
                     detail = "The page frame is the normalized canvas every gauge is " +
-                        "placed in. Match Baseline follows the dashboard's design aspect; " +
-                        "an override re-maps the frame, its letterbox and its backgrounds " +
-                        "on this phone only.",
+                        "placed in for this orientation layout. Default follows the " +
+                        "dashboard's design aspect (or its reciprocal for the alternate " +
+                        "layout); an override re-maps the frame, its letterbox and its " +
+                        "backgrounds on this phone only.",
                 )
             }
         },
@@ -554,7 +561,7 @@ internal fun FrameAspectDialog(
                 FilterChip(
                     selected = current == null,
                     onClick = { onPick(null) },
-                    label = { Text("Match Baseline · ${ratioLabel(baseline)}") },
+                    label = { Text("Default · ${ratioLabel(baseline)}") },
                 )
                 Spacer(Modifier.height(4.dp))
                 FlowRow(

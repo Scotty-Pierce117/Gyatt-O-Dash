@@ -82,6 +82,103 @@ class DocumentStore(private val root: File) {
      */
     fun sessionDraftFile(id: String): File = File(entryDir(id), "session-draft.json")
 
+    /**
+     * The phone-side layout file (Spec #112, issue #114): the alternate
+     * orientation layout and both orientation layouts' frame-aspect overrides.
+     * Durable entry data under the entry directory, written through
+     * [writeAtomically]; never exported and never part of the disposable index.
+     */
+    fun layoutsFile(id: String): File = File(entryDir(id), "orientation-layouts.json")
+
+    /**
+     * The entry's stored orientation layouts, or an empty store when the file
+     * is absent. A file that exists but cannot be read throws
+     * [DocumentException] rather than silently discarding the alternate layout
+     * or an aspect override.
+     */
+    fun loadLayouts(id: String): OrientationLayouts.StoredLayouts {
+        val file = layoutsFile(id)
+        if (!file.isFile) return OrientationLayouts.StoredLayouts()
+        val text = try {
+            file.readText()
+        } catch (e: Exception) {
+            throw DocumentException(
+                "This dashboard's orientation layouts could not be read. " +
+                    "Re-import it to repair it.",
+            )
+        }
+        return OrientationLayouts.decodeStored(text) ?: throw DocumentException(
+            "This dashboard's orientation layouts could not be read. " +
+                "Re-import it to repair it.",
+        )
+    }
+
+    /** The stored layouts when readable, else an empty store (index rebuilds). */
+    fun loadLayoutsOrEmpty(id: String): OrientationLayouts.StoredLayouts =
+        runCatching { loadLayouts(id) }.getOrDefault(OrientationLayouts.StoredLayouts())
+
+    /** Writes the layout file atomically; an empty store removes the file. */
+    fun saveLayouts(id: String, stored: OrientationLayouts.StoredLayouts) {
+        val file = layoutsFile(id)
+        val text = OrientationLayouts.encodeStored(stored)
+        if (text == null) {
+            if (file.isFile && !file.delete()) {
+                throw IOException("could not remove the orientation layouts file")
+            }
+            return
+        }
+        writeAtomically(file, text)
+    }
+
+    /** Sets (or clears) the document layout's phone-side frame-aspect override. */
+    fun setDocumentFrameAspect(id: String, aspect: Double?) {
+        val stored = loadLayouts(id)
+        val next = OrientationLayouts.usableAspect(aspect)
+        val updated = stored.copy(documentFrameAspect = next)
+        if (updated != stored) saveLayouts(id, updated)
+    }
+
+    /**
+     * Sets (or clears) the frame-aspect override for the orientation layout
+     * [orientation] (which must be portrait or landscape). Setting the
+     * alternate layout's override for the first time seeds the alternate
+     * layout in the reciprocal frame with every rect fit-copied from the
+     * document layout, so the gauge pixel shapes are preserved; clearing it
+     * returns the layout to its default (the stored alternate rects stay).
+     */
+    fun setOrientationFrameAspect(id: String, orientation: String, aspect: Double?) {
+        val requested = OrientationLayouts.normalizeOrientation(orientation) ?: return
+        val documentOrientation = documentOrientation(id)
+        val next = OrientationLayouts.usableAspect(aspect)
+        if (requested == documentOrientation) {
+            setDocumentFrameAspect(id, next)
+            return
+        }
+        val stored = loadLayouts(id)
+        val current = stored.alternate
+        val updatedAlternate = when {
+            next == null -> current?.copy(frameAspect = null)
+            current != null -> current.copy(
+                orientation = requested,
+                frameAspect = next,
+            )
+            else -> {
+                val dash = readDash(id) ?: return
+                val baseline = frameAspect(id)
+                val documentEffective = stored.documentFrameAspect ?: baseline
+                val seeded = OrientationLayouts.seedAlternate(
+                    dash = dash,
+                    alternateOrientation = requested,
+                    documentEffectiveAspect = documentEffective,
+                    alternateDefaultAspect = OrientationLayouts.reciprocal(baseline),
+                )
+                seeded.copy(frameAspect = next)
+            }
+        }
+        val updated = stored.copy(alternate = updatedAlternate)
+        if (updated != stored) saveLayouts(id, updated)
+    }
+
     // -- buffered edit sessions (issue #62) -------------------------------------
 
     /**
@@ -111,8 +208,23 @@ class DocumentStore(private val root: File) {
      * as the read paths do — an edit surface over a half-read document is the
      * silent loss this design exists to prevent.
      */
-    fun openSession(id: String): EditSession.State? {
-        sessions[id]?.let { return it.state() }
+    fun openSession(id: String, orientation: String? = null): EditSession.State? {
+        val requested = OrientationLayouts.normalizeOrientation(orientation)
+        val existing = sessions[id]
+        if (existing != null) {
+            if (requested == null || existing.layoutOrientation == requested) {
+                return existing.state()
+            }
+            if (existing.dirty) {
+                throw DocumentException(
+                    "Save or discard this layout's edits before switching layouts.",
+                )
+            }
+            // A clean session for the other orientation closes silently; the
+            // new orientation opens fresh with its own (empty) history.
+            sessions.remove(id)
+            existing.discardScratch()
+        }
         val dash = readDash(id) ?: return null
         val gauges = LinkedHashMap<String, JsonObject>()
         for (gauge in gaugeDocumentsChecked(id)) {
@@ -137,6 +249,12 @@ class DocumentStore(private val root: File) {
             }
             ?.toMap()
 
+        val baselineAspect = frameAspect(id)
+        val documentOrientation = OrientationLayouts.documentOrientation(
+            recordedOrientation(id),
+            baselineAspect,
+        )
+
         val draftFile = sessionDraftFile(id)
         val rawDraft = draftFile.takeIf { it.isFile }
         val draft = EditSession.readScratch(draftFile, id)
@@ -156,6 +274,20 @@ class DocumentStore(private val root: File) {
         } else {
             null
         }
+        // A restored draft names the orientation layout it edits; otherwise the
+        // caller's window orientation picks the layout (the document layout
+        // when no orientation is given, preserving the pre-#114 contract).
+        val chosenOrientation = when {
+            draft == null -> requested ?: documentOrientation
+            draft.layoutOrientation != null ->
+                OrientationLayouts.normalizeOrientation(draft.layoutOrientation)
+                    ?: requested ?: documentOrientation
+            else -> documentOrientation
+        }
+        val stored = loadLayouts(id)
+        val storedAlternate = stored.alternate?.let { alternate ->
+            alternate.copy(pages = OrientationLayouts.prunePages(alternate.pages, dash))
+        }
         val session = EditSession(
             entryId = id,
             scratchFile = draftFile,
@@ -165,6 +297,11 @@ class DocumentStore(private val root: File) {
             baselineGauges = baselineGauges,
             draft = draft,
             draftProblem = draftProblem,
+            layoutOrientation = chosenOrientation,
+            documentOrientation = documentOrientation,
+            documentBaselineAspect = baselineAspect,
+            committedDocumentFrameAspect = stored.documentFrameAspect,
+            storedAlternate = storedAlternate,
         )
         sessions[id] = session
         return session.state()
@@ -199,6 +336,9 @@ class DocumentStore(private val root: File) {
             if (file.isFile && !file.delete()) {
                 throw IOException("could not remove the gauge document ${file.name}")
             }
+        }
+        session.layoutsToWrite()?.let { layouts ->
+            saveLayouts(id, layouts)
         }
         session.markSaved()
         session.discardScratch()
@@ -260,6 +400,7 @@ class DocumentStore(private val root: File) {
         pageId: String,
         document: JsonObject,
         placement: GaugeFiles.Placement,
+        otherPlacement: GaugeFiles.Placement = GaugeFiles.centrePlacement(),
     ): AddGaugeOutcome {
         GaugeFiles.problem(document, "That gauge")?.let {
             return AddGaugeOutcome.Refused(it)
@@ -267,11 +408,19 @@ class DocumentStore(private val root: File) {
         GaugeFiles.placementProblem(placement)?.let {
             return AddGaugeOutcome.Refused(it)
         }
+        GaugeFiles.placementProblem(otherPlacement)?.let {
+            return AddGaugeOutcome.Refused(it)
+        }
         val session = sessions[id]
             ?: return AddGaugeOutcome.Refused(
                 "Open this dashboard's edit surface before adding a gauge.",
             )
-        val gaugeId = session.addGauge(document, pageId, placement.toJson())
+        val gaugeId = session.addGauge(
+            document,
+            pageId,
+            placement.toJson(),
+            otherPlacement.toJson(),
+        )
             ?: return AddGaugeOutcome.Refused(
                 "That page is not in this dashboard's document any more.",
             )
@@ -480,8 +629,10 @@ class DocumentStore(private val root: File) {
         gaugeDir(bundle.dashboardId).mkdirs()
         writeDocuments(bundle.dashboardId, patched, bundle.gaugesJson.mapNotNull(::gaugeObject))
         // A thaw replaces the document set; a buffered draft from a dead
-        // session must not later re-apply edits over it.
+        // session must not later re-apply edits over it, and phone-side
+        // orientation layouts from an earlier document set do not belong here.
         sessionDraftFile(bundle.dashboardId).delete()
+        layoutsFile(bundle.dashboardId).delete()
         discardLegacy(bundle.dashboardId)
     }
 
@@ -571,6 +722,7 @@ class DocumentStore(private val root: File) {
         gauges: List<JsonObject>,
         orientation: String = "sensor",
         viewport: JsonElement? = null,
+        layouts: OrientationLayouts.StoredLayouts? = null,
     ): AuthoredEntry {
         val id = firstFree(Manifests.slug(name))
         val cleanOrientation = orientation.takeIf { it in ORIENTATIONS } ?: "sensor"
@@ -588,6 +740,7 @@ class DocumentStore(private val root: File) {
             writeDocuments(id, dash, gauges)
             writeAtomically(channelsFile(id), definitionChannels(definition))
             writeAtomically(manifestFile(id), hints.toString())
+            layouts?.let { saveLayouts(id, it) }
         } catch (e: Exception) {
             entryDir(id).deleteRecursively()
             throw e
@@ -881,9 +1034,14 @@ class DocumentStore(private val root: File) {
         // survive an adoption as an orphan document.
         gaugeDir(id).deleteRecursively()
         gaugeDir(id).mkdirs()
+        val keptDocumentAspect = runCatching { loadLayouts(id) }.getOrNull()?.documentFrameAspect
         writeAtomically(baselineFile(id), bytes)
         discardAuthoredSource(id)
         writeDocuments(id, dashObjectOf(bundle), bundle.gaugesJson.mapNotNull(::gaugeObject))
+        // Adopt discards the phone-side alternate layout (back to the unedited
+        // fit fallback) while the document layout's frame-aspect override
+        // survives, as it always has on re-import.
+        saveLayouts(id, OrientationLayouts.StoredLayouts(documentFrameAspect = keptDocumentAspect))
         sessionDraftFile(id).delete()
         discardLegacy(id)
         return Bundles.summary(bundle)
@@ -1195,6 +1353,13 @@ class DocumentStore(private val root: File) {
             rewrittenBaseline?.let { writeAtomically(baselineFile(newId), it) }
             channelsText?.let { writeAtomically(channelsFile(newId), it) }
             manifestText?.let { writeAtomically(manifestFile(newId), it) }
+            // Duplicate copies the alternate layout and both frame-aspect
+            // overrides (Spec #112): the copy is fully independent.
+            val layoutsText = layoutsFile(id).takeIf { it.isFile }?.readText()
+            if (layoutsText != null) {
+                loadLayouts(id) // refuse a torn layout file rather than copy garbage
+                writeAtomically(layoutsFile(newId), layoutsText)
+            }
             val summary = summary(newId) ?: throw DocumentException(
                 "The duplicated dashboard's documents could not be read back.",
             )
@@ -1658,7 +1823,11 @@ class DocumentStore(private val root: File) {
     fun patchDash(id: String, patchesJson: String): String? {
         val patches = parsePatches(patchesJson) ?: return null
         sessions[id]?.let { session ->
-            session.editDash { dash -> bake(dash, patches) }
+            if (session.isDocumentLayout) {
+                session.editDash { dash -> bake(dash, patches) }
+            } else {
+                session.applyAlternatePatch(patches) { dash, patch -> bake(dash, patch) }
+            }
             return session.dashJson()
         }
         val dash = dashDocument(id) ?: return null
@@ -1774,6 +1943,13 @@ class DocumentStore(private val root: File) {
         gaugeDir(id).deleteRecursively()
         gaugeDir(id).mkdirs()
         writeDocuments(id, preservedDash, gauges)
+        // Reset to baseline clears this orientation's frame-aspect override
+        // (the document layout's); the alternate layout is phone-side and
+        // untouched.
+        val stored = loadLayouts(id)
+        if (stored.documentFrameAspect != null) {
+            saveLayouts(id, stored.copy(documentFrameAspect = null))
+        }
         // A stale draft from a dead session must not later undo this reset.
         discardSessionDraft(id)
         return true
@@ -2043,6 +2219,39 @@ class DocumentStore(private val root: File) {
         val manifest = if (envelope == null) manifestRoot(id) else null
         return (envelope?.string("orientation") ?: manifest?.string("orientation"))
             ?.takeIf { it.isNotBlank() }
+    }
+
+    /**
+     * The orientation layout the document layout belongs to (Spec #112): the
+     * recorded orientation hint when it names portrait or landscape; for
+     * `sensor`/missing, the shape of the document frame aspect (`>= 1`
+     * landscape, `< 1` portrait; landscape default).
+     */
+    fun documentOrientation(id: String): String =
+        OrientationLayouts.documentOrientation(recordedOrientation(id), frameAspect(id))
+
+    /** The orientation of the phone-side alternate layout (the other one). */
+    fun alternateOrientation(id: String): String =
+        OrientationLayouts.other(documentOrientation(id))
+
+    /**
+     * Resolves the orientation layout to show for [orientation]. Reads the
+     * committed dash document and the phone-side layout file; a torn document
+     * or layout file throws [DocumentException].
+     */
+    fun resolvedLayout(id: String, orientation: String): OrientationLayouts.ResolvedLayout? {
+        val dash = readDash(id) ?: return null
+        val stored = loadLayouts(id)
+        return OrientationLayouts.resolve(
+            dash = dash,
+            stored = stored,
+            documentOrientation = OrientationLayouts.documentOrientation(
+                recordedOrientation(id),
+                frameAspect(id),
+            ),
+            documentBaselineAspect = frameAspect(id),
+            orientation = orientation,
+        )
     }
 
     /** The imported (or legacy) bundle's envelope, when one is readable. */

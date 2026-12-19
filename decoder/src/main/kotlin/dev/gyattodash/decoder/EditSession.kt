@@ -2,6 +2,7 @@ package dev.gyattodash.decoder
 
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
@@ -14,39 +15,46 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
 /**
- * One entry's **buffered edit session** (issue #62, decision #36).
+ * One entry's **buffered edit session** (issue #62, decision #36), scoped to
+ * one of the dashboard's two **orientation layouts** (Spec #112, issue #114).
  *
- * Entering edit mode snapshots the committed documents into this object; every
- * edit surface writes it instead of the documents. [DocumentStore] renders the
- * buffer to the host and commits it on Save. Two promises hold the design
- * together:
+ * Entering edit mode snapshots the committed documents into this object for
+ * the orientation layout being edited — the document layout or the phone-side
+ * alternate layout; every edit surface writes it instead of the documents.
+ * [DocumentStore] renders the buffer to the host and commits it on Save. Two
+ * promises hold the design together:
  *
  * - **Nothing uncommitted ever overwrites a document.** Only [DocumentStore.saveSession]
- *   writes the committed document files.
+ *   writes the committed document files (and the phone-side layout file).
  * - **Uncommitted edits are never silently lost.** After every completed action
- *   the buffer is mirrored to an atomic scratch file (`session-draft.json`).
- *   A recreate or a cold start that restores edit mode re-opens the session from
- *   that draft, with a visible note in the session state. Below that, a
- *   deliberate exit with a dirty buffer asks Save / Discard / Stay.
+ *   the buffer is mirrored to an atomic scratch file (`session-draft.json`),
+ *   including which orientation layout it edits. A recreate or a cold start
+ *   that restores edit mode re-opens the session from that draft, with a
+ *   visible note in the session state.
  *
  * **History design.** One action is one step, 100 deep. Each step records the
- * buffer *checkpoint* (the dash document plus the gauge documents, removed-gauge
- * tombstones included) **before** the action. `JsonObject` is immutable and this
+ * buffer *checkpoint* (the shared dash document, the gauge documents,
+ * removed-gauge tombstones, the active alternate layout pages and the frame
+ * aspect overrides) **before** the action. `JsonObject` is immutable and this
  * process never mutates one in place, so a checkpoint is a handful of object
- * references with structural sharing: a layout drag stores one small dash
- * spine, not a copy of the background asset. Undo restores the checkpoint,
- * redo the checkpoint it displaced. This was chosen over hand-written inverse
- * operations because several actions are not cleanly invertible — reset-all
- * deletes and later restores a whole document set, a background edit prunes a
- * shared asset, a group edit rewrites every member's membership and fade — and
- * a wrong inverse is exactly the silent data loss this issue exists to prevent.
- * The 100-step cap bounds the log; redo is cleared by every new action.
+ * references with structural sharing. Undo restores the checkpoint, redo the
+ * checkpoint it displaced. The 100-step cap bounds the log; redo is cleared by
+ * every new action. Each orientation layout has its own session, so switching
+ * target starts a fresh history.
  *
- * **History across recreate.** The draft carries the buffer only, plus an
- * informational action count and serial. Undo/redo are session-only even across
- * a recreate: the data is preserved, but the undo trail of a process that no
- * longer exists is not replayed. That is the smaller promise of the two the
- * issue allowed, and it keeps the draft one buffer rather than 100 checkpoints.
+ * **Document vs alternate layout.** The shared dash document always holds the
+ * document layout's rects. In an alternate-layout session:
+ * - layout edits change the alternate pages, never `dash.json`;
+ * - shared edits (groups, bindings, backgrounds, gauges) change the shared
+ *   document and render through the alternate rects;
+ * - until the first action in that orientation the alternate layout is absent
+ *   and the session renders today's fit view; the first action seeds the
+ *   alternate layout in the reciprocal frame with every rect fit-copied from
+ *   the document frame.
+ *
+ * **History across recreate.** The draft carries the buffer only, plus the
+ * orientation layout being edited, an informational action count and serial.
+ * Undo/redo are session-only even across a recreate.
  */
 class EditSession internal constructor(
     val entryId: String,
@@ -57,6 +65,16 @@ class EditSession internal constructor(
     private val baselineGauges: Map<String, JsonObject>?,
     draft: Restored?,
     draftProblem: String? = null,
+    /** The orientation layout this session edits: portrait or landscape. */
+    val layoutOrientation: String = OrientationLayouts.LANDSCAPE,
+    /** The orientation the document layout belongs to (recorded ownership). */
+    private val documentOrientation: String = layoutOrientation,
+    /** The document layout's baseline frame aspect (Baseline/manifest or fallback). */
+    private val documentBaselineAspect: Double = Frames.LANDSCAPE,
+    /** The committed document-layout frame-aspect override, if any. */
+    committedDocumentFrameAspect: Double? = null,
+    /** The committed alternate layout on disk, if any (pruned to the dash). */
+    storedAlternate: OrientationLayouts.AlternateLayout? = null,
 ) {
 
     /** What a scratch file carries: the buffer and when it was written. */
@@ -66,10 +84,15 @@ class EditSession internal constructor(
         val removed: Set<String>,
         val serial: Long,
         val actions: Int,
+        /** Null only for a v1 draft written before orientation layouts existed. */
+        val layoutOrientation: String? = null,
+        val documentFrameAspect: Double? = null,
+        val alternate: OrientationLayouts.AlternateLayout? = null,
     )
 
     /**
-     * A buffer state: the dash document, every gauge document, and tombstones.
+     * A buffer state: the shared dash document, every gauge document,
+     * tombstones, the alternate layout pages and the frame-aspect overrides.
      *
      * The text caches are carried into a checkpoint only when they already
      * exist (or are rendered by the no-op comparison), so a real edit does not
@@ -81,6 +104,9 @@ class EditSession internal constructor(
         val dash: JsonObject,
         val gauges: Map<String, JsonObject>,
         val removed: Set<String>,
+        val altPages: JsonObject?,
+        val altOverride: Double?,
+        val docOverride: Double?,
         var dashText: String? = null,
     ) {
         val gaugeTexts = HashMap<String, String>()
@@ -100,6 +126,11 @@ class EditSession internal constructor(
         val dash: JsonObject,
         val gauges: List<JsonObject>,
         val removed: List<String>,
+        val layoutOrientation: String,
+        val altPages: JsonObject?,
+        val altOverride: Double?,
+        val docOverride: Double?,
+        val alternateOrientation: String,
     )
 
     /**
@@ -117,12 +148,37 @@ class EditSession internal constructor(
         val dashJson: String,
         val gaugesJson: List<String>,
         val serial: Long,
+        /** The orientation layout this session edits. */
+        val layoutOrientation: String = OrientationLayouts.LANDSCAPE,
+        val isDocumentLayout: Boolean = true,
+        /** The effective frame aspect of the layout this session is rendering. */
+        val frameAspect: Double = Frames.LANDSCAPE,
+        val frameAspectDefault: Double = Frames.LANDSCAPE,
+        val frameAspectOverride: Double? = null,
+        /** Whether "Reset to baseline" would change this orientation's layout. */
+        val layoutDiffersFromBaseline: Boolean = false,
     )
 
     private var dash: JsonObject = dash
     private val gauges = LinkedHashMap<String, JsonObject>(gauges)
     /** Gauge documents the buffer removes from the document set on Save. */
     private val removed = LinkedHashSet<String>()
+
+    // -- orientation-layout state ----------------------------------------------
+
+    /** Alternate layout pages in the buffer; null while the alternate is unedited. */
+    private var altPages: JsonObject? = null
+    /** Alternate layout frame-aspect override in the buffer. */
+    private var altOverride: Double? = null
+    /** Document layout frame-aspect override in the buffer. */
+    private var docOverride: Double? = null
+
+    private var committedAltPages: JsonObject? = null
+    private var committedAltOverride: Double? = null
+    private var committedDocOverride: Double? = null
+
+    /** Set while a reset-to-unedited alternate action runs, so record() does not re-seed. */
+    private var resetAlternatePending = false
 
     // What the documents on disk say: the comparison that makes Save's write
     // set "every touched document, and only those" and that answers "dirty?".
@@ -132,6 +188,10 @@ class EditSession internal constructor(
     // Text caches: an action re-serialises only the document it touched.
     private var dashText: String? = committedDashText
     private val gaugeTexts = HashMap<String, String>()
+
+    // Render cache for an alternate-layout session's effective dash.
+    private var renderedValue: JsonObject? = null
+    private var renderedText: String? = null
 
     private val undoStack = ArrayDeque<Checkpoint>()
     private val redoStack = ArrayDeque<Checkpoint>()
@@ -153,10 +213,23 @@ class EditSession internal constructor(
     /** Whether the buffer came back from a scratch draft. */
     val restored: Boolean = draft != null
 
+    /** Whether this session edits the document layout (else the alternate). */
+    val isDocumentLayout: Boolean
+        get() = layoutOrientation == documentOrientation
+
+    private val isDocumentLayoutSession: Boolean
+        get() = isDocumentLayout
+
     init {
         for ((id, gauge) in gauges) {
             committedGaugeTexts[id] = gauge.toString()
         }
+        committedDocOverride = committedDocumentFrameAspect
+        committedAltPages = storedAlternate?.pages
+        committedAltOverride = storedAlternate?.frameAspect
+        altPages = storedAlternate?.pages
+        altOverride = storedAlternate?.frameAspect
+        docOverride = committedDocumentFrameAspect
         if (draft != null) {
             this.dash = draft.dash
             dashText = null
@@ -164,6 +237,12 @@ class EditSession internal constructor(
             this.gauges.putAll(draft.gauges)
             removed.addAll(draft.removed)
             serial = draft.serial
+            if (draft.layoutOrientation != null) {
+                altPages = draft.alternate?.pages
+                altOverride = draft.alternate?.frameAspect
+                docOverride = draft.documentFrameAspect
+            }
+            invalidateRender()
             note = if (dirty) "Unsaved edits restored." else null
         } else if (draftProblem != null) {
             note = draftProblem
@@ -173,9 +252,13 @@ class EditSession internal constructor(
     val dirty: Boolean
         get() {
             if (removed.isNotEmpty()) return true
-            if (dashJson() != committedDashText) return true
+            if (sharedDashJson() != committedDashText) return true
             if (gauges.size != committedGaugeTexts.size) return true
-            return gauges.any { (id, _) -> gaugeText(id) != committedGaugeTexts[id] }
+            if (gauges.any { (id, _) -> gaugeText(id) != committedGaugeTexts[id] }) return true
+            if (docOverride != committedDocOverride) return true
+            if (altPages != committedAltPages) return true
+            if (altOverride != committedAltOverride) return true
+            return false
         }
 
     val canUndo: Boolean get() = undoStack.isNotEmpty()
@@ -183,8 +266,59 @@ class EditSession internal constructor(
 
     fun gauge(id: String): JsonObject? = gauges[id]
 
-    /** The dash document as the host consumes it. */
-    fun dashJson(): String = dashText ?: dash.toString().also { dashText = it }
+    /** The shared dash document text (document layout rects; never the overlay). */
+    private fun sharedDashJson(): String = dashText ?: dash.toString().also { dashText = it }
+
+    /** The dash document as the host consumes it — this session's layout rects. */
+    fun dashJson(): String {
+        if (isDocumentLayoutSession || altPages == null) return sharedDashJson()
+        renderedText?.let { return it }
+        val pages = altPages ?: return sharedDashJson()
+        val rendered = OrientationLayouts.overlayLayout(
+            dash,
+            pages,
+            documentEffectiveAspect(),
+            alternateEffectiveAspect(),
+        )
+        val text = rendered.toString()
+        renderedValue = rendered
+        renderedText = text
+        return text
+    }
+
+    /** The effective dash as an object (for patch math); never null. */
+    private fun renderedDash(): JsonObject {
+        if (isDocumentLayoutSession || altPages == null) return dash
+        renderedValue?.let { return it }
+        val pages = altPages ?: return dash
+        return OrientationLayouts.overlayLayout(
+            dash,
+            pages,
+            documentEffectiveAspect(),
+            alternateEffectiveAspect(),
+        ).also { renderedValue = it }
+    }
+
+    private fun invalidateRender() {
+        renderedValue = null
+        renderedText = null
+    }
+
+    private fun documentEffectiveAspect(): Double =
+        docOverride ?: documentBaselineAspect
+
+    private fun alternateDefaultAspect(): Double =
+        OrientationLayouts.reciprocal(documentBaselineAspect)
+
+    private fun alternateEffectiveAspect(): Double =
+        altOverride ?: alternateDefaultAspect()
+
+    private fun alternateOrientationName(): String =
+        if (isDocumentLayoutSession) {
+            OrientationLayouts.other(documentOrientation)
+        } else {
+            layoutOrientation
+        }
 
     /** A gauge document's buffer text, or null when the buffer does not carry it. */
     fun gaugeJson(id: String): String? = gauges[id]?.let { gaugeText(id) }
@@ -198,11 +332,32 @@ class EditSession internal constructor(
         dashJson = dashJson(),
         gaugesJson = gauges.keys.mapNotNull { id -> gaugeJson(id) },
         serial = serial,
+        layoutOrientation = layoutOrientation,
+        isDocumentLayout = isDocumentLayoutSession,
+        frameAspect = stateFrameAspect(),
+        frameAspectDefault = stateFrameDefault(),
+        frameAspectOverride = stateFrameOverride(),
+        layoutDiffersFromBaseline = layoutDiffersFromBaseline(),
     )
 
+    private fun stateFrameAspect(): Double = when {
+        isDocumentLayoutSession -> docOverride ?: documentBaselineAspect
+        altPages == null -> docOverride ?: documentBaselineAspect
+        else -> altOverride ?: alternateDefaultAspect()
+    }
+
+    private fun stateFrameDefault(): Double =
+        if (isDocumentLayoutSession) documentBaselineAspect else alternateDefaultAspect()
+
+    private fun stateFrameOverride(): Double? = when {
+        isDocumentLayoutSession -> docOverride
+        altPages == null -> null
+        else -> altOverride
+    }
+
     /**
-     * The view the edit surfaces use: the dash plus every gauge, at their
-     * current buffer values (no document is read here).
+     * The view the edit surfaces use: the shared dash plus every gauge, at
+     * their current buffer values (no document is read here).
      */
     fun dashForEdit(): JsonObject = dash
 
@@ -210,6 +365,14 @@ class EditSession internal constructor(
     fun differsFromBaseline(): Boolean = differsFromBaselineCache ?: run {
         val baseline = baselineDash ?: return false
         (baseline !== dash && baseline != dash).also { differsFromBaselineCache = it }
+    }
+
+    /** Whether "Reset to baseline" changes the orientation layout being edited. */
+    fun layoutDiffersFromBaseline(): Boolean {
+        if (!isDocumentLayoutSession) {
+            return altPages != null || altOverride != null
+        }
+        return differsFromBaseline() || docOverride != null
     }
 
     // -- actions ---------------------------------------------------------------
@@ -258,6 +421,7 @@ class EditSession internal constructor(
         if (next !== dash) {
             dash = next
             dashText = null
+            invalidateRender()
             differsFromBaselineCache = null
         }
         next
@@ -276,9 +440,96 @@ class EditSession internal constructor(
         }
     }
 
+    /**
+     * Applies a sparse patch map in this session. In the document layout the
+     * patches bake straight into the shared dash; in the alternate layout the
+     * `layout` part lands on the alternate pages (seeding them from the
+     * document frame first when unedited) while the shared overrides (`z`,
+     * `channel_override`, `motion_overrides`) still land in the shared dash.
+     */
+    fun applyAlternatePatch(
+        patches: JsonObject,
+        bake: (JsonObject, JsonObject) -> JsonObject,
+    ) {
+        action {
+            val wasUnedited = altPages == null
+            val beforeRender = renderedDash()
+            val afterRender = bake(beforeRender, patches)
+            val docAspect = documentEffectiveAspect()
+            val newPages = if (wasUnedited) {
+                OrientationLayouts.fitCopyPages(
+                    afterRender,
+                    docAspect,
+                    alternateDefaultAspect(),
+                )
+            } else {
+                pagesFromDash(afterRender)
+            }
+            altPages = newPages
+            if (wasUnedited) altOverride = null
+            val stripped = stripLayoutPatches(patches)
+            if (stripped != null) {
+                val nextDash = bake(dash, stripped)
+                if (nextDash !== dash) {
+                    dash = nextDash
+                    dashText = null
+                    differsFromBaselineCache = null
+                }
+            }
+            invalidateRender()
+        }
+    }
+
     /** "Reset this placement": the Baseline's item replaces the buffer's. */
     fun resetInstance(pageId: String, gaugeRef: String): String {
         val baselineItem = baselineDash?.let { DocumentStore.instanceOf(it, pageId, gaugeRef) }
+        if (!isDocumentLayoutSession) {
+            action {
+                val wasUnedited = altPages == null
+                val targetAspect = if (wasUnedited) {
+                    alternateDefaultAspect()
+                } else {
+                    alternateEffectiveAspect()
+                }
+                if (wasUnedited) {
+                    altPages = OrientationLayouts.fitCopyPages(
+                        dash,
+                        documentEffectiveAspect(),
+                        alternateDefaultAspect(),
+                    )
+                }
+                if (baselineItem != null) {
+                    val existingItem = DocumentStore.instanceOf(dash, pageId, gaugeRef)
+                    val existingLayout = existingItem?.get("layout") as? JsonObject
+                    val replacement = if (existingLayout != null) {
+                        JsonObject(baselineItem + ("layout" to existingLayout))
+                    } else {
+                        baselineItem
+                    }
+                    val nextDash = DocumentStore.withInstance(dash, pageId, gaugeRef, replacement)
+                    if (nextDash !== dash) {
+                        dash = nextDash
+                        dashText = null
+                        differsFromBaselineCache = null
+                    }
+                    val baselineLayout = baselineItem["layout"] as? JsonObject
+                    if (baselineLayout != null && altPages != null) {
+                        altPages = withPageRect(
+                            altPages!!,
+                            pageId,
+                            gaugeRef,
+                            OrientationLayouts.fitCopyRect(
+                                baselineLayout,
+                                documentBaselineAspect,
+                                targetAspect,
+                            ),
+                        )
+                    }
+                }
+                invalidateRender()
+            }
+            return dashJson()
+        }
         if (baselineItem != null) {
             editDash { DocumentStore.withInstance(it, pageId, gaugeRef, baselineItem) }
         }
@@ -290,30 +541,53 @@ class EditSession internal constructor(
      * the palette's tap is one undo step, and the dash is never left pointing
      * at a document the buffer does not carry.
      *
-     * The document keeps its own id when that id is free in this dashboard;
-     * otherwise a fresh id is minted for the copy (a gauge saved from another
-     * dashboard may legitimately carry an id this dash already uses). The
-     * document's `id` is the file name Save writes, so the rewrite is what
-     * keeps the add from overwriting an existing gauge.
-     *
-     * Returns the id the buffer carries, or null when the page is gone.
+     * The new instance gets [layout] in the layout this session edits and
+     * [otherLayout] (frame-centre, grid-snapped by default) in the other
+     * orientation's layout when that layout is already stored. A still-unedited
+     * alternate keeps the normal fit-seed behaviour; when the alternate is the
+     * layout being edited, the first Place seeds the existing rects and places
+     * the new one at the frame centre.
      */
     fun addGauge(
         document: JsonObject,
         pageId: String,
         layout: JsonObject,
+        otherLayout: JsonObject? = null,
     ): String? {
         val wanted = GaugeFiles.id(document) ?: return null
         val id = if (wanted !in gauges) wanted else GaugeFiles.newId()
+        val otherRect = otherLayout ?: GaugeFiles.centrePlacement().toJson()
         var added: String? = null
         action {
-            val placed = DocumentStore.withAddedInstance(dash, pageId, id, layout)
-                ?: return@action
+            val placed: JsonObject
+            if (isDocumentLayoutSession) {
+                placed = DocumentStore.withAddedInstance(dash, pageId, id, layout)
+                    ?: return@action
+                if (altPages != null) {
+                    altPages = withPageRect(altPages!!, pageId, id, otherRect)
+                }
+            } else {
+                if (altPages == null) {
+                    val seeded = OrientationLayouts.fitCopyPages(
+                        dash,
+                        documentEffectiveAspect(),
+                        alternateDefaultAspect(),
+                    )
+                    placed = DocumentStore.withAddedInstance(dash, pageId, id, otherRect)
+                        ?: return@action
+                    altPages = withPageRect(seeded, pageId, id, layout)
+                } else {
+                    placed = DocumentStore.withAddedInstance(dash, pageId, id, otherRect)
+                        ?: return@action
+                    altPages = withPageRect(altPages!!, pageId, id, layout)
+                }
+            }
             gauges[id] = if (id == wanted) document else GaugeFiles.withId(document, id)
             gaugeTexts.remove(id)
             removed.remove(id)
             dash = placed
             dashText = null
+            invalidateRender()
             differsFromBaselineCache = null
             added = id
         }
@@ -349,18 +623,39 @@ class EditSession internal constructor(
             removed.remove(newId)
             dash = nextDash
             dashText = null
+            invalidateRender()
             differsFromBaselineCache = null
         }
         return newId
     }
 
     /**
-     * "Reset to baseline": the Baseline's whole document set replaces the buffer's.
-     * Gauges the Baseline does not carry are tombstoned; Save deletes their
-     * files. Returns false when the entry has no Baseline to reset to.
+     * "Reset to baseline" for the orientation layout being edited:
+     * - document layout: the Baseline's whole document set replaces the
+     *   buffer's and the document frame-aspect override is cleared; the other
+     *   orientation's stored layout is untouched;
+     * - alternate layout: the alternate layout returns to the unedited
+     *   fit-copy state and its override is cleared; the shared documents and
+     *   document layout are untouched.
+     * Gauges the Baseline does not carry are tombstoned in the document reset;
+     * Save deletes their files. False when the entry has no Baseline.
      */
     fun resetAll(): Boolean {
-        val baseDash = baselineDash ?: return false
+        if (baselineDash == null) return false
+        if (!isDocumentLayoutSession) {
+            resetAlternatePending = true
+            try {
+                action {
+                    altPages = null
+                    altOverride = null
+                    invalidateRender()
+                }
+            } finally {
+                resetAlternatePending = false
+            }
+            return true
+        }
+        val baseDash = baselineDash
         val baseGauges = baselineGauges ?: emptyMap()
         // `name` is phone-owned (issue #57): the Baseline predates a rename, so
         // restoring its `dash` verbatim would silently un-name the dashboard in
@@ -379,6 +674,8 @@ class EditSession internal constructor(
             // Every gauge not in the Baseline must leave the document set: the
             // ones the buffer carried, and any a previous session committed.
             removed.addAll((before + committedGaugeTexts.keys) - baseGauges.keys)
+            docOverride = null
+            invalidateRender()
         }
         return true
     }
@@ -402,8 +699,8 @@ class EditSession internal constructor(
 
     // -- Save's write set ------------------------------------------------------
 
-    /** The dash text to write, or null when the disk already carries it. */
-    fun dashToWrite(): String? = dashJson().takeIf { it != committedDashText }
+    /** The shared dash text to write, or null when the disk already carries it. */
+    fun dashToWrite(): String? = sharedDashJson().takeIf { it != committedDashText }
 
     /** Gauge documents whose buffer text differs from the disk, by id. */
     fun gaugesToWrite(): Map<String, String> = buildMap {
@@ -416,15 +713,57 @@ class EditSession internal constructor(
     /** Gauge ids the buffer removes from the document set. */
     fun gaugesToDelete(): Set<String> = removed.toSet()
 
+    private fun normalizedStoredLayouts(): OrientationLayouts.StoredLayouts {
+        val alternate = altPages?.let { pages ->
+            OrientationLayouts.AlternateLayout(
+                orientation = alternateOrientationName(),
+                pages = OrientationLayouts.prunePages(pages, dash),
+                frameAspect = altOverride,
+            )
+        }
+        return OrientationLayouts.StoredLayouts(
+            documentFrameAspect = docOverride,
+            alternate = alternate,
+        )
+    }
+
+    private fun committedStoredLayouts(): OrientationLayouts.StoredLayouts =
+        OrientationLayouts.StoredLayouts(
+            documentFrameAspect = committedDocOverride,
+            alternate = committedAltPages?.let { pages ->
+                OrientationLayouts.AlternateLayout(
+                    orientation = alternateOrientationName(),
+                    pages = pages,
+                    frameAspect = committedAltOverride,
+                )
+            },
+        )
+
+    /**
+     * The layout file contents Save must write, or null when the phone-side
+     * layout state is unchanged since the last Save. An empty result means the
+     * layout file should be removed.
+     */
+    fun layoutsToWrite(): OrientationLayouts.StoredLayouts? =
+        normalizedStoredLayouts().takeIf { it != committedStoredLayouts() }
+
     /**
      * Re-bases the session on the documents just written, so a second Save
      * writes only what changed since. Called after every write succeeded.
      */
     fun markSaved() {
-        committedDashText = dashJson()
+        committedDashText = sharedDashJson()
         committedGaugeTexts.clear()
         for (id in gauges.keys) committedGaugeTexts[id] = gaugeText(id)
         removed.clear()
+        val stored = normalizedStoredLayouts()
+        altPages = stored.alternate?.pages
+        altOverride = stored.alternate?.frameAspect
+        docOverride = stored.documentFrameAspect
+        committedAltPages = altPages
+        committedAltOverride = altOverride
+        committedDocOverride = docOverride
+        invalidateRender()
         note = null
     }
 
@@ -453,6 +792,11 @@ class EditSession internal constructor(
             dash = dash,
             gauges = gauges.values.toList(),
             removed = removed.toList(),
+            layoutOrientation = layoutOrientation,
+            altPages = altPages,
+            altOverride = altOverride,
+            docOverride = docOverride,
+            alternateOrientation = alternateOrientationName(),
         )
         pendingScratch.set(snapshot)
         enqueueScratchDrain()
@@ -480,6 +824,15 @@ class EditSession internal constructor(
     }
 
     private fun writeScratch(snapshot: ScratchSnapshot) {
+        val alternate = snapshot.altPages?.let { pages ->
+            JsonObject(
+                buildMap {
+                    put("orientation", JsonPrimitive(snapshot.alternateOrientation))
+                    snapshot.altOverride?.let { put("frame_aspect", JsonPrimitive(it)) }
+                    put("pages", pages)
+                },
+            )
+        } ?: JsonNull
         val root = JsonObject(
             buildMap {
                 put("kind", JsonPrimitive(SCRATCH_KIND))
@@ -488,6 +841,12 @@ class EditSession internal constructor(
                 put("serial", JsonPrimitive(snapshot.serial))
                 put("actions", JsonPrimitive(snapshot.actions))
                 put("redo", JsonPrimitive(snapshot.redo))
+                put("layout_orientation", JsonPrimitive(snapshot.layoutOrientation))
+                put(
+                    "document_frame_aspect",
+                    snapshot.docOverride?.let { JsonPrimitive(it) } ?: JsonNull,
+                )
+                put("alternate", alternate)
                 put("dash", snapshot.dash)
                 put("gauges", JsonArray(snapshot.gauges))
                 put("removed_gauges", JsonArray(snapshot.removed.map { JsonPrimitive(it) }))
@@ -530,9 +889,15 @@ class EditSession internal constructor(
     // -- internals -------------------------------------------------------------
 
     private fun checkpoint(): Checkpoint =
-        Checkpoint(dash, LinkedHashMap(gauges), LinkedHashSet(removed), dashText).also { c ->
-            c.gaugeTexts.putAll(gaugeTexts)
-        }
+        Checkpoint(
+            dash,
+            LinkedHashMap(gauges),
+            LinkedHashSet(removed),
+            altPages,
+            altOverride,
+            docOverride,
+            dashText,
+        ).also { c -> c.gaugeTexts.putAll(gaugeTexts) }
 
     private fun apply(state: Checkpoint) {
         dash = state.dash
@@ -543,6 +908,10 @@ class EditSession internal constructor(
         gaugeTexts.clear()
         removed.clear()
         removed.addAll(state.removed)
+        altPages = state.altPages
+        altOverride = state.altOverride
+        docOverride = state.docOverride
+        invalidateRender()
         serial += 1
         persistScratch()
     }
@@ -557,6 +926,18 @@ class EditSession internal constructor(
             if (gauges.containsKey(id)) gaugeTexts[id] = text
         }
         if (unchanged) return
+        // The first completed edit in the alternate orientation creates the
+        // alternate layout in the reciprocal frame, every rect fit-copied from
+        // the document frame (a reset to unedited is not an edit to re-seed).
+        if (!isDocumentLayoutSession && altPages == null && !resetAlternatePending) {
+            altPages = OrientationLayouts.fitCopyPages(
+                dash,
+                documentEffectiveAspect(),
+                alternateDefaultAspect(),
+            )
+            altOverride = null
+            invalidateRender()
+        }
         undoStack.addLast(before)
         if (undoStack.size > MAX_HISTORY) undoStack.removeFirst()
         redoStack.clear()
@@ -580,18 +961,77 @@ class EditSession internal constructor(
             val other = b.gauges[id] ?: return false
             if (gauge !== other && a.gaugeText(id) != b.gaugeText(id)) return false
         }
+        if (a.altPages != b.altPages) return false
+        if (a.altOverride != b.altOverride) return false
+        if (a.docOverride != b.docOverride) return false
         return true
     }
 
     private fun gaugeText(id: String): String =
         gaugeTexts.getOrPut(id) { gauges.getValue(id).toString() }
 
+    // -- patch / layout helpers ------------------------------------------------
+
+    private fun pagesFromDash(source: JsonObject): JsonObject {
+        val pages = source["pages"] as? JsonArray ?: return JsonObject(emptyMap())
+        val out = LinkedHashMap<String, kotlinx.serialization.json.JsonElement>()
+        for (element in pages) {
+            val page = element as? JsonObject ?: continue
+            val pageId = (page["id"] as? JsonPrimitive)?.contentOrNull ?: continue
+            val items = page["items"] as? JsonArray ?: continue
+            val rects = LinkedHashMap<String, kotlinx.serialization.json.JsonElement>()
+            for (itemElement in items) {
+                val item = itemElement as? JsonObject ?: continue
+                val ref = (item["gauge_ref"] as? JsonPrimitive)?.contentOrNull ?: continue
+                val layout = item["layout"] as? JsonObject
+                    ?: OrientationLayouts.rectJson(0.0, 0.0, 1.0, 1.0)
+                rects[ref] = layout
+            }
+            out[pageId] = JsonObject(rects)
+        }
+        return JsonObject(out)
+    }
+
+    private fun withPageRect(
+        pages: JsonObject,
+        pageId: String,
+        gaugeRef: String,
+        rect: JsonObject,
+    ): JsonObject {
+        val existingPage = pages[pageId] as? JsonObject ?: JsonObject(emptyMap())
+        val nextPage = JsonObject(existingPage + (gaugeRef to rect))
+        return JsonObject(pages + (pageId to nextPage))
+    }
+
+    /** The patch map with every `layout` removed; null when nothing remains. */
+    private fun stripLayoutPatches(patches: JsonObject): JsonObject? {
+        val patchPages = patches["pages"] as? JsonObject ?: return null
+        var any = false
+        val newPages = LinkedHashMap<String, kotlinx.serialization.json.JsonElement>()
+        for ((pageId, instancesElement) in patchPages) {
+            val instances = instancesElement as? JsonObject ?: continue
+            val newInstances = LinkedHashMap<String, kotlinx.serialization.json.JsonElement>()
+            for ((ref, patchElement) in instances) {
+                val patch = patchElement as? JsonObject ?: continue
+                val withoutLayout = JsonObject(patch - "layout")
+                if (withoutLayout.isNotEmpty()) {
+                    newInstances[ref] = withoutLayout
+                    any = true
+                }
+            }
+            if (newInstances.isNotEmpty()) newPages[pageId] = JsonObject(newInstances)
+        }
+        if (!any) return null
+        return JsonObject(patches + ("pages" to JsonObject(newPages)))
+    }
+
     companion object {
         /** The issue's depth: 100 actions, oldest evicted. */
         const val MAX_HISTORY = 100
 
         private const val SCRATCH_KIND = "gyatt-session-draft"
-        private const val SCRATCH_VERSION = 1
+        private const val SCRATCH_VERSION = 2
+        private const val SCRATCH_VERSION_LEGACY = 1
 
         /** One background writer for every session's recovery draft. */
         private val scratchExecutor: ExecutorService =
@@ -624,7 +1064,8 @@ class EditSession internal constructor(
             val root = runCatching { json.parseToJsonElement(text) as? JsonObject }.getOrNull()
                 ?: return null
             if ((root["kind"] as? JsonPrimitive)?.contentOrNull != SCRATCH_KIND) return null
-            if ((root["format_version"] as? JsonPrimitive)?.intOrNull != SCRATCH_VERSION) return null
+            val version = (root["format_version"] as? JsonPrimitive)?.intOrNull
+            if (version != SCRATCH_VERSION && version != SCRATCH_VERSION_LEGACY) return null
             if ((root["dashboard_id"] as? JsonPrimitive)?.contentOrNull != entryId) return null
             val dash = root["dash"] as? JsonObject ?: return null
             if (dash["pages"] !is JsonArray) return null
@@ -641,12 +1082,62 @@ class EditSession internal constructor(
                 ?.filter { FILE_ID_PATTERN.matches(it) }
                 ?.toSet()
                 ?: emptySet()
+            val serial = (root["serial"] as? JsonPrimitive)?.longOrNull ?: 0L
+            val actions = (root["actions"] as? JsonPrimitive)?.intOrNull ?: 0
+            if (version == SCRATCH_VERSION_LEGACY) {
+                return Restored(
+                    dash = dash,
+                    gauges = gauges,
+                    removed = removed,
+                    serial = serial,
+                    actions = actions,
+                )
+            }
+            val layoutOrientation = OrientationLayouts.normalizeOrientation(
+                (root["layout_orientation"] as? JsonPrimitive)?.contentOrNull,
+            ) ?: return null
+            val rawDocAspect = root["document_frame_aspect"]
+            val docFrameAspect = when (rawDocAspect) {
+                null, is JsonNull -> null
+                else -> {
+                    val raw = (rawDocAspect as? JsonPrimitive)?.contentOrNull?.toDoubleOrNull()
+                        ?: return null
+                    OrientationLayouts.usableAspect(raw) ?: return null
+                }
+            }
+            val alternate = when (val rawAlternate = root["alternate"]) {
+                null, is JsonNull -> null
+                is JsonObject -> {
+                    val orientation = OrientationLayouts.normalizeOrientation(
+                        (rawAlternate["orientation"] as? JsonPrimitive)?.contentOrNull,
+                    ) ?: return null
+                    val pages = rawAlternate["pages"] as? JsonObject ?: return null
+                    val rawAspect = rawAlternate["frame_aspect"]
+                    val aspect = when (rawAspect) {
+                        null, is JsonNull -> null
+                        else -> {
+                            val raw = (rawAspect as? JsonPrimitive)?.contentOrNull?.toDoubleOrNull()
+                                ?: return null
+                            OrientationLayouts.usableAspect(raw) ?: return null
+                        }
+                    }
+                    OrientationLayouts.AlternateLayout(
+                        orientation = orientation,
+                        pages = pages,
+                        frameAspect = aspect,
+                    )
+                }
+                else -> return null
+            }
             return Restored(
                 dash = dash,
                 gauges = gauges,
                 removed = removed,
-                serial = (root["serial"] as? JsonPrimitive)?.longOrNull ?: 0L,
-                actions = (root["actions"] as? JsonPrimitive)?.intOrNull ?: 0,
+                serial = serial,
+                actions = actions,
+                layoutOrientation = layoutOrientation,
+                documentFrameAspect = docFrameAspect,
+                alternate = alternate,
             )
         }
     }

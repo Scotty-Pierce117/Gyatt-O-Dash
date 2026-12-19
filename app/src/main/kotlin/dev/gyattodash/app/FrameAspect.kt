@@ -55,6 +55,25 @@ internal fun ratioLabel(aspect: Double): String {
 internal fun aspectSummary(override: Double?, baseline: Double): String =
     if (override == null) "Aspect: match" else "Aspect: ${ratioLabel(override)}"
 
+/** The orientation layout's name, so Frame aspect says which layout it edits. */
+internal fun orientationLayoutName(orientation: String): String =
+    if (orientation.trim().lowercase() == "portrait") "Portrait layout" else "Landscape layout"
+
+/** The More sheet's Frame aspect row title for the shown orientation layout. */
+internal fun frameAspectRowTitle(orientation: String): String =
+    "Frame aspect · ${orientationLayoutName(orientation)}"
+
+/** The More sheet's Frame aspect supporting line for the shown orientation layout. */
+internal fun frameAspectRowSupport(
+    orientation: String,
+    override: Double?,
+    default: Double,
+): String = "${orientationLayoutName(orientation)} · ${aspectSummary(override, default)} · tap to change."
+
+/** The Frame aspect dialog's title for the shown orientation layout. */
+internal fun frameAspectDialogTitle(orientation: String): String =
+    "Frame aspect — ${orientationLayoutName(orientation)}"
+
 /**
  * The custom field's input as a width/height ratio: `21:9`, `16/9` or a plain
  * `2.35`. Anything else — a zero or negative side, an empty field, more than

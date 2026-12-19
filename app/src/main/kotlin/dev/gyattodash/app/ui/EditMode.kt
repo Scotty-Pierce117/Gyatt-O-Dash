@@ -718,16 +718,14 @@ internal fun UnsavedChangesDialog(
     onSave: () -> Unit,
     onDiscard: () -> Unit,
     onStay: () -> Unit,
+    title: String = "Unsaved changes",
+    message: String = "This dashboard has edits that have not been saved. " +
+        "Save them, discard them, or stay in edit mode?",
 ) {
     AlertDialog(
         onDismissRequest = onStay,
-        title = { Text("Unsaved changes") },
-        text = {
-            Text(
-                "This dashboard has edits that have not been saved. " +
-                    "Save them, discard them, or stay in edit mode?",
-            )
-        },
+        title = { Text(title) },
+        text = { Text(message) },
         confirmButton = {
             TextButton(onClick = onSave) { Text("Save") }
         },

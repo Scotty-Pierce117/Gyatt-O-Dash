@@ -2548,6 +2548,169 @@ async function verifyCanvas(bundle) {
   return { aspect, frameW, frameH };
 }
 
+// --- per-orientation layouts (Spec #112, issue #114) -------------------------
+
+/**
+ * The host receives the active orientation layout's rects and pinned frame
+ * aspect together (`setOrientationLayout`). Switching to the alternate layout
+ * with the reciprocal frame updates the published frame and every instance
+ * rect in one step; the fit-copy mapping preserves every gauge's pixel shape,
+ * and switching back restores the document layout exactly.
+ */
+async function verifyOrientationLayouts(bundle) {
+  const harness = await loadHost(bundle);
+  const original = JSON.parse(JSON.stringify(bundle.dash));
+  const docAspect =
+    bundle.viewport?.aspect ?? (bundle.orientation === 'portrait' ? 9 / 19.5 : 19.5 / 9);
+  const altAspect = 1 / docAspect;
+  const stageAspect = STAGE_WIDTH / STAGE_HEIGHT;
+  const near = (actual, expected, label, tolerance = 1e-9) => {
+    if (!(Math.abs(actual - expected) <= tolerance)) {
+      throw new Error(`${label}: ${actual} != ${expected}`);
+    }
+  };
+  const fitMap = (from, to) => {
+    const w = Math.min(1, from / to);
+    const h = Math.min(1, to / from);
+    return { x: (1 - w) / 2, y: (1 - h) / 2, w, h };
+  };
+  const fitRect = (rect, map) => ({
+    x: map.x + (rect.x || 0) * map.w,
+    y: map.y + (rect.y || 0) * map.h,
+    w: (rect.w == null ? 1 : rect.w) * map.w,
+    h: (rect.h == null ? 1 : rect.h) * map.h,
+  });
+  const expectedFrame = (aspect) => {
+    const w = stageAspect >= aspect ? aspect / stageAspect : 1;
+    const h = stageAspect >= aspect ? 1 : stageAspect / aspect;
+    return { x: (1 - w) / 2, y: (1 - h) / 2, w, h, aspect };
+  };
+  const copyDash = (dash, map) => {
+    const out = JSON.parse(JSON.stringify(dash));
+    for (const page of out.pages ?? []) {
+      for (const item of page.items ?? []) {
+        item.layout = fitRect(item.layout || { x: 0, y: 0, w: 1, h: 1 }, map);
+      }
+    }
+    return out;
+  };
+
+  const map = fitMap(docAspect, altAspect);
+  const altDash = copyDash(original, map);
+  const initialFrame = harness.host.frame();
+  const initialInstances = harness.host.instances();
+  if (initialInstances.length === 0) throw new Error('fixture page has no instances to map');
+
+  // Switch to the alternate layout: reciprocal frame aspect + fit-copied rects.
+  if (!harness.host.setOrientationLayout(JSON.stringify({ aspect: altAspect, dash: altDash }))) {
+    throw new Error('setOrientationLayout refused a valid alternate layout');
+  }
+  const altFrame = harness.host.frame();
+  const wantAlt = expectedFrame(altAspect);
+  for (const key of ['x', 'y', 'w', 'h']) {
+    near(altFrame[key], wantAlt[key], `alternate frame ${key}`, 1e-6);
+  }
+  near(altFrame.aspect, altAspect, 'alternate pinned aspect', 1e-9);
+  if (Math.abs(altFrame.w - initialFrame.w) < 1e-4 && Math.abs(altFrame.h - initialFrame.h) < 1e-4) {
+    throw new Error('switching orientation layouts left the published frame unchanged');
+  }
+  const altInstances = harness.host.instances();
+  if (altInstances.length !== initialInstances.length) {
+    throw new Error('layout switch changed the instance set');
+  }
+  for (const before of initialInstances) {
+    const after = altInstances.find(
+      (entry) => entry.page_id === before.page_id && entry.gauge_ref === before.gauge_ref,
+    );
+    if (!after) throw new Error(`layout switch lost ${before.gauge_ref}`);
+    const want = fitRect(before.layout, map);
+    for (const key of ['x', 'y', 'w', 'h']) {
+      near(after.layout[key], want[key], `${before.gauge_ref} layout ${key}`, 1e-6);
+    }
+    // The published screen rect matches the alternated frame mapping.
+    near(
+      after.screen.x,
+      altFrame.x + after.layout.x * altFrame.w,
+      `${before.gauge_ref} screen x`,
+      1e-9,
+    );
+    near(
+      after.screen.y,
+      altFrame.y + after.layout.y * altFrame.h,
+      `${before.gauge_ref} screen y`,
+      1e-9,
+    );
+    near(after.screen.w, after.layout.w * altFrame.w, `${before.gauge_ref} screen w`, 1e-9);
+    near(after.screen.h, after.layout.h * altFrame.h, `${before.gauge_ref} screen h`, 1e-9);
+    // Gauge pixel shape is preserved exactly through the reciprocal fit.
+    near(
+      after.screen.w / after.screen.h,
+      before.screen.w / before.screen.h,
+      `${before.gauge_ref} pixel shape`,
+      1e-6,
+    );
+  }
+  // A second push with only the aspect (no dash) re-maps the same layout.
+  if (!harness.host.setOrientationLayout(JSON.stringify({ aspect: 1 }))) {
+    throw new Error('setOrientationLayout refused an aspect-only switch');
+  }
+  near(harness.host.frame().aspect, 1, 'aspect-only pin', 1e-9);
+  near(harness.host.frame().w, expectedFrame(1).w, 'aspect-only frame width', 1e-9);
+
+  // Fit/letterbox mapping consistency at one window size with reciprocal
+  // frames: a full-page gauge is the document frame in one layout and the
+  // centred strip of the alternate frame in the other.
+  const pageIndex = original.pages.findIndex((page) => (page.items ?? []).length > 0);
+  const full = { x: 0, y: 0, w: 1, h: 1 };
+  const docFull = JSON.parse(JSON.stringify(original));
+  const ref = docFull.pages[pageIndex].items[0].gauge_ref;
+  docFull.pages[pageIndex].items[0].layout = full;
+  const altFull = copyDash(docFull, map);
+  harness.host.setOrientationLayout(JSON.stringify({ aspect: docAspect, dash: docFull }));
+  const fullScreen = harness.host.instances().find((entry) => entry.gauge_ref === ref).screen;
+  const docFrame = expectedFrame(docAspect);
+  harness.host.setOrientationLayout(JSON.stringify({ aspect: altAspect, dash: altFull }));
+  const stripScreen = harness.host.instances().find((entry) => entry.gauge_ref === ref).screen;
+  const stripFrame = expectedFrame(altAspect);
+  near(stripScreen.w, stripFrame.w, 'full-page alternate strip width', 1e-9);
+  near(stripScreen.h, stripFrame.h * map.h, 'full-page alternate strip height', 1e-9);
+  near(stripScreen.y, stripFrame.y + stripFrame.h * map.y, 'full-page alternate strip y', 1e-9);
+  near(
+    stripScreen.w / stripScreen.h,
+    fullScreen.w / fullScreen.h,
+    'full-page gauge pixel shape',
+    1e-6,
+  );
+  if (docFrame.w < 1 || stripFrame.h < 1) {
+    throw new Error('the reciprocal frames did not letterbox the 4:3 stage as expected');
+  }
+
+  // Switching back to the document layout restores the published frame + rects.
+  if (!harness.host.setOrientationLayout(JSON.stringify({ aspect: docAspect, dash: original }))) {
+    throw new Error('setOrientationLayout refused the document layout');
+  }
+  const backFrame = harness.host.frame();
+  for (const key of ['x', 'y', 'w', 'h']) {
+    near(backFrame[key], initialFrame[key], `restored frame ${key}`, 1e-9);
+  }
+  const backInstances = harness.host.instances();
+  for (const before of initialInstances) {
+    const after = backInstances.find(
+      (entry) => entry.page_id === before.page_id && entry.gauge_ref === before.gauge_ref,
+    );
+    if (!after) throw new Error(`restored layout lost ${before.gauge_ref}`);
+    for (const key of ['x', 'y', 'w', 'h']) {
+      near(after.screen[key], before.screen[key], `restored ${before.gauge_ref} ${key}`, 1e-9);
+    }
+  }
+
+  // An unusable payload changes nothing.
+  near(harness.host.setOrientationLayout(JSON.stringify({ aspect: 0 })), false, 'bad aspect result');
+  near(harness.host.setOrientationLayout('{ not json'), false, 'bad payload result');
+  near(harness.host.frame().aspect, docAspect, 'bad payload kept the aspect', 1e-9);
+  return { docAspect, altAspect, instances: initialInstances.length, frameW: wantAlt.w };
+}
+
 // --- page backgrounds (#41) --------------------------------------------------
 
 const BACKGROUND_PNG =
@@ -2883,6 +3046,7 @@ if (painterGauges > 0 && runnerCalls === 0) {
 const testSignal = await verifyTestSignal(bundle);
 const thumbnailPose = await verifyThumbnailPose(bundle);
 const canvas = await verifyCanvas(bundle);
+const orientationLayouts = await verifyOrientationLayouts(bundle);
 const background = await verifyBackground(bundle);
 const dashEdits = await verifyDashEdits(bundle);
 const gaugeEdits = await verifyGaugeEdits(bundle);
@@ -2904,6 +3068,10 @@ console.log(`    engine ${(readFileSync(enginePath).length / 1024).toFixed(0)} K
 console.log(`    canvas: ${canvas.aspect.toFixed(4)} frame, always fit ` +
   `${canvas.frameW.toFixed(3)}x${canvas.frameH.toFixed(3)} of the stage, ` +
   `neighbours independent, off-frame clips`);
+console.log(`    orientation layouts: ${orientationLayouts.docAspect.toFixed(4)} <-> ` +
+  `${orientationLayouts.altAspect.toFixed(4)} reciprocal frames, ` +
+  `${orientationLayouts.instances} instance rects fit-copied with pixel shape preserved, ` +
+  `switch back restores frame + rects`);
 console.log(`    background: ${background.asset} painted lazily in ${background.page}, ` +
   `survives ${background.rebuilds} rebuilds, preview keeps it, bad assets warn once`);
 console.log(`    test signal: parked at a cold start; ${testSignal.pair.join(' + ')} agree, ` +

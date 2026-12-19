@@ -40,6 +40,14 @@ internal data class DashboardSession(
     val backgroundPageId: String? = null,
     /** The app-scoped settings surface, opened from the chrome bar. */
     val settingsOpen: Boolean = false,
+    /** The orientation layout being edited (portrait or landscape); null outside edit. */
+    val editTarget: String? = null,
+    /**
+     * The orientation requested while an edit target is selected: an explicit
+     * Portrait | Landscape tap or Stay locks the window to the target; null
+     * follows the sensor (and outside edit the global setting applies).
+     */
+    val editOrientationLock: String? = null,
 ) {
     /**
      * The same session cut back to what the screen can actually show.
@@ -58,6 +66,8 @@ internal data class DashboardSession(
         }
         val selection = selectedKey?.takeIf { it.isNotBlank() }
         val picker = selection != null && pickerOpen
+        val target = normalizeOrientationValue(editTarget)
+        val lock = normalizeOrientationValue(editOrientationLock)
         return DashboardSession(
             editMode = true,
             selectedKey = selection,
@@ -66,6 +76,8 @@ internal data class DashboardSession(
             pickerOpen = picker,
             backgroundPageId = backgroundPageId?.takeIf { it.isNotBlank() },
             settingsOpen = false,
+            editTarget = target,
+            editOrientationLock = lock,
         )
     }
 
@@ -79,6 +91,8 @@ internal data class DashboardSession(
         KEY_PICKER to pickerOpen,
         KEY_BACKGROUND to (backgroundPageId ?: ""),
         KEY_SETTINGS to settingsOpen,
+        KEY_EDIT_TARGET to (editTarget ?: ""),
+        KEY_EDIT_LOCK to (editOrientationLock ?: ""),
     )
 
     /**
@@ -110,7 +124,12 @@ internal data class DashboardSession(
             pickerOpen = saved[KEY_PICKER] as? Boolean ?: false,
             backgroundPageId = saved[KEY_BACKGROUND] as? String,
             settingsOpen = saved[KEY_SETTINGS] as? Boolean ?: false,
+            editTarget = saved[KEY_EDIT_TARGET] as? String,
+            editOrientationLock = saved[KEY_EDIT_LOCK] as? String,
         ).normalized()
+
+        private fun normalizeOrientationValue(value: String?): String? =
+            value?.trim()?.lowercase()?.takeIf { it == "portrait" || it == "landscape" }
 
         /** What `rememberSaveable` keeps across a recreation. */
         val Saver: Saver<DashboardSession, Any> = mapSaver(
@@ -125,5 +144,7 @@ internal data class DashboardSession(
         private const val KEY_PICKER = "pickerOpen"
         private const val KEY_BACKGROUND = "backgroundPageId"
         private const val KEY_SETTINGS = "settingsOpen"
+        private const val KEY_EDIT_TARGET = "editTarget"
+        private const val KEY_EDIT_LOCK = "editOrientationLock"
     }
 }

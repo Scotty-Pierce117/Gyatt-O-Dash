@@ -58,6 +58,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
@@ -90,6 +91,7 @@ import dev.gyattodash.decoder.EditSession
 import dev.gyattodash.decoder.GaugeEdits
 import dev.gyattodash.decoder.GaugeLibrary
 import dev.gyattodash.decoder.GroupEdits
+import dev.gyattodash.decoder.OrientationLayouts
 import dev.gyattodash.decoder.Thresholds
 import dev.gyattodash.decoder.UnresolvedBinding
 import dev.gyattodash.decoder.deviceChannels
@@ -154,6 +156,8 @@ fun DashboardScreen(
     onAspect: (Double?) -> Unit = {},
     /** Reports which viewer surface is visible so the shell can apply the Orientation policy. */
     onSurfaceChange: (OrientationSurface) -> Unit = {},
+    /** Reports the edit target's window lock (portrait/landscape) or null to follow the sensor. */
+    onEditOrientationLock: (String?) -> Unit = {},
     /** The connected ECU's reported signature, or null when the link stops. */
     onEcuSignature: (String?) -> Unit = {},
     /** Opens Settings → Definitions over the live dashboard (connected ECU stays linked). */
@@ -178,6 +182,12 @@ fun DashboardScreen(
         previewMode = previewMode,
     )
     with(state) {
+        val configuration = LocalConfiguration.current
+        val windowOrientation = windowOrientationOf(
+            configuration.screenWidthDp,
+            configuration.screenHeightDp,
+        )
+        state.windowOrientation = windowOrientation
         val editMode = session.editMode
         val settingsOpen = session.settingsOpen
         var conversionOpen by remember(entry.id) { mutableStateOf(false) }
@@ -191,6 +201,21 @@ fun DashboardScreen(
         val latestOnSurfaceChange = rememberUpdatedState(onSurfaceChange)
         LaunchedEffect(viewerSurface) {
             latestOnSurfaceChange.value(viewerSurface)
+        }
+        val latestOnEditLock = rememberUpdatedState(onEditOrientationLock)
+        LaunchedEffect(editMode, session.editOrientationLock) {
+            latestOnEditLock.value(if (editMode) session.editOrientationLock else null)
+        }
+        // Sensor rotation while editing switches the target to the new window
+        // orientation (prompting if dirty); an explicit target lock suppresses
+        // the sensor until the user picks a target or the lock clears.
+        LaunchedEffect(editMode, windowOrientation, session.editTarget, session.editOrientationLock) {
+            if (!editMode) return@LaunchedEffect
+            val target = session.editTarget ?: return@LaunchedEffect
+            if (session.editOrientationLock != null) return@LaunchedEffect
+            if (windowOrientation != target) {
+                requestTargetSwitch(windowOrientation, explicit = false)
+            }
         }
         LaunchedEffect(editMode) {
             if (!editMode) bubbleExpanded = false
@@ -266,18 +291,55 @@ fun DashboardScreen(
     val hasBaseline = remember(entry.id) { store.hasBaseline(entry.id) }
     // The count is a bundle fact, recorded by the library at import.
     val pageCount = entry.pages
-    // The entry's page-frame aspect (ADR 0005): the phone's override when it
-    // has one, else the Baseline/manifest, else the orientation fallback. The
-    // host maps the frame; the edit overlay reads the same rect back, so both
-    // show the same picture.
-    //
-    // What "Match Baseline" would use is resolved once and kept: the setting
-    // names it, and the chip can tell an override from the derived value.
+    // The entry's document-layout baseline frame aspect (ADR 0005) and its
+    // recorded orientation (Spec #112): the document layout belongs to the
+    // recorded orientation; the other orientation is the phone-side alternate
+    // layout. The resolved layout below pairs the shown orientation layout's
+    // rects with its frame aspect; the host maps the frame and the edit
+    // overlay reads the same rect back, so both show the same picture.
     val baselineAspect = remember(entry.id) {
         store.baselineAspect(entry)
     }
-    val frameAspect = remember(entry.aspect, baselineAspect) {
-        store.frameAspect(entry, baselineAspect)
+    val storedLayouts = remember(entry.id, entry.aspect, layoutRevision) {
+        store.storedLayouts(entry)
+    }
+    val documentOrientation = remember(entry.id, baselineAspect) {
+        store.documentOrientation(entry)
+    }
+    state.documentOrientation = documentOrientation
+    val viewerLayout = remember(
+        editMode,
+        dashJson,
+        storedLayouts,
+        documentOrientation,
+        baselineAspect,
+        windowOrientation,
+    ) {
+        if (editMode) {
+            null
+        } else {
+            runCatching { Json.parseToJsonElement(dashJson).jsonObject }.getOrNull()?.let { dash ->
+                OrientationLayouts.resolve(
+                    dash = dash,
+                    stored = storedLayouts,
+                    documentOrientation = documentOrientation,
+                    documentBaselineAspect = baselineAspect,
+                    orientation = windowOrientation,
+                )
+            }
+        }
+    }
+    // The dash document the host renders: the session buffer while editing,
+    // the resolved orientation layout while viewing.
+    val shownDashJson = if (editMode) {
+        dashJson
+    } else {
+        viewerLayout?.dash?.toString() ?: dashJson
+    }
+    val frameAspect = if (editMode) {
+        editFrameAspect ?: baselineAspect
+    } else {
+        viewerLayout?.frameAspect ?: baselineAspect
     }
 
     val selected = placed.firstOrNull { it.key == session.selectedKey }
@@ -382,13 +444,25 @@ fun DashboardScreen(
             return@LaunchedEffect
         }
         try {
-            val opened = store.openEditSession(entry.id)
+            val requested = session.editTarget ?: windowOrientation
+            val opened = store.openEditSession(entry.id, requested)
             if (opened == null) {
                 session = DashboardSession(settingsOpen = session.settingsOpen)
                 error = "This dashboard has no document to edit."
                 return@LaunchedEffect
             }
             applySession(opened, pushGauges = opened.restored)
+            pushOrientationLayout(opened.frameAspect, opened.dashJson)
+            // A restored draft names the orientation layout it edits; make the
+            // target follow it and turn the window there when they differ.
+            val target = opened.layoutOrientation
+            val lock = when {
+                session.editOrientationLock != null -> session.editOrientationLock
+                target != windowOrientation -> target
+                else -> null
+            }
+            session = session.copy(editTarget = target, editOrientationLock = lock)
+            layoutRevision += 1
         } catch (e: Exception) {
             session = DashboardSession(settingsOpen = session.settingsOpen)
             error = e.message ?: "The edit session could not be opened."
@@ -643,7 +717,7 @@ fun DashboardScreen(
                 pendingRemap != null,
             settingsOpen = settingsOpen,
             chromeVisible = chromeVisible,
-            warningOpen = unsavedWarning,
+            warningOpen = unsavedWarning || pendingSwitch != null,
             bubbleExpanded = bubbleExpanded,
             moreOpen = moreOpen,
         )
@@ -652,7 +726,11 @@ fun DashboardScreen(
         }
         BackHandler(enabled = back == DashboardBack.DismissWarning) {
             // Back answers Stay: the edit surface and its buffer stay exactly here.
-            unsavedWarning = false
+            if (pendingSwitch != null) {
+                resolveSwitchPrompt(TargetSwitchChoice.Stay)
+            } else {
+                unsavedWarning = false
+            }
         }
         BackHandler(enabled = back == DashboardBack.CollapseBubble) {
             // The expanded bubble owns Back like a sheet (issue #63): the first
@@ -683,7 +761,7 @@ fun DashboardScreen(
             frameAspect = frameAspect,
             testSignalOn = testSignalOn,
             previewMode = previewMode,
-            dashJson = dashJson,
+            dashJson = shownDashJson,
             sessionGauges = sessionGauges,
             layoutPreview = layoutPreview,
             editMode = editMode,
@@ -768,13 +846,15 @@ fun DashboardScreen(
                 expanded = bubbleExpanded,
                 onExpandedChange = { bubbleExpanded = it },
                 gaugeName = selectedGauge?.name,
-                canReset = hasBaseline && store.dashDiffers(entry.id),
+                canReset = hasBaseline && canResetLayout,
                 gridOn = gridOn,
                 canAlign = selected != null,
                 canUndo = canUndo,
                 canRedo = canRedo,
                 dirty = editSessionIsDirty(store, entry.id),
                 savedFlash = savedFlash,
+                layoutTarget = session.editTarget ?: windowOrientation,
+                onLayoutTarget = { target -> requestTargetSwitch(target, explicit = true) },
                 note = sessionNote,
                 onDone = { requestExitEdit() },
                 onUndo = { undo() },
@@ -808,7 +888,9 @@ fun DashboardScreen(
             visible = chromeVisible && !editMode && preview == null,
             entry = entry,
             orientation = settings.orientation,
-            baselineAspect = baselineAspect,
+            layoutOrientation = windowOrientation,
+            aspect = viewerLayout?.frameAspectOverride,
+            baselineAspect = viewerLayout?.frameAspectDefault ?: baselineAspect,
             testSignalOn = testSignalOn,
             linkState = linkState,
             activeDefinition = activeDefinition,
@@ -865,16 +947,26 @@ fun DashboardScreen(
             },
         )
 
-        // The frame-aspect setting (issues #39, #58): an override re-maps the
-        // page frame through the same pinned-aspect the host already obeys, so
-        // letterbox, edit overlay and backgrounds follow; "match Baseline"
-        // clears it. The dialog outlives the chrome's own hide timer.
+        // The frame-aspect setting (issues #39, #58; Spec #112): edits the
+        // frame aspect of the orientation layout currently shown. The override
+        // lands in the entry's durable layout file (and the index for the
+        // document layout); its default clears the override. The dialog
+        // outlives the chrome's own hide timer.
         if (aspectOpen) {
+            val layoutOrientation = windowOrientation
             FrameAspectDialog(
-                current = entry.aspect,
-                baseline = baselineAspect,
+                layoutOrientation = layoutOrientation,
+                current = viewerLayout?.frameAspectOverride,
+                baseline = viewerLayout?.frameAspectDefault
+                    ?: store.orientationAspectDefault(entry, layoutOrientation),
                 onPick = { picked ->
-                    onAspect(picked)
+                    runCatching {
+                        store.setOrientationAspect(entry.id, layoutOrientation, picked)
+                    }.onFailure {
+                        error = it.message ?: "The frame aspect could not be saved."
+                    }
+                    if (layoutOrientation == documentOrientation) onAspect(picked)
+                    layoutRevision += 1
                     aspectOpen = false
                 },
                 onDismiss = { aspectOpen = false },
@@ -1124,12 +1216,24 @@ fun DashboardScreen(
         )
 
         // The never-silently-lose contract's deliberate-exit guard (issue #62):
-        // Done and Back ask before a dirty buffer can be dropped.
+        // Done and Back ask before a dirty buffer can be dropped. Switching
+        // the orientation layout target asks the same Save / Discard / Stay.
         if (unsavedWarning) {
             UnsavedChangesDialog(
                 onSave = { saveNow(thenExit = true) },
                 onDiscard = { finishExit(discardBuffer = true) },
                 onStay = { unsavedWarning = false },
+            )
+        }
+        if (pendingSwitch != null) {
+            UnsavedChangesDialog(
+                title = "Unsaved layout edits",
+                message = "This ${layoutTargetLabel(session.editTarget ?: windowOrientation)} " +
+                    "layout has edits that have not been saved. Save them, discard them, " +
+                    "or stay on this layout?",
+                onSave = { resolveSwitchPrompt(TargetSwitchChoice.Save) },
+                onDiscard = { resolveSwitchPrompt(TargetSwitchChoice.Discard) },
+                onStay = { resolveSwitchPrompt(TargetSwitchChoice.Stay) },
             )
         }
     }
@@ -1171,6 +1275,15 @@ private class DashboardState(
     var selected: PlacedInstance? = null
     var dashDoc: JsonObject? = null
     var editorFacts: GaugeEdits.Facts? = null
+    var windowOrientation: String = OrientationLayouts.LANDSCAPE
+    var documentOrientation: String = OrientationLayouts.LANDSCAPE
+    /** The active edit session's effective frame aspect and reset eligibility. */
+    var editFrameAspect: Double? by mutableStateOf(null)
+    var canResetLayout: Boolean by mutableStateOf(false)
+    /** Bumped when the durable layout file changes outside a session. */
+    var layoutRevision: Int by mutableStateOf(0)
+    /** A dirty target switch waiting on Save / Discard / Stay. */
+    var pendingSwitch: TargetSwitchRequest? by mutableStateOf(null)
 
     // The saved state: a recreate returns it coherently (see DashboardSession).
     var testSignalOn by testSignalOnState
@@ -1299,6 +1412,23 @@ private class DashboardState(
     fun pushGaugeDocument(text: String) = pushGaugeDocuments(listOf(text))
 
     /**
+     * Pushes the active orientation layout (its pinned frame aspect and its
+     * rendered dash) in one host call, so a session open, restore or target
+     * switch never leaves a half-updated frame behind even when one of the two
+     * values happens to match what the host already had.
+     */
+    fun pushOrientationLayout(aspect: Double, dash: String) {
+        val view = webViewRef.value ?: return
+        if (!aspect.isFinite() || aspect <= 0.0) return
+        val body = if (dash.isBlank()) "{}" else dash
+        val payload = "{\"aspect\":$aspect,\"dash\":$body}"
+        view.evaluateJavascript(
+            "window.GyattHost && GyattHost.setOrientationLayout(${JSONObject.quote(payload)})",
+            null,
+        )
+    }
+
+    /**
      * The session state, applied to the bar and the surface in one place
      * (issue #62). [pushGauges] is for the paths that can change a gauge
      * document behind the current push — a restore, undo/redo, a reset-all or
@@ -1310,6 +1440,8 @@ private class DashboardState(
         canUndo = state.canUndo
         canRedo = state.canRedo
         sessionNote = state.note
+        editFrameAspect = state.frameAspect
+        canResetLayout = state.layoutDiffersFromBaseline
         // A new edit after a Save ends the "Saved" confirmation immediately.
         if (state.dirty) savedFlash = false
         if (state.canUndo || state.canRedo || state.dirty || state.restored) {
@@ -1529,11 +1661,13 @@ private class DashboardState(
             error = blocker
             return
         }
-        // Open the buffer before the overlay is live: no gesture may reach the
+        // Open the buffer for the orientation layout of the window's current
+        // orientation before the overlay is live: no gesture may reach the
         // document while edit mode thinks a session exists. A torn gauge
         // refuses the surface by name, exactly as the restore path does.
+        val requested = windowOrientation
         val opened = try {
-            store.openEditSession(entry.id)
+            store.openEditSession(entry.id, requested)
         } catch (e: Exception) {
             error = e.message ?: "The edit session could not be opened."
             return
@@ -1550,11 +1684,23 @@ private class DashboardState(
         sessionNote = null
         savedFlash = false
         unsavedWarning = false
+        pendingSwitch = null
         sessionTouched = false
         applySession(opened, pushGauges = opened.restored)
+        pushOrientationLayout(opened.frameAspect, opened.dashJson)
+        // A restored draft may name the other orientation layout; turn the
+        // window there and make that layout the target. Otherwise the window
+        // orientation picks the target and the sensor stays unlocked.
+        val target = opened.layoutOrientation
+        val lock = if (target != windowOrientation) target else null
         // One assignment: entering edit closes chrome, settings and any stale
         // sheet in the same breath, so there is no frame of mixed state.
-        session = DashboardSession(editMode = true)
+        session = DashboardSession(
+            editMode = true,
+            editTarget = target,
+            editOrientationLock = lock,
+        )
+        layoutRevision += 1
     }
 
     /**
@@ -1583,6 +1729,7 @@ private class DashboardState(
             store.discardEditSession(entry.id)
         }
         unsavedWarning = false
+        pendingSwitch = null
         savedFlash = false
         canUndo = false
         canRedo = false
@@ -1590,6 +1737,9 @@ private class DashboardState(
         sessionGauges = emptyList()
         session = DashboardSession.EMPTY
         pendingRemap = null
+        editFrameAspect = null
+        canResetLayout = false
+        layoutRevision += 1
         if (layoutPreview.isNotEmpty()) {
             // A drag that never committed: the host goes back to the document.
             layoutPreview = ""
@@ -1601,8 +1751,10 @@ private class DashboardState(
         if (pending != Overrides.EMPTY) {
             // A gesture that never committed: show the document again.
             pending = Overrides.EMPTY
-            dashJson = store.dashJson(entry.id).orEmpty()
         }
+        // The viewer resolves the orientation layout from the committed shared
+        // dash document, never from a session's rendered alternate overlay.
+        dashJson = store.dashJson(entry.id).orEmpty()
         if (sessionTouched) {
             // The library's offscreen renderer regenerates it on return.
             store.invalidateThumbnail(entry.id)
@@ -1622,7 +1774,9 @@ private class DashboardState(
         // dirty=false and discard a dirty buffer's draft. If this store has not
         // opened the session yet, open it now so its restored draft answers.
         val state = store.editSessionState(entry.id)
-            ?: runCatching { store.openEditSession(entry.id) }.getOrNull()
+            ?: runCatching {
+                store.openEditSession(entry.id, session.editTarget ?: windowOrientation)
+            }.getOrNull()
         if (state?.dirty == true) {
             applySession(state)
             unsavedWarning = true
@@ -1648,7 +1802,115 @@ private class DashboardState(
         savedFlash = true
         sessionTouched = true
         store.invalidateThumbnail(entry.id)
+        layoutRevision += 1
         if (thenExit) finishExit(discardBuffer = false)
+    }
+
+    // -- orientation layout target switching (Spec #112) ----------------------
+
+    /**
+     * Requests moving the edit target to [requested]. A dirty buffer prompts
+     * Save / Discard / Stay first; a clean buffer — or a sensor rotation —
+     * switches session immediately. [explicit] is true for a tap on the
+     * Portrait | Landscape target control, which locks the window to that
+     * orientation; false for a sensor rotation, which keeps following it.
+     */
+    fun requestTargetSwitch(requested: String, explicit: Boolean) {
+        if (!session.editMode) return
+        if (pendingSwitch != null) return
+        val target = OrientationLayouts.normalizeOrientation(requested) ?: return
+        val current = session.editTarget ?: return
+        if (target == current) return
+        val state = store.editSessionState(entry.id)
+        val dirtyNow = state?.dirty == true
+        if (targetSwitchNeedsPrompt(current, target, dirtyNow)) {
+            state?.let { applySession(it) }
+            pendingSwitch = TargetSwitchRequest(target = target, explicit = explicit)
+        } else {
+            performTargetSwitch(cleanTargetSwitch(target, explicit))
+        }
+    }
+
+    /**
+     * Answers the dirty target switch:
+     * Save commits this orientation layout's buffer then switches; Discard
+     * drops this session's edits then switches; Stay cancels — the target
+     * stays and the window is locked back to the current target's orientation.
+     */
+    fun resolveSwitchPrompt(choice: TargetSwitchChoice) {
+        val pending = pendingSwitch ?: return
+        val current = session.editTarget ?: return
+        val resolution = resolveTargetSwitch(
+            choice = choice,
+            currentTarget = current,
+            pendingTarget = pending.target,
+            explicit = pending.explicit,
+        )
+        when (choice) {
+            TargetSwitchChoice.Save -> {
+                val saved = try {
+                    store.saveEditSession(entry.id)
+                } catch (e: Exception) {
+                    error = "The edits could not be saved: ${e.message ?: "storage failed"}"
+                    false
+                }
+                if (!saved) {
+                    error = NO_EDIT_SESSION_TO_SAVE
+                    return
+                }
+                store.invalidateThumbnail(entry.id)
+                layoutRevision += 1
+                pendingSwitch = null
+                performTargetSwitch(resolution)
+            }
+            TargetSwitchChoice.Discard -> {
+                pendingSwitch = null
+                performTargetSwitch(resolution)
+            }
+            TargetSwitchChoice.Stay -> {
+                pendingSwitch = null
+                // The dirty buffer stays exactly here; lock the window back to
+                // the current target's orientation if it had rotated.
+                session = session.copy(editOrientationLock = resolution.orientationLock)
+            }
+        }
+    }
+
+    /** Closes the resolved session and opens the target layout's fresh one. */
+    private fun performTargetSwitch(resolution: TargetSwitchResolution) {
+        // The current session is clean, just saved, or just discarded: closing
+        // it drops its (now empty) history and starts the other layout fresh.
+        store.discardEditSession(entry.id)
+        val opened = try {
+            store.openEditSession(entry.id, resolution.target)
+        } catch (e: Exception) {
+            error = e.message ?: "That layout could not be opened."
+            return
+        }
+        if (opened == null) {
+            error = "This dashboard has no document to edit."
+            return
+        }
+        pending = Overrides.EMPTY
+        if (layoutPreview.isNotEmpty()) {
+            layoutPreview = ""
+            webViewRef.value?.evaluateJavascript(
+                "window.GyattHost && GyattHost.setLayouts(null)",
+                null,
+            )
+        }
+        applySession(opened, pushGauges = true)
+        pushOrientationLayout(opened.frameAspect, opened.dashJson)
+        session = session.copy(
+            editTarget = opened.layoutOrientation,
+            editOrientationLock = resolution.orientationLock,
+            selectedKey = null,
+            editorOpen = false,
+            groupEditorOpen = false,
+            pickerOpen = false,
+            backgroundPageId = null,
+        ).normalized()
+        layoutRevision += 1
     }
 
     fun undo() {
@@ -1915,6 +2177,8 @@ private fun DashboardEditBubbleLayer(
     canRedo: Boolean,
     dirty: Boolean,
     savedFlash: Boolean,
+    layoutTarget: String,
+    onLayoutTarget: (String) -> Unit,
     note: String?,
     onDone: () -> Unit,
     onUndo: () -> Unit,
@@ -1941,6 +2205,8 @@ private fun DashboardEditBubbleLayer(
         canRedo = canRedo,
         dirty = dirty,
         savedFlash = savedFlash,
+        layoutTarget = layoutTarget,
+        onLayoutTarget = onLayoutTarget,
         onDone = onDone,
         onUndo = onUndo,
         onRedo = onRedo,
@@ -1958,6 +2224,8 @@ private fun BoxScope.DashboardChromeHost(
     visible: Boolean,
     entry: LibraryEntry,
     orientation: String,
+    layoutOrientation: String,
+    aspect: Double?,
     baselineAspect: Double,
     testSignalOn: Boolean,
     linkState: LinkState,
@@ -1998,7 +2266,8 @@ private fun BoxScope.DashboardChromeHost(
             modifier = Modifier.fillMaxWidth(),
             name = entry.name,
             orientation = orientation,
-            aspect = entry.aspect,
+            layoutOrientation = layoutOrientation,
+            aspect = aspect,
             baselineAspect = baselineAspect,
             testSignalOn = testSignalOn,
             linkState = linkState,

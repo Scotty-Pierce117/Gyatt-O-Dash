@@ -195,6 +195,10 @@ private val BUBBLE_PANEL_MIN_WIDTH = 180.dp
 /** How long the release takes to glide to the nearest edge. */
 private const val BUBBLE_GLIDE_MS = 180
 
+/** The layout target normalized to portrait or landscape. */
+private fun orientationTargetOf(value: String): String =
+    if (value.trim().lowercase() == "portrait") "portrait" else "landscape"
+
 /**
  * The Edit bubble (issue #63): a floating handle that carries every edit
  * control, and the compact panel a tap opens beside it.
@@ -231,6 +235,10 @@ internal fun EditBubble(
     canRedo: Boolean,
     dirty: Boolean,
     savedFlash: Boolean,
+    /** The orientation layout being edited: `portrait` or `landscape`. */
+    layoutTarget: String,
+    /** A tap on the other Portrait/Landscape target switches the edit target. */
+    onLayoutTarget: (String) -> Unit,
     onDone: () -> Unit,
     onUndo: () -> Unit,
     onRedo: () -> Unit,
@@ -390,6 +398,8 @@ internal fun EditBubble(
                     canRedo = canRedo,
                     dirty = dirty,
                     savedFlash = savedFlash,
+                    layoutTarget = layoutTarget,
+                    onLayoutTarget = onLayoutTarget,
                     onDone = onDone,
                     onUndo = onUndo,
                     onRedo = onRedo,
@@ -496,6 +506,10 @@ private fun EditBubblePanel(
     canRedo: Boolean,
     dirty: Boolean,
     savedFlash: Boolean,
+    /** The orientation layout being edited: `portrait` or `landscape`. */
+    layoutTarget: String,
+    /** A tap on the other Portrait/Landscape target switches the edit target. */
+    onLayoutTarget: (String) -> Unit,
     onDone: () -> Unit,
     onUndo: () -> Unit,
     onRedo: () -> Unit,
@@ -550,6 +564,27 @@ private fun EditBubblePanel(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
+            }
+
+            // Layout target (Spec #112): which orientation layout is edited.
+            // Tapping the other target turns the window to that orientation.
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                val target = orientationTargetOf(layoutTarget)
+                BubbleAction(
+                    label = "Portrait",
+                    active = target == "portrait",
+                    onClick = { if (target != "portrait") onLayoutTarget("portrait") },
+                    modifier = Modifier.weight(1f),
+                ) { BubbleIcon(painterResource(R.drawable.ic_rotate_screen)) }
+                BubbleAction(
+                    label = "Landscape",
+                    active = target == "landscape",
+                    onClick = { if (target != "landscape") onLayoutTarget("landscape") },
+                    modifier = Modifier.weight(1f),
+                ) { BubbleIcon(painterResource(R.drawable.ic_rotate_screen)) }
             }
 
             // Primary edit actions: finish or commit the session.

@@ -86,13 +86,12 @@ fun GaugeSurface(
         webViewRef.value?.setBackgroundColor(backgroundArgb)
     }
 
-    // The frame aspect is parsed once, in Kotlin, and pushed: the viewer and
-    // the edit overlay then share one mapping (ADR 0005).
-    LaunchedEffect(frameAspect) {
-        webViewRef.value?.evaluateJavascript(
-            "window.GyattHost && GyattHost.setAspect($frameAspect)",
-            null,
-        )
+    // The active orientation layout is pushed atomically: its pinned frame
+    // aspect and its dash rects together (Spec #112), so a layout switch moves
+    // the page frame, gauges and edit overlay in one step. The aspect is
+    // parsed once, in Kotlin: viewer and edit overlay share one mapping.
+    LaunchedEffect(frameAspect, dashJson) {
+        webViewRef.value?.setOrientationLayout(frameAspect, dashJson)
     }
 
     // The test-signal toggle is session state, pushed the same way.
@@ -101,13 +100,6 @@ fun GaugeSurface(
             "window.GyattHost && GyattHost.setTestSignal($testSignalOn)",
             null,
         )
-    }
-
-    // Edits are live: a dash document is pushed as the document the host lays
-    // out from — there is no patch layer. During a buffered edit session the
-    // pushed text is the session's buffer, not `dash.json` (issue #62).
-    LaunchedEffect(dashJson) {
-        webViewRef.value?.setDash(dashJson)
     }
 
     // The rest of the buffer: a restore, undo/redo or reset-all can move every
@@ -176,13 +168,12 @@ fun GaugeSurface(
                                 if (latestGauges.value.isNotEmpty()) {
                                     webViewRef.value?.setGauges(latestGauges.value)
                                 }
-                                webViewRef.value?.setDash(latestDash.value)
-                                webViewRef.value?.evaluateJavascript(
-                                    "window.GyattHost && GyattHost.setEditMode(${latestEditMode.value})",
-                                    null,
+                                webViewRef.value?.setOrientationLayout(
+                                    latestAspect.value,
+                                    latestDash.value,
                                 )
                                 webViewRef.value?.evaluateJavascript(
-                                    "window.GyattHost && GyattHost.setAspect(${latestAspect.value})",
+                                    "window.GyattHost && GyattHost.setEditMode(${latestEditMode.value})",
                                     null,
                                 )
                                 webViewRef.value?.evaluateJavascript(
@@ -276,13 +267,18 @@ fun GaugeSurface(
 /** A finite, non-negative CSS-pixel inset (issue #67); unusable values mean none. */
 private fun safeInsetCss(top: Float): Float = if (top.isFinite() && top > 0f) top else 0f
 
-/** The dash document is an object literal the host lays out from directly. */
-private fun WebView.setDash(json: String) {
-    // Pushed on load and on commit only. It can carry a multi-megabyte
-    // background asset, so a drag preview never goes through here (see
-    // GyattHost.setLayouts); a plain literal is still fine at commit rate.
+/**
+ * Pushes the active orientation layout atomically: the pinned frame aspect and
+ * the dash document's rects in one `setOrientationLayout` call, so the host
+ * updates its frame, page, gauge boxes and published overlay rects together.
+ * Pushed on load and on commits/target switches only, never per drag tick.
+ */
+private fun WebView.setOrientationLayout(frameAspect: Double, dashJson: String) {
+    if (!frameAspect.isFinite() || frameAspect <= 0.0) return
+    val dash = if (dashJson.isBlank()) "{}" else dashJson
+    val payload = "{\"aspect\":$frameAspect,\"dash\":$dash}"
     evaluateJavascript(
-        "window.GyattHost && GyattHost.setDash(${JSONObject.quote(json)})",
+        "window.GyattHost && GyattHost.setOrientationLayout(${JSONObject.quote(payload)})",
         null,
     )
 }

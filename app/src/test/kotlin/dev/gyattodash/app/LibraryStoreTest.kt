@@ -545,10 +545,12 @@ class LibraryStoreTest {
         assertEquals("Format Fixture", recovered.name)
         assertEquals(7, recovered.gauges)
         assertEquals(7, recovered.instances)
-        // The phone-owned frame-aspect override is the acceptable loss; the
-        // recorded frame comes back from the Baseline.
+        // The phone-owned frame-aspect override is durable entry data in the
+        // layout file (Spec #112), so an index rebuild keeps it; the recorded
+        // frame still comes back from the Baseline.
         assertEquals(2.1667, reopened.baselineAspect(recovered), 1e-9)
-        assertNull(recovered.aspect)
+        assertEquals(1.0, recovered.aspect!!, 1e-9)
+        assertEquals(1.0, reopened.frameAspect(recovered), 1e-9)
         // The rebuilt index was written back, so the library is whole again.
         assertTrue(library.resolve("index.json").readText().contains("\"format-fixture\""))
         assertNotNull(reopened.load(recovered))

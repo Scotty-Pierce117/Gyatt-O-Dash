@@ -947,20 +947,10 @@
    * is what a drag preview needs at touch frequency. A drag preview itself
    * arrives through [setLayouts], never as a document.
    */
-  function setDash(input) {
-    var value = input;
-    if (typeof input === 'string') {
-      if (!input.trim()) return;
-      try {
-        value = JSON.parse(input);
-      } catch (e) {
-        report('error', 'dash: ' + (e && e.message ? e.message : e));
-        return;
-      }
-    }
+  function applyDashValue(value) {
     if (!value || typeof value !== 'object' || !Array.isArray(value.pages)) {
       report('error', 'dash: not a dashboard document');
-      return;
+      return false;
     }
 
     var previous = state.dash;
@@ -976,18 +966,89 @@
     if (previousAssets !== nextAssets) state.backgroundCache = {};
     state.dash = value;
     if (state.bundle) state.bundle.dash = value;
-    if (!state.ready) return;
+    if (!state.ready) return true;
 
     if (changedBindings || !previous) {
       buildHosts(state.bundle);
-      return;
+      return true;
     }
     if (!updateEntryLayouts(value)) {
       // The instances the document names are not the ones built: rebuild.
       buildHosts(state.bundle);
-      return;
+      return true;
     }
     applyLayout();
+    return true;
+  }
+
+  function setDash(input) {
+    var value = input;
+    if (typeof input === 'string') {
+      if (!input.trim()) return;
+      try {
+        value = JSON.parse(input);
+      } catch (e) {
+        report('error', 'dash: ' + (e && e.message ? e.message : e));
+        return;
+      }
+    }
+    applyDashValue(value);
+  }
+
+  /**
+   * The orientation-layout seam (Spec #112): switches the active orientation
+   * layout atomically — its pinned frame aspect and its dash document (page,
+   * gauge and selection rects) together. Kotlin sends `{ aspect, dash }` (or
+   * JSON text of it); `dash` is optional when only the aspect moved. A bad
+   * payload changes nothing and reports why.
+   */
+  function setOrientationLayout(input) {
+    var value = input;
+    if (typeof input === 'string') {
+      if (!input.trim()) {
+        report('error', 'orientation-layout: empty payload');
+        return false;
+      }
+      try {
+        value = JSON.parse(input);
+      } catch (e) {
+        report('error', 'orientation-layout: ' + (e && e.message ? e.message : e));
+        return false;
+      }
+    }
+    if (!value || typeof value !== 'object') {
+      report('error', 'orientation-layout: not an object');
+      return false;
+    }
+    var hasAspect = value.aspect !== undefined && value.aspect !== null;
+    if (hasAspect && (!finiteNumber(value.aspect) || value.aspect <= 0)) {
+      report('error', 'orientation-layout: unusable aspect');
+      return false;
+    }
+    var hasDash = value.dash !== undefined && value.dash !== null;
+    var dashValue = value.dash;
+    if (hasDash && typeof dashValue === 'string') {
+      try {
+        dashValue = JSON.parse(dashValue);
+      } catch (e) {
+        report('error', 'orientation-layout: ' + (e && e.message ? e.message : e));
+        return false;
+      }
+    }
+    if (hasDash && (!dashValue || typeof dashValue !== 'object' || !Array.isArray(dashValue.pages))) {
+      report('error', 'orientation-layout: dash is not a dashboard document');
+      return false;
+    }
+    if (hasAspect) {
+      state.aspect = value.aspect;
+      state.aspectPinned = true;
+    }
+    if (hasDash) {
+      applyDashValue(dashValue);
+    } else if (state.ready) {
+      applyLayout();
+    }
+    return true;
   }
 
   /** The gauges the host is built from, in bundle order. */
@@ -1502,6 +1563,12 @@
      * document is pushed on load and on commit, not per drag tick.
      */
     setDash: setDash,
+    /**
+     * The active orientation layout's rects and pinned frame aspect together
+     * (`{ aspect, dash }` or JSON text). A layout switch updates the frame,
+     * page, gauge and publish rects in one step.
+     */
+    setOrientationLayout: setOrientationLayout,
     /**
      * The gauge documents' seam: `[gauge, …]` (JSON text or an array), each
      * replacing the bundle's gauge of the same id. A range or units change

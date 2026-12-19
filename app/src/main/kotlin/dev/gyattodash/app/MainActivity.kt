@@ -933,6 +933,10 @@ internal fun App(
     var dashboardSurface by remember(open?.id) {
         mutableStateOf(OrientationSurface.DashboardViewer)
     }
+    // The edit target's window lock (Spec #112): an explicit Portrait/Landscape
+    // tap or Stay keeps the window in that orientation while the target is
+    // selected; null follows the sensor. Leaving edit clears it.
+    var editOrientationLock by remember(open?.id) { mutableStateOf<String?>(null) }
 
     // Fade the closing scrim over the still-live dashboard, then clear the
     // dashboard composition atomically and let the reveal effect fade the
@@ -1582,14 +1586,14 @@ internal fun App(
                         if (closingId == null) closingId = open.id
                     },
                     onAspect = { aspect ->
-                        // The frame aspect is phone-side entry metadata: the
-                        // documents and the Baseline do not know it.
+                        // DashboardScreen has already written the durable
+                        // orientation-layout override; mirror it in the list.
                         entries = entries.map {
                             if (it.id == open.id) it.copy(aspect = aspect) else it
                         }
-                        scope.launch(Dispatchers.IO) { store.setAspect(open.id, aspect) }
                     },
                     onSurfaceChange = { dashboardSurface = it },
+                    onEditOrientationLock = { editOrientationLock = it },
                     onEcuSignature = reportConnectedSignature,
                     onOpenDefinitions = { if (storeReady) definitionsOpen = true },
                     activeDefinition = activeDefinition,
@@ -1698,8 +1702,15 @@ internal fun App(
         open != null -> dashboardSurface
         else -> OrientationSurface.Shell
     }
-    LaunchedEffect(orientationSurface, settings.orientation) {
-        activity.requestedOrientation =
-            requestedOrientationFor(orientationSurface, settings.orientation)
+    LaunchedEffect(orientationSurface, settings.orientation, editOrientationLock) {
+        activity.requestedOrientation = requestedOrientationFor(
+            orientationSurface,
+            settings.orientation,
+            editTargetLock = if (orientationSurface == OrientationSurface.EditMode) {
+                editOrientationLock
+            } else {
+                null
+            },
+        )
     }
 }

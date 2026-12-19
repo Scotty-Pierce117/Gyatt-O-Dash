@@ -41,14 +41,26 @@ enum class OrientationSurface {
  * portrait and landscape lock only the opened library dashboard viewer, while
  * sensor (or an unknown stored value) leaves orientation to the system sensor
  * (`SCREEN_ORIENTATION_UNSPECIFIED`).
+ *
+ * In edit mode the viewing lock is released to the sensor, except while an
+ * explicit Portrait | Landscape target is selected or Stay has turned the
+ * window back to the current target: [editTargetLock] is that orientation
+ * (`portrait` or `landscape`), and null follows the sensor.
  */
-internal fun requestedOrientationFor(surface: OrientationSurface, orientationSetting: String): Int =
-    if (surface != OrientationSurface.DashboardViewer) {
-        ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-    } else {
-        when (normalizeOrientationSetting(orientationSetting)) {
-            ORIENTATION_PORTRAIT -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-            ORIENTATION_LANDSCAPE -> ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
-            else -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-        }
+internal fun requestedOrientationFor(
+    surface: OrientationSurface,
+    orientationSetting: String,
+    editTargetLock: String? = null,
+): Int = when (surface) {
+    OrientationSurface.EditMode -> when (normalizeOrientationSetting(editTargetLock)) {
+        ORIENTATION_PORTRAIT -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        ORIENTATION_LANDSCAPE -> ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+        else -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
     }
+    OrientationSurface.DashboardViewer -> when (normalizeOrientationSetting(orientationSetting)) {
+        ORIENTATION_PORTRAIT -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        ORIENTATION_LANDSCAPE -> ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+        else -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+    }
+    else -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+}
