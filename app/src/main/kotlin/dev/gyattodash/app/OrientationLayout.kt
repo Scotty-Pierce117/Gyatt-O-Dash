@@ -82,3 +82,76 @@ internal fun wizardCompactHeaderFor(widthDp: Float, heightDp: Float, imeVisible:
  */
 internal fun backgroundPreviewHeightDp(availableHeightDp: Float): Float =
     (availableHeightDp * 0.3f).coerceIn(72f, 150f)
+
+// -- Staged whole-dashboard preview (issue #115 item 2) ----------------------
+
+internal const val STAGED_PREVIEW_COMPACT_HEIGHT_DP = 420f
+
+/**
+ * The staged whole-dashboard preview's chrome arrangement: landscape and short
+ * windows use a compact single-row header and compact Accept card so the live
+ * Rendered preview keeps visible room; with the keyboard open in that compact
+ * arrangement the header and card status row step aside so the name field and
+ * Accept / Discard stay above the keyboard without being covered.
+ */
+internal data class StagedPreviewLayout(
+    val compact: Boolean,
+    val showHeader: Boolean,
+    val showCardStatusRow: Boolean,
+)
+
+internal fun stagedPreviewLayoutFor(
+    widthDp: Float,
+    heightDp: Float,
+    imeVisible: Boolean,
+): StagedPreviewLayout {
+    val compact = widthDp > heightDp || heightDp < STAGED_PREVIEW_COMPACT_HEIGHT_DP
+    val hideChromeForIme = compact && imeVisible
+    return StagedPreviewLayout(
+        compact = compact,
+        showHeader = !hideChromeForIme,
+        showCardStatusRow = !hideChromeForIme,
+    )
+}
+
+// -- Dashboard overlay safe-area insets (issue #115 item 4) ------------------
+
+/**
+ * The dashboard's safe-area insets in CSS pixels (dp-equivalent window units):
+ * the top gesture zone for the host and chrome, plus the left/right landscape
+ * cutouts so chrome overlays clear the display cutout and hidden system bars.
+ */
+internal data class DashboardSafeInsets(
+    val topCssPx: Float,
+    val leftCssPx: Float,
+    val rightCssPx: Float,
+)
+
+internal fun dashboardSafeInsetsFor(
+    barsTopPx: Int,
+    barsLeftPx: Int,
+    barsRightPx: Int,
+    cutoutTopPx: Int,
+    cutoutLeftPx: Int,
+    cutoutRightPx: Int,
+    density: Float,
+): DashboardSafeInsets {
+    fun toCss(px: Int): Float =
+        if (density > 0f) px.coerceAtLeast(0) / density else 0f
+    return DashboardSafeInsets(
+        topCssPx = toCss(maxOf(barsTopPx, cutoutTopPx)),
+        leftCssPx = toCss(maxOf(barsLeftPx, cutoutLeftPx)),
+        rightCssPx = toCss(maxOf(barsRightPx, cutoutRightPx)),
+    )
+}
+
+// -- Edit bubble expanded panel (issue #115 item 7) --------------------------
+
+/**
+ * The tallest the expanded Edit bubble panel may measure: the window height
+ * minus the bubble's top and bottom margins. The panel scrolls inside this
+ * bound so a short landscape window, large font or restored-draft note can
+ * never push it off the bottom of the screen.
+ */
+internal fun editBubblePanelMaxHeightPx(windowHeightPx: Float, marginPx: Float): Float =
+    (windowHeightPx - 2f * marginPx).coerceAtLeast(0f)

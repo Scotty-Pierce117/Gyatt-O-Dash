@@ -115,4 +115,106 @@ class OrientationLayoutTest {
         assertEquals(72f, backgroundPreviewHeightDp(180f), 0.001f)
         assertEquals(72f, backgroundPreviewHeightDp(0f), 0.001f)
     }
+
+    // -- Staged whole-dashboard preview --------------------------------------
+
+    @Test
+    fun `staged preview is compact in landscape and short windows`() {
+        val landscape = stagedPreviewLayoutFor(891f, 411f, imeVisible = false)
+        assertTrue(landscape.compact)
+        assertTrue(landscape.showHeader)
+        assertTrue(landscape.showCardStatusRow)
+
+        val short = stagedPreviewLayoutFor(800f, 360f, imeVisible = false)
+        assertTrue(short.compact)
+        assertTrue(short.showHeader)
+        assertTrue(short.showCardStatusRow)
+
+        val shortPortrait = stagedPreviewLayoutFor(360f, 400f, imeVisible = false)
+        assertTrue(shortPortrait.compact)
+    }
+
+    @Test
+    fun `staged preview keeps full chrome in portrait`() {
+        val portrait = stagedPreviewLayoutFor(411f, 891f, imeVisible = false)
+        assertFalse(portrait.compact)
+        assertTrue(portrait.showHeader)
+        assertTrue(portrait.showCardStatusRow)
+
+        val portraitIme = stagedPreviewLayoutFor(411f, 891f, imeVisible = true)
+        assertFalse(portraitIme.compact)
+        assertTrue(portraitIme.showHeader)
+        assertTrue(portraitIme.showCardStatusRow)
+    }
+
+    @Test
+    fun `staged preview hides chrome for the landscape keyboard`() {
+        val ime = stagedPreviewLayoutFor(891f, 411f, imeVisible = true)
+        assertTrue(ime.compact)
+        assertFalse(ime.showHeader)
+        assertFalse(ime.showCardStatusRow)
+
+        val shortIme = stagedPreviewLayoutFor(800f, 360f, imeVisible = true)
+        assertTrue(shortIme.compact)
+        assertFalse(shortIme.showHeader)
+        assertFalse(shortIme.showCardStatusRow)
+    }
+
+    // -- Dashboard safe insets -----------------------------------------------
+
+    @Test
+    fun `dashboard safe insets keep the top inset and take side cutouts`() {
+        val insets = dashboardSafeInsetsFor(
+            barsTopPx = 24,
+            barsLeftPx = 0,
+            barsRightPx = 0,
+            cutoutTopPx = 0,
+            cutoutLeftPx = 40,
+            cutoutRightPx = 48,
+            density = 2.5f,
+        )
+        assertEquals(9.6f, insets.topCssPx, 0.001f)
+        assertEquals(16f, insets.leftCssPx, 0.001f)
+        assertEquals(19.2f, insets.rightCssPx, 0.001f)
+    }
+
+    @Test
+    fun `dashboard side insets use the larger of bars and cutout`() {
+        val insets = dashboardSafeInsetsFor(
+            barsTopPx = 30,
+            barsLeftPx = 36,
+            barsRightPx = 8,
+            cutoutTopPx = 48,
+            cutoutLeftPx = 20,
+            cutoutRightPx = 30,
+            density = 2.5f,
+        )
+        assertEquals(19.2f, insets.topCssPx, 0.001f)
+        assertEquals(14.4f, insets.leftCssPx, 0.001f)
+        assertEquals(12f, insets.rightCssPx, 0.001f)
+    }
+
+    @Test
+    fun `dashboard safe insets are zero without density`() {
+        val insets = dashboardSafeInsetsFor(
+            barsTopPx = 24,
+            barsLeftPx = 40,
+            barsRightPx = 40,
+            cutoutTopPx = 24,
+            cutoutLeftPx = 40,
+            cutoutRightPx = 40,
+            density = 0f,
+        )
+        assertEquals(DashboardSafeInsets(0f, 0f, 0f), insets)
+    }
+
+    // -- Edit bubble panel ----------------------------------------------------
+
+    @Test
+    fun `edit bubble panel is bounded to the window between its margins`() {
+        assertEquals(2368f, editBubblePanelMaxHeightPx(2400f, 16f), 0.001f)
+        assertEquals(379f, editBubblePanelMaxHeightPx(411f, 16f), 0.001f)
+        assertEquals(0f, editBubblePanelMaxHeightPx(10f, 16f), 0.001f)
+        assertEquals(0f, editBubblePanelMaxHeightPx(0f, 16f), 0.001f)
+    }
 }
