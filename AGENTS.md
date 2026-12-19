@@ -14,7 +14,7 @@ canonical in `GLOSSARY.md` — use its terms, never the _Avoid_ list.
 | `app/src/main/assets/host.js` | The phone's host: mounts the vendored engine, owns the bridge (`bindingSignature` rebuild facts, `setLayouts` geometry-only pushes). |
 | `app/src/main/assets/gauge-core.js` | **Vendored build artifact, not source.** Rebuilt from LibreTune by `tools/build-gauge-core.ps1`; never hand-edited. `NOTICE.md` records the vendored commit. |
 | `docs/spec/bundle-v2.md` | The `.gdash` wire format — the whole contract with the desktop. |
-| `docs/adr/` | The load-bearing decisions: peer author (0004), the fixed page frame (0005). Read before touching the model or the layout. |
+| `docs/adr/` | The load-bearing decisions: peer author (0004), the fixed page frame (0005), orientation layouts and the global orientation setting (0010). Read before touching the model or the layout. |
 | `tools/verify-host.mjs` | **The host contract, executable.** A host or engine change without a pin here is unproven. |
 
 ## Build and gates
@@ -138,6 +138,12 @@ delivering it there.
   `docs/handoff/ecu-definitions.md`. Recent post-release fixes (0.17.1–0.17.3)
   cover MS3 `.ini` parsing and alias-aware conversion; read that handoff and the
   git log before resuming definition work.
+- **Orientation setting, landscape/portrait interfaces and per-orientation dashboard
+  layouts — Spec #112, tickets #113–#116 — design settled, implementation not started
+  (2026-12-19).** Settled decisions, glossary terms, ADR 0010 (plus the amendment
+  notes in ADRs 0005/0006) and the concrete interface landscape/portrait audit live in
+  `docs/handoff/orientation-layouts.md`. Read that handoff before touching rotation,
+  the page frame, the palette window or any interface layout.
 - LibreTune is the sibling repo (`C:\Users\SPTuner\Documents\Projects\LibreTune`):
   the shared Rust model, the engine we vendor, and the desktop's own repo.
   Format-level changes build there first (`source_code/AGENTS.md` has its

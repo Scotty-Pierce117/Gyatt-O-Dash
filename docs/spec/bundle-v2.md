@@ -93,9 +93,9 @@ mid-flight, which the runbook forbids.
 | `exporter` | `{app, version}` of whatever wrote the file. Shown in import errors and the app's about screen. |
 | `source.ini_file` | Basename only, for humans. Never a path. |
 | `source.ini_signature` | The definition signature the channels were extracted from. Recorded on the entry for definition linking; the chrome's live mismatch compares the connected ECU with the active definition. |
-| `viewport.aspect` | Width ÷ height of the dashboard's **page frame**, e.g. `2.1667` for 19.5:9 landscape — the Galaxy S26 Ultra reference device (`docs/spec/devices.md`). Every page is a fixed normalized `0..1` canvas of this aspect ([ADR 0005](../adr/0005-the-page-is-a-fixed-canvas.md)); the app maps the whole frame to its real window (`fill` stretches, `fit` letterboxes). It never clamps the window or changes the stored layout. |
+| `viewport.aspect` | Width ÷ height of the **document layout**'s **page frame**, e.g. `2.1667` for 19.5:9 landscape — the Galaxy S26 Ultra reference device (`docs/spec/devices.md`). Every page is a fixed normalized `0..1` canvas of this aspect ([ADR 0005](../adr/0005-the-page-is-a-fixed-canvas.md)); the app always maps the whole frame uniformly to fit and centre its window, and never clamps the window or changes the stored layout. On the phone the other orientation has a phone-side **alternate layout** whose frame aspect defaults to the reciprocal ([ADR 0010](../adr/0010-orientation-layouts-and-global-orientation-setting.md)). |
 | `viewport.safe_insets` | Fractions of width/height to keep clear (notch, rounded corners). All `0` when unknown. **A preview hint only** — the app applies the real `WindowInsets` at runtime. |
-| `orientation` | `"landscape" \| "portrait" \| "sensor"`. A hint the user can override per dashboard. |
+| `orientation` | `"landscape" \| "portrait" \| "sensor"`. The dashboard's **recorded orientation** hint: on the phone it decides which **orientation layout** the **document layout** belongs to (`portrait`/`landscape`; `sensor` resolves by frame shape, landscape default) and picks the frame-aspect fallback when `viewport.aspect` is absent. It is not the phone's global **orientation setting** ([ADR 0010](../adr/0010-orientation-layouts-and-global-orientation-setting.md)). |
 
 ## `dash` and `gauges`
 
@@ -296,8 +296,10 @@ clear](https://github.com/Scotty-Pierce117/Gyatt-O-Dash/issues/23) and recorded 
    id **prompts** ([ADR 0004](../adr/0004-the-phone-is-a-peer-author.md)): the new bundle
    becomes the entry's Baseline while the phone's documents stand (default); adopting the
    new bundle as the document, or keeping both as separate entries, are offered each
-   time. The phone's own settings (frame rate, orientation, last-opened position)
-   always survive.
+   time. The phone's own settings (frame rate, orientation setting, frame aspect,
+   last-opened position) always survive; the phone-side **alternate layout** is treated as
+   an edit — kept by Keep edits, dropped by Adopt, absent on Keep both's new entry
+   ([ADR 0010](../adr/0010-orientation-layouts-and-global-orientation-setting.md)).
 5. Render a first-page thumbnail at import and cache it.
 6. Record `source.ini_signature` and link the entry to a matching stored ECU definition for
    display; at connect time a mismatch between the connected ECU and the active definition

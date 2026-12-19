@@ -143,6 +143,10 @@ beside it.
 - [ADR 0009](docs/adr/0009-definition-distribution-and-licensing.md) -
   definitions ship by licence: Speeduino bundled, rusEFI/FOME fetched at runtime,
   MegaSquirt MS2/MS3 linked and imported from the user's own copy.
+- [ADR 0010](docs/adr/0010-orientation-layouts-and-global-orientation-setting.md) -
+  every non-dashboard surface follows the device orientation sensor; one global
+  orientation setting locks the dashboard viewer, and each dashboard carries portrait
+  and landscape orientation layouts (the alternate layout stays phone-side).
 - The wire format itself: [docs/spec/bundle-v2.md](docs/spec/bundle-v2.md).
 - Vocabulary: [GLOSSARY.md](GLOSSARY.md).
 

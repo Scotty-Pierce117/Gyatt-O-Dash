@@ -1,5 +1,7 @@
 # The page is a fixed canvas
 
+> **Amended by [ADR 0010](0010-orientation-layouts-and-global-orientation-setting.md):** a dashboard now carries two **orientation layouts** — a **portrait layout** and a **landscape layout** — each with its own **page frame**: its own frame aspect and its own rect for every instance. The fixed-frame rules stand within each layout: the frame is the contract, fit-scaled and centred, nothing derives from item rects, and editing is WYSIWYG in the shown layout's frame. The phone's frame-aspect override is per orientation layout (the **document layout** defaults to the recorded aspect, the **alternate layout** to its reciprocal and fit-copy seed), and the alternate layout stays phone-side — it does not travel in an export.
+
 The host used to lay each page out as the union of its item rectangles: the
 content box was normalized to the screen, and every gauge was repositioned
 inside it. That made the page a function of its contents — resizing or moving

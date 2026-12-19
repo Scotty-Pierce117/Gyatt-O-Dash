@@ -1,5 +1,7 @@
 # The palette is a dedicated window
 
+> **Amended by [ADR 0010](0010-orientation-layouts-and-global-orientation-setting.md):** the palette window is no longer locked to landscape. It follows the device orientation sensor in both orientations: landscape keeps the split (catalogue left, preview pane right); portrait **stacks** the preview pane — with **Edit** and **Place** under it — above the scrolling catalogue. Tapping a row still updates the preview in place, and the dedicated-window, single-preview, multi-add and collapsed-by-default rules stand.
+
 The add-gauge surface lived in a sheet over the edit overlay. The edit
 surface is gesture-driven — the same swipes that navigate and edit also
 dismiss a sheet — so the palette closed mid-task by accident, and one

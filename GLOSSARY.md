@@ -15,18 +15,53 @@ One screen of a **dashboard**; its **instances** are placed by normalized rectan
 _Avoid_: tab, section, view
 
 **Page frame**:
-The fixed normalized `0..1` canvas a **page** is laid out in, at the dashboard's
-design aspect (`viewport.aspect`). The app maps the whole frame to the window,
+The fixed normalized `0..1` canvas a **page** is laid out in for one **orientation
+layout**, at that layout's **frame aspect**. The app maps the whole frame to the window,
 always scaled uniformly to fit and centred (letterboxed when the aspect differs);
 an **instance** is placed in the frame, never in a box derived from its
 neighbours.
 _Avoid_: content box, bounding box, viewport
 
 **Frame aspect**:
-The **page frame**'s width/height. A dashboard records it in its bundle; on the
-phone it can be overridden per entry — like **orientation**, it
-is entry metadata, and "match Baseline" returns to the recorded value.
+The **page frame**'s width/height, owned per **orientation layout**: the **document
+layout**'s defaults to the bundle's recorded aspect (or the **recorded orientation**'s
+fallback when none is recorded) and the **alternate layout**'s to its reciprocal; the
+phone may override either, and resetting returns it to the default.
 _Avoid_: screen ratio, window shape
+
+**Orientation setting**:
+The one app-wide choice — Sensor, Portrait or Landscape — shown in Settings → Appearance
+and cycled from the **More sheet**; while a dashboard is being viewed it decides whether
+the window follows the device or locks to Portrait/Landscape. It applies only to the
+dashboard viewer: editing, overlays and every other surface follow the device sensor.
+_Avoid_: rotation lock, dashboard orientation, orientation chip, per-dashboard orientation
+
+**Orientation layout**:
+One of the two per-dashboard layouts — the **portrait layout** and the **landscape
+layout** — each pairing that orientation's **frame aspect** with its own rect for every
+**instance** on every **page**; the dashboard automatically shows the layout matching its
+current orientation. Pages, gauges, bindings, groups, overrides and backgrounds are
+shared by both.
+_Avoid_: orientation view, layout variant, per-orientation frame
+
+**Recorded orientation**:
+The bundle's `orientation` hint (`landscape`, `portrait` or `sensor`); it names which
+orientation layout the **document layout** belongs to (frame shape decides when the hint
+is `sensor`) and picks the frame-aspect fallback when the bundle records none. It is not
+the phone's **orientation setting**.
+_Avoid_: dashboard orientation, default orientation, orientation override
+
+**Document layout**:
+The **orientation layout** held by the dashboard's `dash.json` and carried in its export,
+belonging to the dashboard's **recorded orientation**; edits made in that orientation
+write the document.
+_Avoid_: primary layout, main layout, baseline layout
+
+**Alternate layout**:
+The phone-side **orientation layout** for the orientation the **document layout** does
+not own; until first edited it is the document layout uniformly fitted into the
+reciprocal frame, and it never travels in exports.
+_Avoid_: secondary layout, fallback layout, phone layout
 
 **Aspect mode**:
 The rule a resize follows for one interaction: locked (the **instance**'s w/h
@@ -70,25 +105,27 @@ optional style or channel overrides.
 _Avoid_: item, tile, copy
 
 **Edit session**:
-The buffered authoring state opened by Edit: every edit lands in an in-memory
-buffer the host renders, not in the documents. **Save** commits the buffer to
-the documents atomically; **Discard** drops it; leaving with a dirty buffer asks
-Save / Discard / Stay. Undo and redo walk the buffer's **history** (one action
-per step, 100 deep), and "reset" actions are ordinary steps until Save. Nothing
-uncommitted ever overwrites a document.
+The buffered authoring state opened by Edit for one **orientation layout**: every edit
+lands in an in-memory buffer the host renders, not in the documents. **Save** commits the
+buffer to the documents atomically; **Discard** drops it; leaving or switching the layout
+target with a dirty buffer asks Save / Discard / Stay. Undo and redo walk the buffer's
+**history** (one action per step, 100 deep), and "reset" actions are ordinary steps until
+Save. Nothing uncommitted ever overwrites a document.
 _Avoid_: draft mode, patch layer, autosave
 
 **Recovery draft**:
 The atomic scratch file (`session-draft.json`) that mirrors an **edit session**
-after every completed action: the buffer's dash and gauge documents, plus
-removed-gauge tombstones and a serial. It restores a session across a recreate
-or process death, is never a document, and is deleted by Save or Discard.
+after every completed action: the buffer's dash, gauge and **alternate layout**
+documents, the orientation layout being edited, removed-gauge tombstones and a serial.
+It restores a session across a recreate or process death, is never a document, and is
+deleted by Save or Discard.
 _Avoid_: autosave file, temp document, backup
 
 **History**:
 The **edit session**'s undo/redo log: one entry per completed action (a drag
 commit, an Apply, an align, a group lifecycle, a background, a rename, a reset),
-100 entries deep, cleared forward by a new action. It is session-scoped — the
+100 entries deep, cleared forward by a new action. It is session-scoped — one
+history per orientation layout, dropped when the target switches — and the
 **recovery draft** restores the buffer, not the undo trail.
 _Avoid_: undo stack, changelog, revision list
 
@@ -247,20 +284,21 @@ never clears the crash log — and its Dismiss clears the report.
 _Avoid_: log button, debug menu
 
 **Edit bubble**:
-The floating, draggable handle that carries the edit surface's controls — tap to expand into a compact panel, tap again (or touch a gauge, or Back) to collapse. Released, it glides to the nearest screen edge and remembers where you left it for the session. The panel's **Add gauge** action opens the **palette window**.
+The floating, draggable handle that carries the edit surface's controls — tap to expand into a compact panel, tap again (or touch a gauge, or Back) to collapse. Released, it glides to the nearest screen edge and remembers where you left it for the session. The panel's **Add gauge** action opens the **palette window**, and its Portrait | Landscape layout target control switches which **orientation layout** is being edited, turning the window to that orientation.
 _Avoid_: toolbar, FAB, menu
 
 **More sheet**:
 The revealed dashboard chrome's overflow **ModalBottomSheet** (the overflow
 button's accessible name is **More**, and the sheet header is **More**), holding
 the secondary controls: Connect / Disconnect, transport (Bluetooth / USB cable),
-orientation cycle, test signal, frame aspect and Settings. It pauses chrome
+the **orientation setting** cycle (Sensor → Landscape → Portrait), test signal,
+the frame aspect of the **orientation layout** on screen, and Settings. It pauses chrome
 auto-hide while open, does not cover the edit surface, and Back closes the
 sheet before the revealed chrome or the dashboard.
 _Avoid_: overflow menu, options menu, settings sheet, dashboard options
 
 **Palette window**:
-The add-gauge surface: a dedicated Activity, not a sheet. A landscape split — the gauge catalogue on the left (**factory gauges** in their seven renderer-family sections, **saved gauges**, and **type starters**), a live preview pane on the right rendering the selected gauge on the **test signal**'s sweep, with **Edit** and Place under it. All sections start collapsed and remember their expansion per session. Tapping a row previews in the pane; **Edit** opens the **gauge editor** on a transient copy of the previewed gauge — the edits apply to the copy being placed only (the library entry is untouched, nothing forks into Your gauges, and a pre-edited factory placement no longer matches the factory document, so later edits touch it directly); back in the pane, the preview sweeps the edited document. **Place** lands the (possibly edited) gauge (frame centre, grid-snapped, selected, one undo step, toast) and the window stays open for the next add; Back is the only exit. Long-press (or the row's overflow) opens the actions: duplicate, rename, delete and export on saved entries, and export/duplicate on factory rows; **Revise with AI…** is offered on both saved and factory rows, which opens **in-app authoring** with that gauge document as the current design — accepting a revision always creates a new Your gauges entry and never modifies a factory gauge. The **+** in the upper-left corner of the catalogue column opens a small popup with **Import .ltgauge** / **Paste gauge JSON** — the import paths live there, not as rows in the list.
+The add-gauge surface: a dedicated Activity, not a sheet, following the device sensor in both orientations. In landscape it is a split — the gauge catalogue on the left (**factory gauges** in their seven renderer-family sections, **saved gauges**, and **type starters**), a live preview pane on the right rendering the selected gauge on the **test signal**'s sweep, with **Edit** and Place under it; in portrait it stacks — the preview pane and its Edit / Place actions above the scrolling catalogue. All sections start collapsed and remember their expansion per session. Tapping a row previews in the pane in either orientation; **Edit** opens the **gauge editor** on a transient copy of the previewed gauge — the edits apply to the copy being placed only (the library entry is untouched, nothing forks into Your gauges, and a pre-edited factory placement no longer matches the factory document, so later edits touch it directly); back in the pane, the preview sweeps the edited document. **Place** lands the (possibly edited) gauge (frame centre, grid-snapped, selected, one undo step, toast) and the window stays open for the next add; Back is the only exit. Long-press (or the row's overflow) opens the actions: duplicate, rename, delete and export on saved entries, and export/duplicate on factory rows; **Revise with AI…** is offered on both saved and factory rows, which opens **in-app authoring** with that gauge document as the current design — accepting a revision always creates a new Your gauges entry and never modifies a factory gauge. The **+** in the upper-left corner of the catalogue column opens a small popup with **Import .ltgauge** / **Paste gauge JSON** — the import paths live there, not as rows in the list.
 _Avoid_: widget drawer, toolbox, gallery, palette sheet, add-gauge dialog
 
 **Preview window**:
