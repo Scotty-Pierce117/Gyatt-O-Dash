@@ -2,6 +2,7 @@ package dev.gyattodash.decoder
 
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -83,6 +84,8 @@ class EditSession internal constructor(
         val storedLayouts: OrientationLayouts.StoredLayouts = OrientationLayouts.StoredLayouts(),
         /** A legacy index-only document override, honoured until Save migrates it. */
         val legacyDocumentFrameAspect: Double? = null,
+        /** The committed phone-side placement locks (`pageId::gaugeRef`). */
+        val storedLocks: Set<String> = emptySet(),
     )
 
     /** The buffer's orientation-layout edits: alternate rects and both overrides. */
@@ -107,6 +110,8 @@ class EditSession internal constructor(
         val actions: Int,
         /** Null only for a v1 draft written before orientation layouts existed. */
         val layout: RestoredLayout? = null,
+        /** Placement locks; null only for a draft written before locks existed. */
+        val locked: Set<String>? = null,
     )
 
     /**
@@ -124,6 +129,7 @@ class EditSession internal constructor(
         val gauges: Map<String, JsonObject>,
         val removed: Set<String>,
         val edits: LayoutEdits,
+        val locked: Set<String>,
         var dashText: String? = null,
     ) {
         val gaugeTexts = HashMap<String, String>()
@@ -146,6 +152,7 @@ class EditSession internal constructor(
         val layoutOrientation: String,
         val edits: LayoutEdits,
         val alternateOrientation: String,
+        val locked: List<String>,
     )
 
     /**
@@ -174,6 +181,8 @@ class EditSession internal constructor(
         val layoutDiffersFromBaseline: Boolean = false,
         /** Whether "Reset to baseline" applies to this layout now. */
         val canReset: Boolean = false,
+        /** Phone-side placement locks (`pageId::gaugeRef`) in the buffer. */
+        val lockedKeys: Set<String> = emptySet(),
     )
 
     /** The orientation layout this session edits: portrait or landscape. */
@@ -202,6 +211,13 @@ class EditSession internal constructor(
     private var committedAltPages: JsonObject? = null
     private var committedAltOverride: Double? = null
     private var committedDocOverride: Double? = null
+
+    // -- placement-lock state ---------------------------------------------------
+
+    /** Phone-side locks in the buffer (`pageId::gaugeRef`). */
+    private val placementLocks = LinkedHashSet<String>()
+    /** Locks as committed on disk (the comparison for dirty/Save). */
+    private var committedLocks: Set<String> = emptySet()
 
     // What the documents on disk say: the comparison that makes Save's write
     // set "every touched document, and only those" and that answers "dirty?".
@@ -254,6 +270,8 @@ class EditSession internal constructor(
         altPages = storedAlternate?.pages
         altOverride = storedAlternate?.frameAspect
         docOverride = committedDocOverride
+        committedLocks = layout.storedLocks
+        placementLocks.addAll(committedLocks)
         if (draft != null) {
             this.dash = draft.dash
             dashText = null
@@ -265,6 +283,10 @@ class EditSession internal constructor(
                 altPages = restored.edits.altPages
                 altOverride = restored.edits.altOverride
                 docOverride = restored.edits.docOverride
+            }
+            draft.locked?.let { restoredLocks ->
+                placementLocks.clear()
+                placementLocks.addAll(restoredLocks)
             }
             invalidateRender()
             note = if (dirty) "Unsaved edits restored." else null
@@ -282,6 +304,7 @@ class EditSession internal constructor(
             if (docOverride != committedDocOverride) return true
             if (altPages != committedAltPages) return true
             if (altOverride != committedAltOverride) return true
+            if (placementLocks != committedLocks) return true
             return false
         }
 
@@ -363,6 +386,7 @@ class EditSession internal constructor(
         frameAspectOverride = stateFrameOverride(),
         layoutDiffersFromBaseline = layoutDiffersFromBaseline(),
         canReset = canReset(),
+        lockedKeys = placementLocks.sorted().toSet(),
     )
 
     private fun stateFrameAspect(): Double = when {
@@ -574,6 +598,564 @@ class EditSession internal constructor(
         return dashJson()
     }
 
+    // -- copy / paste / duplicate / delete (gauge-editing overhaul) -------------
+
+    /** The outcome of deleting placements: what left the page and which gauge docs were pruned. */
+    data class Deletion(
+        val refs: List<String>,
+        val gaugeIds: List<String>,
+    ) {
+        val changed: Boolean get() = refs.isNotEmpty()
+    }
+
+    /**
+     * Snapshots the selected placements and their gauge documents at copy
+     * time. Pure with respect to the buffer: no checkpoint, no scratch write,
+     * no dirty flag. [ClipboardEntry]s are immutable values, so later edits
+     * cannot change what was copied.
+     */
+    fun copySelection(pageId: String, refs: List<String>): List<ClipboardEntry> {
+        val page = pageObject(pageId) ?: return emptyList()
+        val items = (page["items"] as? JsonArray)?.mapNotNull { it as? JsonObject } ?: emptyList()
+        val byRef = items.associateBy { it.textOrNull("gauge_ref") ?: "" }
+        val entries = ArrayList<ClipboardEntry>()
+        for (ref in refs.distinct()) {
+            val item = byRef[ref] ?: continue
+            val gauge = gauges[ref] ?: continue
+            entries.add(ClipboardEntry(pageId, ref, item, gauge))
+        }
+        return entries
+    }
+
+    /**
+     * Duplicates the selected placements in one action. Each copy gets a
+     * fresh ULID gauge document (never the source id), a unique copy name,
+     * the source's instance fields and z with the `group` hint dropped, and a
+     * +3% grid-snapped clamped rect in the active layout and (when stored) the
+     * other orientation layout. The source stays untouched.
+     */
+    fun duplicateInstances(pageId: String, refs: List<String>): List<String> {
+        val page = pageObject(pageId) ?: return emptyList()
+        val items = (page["items"] as? JsonArray)?.mapNotNull { it as? JsonObject } ?: emptyList()
+        val byRef = items.associateBy { it.textOrNull("gauge_ref") ?: "" }
+        val requests = ArrayList<Pair<String, Pair<JsonObject, JsonObject>>>()
+        for (ref in refs.distinct()) {
+            val item = byRef[ref] ?: continue
+            val gauge = gauges[ref] ?: continue
+            requests.add(ref to (item to gauge))
+        }
+        if (requests.isEmpty()) return emptyList()
+        val created = ArrayList<String>()
+        action {
+            val taken = gauges.values.mapNotNull { GaugeFiles.name(it) }.toMutableSet()
+            for ((ref, pair) in requests) {
+                val newId = placeCopy(pageId, pageId, ref, pair.first, pair.second, taken) ?: continue
+                created.add(newId)
+            }
+        }
+        return created
+    }
+
+    /**
+     * Pastes clipboard snapshots as fresh, independent gauge documents (one
+     * fresh ULID per paste even when the same clipboard is pasted twice) in
+     * one action, with the same naming, offset, clamping and dual-layout rules
+     * as [duplicateInstances]. Source documents are never touched.
+     */
+    fun pasteInstances(pageId: String, entries: List<ClipboardEntry>): List<String> {
+        if (entries.isEmpty() || pageIndex(pageId) == null) return emptyList()
+        val created = ArrayList<String>()
+        action {
+            val taken = gauges.values.mapNotNull { GaugeFiles.name(it) }.toMutableSet()
+            for (entry in entries) {
+                val newId = placeCopy(
+                    pageId = pageId,
+                    sourcePageId = entry.pageId,
+                    sourceRef = entry.gaugeRef,
+                    sourceItem = entry.instance,
+                    sourceGauge = entry.gauge,
+                    takenNames = taken,
+                ) ?: continue
+                created.add(newId)
+            }
+        }
+        return created
+    }
+
+    private fun placeCopy(
+        pageId: String,
+        sourcePageId: String,
+        sourceRef: String,
+        sourceItem: JsonObject,
+        sourceGauge: JsonObject,
+        takenNames: MutableSet<String>,
+    ): String? {
+        if (pageIndex(pageId) == null) return null
+        var newId = GaugeFiles.newId()
+        while (newId in gauges || newId in removed) newId = GaugeFiles.newId()
+        val sourceName = GaugeFiles.name(sourceGauge) ?: sourceRef
+        val newName = InstanceCopies.copyName(sourceName, takenNames)
+        val newGauge = GaugeFiles.withName(GaugeFiles.withId(sourceGauge, newId), newName)
+        val sourceDocLayout = sourceItem["layout"] as? JsonObject
+            ?: GaugeFiles.centrePlacement().toJson()
+        val baseItem = JsonObject(sourceItem - "group")
+        val itemWithRef = JsonObject(baseItem + ("gauge_ref" to JsonPrimitive(newId)))
+        val newItem: JsonObject
+        val newAltRect: JsonObject
+        if (isDocumentLayout) {
+            newItem = JsonObject(itemWithRef + ("layout" to InstanceCopies.offsetLayout(sourceDocLayout)))
+            val sourceAlt = altPages?.let { altRectOf(it, sourcePageId, sourceRef) }
+            newAltRect = if (altPages != null) {
+                val baseAlt = sourceAlt ?: OrientationLayouts.fitCopyRect(
+                    sourceDocLayout,
+                    documentEffectiveAspect(),
+                    alternateEffectiveAspect(),
+                )
+                InstanceCopies.offsetLayout(baseAlt)
+            } else {
+                JsonObject(emptyMap())
+            }
+        } else {
+            val sourceAlt = altPages?.let { altRectOf(it, sourcePageId, sourceRef) }
+                ?: OrientationLayouts.fitCopyRect(
+                    sourceDocLayout,
+                    documentEffectiveAspect(),
+                    alternateEffectiveAspect(),
+                )
+            newAltRect = InstanceCopies.offsetLayout(sourceAlt)
+            newItem = JsonObject(itemWithRef + ("layout" to InstanceCopies.offsetLayout(sourceDocLayout)))
+        }
+        val appended = DocumentStore.withAppendedInstance(dash, pageId, newItem) ?: return null
+        if (isDocumentLayout) {
+            if (altPages != null) {
+                altPages = withPageRect(altPages!!, pageId, newId, newAltRect)
+            }
+            dash = appended
+        } else {
+            if (altPages == null) {
+                altPages = OrientationLayouts.fitCopyPages(
+                    dash,
+                    documentEffectiveAspect(),
+                    alternateDefaultAspect(),
+                )
+                altOverride = null
+            }
+            altPages = withPageRect(altPages!!, pageId, newId, newAltRect)
+            dash = appended
+        }
+        gauges[newId] = newGauge
+        gaugeTexts.remove(newId)
+        removed.remove(newId)
+        placementLocks.remove(PlacementLocks.key(pageId, newId))
+        dashText = null
+        invalidateRender()
+        differsFromBaselineCache = null
+        takenNames.add(newName)
+        return newId
+    }
+
+    /**
+     * Deletes placements from [pageId] in one action: removes the items,
+     * prunes their memberships from every group (dropping emptied groups),
+     * drops their lock keys, tombstones any gauge document no longer
+     * referenced by any item on any page and prunes the stored alternate
+     * layout. Undo restores everything through the checkpoint.
+     */
+    fun deleteInstances(pageId: String, refs: List<String>): Deletion {
+        val unique = refs.distinct()
+        if (unique.isEmpty()) return Deletion(emptyList(), emptyList())
+        var result = Deletion(emptyList(), emptyList())
+        action {
+            val pages = dash["pages"] as? JsonArray ?: return@action
+            val pageIdx = pages.indexOfFirst { (it as? JsonObject)?.textOrNull("id") == pageId }
+            if (pageIdx < 0) return@action
+            val page = pages[pageIdx] as? JsonObject ?: return@action
+            val items = page["items"] as? JsonArray ?: return@action
+            val wanted = unique.toSet()
+            val foundRefs = LinkedHashSet<String>()
+            val keptItems = ArrayList<JsonElement>()
+            for (element in items) {
+                val ref = (element as? JsonObject)?.textOrNull("gauge_ref")
+                if (ref != null && ref in wanted) {
+                    foundRefs.add(ref)
+                } else {
+                    keptItems.add(element)
+                }
+            }
+            if (foundRefs.isEmpty()) return@action
+            val removedRefs = unique.filter { it in foundRefs }
+            val nextPage = JsonObject(page + ("items" to JsonArray(keptItems)))
+            val nextPages = pages.toMutableList().also { it[pageIdx] = nextPage }
+            var nextDash = JsonObject(dash + ("pages" to JsonArray(nextPages)))
+            nextDash = GroupEdits.removeMembers(nextDash, pageId, removedRefs)
+            val referenced = referencedGaugeIds(nextDash)
+            val removedGaugeIds = ArrayList<String>()
+            for (ref in removedRefs) {
+                if (ref in referenced) continue
+                val hadDocument = gauges.remove(ref) != null || committedGaugeTexts.containsKey(ref)
+                if (hadDocument) {
+                    gaugeTexts.remove(ref)
+                    removed.add(ref)
+                    removedGaugeIds.add(ref)
+                }
+            }
+            for (ref in removedRefs) placementLocks.remove(PlacementLocks.key(pageId, ref))
+            if (altPages != null) {
+                altPages = OrientationLayouts.prunePages(altPages!!, nextDash)
+            }
+            dash = nextDash
+            dashText = null
+            invalidateRender()
+            differsFromBaselineCache = null
+            result = Deletion(removedRefs, removedGaugeIds)
+        }
+        return result
+    }
+
+    // -- z-order ----------------------------------------------------------------
+
+    /**
+     * Applies a z-order command to [refs] on [pageId] as one shared-dash
+     * action (z is shared across orientation layouts). Returns false when the
+     * command is a no-op, leaving history and the buffer untouched.
+     */
+    fun reorderInstances(pageId: String, refs: List<String>, command: ZOrderCommand): Boolean {
+        val pages = dash["pages"] as? JsonArray ?: return false
+        val pageIdx = pages.indexOfFirst { (it as? JsonObject)?.textOrNull("id") == pageId }
+        if (pageIdx < 0) return false
+        val page = pages[pageIdx] as? JsonObject ?: return false
+        val elements = page["items"] as? JsonArray ?: return false
+        val objects = elements.mapNotNull { it as? JsonObject }
+        if (objects.size != elements.size) return false
+        val reordered = ZOrder.reorder(objects, refs, command)
+        if (reordered === objects) return false
+        action {
+            val nextPage = JsonObject(page + ("items" to JsonArray(reordered)))
+            val nextPages = pages.toMutableList().also { it[pageIdx] = nextPage }
+            dash = JsonObject(dash + ("pages" to JsonArray(nextPages)))
+            dashText = null
+            invalidateRender()
+            differsFromBaselineCache = null
+        }
+        return true
+    }
+
+    // -- attributes / overrides -------------------------------------------------
+
+    /**
+     * Replaces the chosen gauge-document attributes on every target id as one
+     * action; missing ids are skipped. Returns the number of documents that
+     * actually changed.
+     */
+    fun pasteGaugeAttributes(
+        targetGaugeIds: List<String>,
+        source: JsonObject,
+        subset: AttributeSubset,
+    ): Int {
+        var changed = 0
+        action {
+            for (id in targetGaugeIds.distinct()) {
+                val current = gauges[id] ?: continue
+                val next = GaugeAttributes.applyAttributes(current, source, subset)
+                if (next != current) {
+                    gauges[id] = next
+                    gaugeTexts.remove(id)
+                    changed++
+                }
+            }
+        }
+        return changed
+    }
+
+    /**
+     * Clears a placement's per-instance overrides (`channel_override`,
+     * `motion_overrides`, `style_overrides`, `state_style`,
+     * `enabled_condition`) while keeping layout, z, group and anchor. One
+     * action; false when nothing changed or the placement is absent.
+     */
+    fun clearInstanceOverrides(pageId: String, gaugeRef: String): Boolean {
+        val keys = listOf(
+            "channel_override",
+            "motion_overrides",
+            "style_overrides",
+            "state_style",
+            "enabled_condition",
+        )
+        val pages = dash["pages"] as? JsonArray ?: return false
+        var changed = false
+        val nextPages = pages.map { element ->
+            val page = element as? JsonObject ?: return@map element
+            if (page.textOrNull("id") != pageId) return@map page
+            val items = page["items"] as? JsonArray ?: return@map page
+            var pageChanged = false
+            val nextItems = items.map { itemElement ->
+                val item = itemElement as? JsonObject ?: return@map itemElement
+                if (item.textOrNull("gauge_ref") != gaugeRef) return@map item
+                var next = item
+                for (key in keys) if (key in next) next = JsonObject(next - key)
+                if (next !== item) {
+                    pageChanged = true
+                    next
+                } else {
+                    item
+                }
+            }
+            if (pageChanged) {
+                changed = true
+                JsonObject(page + ("items" to JsonArray(nextItems)))
+            } else {
+                page
+            }
+        }
+        if (!changed) return false
+        action {
+            dash = JsonObject(dash + ("pages" to JsonArray(nextPages)))
+            dashText = null
+            invalidateRender()
+            differsFromBaselineCache = null
+        }
+        return true
+    }
+
+    // -- multi-layout actions / transform reset --------------------------------
+
+    /**
+     * Updates several placements' rects in the orientation layout this
+     * session edits as one action. Document layout edits bake into the shared
+     * dash items; alternate layout edits seed the fit-copy when unedited and
+     * update the alternate pages, leaving shared fields and the document
+     * layout untouched. Unknown refs are ignored; false when nothing changed.
+     */
+    fun applyLayouts(pageId: String, rects: Map<String, JsonObject>): Boolean {
+        if (rects.isEmpty()) return false
+        val pages = dash["pages"] as? JsonArray ?: return false
+        val pageIdx = pages.indexOfFirst { (it as? JsonObject)?.textOrNull("id") == pageId }
+        if (pageIdx < 0) return false
+        val page = pages[pageIdx] as? JsonObject ?: return false
+        val items = (page["items"] as? JsonArray)?.mapNotNull { it as? JsonObject } ?: return false
+        val byRef = items.associateBy { it.textOrNull("gauge_ref") ?: "" }
+        val fallbackAltAspect = if (altPages == null) alternateDefaultAspect() else alternateEffectiveAspect()
+        val changes = LinkedHashMap<String, JsonObject>()
+        for ((ref, rawRect) in rects) {
+            val item = byRef[ref] ?: continue
+            val base = item["layout"] as? JsonObject ?: JsonObject(emptyMap())
+            val merged = mergeLayout(base, rawRect)
+            val current = if (isDocumentLayout) {
+                base
+            } else {
+                altPages?.let { altRectOf(it, pageId, ref) }
+                    ?: OrientationLayouts.fitCopyRect(
+                        base,
+                        documentEffectiveAspect(),
+                        fallbackAltAspect,
+                    )
+            }
+            if (current == merged) continue
+            changes[ref] = merged
+        }
+        if (changes.isEmpty()) return false
+        action {
+            if (isDocumentLayout) {
+                val nextItems = items.map { item ->
+                    val ref = item.textOrNull("gauge_ref") ?: return@map item
+                    val rect = changes[ref] ?: return@map item
+                    if (item["layout"] == rect) item else JsonObject(item + ("layout" to rect))
+                }
+                val nextPage = JsonObject(page + ("items" to JsonArray(nextItems)))
+                val nextPages = pages.toMutableList().also { it[pageIdx] = nextPage }
+                dash = JsonObject(dash + ("pages" to JsonArray(nextPages)))
+                dashText = null
+            } else {
+                if (altPages == null) {
+                    altPages = OrientationLayouts.fitCopyPages(
+                        dash,
+                        documentEffectiveAspect(),
+                        alternateDefaultAspect(),
+                    )
+                    altOverride = null
+                }
+                var nextAlt = altPages!!
+                for ((ref, rect) in changes) nextAlt = withPageRect(nextAlt, pageId, ref, rect)
+                altPages = nextAlt
+            }
+            invalidateRender()
+            differsFromBaselineCache = null
+        }
+        return true
+    }
+
+    /**
+     * Reverts only the active orientation layout's rect for one placement to
+     * the Baseline item's layout: document layout replaces the item's layout
+     * field leaving every override/z/group intact; alternate layout fit-copies
+     * the Baseline document rect into the alternate effective aspect. False
+     * when there is no Baseline item or the rect is already there.
+     */
+    fun resetInstanceLayout(pageId: String, gaugeRef: String): Boolean {
+        val baselineItem = baselineDash?.let { DocumentStore.instanceOf(it, pageId, gaugeRef) } ?: return false
+        val baselineLayout = baselineItem["layout"] as? JsonObject ?: return false
+        if (DocumentStore.instanceOf(dash, pageId, gaugeRef) == null) return false
+        if (isDocumentLayout) {
+            val currentItem = DocumentStore.instanceOf(dash, pageId, gaugeRef) ?: return false
+            if (currentItem["layout"] == baselineLayout) return false
+            val replacement = JsonObject(currentItem + ("layout" to baselineLayout))
+            action {
+                dash = DocumentStore.withInstance(dash, pageId, gaugeRef, replacement)
+                dashText = null
+                invalidateRender()
+                differsFromBaselineCache = null
+            }
+            return true
+        }
+        val targetAspect = if (altPages == null) alternateDefaultAspect() else alternateEffectiveAspect()
+        val targetRect = OrientationLayouts.fitCopyRect(baselineLayout, documentBaselineAspect, targetAspect)
+        val existingAlt = altPages?.let { altRectOf(it, pageId, gaugeRef) }
+        if (existingAlt != null && existingAlt == targetRect) return false
+        action {
+            if (altPages == null) {
+                altPages = OrientationLayouts.fitCopyPages(
+                    dash,
+                    documentEffectiveAspect(),
+                    alternateDefaultAspect(),
+                )
+                altOverride = null
+            }
+            altPages = withPageRect(altPages!!, pageId, gaugeRef, targetRect)
+            invalidateRender()
+        }
+        return true
+    }
+
+    // -- group / ungroup selection ---------------------------------------------
+
+    /** Group/Ungroup selected on one page: one action, refused reason or joined/created group id. */
+    fun groupSelected(pageId: String, refs: List<String>, anchorRef: String): GroupEdits.SelectionOutcome {
+        var outcome: GroupEdits.SelectionOutcome = GroupEdits.SelectionOutcome.Refused("Nothing to group.")
+        action {
+            val next = GroupEdits.groupSelected(dash, gauges, pageId, refs, anchorRef)
+            if (next is GroupEdits.SelectionOutcome.Written && next.dash !== dash) {
+                dash = next.dash
+                dashText = null
+                invalidateRender()
+                differsFromBaselineCache = null
+            }
+            outcome = next
+        }
+        return outcome
+    }
+
+    /** Removes the selected placements from their groups and clears hints; one action, no-op safe. */
+    fun ungroupSelected(pageId: String, refs: List<String>): Boolean {
+        var changed = false
+        action {
+            val outcome = GroupEdits.ungroupSelection(dash, pageId, refs)
+            if (outcome is GroupEdits.Outcome.Written && outcome.dash !== dash) {
+                dash = outcome.dash
+                dashText = null
+                invalidateRender()
+                differsFromBaselineCache = null
+                changed = true
+            }
+        }
+        return changed
+    }
+
+    // -- placement locks --------------------------------------------------------
+
+    /** The buffered placement locks (`pageId::gaugeRef`). */
+    fun lockedKeys(): Set<String> = placementLocks.sorted().toSet()
+
+    fun isLocked(pageId: String, gaugeRef: String): Boolean =
+        PlacementLocks.key(pageId, gaugeRef) in placementLocks
+
+    /**
+     * Locks or unlocks the placements named by [refs] on [pageId] as one
+     * action. Refs not on the page are ignored; false when nothing changed.
+     */
+    fun setLocked(pageId: String, refs: List<String>, locked: Boolean): Boolean {
+        val page = pageObject(pageId) ?: return false
+        val present = (page["items"] as? JsonArray)
+            ?.mapNotNull { (it as? JsonObject)?.textOrNull("gauge_ref") }
+            ?.toSet()
+            ?: emptySet()
+        val keys = refs.distinct().filter { it in present }.map { PlacementLocks.key(pageId, it) }
+        if (keys.isEmpty()) return false
+        val changed = if (locked) {
+            keys.any { it !in placementLocks }
+        } else {
+            keys.any { it in placementLocks }
+        }
+        if (!changed) return false
+        action {
+            if (locked) placementLocks.addAll(keys) else placementLocks.removeAll(keys.toSet())
+        }
+        return true
+    }
+
+    // -- lock helpers -----------------------------------------------------------
+
+    private fun pageIndex(pageId: String, source: JsonObject = dash): Int? {
+        val pages = source["pages"] as? JsonArray ?: return null
+        val index = pages.indexOfFirst { (it as? JsonObject)?.textOrNull("id") == pageId }
+        return if (index < 0) null else index
+    }
+
+    private fun pageObject(pageId: String): JsonObject? {
+        val index = pageIndex(pageId) ?: return null
+        return (dash["pages"] as? JsonArray)?.get(index) as? JsonObject
+    }
+
+    private fun altRectOf(pages: JsonObject, pageId: String, gaugeRef: String): JsonObject? =
+        (pages[pageId] as? JsonObject)?.get(gaugeRef) as? JsonObject
+
+    private fun referencedGaugeIds(source: JsonObject): Set<String> {
+        val out = HashSet<String>()
+        val pages = source["pages"] as? JsonArray ?: return out
+        for (pageElement in pages) {
+            val page = pageElement as? JsonObject ?: continue
+            val items = page["items"] as? JsonArray ?: continue
+            for (itemElement in items) {
+                val ref = (itemElement as? JsonObject)?.textOrNull("gauge_ref") ?: continue
+                out.add(ref)
+            }
+        }
+        return out
+    }
+
+    private fun mergeLayout(base: JsonObject, rect: JsonObject): JsonObject {
+        val merged = linkedMapOf<String, JsonElement>()
+        for (key in listOf("x", "y", "w", "h")) {
+            val value = rect[key]?.takeUnless { it is JsonNull }
+                ?: base[key]?.takeUnless { it is JsonNull }
+                ?: JsonPrimitive(0.0)
+            merged[key] = value
+        }
+        return JsonObject(merged)
+    }
+
+    private fun placementKeysOf(source: JsonObject): Set<String> {
+        val out = HashSet<String>()
+        val pages = source["pages"] as? JsonArray ?: return out
+        for (pageElement in pages) {
+            val page = pageElement as? JsonObject ?: continue
+            val pageId = page.textOrNull("id") ?: continue
+            val items = page["items"] as? JsonArray ?: continue
+            for (itemElement in items) {
+                val ref = (itemElement as? JsonObject)?.textOrNull("gauge_ref") ?: continue
+                out.add(PlacementLocks.key(pageId, ref))
+            }
+        }
+        return out
+    }
+
+    private fun normalizedLocks(): Set<String> {
+        val existing = placementKeysOf(dash)
+        return placementLocks.filterTo(LinkedHashSet()) { it in existing }
+    }
+
+    private fun JsonObject.textOrNull(key: String): String? =
+        (this[key] as? JsonPrimitive)?.contentOrNull
+
     /**
      * Adds one gauge document and one placement as **one action** (issue #65):
      * the palette's tap is one undo step, and the dash is never left pointing
@@ -623,6 +1205,7 @@ class EditSession internal constructor(
             gauges[id] = if (id == wanted) document else GaugeFiles.withId(document, id)
             gaugeTexts.remove(id)
             removed.remove(id)
+            placementLocks.remove(PlacementLocks.key(pageId, id))
             dash = placed
             dashText = null
             invalidateRender()
@@ -648,7 +1231,7 @@ class EditSession internal constructor(
         if (newId == oldId || gauges.containsKey(newId)) return null
         if (!gauges.containsKey(oldId)) return null
         action {
-            val nextDash = DocumentStore.withGaugeRef(dash, oldId, newId)
+            val (nextDash, nextAltPages) = DocumentStore.withGaugeRef(dash, altPages, oldId, newId)
             val nextGauges = LinkedHashMap<String, JsonObject>()
             for ((id, gauge) in gauges) {
                 if (id == oldId) nextGauges[newId] = document else nextGauges[id] = gauge
@@ -659,7 +1242,20 @@ class EditSession internal constructor(
             gaugeTexts.remove(newId)
             removed.add(oldId)
             removed.remove(newId)
+            val rewrittenLocks = LinkedHashSet<String>()
+            for (key in placementLocks) {
+                val pageId = PlacementLocks.pageId(key)
+                val ref = PlacementLocks.gaugeRef(key)
+                if (pageId != null && ref == oldId) {
+                    rewrittenLocks.add(PlacementLocks.key(pageId, newId))
+                } else {
+                    rewrittenLocks.add(key)
+                }
+            }
+            placementLocks.clear()
+            placementLocks.addAll(rewrittenLocks)
             dash = nextDash
+            altPages = nextAltPages
             dashText = null
             invalidateRender()
             differsFromBaselineCache = null
@@ -715,6 +1311,9 @@ class EditSession internal constructor(
             // ones the buffer carried, and any a previous session committed.
             removed.addAll((before + committedGaugeTexts.keys) - baseGauges.keys)
             docOverride = null
+            // Locks belong to placements; prune keys whose placement the
+            // Baseline no longer carries, keeping locks on surviving ones.
+            placementLocks.retainAll(placementKeysOf(nextDash))
             invalidateRender()
         }
         return true
@@ -788,6 +1387,15 @@ class EditSession internal constructor(
         normalizedStoredLayouts().takeIf { it != committedStoredLayouts() }
 
     /**
+     * The lock sidecar contents Save must write, or null when the placement
+     * lock state is unchanged since the last Save. An empty result means the
+     * sidecar file should be removed. Stale keys for placements the dash no
+     * longer carries are pruned.
+     */
+    fun locksToWrite(): Set<String>? =
+        normalizedLocks().takeIf { it != committedLocks }
+
+    /**
      * Re-bases the session on the documents just written, so a second Save
      * writes only what changed since. Called after every write succeeded.
      */
@@ -804,6 +1412,10 @@ class EditSession internal constructor(
         committedAltOverride = altOverride
         committedDocOverride = docOverride
         diskDocumentFrameAspect = stored.documentFrameAspect
+        val storedLocks = normalizedLocks()
+        placementLocks.clear()
+        placementLocks.addAll(storedLocks)
+        committedLocks = LinkedHashSet(storedLocks)
         invalidateRender()
         note = null
     }
@@ -836,6 +1448,7 @@ class EditSession internal constructor(
             layoutOrientation = layoutOrientation,
             edits = LayoutEdits(altPages, altOverride, docOverride),
             alternateOrientation = alternateOrientationName(),
+            locked = placementLocks.sorted(),
         )
         pendingScratch.set(snapshot)
         enqueueScratchDrain()
@@ -889,6 +1502,7 @@ class EditSession internal constructor(
                 put("dash", snapshot.dash)
                 put("gauges", JsonArray(snapshot.gauges))
                 put("removed_gauges", JsonArray(snapshot.removed.map { JsonPrimitive(it) }))
+                put("locked_placements", JsonArray(snapshot.locked.map { JsonPrimitive(it) }))
             },
         )
         val text = root.toString()
@@ -933,6 +1547,7 @@ class EditSession internal constructor(
             LinkedHashMap(gauges),
             LinkedHashSet(removed),
             LayoutEdits(altPages, altOverride, docOverride),
+            LinkedHashSet(placementLocks),
             dashText,
         ).also { c -> c.gaugeTexts.putAll(gaugeTexts) }
 
@@ -948,6 +1563,8 @@ class EditSession internal constructor(
         altPages = state.edits.altPages
         altOverride = state.edits.altOverride
         docOverride = state.edits.docOverride
+        placementLocks.clear()
+        placementLocks.addAll(state.locked)
         invalidateRender()
         serial += 1
         persistScratch()
@@ -1001,6 +1618,7 @@ class EditSession internal constructor(
         if (a.edits.altPages != b.edits.altPages) return false
         if (a.edits.altOverride != b.edits.altOverride) return false
         if (a.edits.docOverride != b.edits.docOverride) return false
+        if (a.locked != b.locked) return false
         return true
     }
 
@@ -1147,6 +1765,21 @@ class EditSession internal constructor(
                 }
                 else -> return null
             }
+            val locked: Set<String>? = when (val rawLocked = root["locked_placements"]) {
+                null -> null
+                is JsonArray -> {
+                    val keys = LinkedHashSet<String>()
+                    for (element in rawLocked) {
+                        val key = (element as? JsonPrimitive)?.contentOrNull ?: return null
+                        if (PlacementLocks.pageId(key) == null || PlacementLocks.gaugeRef(key) == null) {
+                            return null
+                        }
+                        keys.add(key)
+                    }
+                    keys
+                }
+                else -> return null
+            }
             return Restored(
                 dash = dash,
                 gauges = gauges,
@@ -1161,6 +1794,7 @@ class EditSession internal constructor(
                         docOverride = docFrameAspect,
                     ),
                 ),
+                locked = locked,
             )
         }
     }

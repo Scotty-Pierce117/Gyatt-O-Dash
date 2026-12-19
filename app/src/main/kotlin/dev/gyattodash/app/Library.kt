@@ -7,7 +7,9 @@ import dev.gyattodash.decoder.Backgrounds
 import dev.gyattodash.decoder.Bundle
 import dev.gyattodash.decoder.BundleException
 import dev.gyattodash.decoder.Bundles
+import dev.gyattodash.decoder.AttributeSubset
 import dev.gyattodash.decoder.ChannelManifest
+import dev.gyattodash.decoder.ClipboardEntry
 import dev.gyattodash.decoder.DashboardSummary
 import dev.gyattodash.decoder.DefinitionConversion
 import dev.gyattodash.decoder.DefinitionMatching
@@ -29,6 +31,7 @@ import dev.gyattodash.decoder.PastedDashboards
 import dev.gyattodash.decoder.SignatureMatch
 import dev.gyattodash.decoder.Thresholds
 import dev.gyattodash.decoder.UnresolvedBinding
+import dev.gyattodash.decoder.ZOrderCommand
 import dev.gyattodash.decoder.writeAtomically
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -1448,6 +1451,135 @@ class LibraryStore(
     fun <T> batchEditSession(id: String, block: () -> T): T =
         documents.batchSession(id, block)
 
+    // -- gauge-editing overhaul actions -------------------------------------------
+
+    /**
+     * Snapshot the selected placements for the edit-session clipboard; null
+     * without an open session. Pure with respect to the buffer.
+     */
+    fun copySelection(id: String, pageId: String, refs: List<String>): List<ClipboardEntry>? =
+        documents.copySelection(id, pageId, refs)
+
+    /**
+     * Duplicate placements in one action, minting fresh independent gauge
+     * documents in the dashboard and saving each new document as its own
+     * Your-gauges palette entry (`gaugePalette.save(document, name, null)`).
+     * A palette save refusal is reported in
+     * [DocumentStore.CopyInstancesOutcome.Copied.paletteProblem] and never
+     * rolls back the buffered dashboard copies or the source entries.
+     */
+    fun duplicateInstances(
+        id: String,
+        pageId: String,
+        refs: List<String>,
+    ): DocumentStore.CopyInstancesOutcome {
+        val outcome = documents.duplicateInstances(id, pageId, refs)
+        return registerCopiesInPalette(id, outcome)
+    }
+
+    /**
+     * Paste clipboard snapshots as fresh independent gauge docs and their
+     * palette entries; same failure rules as [duplicateInstances].
+     */
+    fun pasteInstances(
+        id: String,
+        pageId: String,
+        entries: List<ClipboardEntry>,
+    ): DocumentStore.CopyInstancesOutcome {
+        val outcome = documents.pasteInstances(id, pageId, entries)
+        return registerCopiesInPalette(id, outcome)
+    }
+
+    private fun registerCopiesInPalette(
+        id: String,
+        outcome: DocumentStore.CopyInstancesOutcome,
+    ): DocumentStore.CopyInstancesOutcome {
+        if (outcome !is DocumentStore.CopyInstancesOutcome.Copied) return outcome
+        val problems = LinkedHashSet<String>()
+        for (ref in outcome.refs) {
+            val document = try {
+                documents.gaugeDocument(id, ref)
+            } catch (e: DocumentException) {
+                null
+            } ?: continue
+            val name = GaugeFiles.name(document) ?: ref
+            when (val saved = gaugePalette.save(document, name, null)) {
+                is GaugeLibrary.Outcome.Ok -> Unit
+                is GaugeLibrary.Outcome.Refused -> problems.add(saved.message)
+            }
+        }
+        return if (problems.isEmpty()) {
+            outcome
+        } else {
+            outcome.copy(paletteProblem = problems.joinToString(" "))
+        }
+    }
+
+    fun deleteInstances(
+        id: String,
+        pageId: String,
+        refs: List<String>,
+    ): DocumentStore.DeleteInstancesOutcome = documents.deleteInstances(id, pageId, refs)
+
+    fun reorderInstances(
+        id: String,
+        pageId: String,
+        refs: List<String>,
+        command: ZOrderCommand,
+    ): EditSession.State? = documents.reorderInstances(id, pageId, refs, command)
+
+    fun canMoveInstances(
+        id: String,
+        pageId: String,
+        refs: List<String>,
+        command: ZOrderCommand,
+    ): Boolean = documents.canMoveInstances(id, pageId, refs, command)
+
+    fun groupSelected(
+        id: String,
+        pageId: String,
+        refs: List<String>,
+        anchorRef: String,
+    ): DocumentStore.GroupSelectedOutcome = documents.groupSelected(id, pageId, refs, anchorRef)
+
+    fun ungroupSelected(id: String, pageId: String, refs: List<String>): EditSession.State? =
+        documents.ungroupSelected(id, pageId, refs)
+
+    fun selectionGroupState(
+        id: String,
+        pageId: String,
+        refs: List<String>,
+    ): GroupEdits.SelectionState? = documents.selectionGroupState(id, pageId, refs)
+
+    fun pasteGaugeAttributes(
+        id: String,
+        targetGaugeIds: List<String>,
+        source: JsonObject,
+        subset: AttributeSubset,
+    ): DocumentStore.AttributePaste? = documents.pasteGaugeAttributes(id, targetGaugeIds, source, subset)
+
+    fun clearInstanceOverrides(id: String, pageId: String, gaugeRef: String): EditSession.State? =
+        documents.clearInstanceOverrides(id, pageId, gaugeRef)
+
+    fun applyLayouts(
+        id: String,
+        pageId: String,
+        rects: Map<String, JsonObject>,
+    ): EditSession.State? = documents.applyLayouts(id, pageId, rects)
+
+    fun resetInstanceLayout(id: String, pageId: String, gaugeRef: String): EditSession.State? =
+        documents.resetInstanceLayout(id, pageId, gaugeRef)
+
+    fun setLocked(
+        id: String,
+        pageId: String,
+        refs: List<String>,
+        locked: Boolean,
+    ): EditSession.State? = documents.setLocked(id, pageId, refs, locked)
+
+    fun isInstanceLocked(id: String, pageId: String, gaugeRef: String): Boolean =
+        documents.isInstanceLocked(id, pageId, gaugeRef)
+
     /**
      * Why the entry cannot be edited (a skipped migration, a torn document), or
      * null when its dash document is readable. The edit surface shows this
@@ -1610,10 +1742,15 @@ class LibraryStore(
         thresholds: Thresholds.Values,
         jitter: Map<String, Double?>,
         fadeMs: Double?,
+        fallbacks: List<String> = emptyList(),
+        range: GroupEdits.Range? = null,
     ): GroupEdits.Outcome =
         invalidateOnGroupWritten(
             id,
-            documents.createGroup(id, pageId, gaugeRef, name, channel, thresholds, jitter, fadeMs),
+            documents.createGroup(
+                id, pageId, gaugeRef, name, channel, thresholds, jitter, fadeMs,
+                fallbacks = fallbacks, range = range,
+            ),
         )
 
     fun joinGroup(
@@ -1633,10 +1770,16 @@ class LibraryStore(
         thresholds: Thresholds.Values,
         jitter: Map<String, Double?>,
         fadeMs: Double?,
+        fallbacks: List<String>? = null,
+        range: GroupEdits.Range? = null,
+        clearRange: Boolean = false,
     ): GroupEdits.Outcome =
         invalidateOnGroupWritten(
             id,
-            documents.setGroupThresholds(id, groupId, thresholds, jitter, fadeMs),
+            documents.setGroupThresholds(
+                id, groupId, thresholds, jitter, fadeMs,
+                fallbacks = fallbacks, range = range, clearRange = clearRange,
+            ),
         )
 
     /** One state colour on a group member's placement. */

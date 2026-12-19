@@ -142,6 +142,46 @@ class DocumentStore(private val root: File) {
         writeAtomically(file, text)
     }
 
+    /**
+     * The phone-side placement-lock sidecar (ticket #132): the set of locked
+     * placements (`pageId::gaugeRef`) for this entry. Durable entry metadata
+     * under the entry directory, never part of documents or exports.
+     */
+    fun locksFile(id: String): File = File(entryDir(id), "placement-locks.json")
+
+    /**
+     * The entry's committed placement locks, or an empty set when the file is
+     * absent. A corrupt file throws [DocumentException] rather than silently
+     * unlocking placements the user locked.
+     */
+    fun loadLocks(id: String): Set<String> {
+        val file = locksFile(id)
+        if (!file.isFile) return emptySet()
+        val text = try {
+            file.readText()
+        } catch (e: Exception) {
+            throw DocumentException(
+                "This dashboard's placement locks could not be read. Re-import it to repair it.",
+            )
+        }
+        return PlacementLocks.decode(text) ?: throw DocumentException(
+            "This dashboard's placement locks could not be read. Re-import it to repair it.",
+        )
+    }
+
+    /** Writes the lock sidecar atomically; an empty set removes the file. */
+    fun saveLocks(id: String, stored: Set<String>) {
+        val file = locksFile(id)
+        val text = PlacementLocks.encode(stored)
+        if (text == null) {
+            if (file.isFile && !file.delete()) {
+                throw IOException("could not remove the placement locks file")
+            }
+            return
+        }
+        writeAtomically(file, text)
+    }
+
     /** Sets (or clears) the document layout's phone-side frame-aspect override. */
     fun setDocumentFrameAspect(id: String, aspect: Double?) {
         val stored = loadLayouts(id)
@@ -309,6 +349,7 @@ class DocumentStore(private val root: File) {
         val storedAlternate = stored.alternate?.let { alternate ->
             alternate.copy(pages = OrientationLayouts.prunePages(alternate.pages, dash))
         }
+        val storedLocks = loadLocks(id)
         // The legacy index value is only a fallback while no layout file exists.
         val legacy = if (layoutsFile(id).isFile) null else legacyDocumentFrameAspect
         val session = EditSession(
@@ -326,6 +367,7 @@ class DocumentStore(private val root: File) {
                 documentBaselineAspect = baselineAspect,
                 storedLayouts = stored.copy(alternate = storedAlternate),
                 legacyDocumentFrameAspect = legacy,
+                storedLocks = storedLocks,
             ),
         )
         sessions[id] = session
@@ -364,6 +406,9 @@ class DocumentStore(private val root: File) {
         }
         session.layoutsToWrite()?.let { layouts ->
             saveLayouts(id, layouts)
+        }
+        session.locksToWrite()?.let { locks ->
+            saveLocks(id, locks)
         }
         session.markSaved()
         session.discardScratch()
@@ -505,6 +550,208 @@ class DocumentStore(private val root: File) {
         return ReplaceGaugeOutcome.Replaced(replaced, session.state())
     }
 
+    // -- gauge-editing overhaul actions -------------------------------------------
+
+    /** What Duplicate/Paste created: the new refs and session, or why not. */
+    sealed interface CopyInstancesOutcome {
+        data class Copied(
+            val refs: List<String>,
+            val state: EditSession.State,
+            /** Set by LibraryStore when a palette save was refused; the session copy still stands. */
+            val paletteProblem: String? = null,
+        ) : CopyInstancesOutcome
+
+        data class Refused(val message: String) : CopyInstancesOutcome
+    }
+
+    /** What Delete removed and tombstoned, or why not. */
+    sealed interface DeleteInstancesOutcome {
+        data class Deleted(
+            val refs: List<String>,
+            val gaugeIds: List<String>,
+            val state: EditSession.State,
+        ) : DeleteInstancesOutcome
+
+        data class Refused(val message: String) : DeleteInstancesOutcome
+    }
+
+    /** What Group did: the joined/created group id and session, or why not. */
+    sealed interface GroupSelectedOutcome {
+        data class Grouped(val groupId: String, val state: EditSession.State) : GroupSelectedOutcome
+
+        data class Refused(val message: String) : GroupSelectedOutcome
+    }
+
+    /** How many gauge documents an attribute paste changed plus the new session state. */
+    data class AttributePaste(val changed: Int, val state: EditSession.State)
+
+    /** Snapshot the current selection for the edit-session clipboard; null without a session. */
+    fun copySelection(id: String, pageId: String, refs: List<String>): List<ClipboardEntry>? =
+        sessions[id]?.copySelection(pageId, refs)
+
+    /** Duplicate placements in one action, minting fresh independent gauge docs. */
+    fun duplicateInstances(id: String, pageId: String, refs: List<String>): CopyInstancesOutcome {
+        val session = sessions[id]
+            ?: return CopyInstancesOutcome.Refused("Open this dashboard's edit surface before duplicating gauges.")
+        val created = session.duplicateInstances(pageId, refs)
+        if (created.isEmpty()) {
+            return CopyInstancesOutcome.Refused("Select at least one gauge on this page to duplicate.")
+        }
+        return CopyInstancesOutcome.Copied(created, session.state())
+    }
+
+    /** Paste clipboard snapshots as fresh independent gauge docs in one action. */
+    fun pasteInstances(id: String, pageId: String, entries: List<ClipboardEntry>): CopyInstancesOutcome {
+        if (entries.isEmpty()) return CopyInstancesOutcome.Refused("There is nothing to paste.")
+        val session = sessions[id]
+            ?: return CopyInstancesOutcome.Refused("Open this dashboard's edit surface before pasting gauges.")
+        val created = session.pasteInstances(pageId, entries)
+        if (created.isEmpty()) {
+            return CopyInstancesOutcome.Refused("The clipboard could not be pasted on this page.")
+        }
+        return CopyInstancesOutcome.Copied(created, session.state())
+    }
+
+    /** Delete placements, pruning groups/locks/tombstoned gauge docs in one action. */
+    fun deleteInstances(id: String, pageId: String, refs: List<String>): DeleteInstancesOutcome {
+        val session = sessions[id]
+            ?: return DeleteInstancesOutcome.Refused("Open this dashboard's edit surface before deleting gauges.")
+        val deletion = session.deleteInstances(pageId, refs)
+        return DeleteInstancesOutcome.Deleted(deletion.refs, deletion.gaugeIds, session.state())
+    }
+
+    /** Reorder one selection on a page; null without a session or when it is a no-op. */
+    fun reorderInstances(
+        id: String,
+        pageId: String,
+        refs: List<String>,
+        command: ZOrderCommand,
+    ): EditSession.State? {
+        val session = sessions[id] ?: return null
+        return if (session.reorderInstances(pageId, refs, command)) session.state() else null
+    }
+
+    /** Pure Z-order enablement helper over the session buffer (or committed dash). */
+    fun canMoveInstances(
+        id: String,
+        pageId: String,
+        refs: List<String>,
+        command: ZOrderCommand,
+    ): Boolean {
+        val dash = try {
+            sessions[id]?.dashForEdit() ?: readDash(id)
+        } catch (e: DocumentException) {
+            null
+        } ?: return false
+        val page = (dash["pages"] as? JsonArray)
+            ?.mapNotNull { it as? JsonObject }
+            ?.firstOrNull { (it["id"] as? JsonPrimitive)?.contentOrNull == pageId }
+            ?: return false
+        val items = (page["items"] as? JsonArray)?.mapNotNull { it as? JsonObject } ?: return false
+        return ZOrder.canMove(items, refs, command)
+    }
+
+    /** Group/Ungroup selected placements on one page through the session. */
+    fun groupSelected(
+        id: String,
+        pageId: String,
+        refs: List<String>,
+        anchorRef: String,
+    ): GroupSelectedOutcome {
+        val session = sessions[id]
+            ?: return GroupSelectedOutcome.Refused("Open this dashboard's edit surface before grouping gauges.")
+        return when (val outcome = session.groupSelected(pageId, refs, anchorRef)) {
+            is GroupEdits.SelectionOutcome.Written ->
+                GroupSelectedOutcome.Grouped(outcome.groupId, session.state())
+            is GroupEdits.SelectionOutcome.Refused ->
+                GroupSelectedOutcome.Refused(outcome.message)
+        }
+    }
+
+    /** Remove selected placements from their groups; null when nothing changed. */
+    fun ungroupSelected(id: String, pageId: String, refs: List<String>): EditSession.State? {
+        val session = sessions[id] ?: return null
+        return if (session.ungroupSelected(pageId, refs)) session.state() else null
+    }
+
+    /** Paste gauge-document attributes onto every target id in one action. */
+    fun pasteGaugeAttributes(
+        id: String,
+        targetGaugeIds: List<String>,
+        source: JsonObject,
+        subset: AttributeSubset,
+    ): AttributePaste? {
+        val session = sessions[id] ?: return null
+        val changed = session.pasteGaugeAttributes(targetGaugeIds, source, subset)
+        return AttributePaste(changed, session.state())
+    }
+
+    /** Clear a placement's instance overrides; null without a session or when nothing changed. */
+    fun clearInstanceOverrides(id: String, pageId: String, gaugeRef: String): EditSession.State? {
+        val session = sessions[id] ?: return null
+        return if (session.clearInstanceOverrides(pageId, gaugeRef)) session.state() else null
+    }
+
+    /** Update several rects in the active orientation layout in one action. */
+    fun applyLayouts(
+        id: String,
+        pageId: String,
+        rects: Map<String, JsonObject>,
+    ): EditSession.State? {
+        val session = sessions[id] ?: return null
+        return if (session.applyLayouts(pageId, rects)) session.state() else null
+    }
+
+    /** Reset one placement's active-layout rect to the Baseline layout in one action. */
+    fun resetInstanceLayout(id: String, pageId: String, gaugeRef: String): EditSession.State? {
+        val session = sessions[id] ?: return null
+        return if (session.resetInstanceLayout(pageId, gaugeRef)) session.state() else null
+    }
+
+    /** Lock/unlock placements on a page as one action; null when nothing changed. */
+    fun setLocked(
+        id: String,
+        pageId: String,
+        refs: List<String>,
+        locked: Boolean,
+    ): EditSession.State? {
+        val session = sessions[id] ?: return null
+        return if (session.setLocked(pageId, refs, locked)) session.state() else null
+    }
+
+    /** Whether a placement is locked in the open session (or the committed sidecar). */
+    fun isInstanceLocked(id: String, pageId: String, gaugeRef: String): Boolean {
+        val session = sessions[id]
+        if (session != null) return session.isLocked(pageId, gaugeRef)
+        return PlacementLocks.key(pageId, gaugeRef) in loadLocks(id)
+    }
+
+    /**
+     * The Selection page's Group/Ungroup state over the session buffer (or
+     * committed documents): enablement, join target and mismatch hint.
+     */
+    fun selectionGroupState(
+        id: String,
+        pageId: String,
+        refs: List<String>,
+    ): GroupEdits.SelectionState? {
+        val session = sessions[id]
+        val dash = try {
+            session?.dashForEdit() ?: readDash(id)
+        } catch (e: DocumentException) {
+            null
+        } ?: return null
+        val gauges = LinkedHashMap<String, JsonObject>()
+        for (ref in refs.distinct()) {
+            val doc = try {
+                gaugeDocument(id, ref)
+            } catch (e: DocumentException) {
+                null
+            } ?: continue
+            gauges[ref] = doc
+        }
+        return GroupEdits.selectionState(dash, gauges, pageId, refs)
+    }
 
     // -- state ------------------------------------------------------------------
 
@@ -658,6 +905,7 @@ class DocumentStore(private val root: File) {
         // orientation layouts from an earlier document set do not belong here.
         sessionDraftFile(bundle.dashboardId).delete()
         layoutsFile(bundle.dashboardId).delete()
+        locksFile(bundle.dashboardId).delete()
         discardLegacy(bundle.dashboardId)
     }
 
@@ -1067,6 +1315,7 @@ class DocumentStore(private val root: File) {
         // fit fallback) while the document layout's frame-aspect override
         // survives, as it always has on re-import.
         saveLayouts(id, OrientationLayouts.StoredLayouts(documentFrameAspect = keptDocumentAspect))
+        locksFile(id).delete()
         sessionDraftFile(id).delete()
         discardLegacy(id)
         return Bundles.summary(bundle)
@@ -1384,6 +1633,11 @@ class DocumentStore(private val root: File) {
             if (layoutsText != null) {
                 loadLayouts(id) // refuse a torn layout file rather than copy garbage
                 writeAtomically(layoutsFile(newId), layoutsText)
+            }
+            val locksText = locksFile(id).takeIf { it.isFile }?.readText()
+            if (locksText != null) {
+                loadLocks(id) // refuse a torn locks file rather than copy garbage
+                writeAtomically(locksFile(newId), locksText)
             }
             val summary = summary(newId) ?: throw DocumentException(
                 "The duplicated dashboard's documents could not be read back.",
@@ -1753,8 +2007,13 @@ class DocumentStore(private val root: File) {
         thresholds: Thresholds.Values,
         jitter: Map<String, Double?>,
         fadeMs: Double?,
+        fallbacks: List<String> = emptyList(),
+        range: GroupEdits.Range? = null,
     ): GroupEdits.Outcome = writeDash(id) { dash ->
-        GroupEdits.create(dash, pageId, gaugeRef, name, channel, thresholds, jitter, fadeMs)
+        GroupEdits.create(
+            dash, pageId, gaugeRef, name, channel, thresholds, jitter, fadeMs,
+            fallbacks = fallbacks, range = range,
+        )
     }
 
     /** Joins an existing group; the previous group is pruned when it empties. */
@@ -1781,8 +2040,14 @@ class DocumentStore(private val root: File) {
         thresholds: Thresholds.Values,
         jitter: Map<String, Double?>,
         fadeMs: Double?,
+        fallbacks: List<String>? = null,
+        range: GroupEdits.Range? = null,
+        clearRange: Boolean = false,
     ): GroupEdits.Outcome = writeDash(id) { dash ->
-        GroupEdits.update(dash, groupId, thresholds, jitter, fadeMs)
+        GroupEdits.update(
+            dash, groupId, thresholds, jitter, fadeMs,
+            fallbacks = fallbacks, range = range, clearRange = clearRange,
+        )
     }
 
     /** One state colour on a member placement (`state_style`). One dash write. */
@@ -1975,6 +2240,11 @@ class DocumentStore(private val root: File) {
         if (stored.documentFrameAspect != null) {
             saveLayouts(id, stored.copy(documentFrameAspect = null))
         }
+        // Prune locks whose placements the Baseline no longer carries.
+        val storedLocks = loadLocks(id)
+        val surviving = placementKeys(preservedDash)
+        val prunedLocks = storedLocks.filterTo(LinkedHashSet()) { it in surviving }
+        if (prunedLocks != storedLocks) saveLocks(id, prunedLocks)
         // A stale draft from a dead session must not later undo this reset.
         discardSessionDraft(id)
         return true
@@ -2464,6 +2734,66 @@ class DocumentStore(private val root: File) {
 
         private fun JsonObject.string(key: String): String? =
             (this[key] as? JsonPrimitive)?.contentOrNull
+
+        private fun placementKeys(dash: JsonObject): Set<String> {
+            val out = HashSet<String>()
+            val pages = dash["pages"] as? JsonArray ?: return out
+            for (pageElement in pages) {
+                val page = pageElement as? JsonObject ?: continue
+                val pageId = page.string("id") ?: continue
+                val items = page["items"] as? JsonArray ?: continue
+                for (itemElement in items) {
+                    val ref = (itemElement as? JsonObject)?.string("gauge_ref") ?: continue
+                    out.add(PlacementLocks.key(pageId, ref))
+                }
+            }
+            return out
+        }
+
+        /**
+         * The shared-dash ref rewrite plus the stored alternate layout's rect
+         * keys: a factory fork or gauge replacement re-points page items,
+         * group members and alternate-layout pages in one go.
+         */
+        fun withGaugeRef(
+            dash: JsonObject,
+            altPages: JsonObject?,
+            oldRef: String,
+            newRef: String,
+        ): Pair<JsonObject, JsonObject?> {
+            val nextDash = withGaugeRef(dash, oldRef, newRef)
+            if (altPages == null || oldRef == newRef) return nextDash to altPages
+            val rewritten = LinkedHashMap<String, JsonElement>()
+            for ((pageId, pageElement) in altPages) {
+                val page = pageElement as? JsonObject
+                val rects = LinkedHashMap<String, JsonElement>()
+                if (page != null) {
+                    for ((ref, rect) in page) {
+                        rects[if (ref == oldRef) newRef else ref] = rect
+                    }
+                }
+                rewritten[pageId] = if (page != null) JsonObject(rects) else pageElement
+            }
+            return nextDash to JsonObject(rewritten)
+        }
+
+        /**
+         * [dash] with [item] appended to [pageId]'s `items[]`, preserving the
+         * item fields it carries (z included) and the page's other items.
+         */
+        fun withAppendedInstance(dash: JsonObject, pageId: String, item: JsonObject): JsonObject? {
+            val pages = dash["pages"] as? JsonArray ?: return null
+            var found = false
+            val newPages = pages.map { element ->
+                val page = element as? JsonObject ?: return@map element
+                if (page.string("id") != pageId) return@map element
+                found = true
+                val existing = page["items"] as? JsonArray ?: JsonArray(emptyList())
+                JsonObject(page + ("items" to JsonArray(existing + item)))
+            }
+            if (!found) return null
+            return JsonObject(dash + ("pages" to JsonArray(newPages)))
+        }
 
         /**
          * The dash document with every placement and group membership that

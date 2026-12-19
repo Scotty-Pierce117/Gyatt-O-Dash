@@ -32,6 +32,9 @@ object GroupEdits {
     /** One placement a group decides the state of. */
     data class Member(val pageId: String, val gaugeRef: String)
 
+    /** A group's optional display range (`range.min < range.max`). */
+    data class Range(val min: Double, val max: Double)
+
     /** One group as the editor reads it. */
     data class Facts(
         val id: String,
@@ -42,8 +45,34 @@ object GroupEdits {
         /** The fade this group's members share, when one is authored. */
         val fadeMs: Double?,
         val members: List<Member>,
+        /** Alternate channel names accepted at bind time. */
+        val fallbacks: List<String> = emptyList(),
+        /** Optional range the thresholds are judged against. */
+        val range: Range? = null,
     ) {
         val memberCount: Int get() = members.size
+    }
+
+    /**
+     * The Selection page's view of Group/Ungroup: whether Group is enabled,
+     * whether Ungroup has anything to clear, the anchor's agreed group when
+     * all selected gauges can join it, and the mismatch hint when Group is
+     * refused.
+     */
+    data class SelectionState(
+        val canGroup: Boolean,
+        val canUngroup: Boolean,
+        /** The anchor's agreed group when Group would join it; otherwise null. */
+        val anchorGroupId: String? = null,
+        /** Why Group is disabled (a mismatch hint), or null when enabled. */
+        val hint: String? = null,
+    )
+
+    /** What a multi-selection Group command did: the joined/created group id or why not. */
+    sealed interface SelectionOutcome {
+        data class Written(val dash: JsonObject, val groupId: String) : SelectionOutcome
+
+        data class Refused(val message: String) : SelectionOutcome
     }
 
     /** The group facts and colours one placement's editor needs. */
@@ -110,11 +139,14 @@ object GroupEdits {
         thresholds: Thresholds.Values,
         jitter: Map<String, Double?>,
         fadeMs: Double?,
+        fallbacks: List<String> = emptyList(),
+        range: Range? = null,
     ): Outcome {
         val id = slug(name) ?: return Outcome.Refused("A group needs a name.")
         val channelName = channel.trim()
         if (channelName.isEmpty()) return Outcome.Refused("A group needs a channel.")
         validation(thresholds, jitter, fadeMs)?.let { return Outcome.Refused(it) }
+        rangeProblem(range)?.let { return Outcome.Refused(it) }
         if (groupsOf(dash).any { it.text("id") == id }) {
             return Outcome.Refused("A group named \"$id\" is already here — join it instead.")
         }
@@ -122,19 +154,14 @@ object GroupEdits {
             return Outcome.Refused("This gauge is not placed on that page any more.")
         }
 
-        val group = JsonObject(
-            buildMap {
-                put("id", JsonPrimitive(id))
-                put("channel", JsonPrimitive(channelName))
-                for (boundary in Thresholds.BOUNDARIES) {
-                    thresholds.get(boundary)?.let { put(boundary, JsonPrimitive(it)) }
-                }
-                jitterObject(jitter)?.let { put("jitter", it) }
-                put(
-                    "members",
-                    JsonArray(listOf(memberJson(Member(pageId, gaugeRef)))),
-                )
-            },
+        val group = newGroupJson(
+            id = id,
+            channel = channelName,
+            thresholds = thresholds,
+            jitter = jitter,
+            fallbacks = fallbacks,
+            range = range,
+            members = listOf(Member(pageId, gaugeRef)),
         )
         var next = withGroups(dash, groupsOf(dash) + group)
         next = withMembership(next, pageId, gaugeRef, id)
@@ -192,8 +219,12 @@ object GroupEdits {
         thresholds: Thresholds.Values,
         jitter: Map<String, Double?>,
         fadeMs: Double?,
+        fallbacks: List<String>? = null,
+        range: Range? = null,
+        clearRange: Boolean = false,
     ): Outcome {
         validation(thresholds, jitter, fadeMs)?.let { return Outcome.Refused(it) }
+        if (!clearRange) rangeProblem(range)?.let { return Outcome.Refused(it) }
         val groups = groupsOf(dash)
         val target = groups.firstOrNull { it.text("id") == groupId }
             ?: return Outcome.Refused("That group is no longer in this dashboard.")
@@ -208,6 +239,19 @@ object GroupEdits {
                     if (value == null) remove(boundary) else put(boundary, JsonPrimitive(value))
                 }
                 if (jitterJson == null) remove("jitter") else put("jitter", jitterJson)
+                if (fallbacks != null) {
+                    val cleaned = cleanFallbacks(fallbacks)
+                    if (cleaned.isEmpty()) {
+                        remove("fallbacks")
+                    } else {
+                        put("fallbacks", JsonArray(cleaned.map { JsonPrimitive(it) }))
+                    }
+                }
+                if (clearRange) {
+                    remove("range")
+                } else if (range != null) {
+                    put("range", rangeJson(range))
+                }
             },
         )
         var next = withGroups(
@@ -256,7 +300,390 @@ object GroupEdits {
         return Outcome.Written(next)
     }
 
+    // -- multi-selection Group / Ungroup ----------------------------------------
+
+    /**
+     * Case/fallback-aware channel compatibility: two gauges (or a gauge and a
+     * group) are compatible when their trimmed, lowercased primary channels
+     * match, or either primary appears in the other's fallbacks.
+     */
+    fun channelCompatible(
+        channelA: String?,
+        fallbacksA: List<String>,
+        channelB: String?,
+        fallbacksB: List<String>,
+    ): Boolean {
+        val primaryA = normalizeChannel(channelA) ?: return false
+        val primaryB = normalizeChannel(channelB) ?: return false
+        if (primaryA == primaryB) return true
+        val setA = fallbacksA.mapNotNull(::normalizeChannel).toSet()
+        val setB = fallbacksB.mapNotNull(::normalizeChannel).toSet()
+        return primaryA in setB || primaryB in setA
+    }
+
+    /**
+     * The Selection page's enablement and hint state. [refs] is ordered with
+     * the first-held anchor first. Pure, so the UI can call it directly or
+     * through the store's buffer-aware wrapper.
+     */
+    fun selectionState(
+        dash: JsonObject,
+        gauges: Map<String, JsonObject>,
+        pageId: String,
+        refs: List<String>,
+    ): SelectionState {
+        val ordered = refs.distinct()
+        val anyGrouped = ordered.any { ref ->
+            val item = instance(dash, pageId, ref) ?: return@any false
+            val claimed = groupsOf(dash).any { group ->
+                membersOf(group).any { it.pageId == pageId && it.gaugeRef == ref }
+            }
+            claimed || item["group"] != null
+        }
+        if (ordered.size < 2) {
+            return SelectionState(
+                canGroup = false,
+                canUngroup = anyGrouped,
+                hint = "Select at least two gauges to group.",
+            )
+        }
+        val instances = LinkedHashMap<String, JsonObject>()
+        for (ref in ordered) {
+            instances[ref] = instance(dash, pageId, ref)
+                ?: return SelectionState(false, anyGrouped, hint = "A selected gauge is no longer on this page.")
+        }
+        val docs = LinkedHashMap<String, JsonObject>()
+        for (ref in ordered) {
+            docs[ref] = gauges[ref]
+                ?: return SelectionState(false, anyGrouped, hint = "A selected gauge document is missing.")
+        }
+        val anchor = ordered.first()
+        val anchorChannel = gaugeChannel(docs.getValue(anchor), instances.getValue(anchor))
+        if (normalizeChannel(anchorChannel.channel) == null) {
+            return SelectionState(false, anyGrouped, hint = "The anchor gauge has no channel to group by.")
+        }
+        val allCompatible = ordered.all { ref ->
+            val channel = gaugeChannel(docs.getValue(ref), instances.getValue(ref))
+            channelCompatible(channel.channel, channel.fallbacks, anchorChannel.channel, anchorChannel.fallbacks)
+        }
+        if (!allCompatible) {
+            return SelectionState(
+                canGroup = false,
+                canUngroup = anyGrouped,
+                hint = "All selected gauges must share the anchor's channel.",
+            )
+        }
+        val agreed = agreedGroup(dash, pageId, anchor, instances.getValue(anchor))
+        val joinable = agreed?.takeIf { group ->
+            val groupChannel = groupChannel(group)
+            ordered.all { ref ->
+                val channel = gaugeChannel(docs.getValue(ref), instances.getValue(ref))
+                channelCompatible(channel.channel, channel.fallbacks, groupChannel.channel, groupChannel.fallbacks)
+            }
+        }
+        return SelectionState(
+            canGroup = true,
+            canUngroup = anyGrouped,
+            anchorGroupId = joinable?.text("id"),
+            hint = null,
+        )
+    }
+
+    /**
+     * Group/Ungroup plan for a selection: joins the anchor's agreed group when
+     * all selected gauges are compatible with it, otherwise creates a new
+     * group from the anchor's gauge binding (channel/fallbacks/range from its
+     * data, thresholds from its data, zone jitter/fade from its motion). The
+     * new group's id is a unique slug derived from the anchor's name/channel.
+     */
+    fun groupSelected(
+        dash: JsonObject,
+        gauges: Map<String, JsonObject>,
+        pageId: String,
+        refs: List<String>,
+        anchorRef: String,
+    ): SelectionOutcome {
+        val ordered = refs.distinct()
+        if (ordered.size < 2) {
+            return SelectionOutcome.Refused("Select at least two gauges to group.")
+        }
+        if (anchorRef !in ordered) {
+            return SelectionOutcome.Refused("The anchor gauge is not part of the selection.")
+        }
+        val instances = LinkedHashMap<String, JsonObject>()
+        for (ref in ordered) {
+            instances[ref] = instance(dash, pageId, ref)
+                ?: return SelectionOutcome.Refused("This gauge is not placed on that page any more.")
+        }
+        val docs = LinkedHashMap<String, JsonObject>()
+        for (ref in ordered) {
+            docs[ref] = gauges[ref]
+                ?: return SelectionOutcome.Refused("A selected gauge document is missing from this dashboard.")
+        }
+        val anchorChannel = gaugeChannel(docs.getValue(anchorRef), instances.getValue(anchorRef))
+        if (normalizeChannel(anchorChannel.channel) == null) {
+            return SelectionOutcome.Refused("The anchor gauge has no channel to group by.")
+        }
+        for (ref in ordered) {
+            val channel = gaugeChannel(docs.getValue(ref), instances.getValue(ref))
+            if (!channelCompatible(channel.channel, channel.fallbacks, anchorChannel.channel, anchorChannel.fallbacks)) {
+                return SelectionOutcome.Refused("All selected gauges must share the anchor's channel.")
+            }
+        }
+
+        val agreed = agreedGroup(dash, pageId, anchorRef, instances.getValue(anchorRef))
+        if (agreed != null) {
+            val groupId = agreed.text("id")!!
+            val groupCh = groupChannel(agreed)
+            val groupCompatible = ordered.all { ref ->
+                val channel = gaugeChannel(docs.getValue(ref), instances.getValue(ref))
+                channelCompatible(channel.channel, channel.fallbacks, groupCh.channel, groupCh.fallbacks)
+            }
+            if (groupCompatible) {
+                var next = dash
+                for (ref in ordered) {
+                    next = withMembership(next, pageId, ref, groupId)
+                        ?: return SelectionOutcome.Refused("This gauge is not placed on that page any more.")
+                }
+                val fade = groupsOf(next).firstOrNull { it.text("id") == groupId }
+                    ?.let { group -> facts(next, group).fadeMs }
+                if (fade != null) {
+                    for (ref in ordered) next = withInstanceFade(next, pageId, ref, fade)
+                }
+                return SelectionOutcome.Written(next, groupId)
+            }
+        }
+
+        val anchorGauge = docs.getValue(anchorRef)
+        val data = anchorGauge["data"] as? JsonObject ?: JsonObject(emptyMap())
+        val channelName = anchorChannel.channel?.trim().orEmpty()
+        if (channelName.isEmpty()) return SelectionOutcome.Refused("The anchor gauge has no channel to group by.")
+        val fallbacks = fallbacksOf(data)
+        val range = rangeOf(data)
+        val thresholds = Thresholds.of(data)
+        val gaugeFacts = GaugeEdits.facts(anchorGauge)
+        val zoneJitter = gaugeFacts.zoneJitter?.takeIf { it.isFinite() && it >= 0.0 }
+        val jitter = if (zoneJitter == null) {
+            emptyMap()
+        } else {
+            Thresholds.BOUNDARIES.associateWith { zoneJitter }
+        }
+        val fadeMs = gaugeFacts.zoneFadeMs
+        validation(thresholds, jitter, fadeMs)?.let { return SelectionOutcome.Refused(it) }
+        rangeProblem(range)?.let { return SelectionOutcome.Refused(it) }
+
+        val existingIds = groupsOf(dash).mapNotNull { it.text("id") }.toSet()
+        val baseSlug = slug(GaugeFiles.name(anchorGauge) ?: channelName) ?: slug(channelName) ?: "group"
+        var groupId = baseSlug
+        var n = 2
+        while (groupId in existingIds) {
+            groupId = "$baseSlug-$n"
+            n++
+        }
+        val group = newGroupJson(
+            id = groupId,
+            channel = channelName,
+            thresholds = thresholds,
+            jitter = jitter,
+            fallbacks = fallbacks,
+            range = range,
+            members = emptyList(),
+        )
+        var next = withGroups(dash, groupsOf(dash) + group)
+        for (ref in ordered) {
+            next = withMembership(next, pageId, ref, groupId)
+                ?: return SelectionOutcome.Refused("This gauge is not placed on that page any more.")
+        }
+        for (ref in ordered) {
+            next = withInstanceFade(next, pageId, ref, fadeMs)
+        }
+        return SelectionOutcome.Written(next, groupId)
+    }
+
+    /**
+     * Removes every selected placement from its groups, prunes any group that
+     * has no members left and clears the placements' `group` hints. No-op safe:
+     * an untouched dash is returned by reference.
+     */
+    fun ungroupSelection(dash: JsonObject, pageId: String, refs: List<String>): Outcome {
+        val selected = refs.distinct().toSet()
+        if (selected.isEmpty()) return Outcome.Written(dash)
+        var groupsChanged = false
+        val keptGroups = ArrayList<JsonObject>()
+        for (group in groupsOf(dash)) {
+            val members = membersOf(group)
+            val kept = members.filterNot { it.pageId == pageId && it.gaugeRef in selected }
+            if (kept.size == members.size) {
+                keptGroups += group
+            } else {
+                groupsChanged = true
+                if (kept.isNotEmpty()) keptGroups += withMembers(group, kept)
+            }
+        }
+        var next = if (groupsChanged) withGroups(dash, keptGroups) else dash
+        var hintsChanged = false
+        val pages = next["pages"] as? JsonArray
+        if (pages != null) {
+            val nextPages = pages.map { element ->
+                val page = element as? JsonObject ?: return@map element
+                if (page.text("id") != pageId) return@map page
+                val items = page["items"] as? JsonArray ?: return@map page
+                var pageChanged = false
+                val nextItems = items.map { itemElement ->
+                    val item = itemElement as? JsonObject ?: return@map itemElement
+                    if (item.text("gauge_ref") in selected && item["group"] != null) {
+                        pageChanged = true
+                        hintsChanged = true
+                        JsonObject(item - "group")
+                    } else {
+                        item
+                    }
+                }
+                if (pageChanged) JsonObject(page + ("items" to JsonArray(nextItems))) else page
+            }
+            if (hintsChanged) next = JsonObject(next + ("pages" to JsonArray(nextPages)))
+        }
+        return Outcome.Written(next)
+    }
+
+    /**
+     * Removes memberships for placements that are being deleted (group members
+     * are pruned, empty groups are dropped, and any surviving hint for those
+     * refs is cleared).
+     */
+    fun removeMembers(dash: JsonObject, pageId: String, refs: Collection<String>): JsonObject {
+        val removed = refs.toSet()
+        if (removed.isEmpty()) return dash
+        var groupsChanged = false
+        val keptGroups = ArrayList<JsonObject>()
+        for (group in groupsOf(dash)) {
+            val members = membersOf(group)
+            val kept = members.filterNot { it.pageId == pageId && it.gaugeRef in removed }
+            if (kept.size == members.size) {
+                keptGroups += group
+            } else {
+                groupsChanged = true
+                if (kept.isNotEmpty()) keptGroups += withMembers(group, kept)
+            }
+        }
+        var next = if (groupsChanged) withGroups(dash, keptGroups) else dash
+        val pages = next["pages"] as? JsonArray
+        if (pages != null) {
+            var hintsChanged = false
+            val nextPages = pages.map { element ->
+                val page = element as? JsonObject ?: return@map element
+                if (page.text("id") != pageId) return@map page
+                val items = page["items"] as? JsonArray ?: return@map page
+                var pageChanged = false
+                val nextItems = items.map { itemElement ->
+                    val item = itemElement as? JsonObject ?: return@map itemElement
+                    if (item.text("gauge_ref") in removed && item["group"] != null) {
+                        pageChanged = true
+                        hintsChanged = true
+                        JsonObject(item - "group")
+                    } else {
+                        item
+                    }
+                }
+                if (pageChanged) JsonObject(page + ("items" to JsonArray(nextItems))) else page
+            }
+            if (hintsChanged) next = JsonObject(next + ("pages" to JsonArray(nextPages)))
+        }
+        return next
+    }
+
     // -- shared rules -----------------------------------------------------------
+
+    private data class ChannelRef(val channel: String?, val fallbacks: List<String>)
+
+    private fun normalizeChannel(value: String?): String? =
+        value?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+
+    private fun fallbacksOf(data: JsonObject): List<String> =
+        (data["fallbacks"] as? JsonArray)?.mapNotNull { element ->
+            (element as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+        } ?: emptyList()
+
+    private fun fallbacksOfGroup(group: JsonObject): List<String> =
+        (group["fallbacks"] as? JsonArray)?.mapNotNull { element ->
+            (element as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+        } ?: emptyList()
+
+    private fun gaugeChannel(gauge: JsonObject, instance: JsonObject): ChannelRef {
+        val data = gauge["data"] as? JsonObject
+        val override = (instance["channel_override"] as? JsonPrimitive)?.contentOrNull
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+        val channel = override ?: data?.let { Thresholds.text(it, "channel") }
+        return ChannelRef(channel, data?.let(::fallbacksOf) ?: emptyList())
+    }
+
+    private fun groupChannel(group: JsonObject): ChannelRef =
+        ChannelRef(group.text("channel"), fallbacksOfGroup(group))
+
+    private fun agreedGroup(
+        dash: JsonObject,
+        pageId: String,
+        gaugeRef: String,
+        instance: JsonObject,
+    ): JsonObject? {
+        val hint = instance.text("group") ?: return null
+        return groupsOf(dash).firstOrNull { group ->
+            group.text("id") == hint &&
+                membersOf(group).any { it.pageId == pageId && it.gaugeRef == gaugeRef }
+        }
+    }
+
+    private fun rangeOf(data: JsonObject): Range? {
+        val range = data["range"] as? JsonObject ?: return null
+        val min = (range["min"] as? JsonPrimitive)?.doubleOrNull ?: return null
+        val max = (range["max"] as? JsonPrimitive)?.doubleOrNull ?: return null
+        if (!min.isFinite() || !max.isFinite() || min >= max) return null
+        return Range(min, max)
+    }
+
+    private fun rangeProblem(range: Range?): String? {
+        if (range == null) return null
+        if (!range.min.isFinite() || !range.max.isFinite()) {
+            return "The group's range needs two finite numbers."
+        }
+        if (range.min >= range.max) {
+            return "The group's range needs a minimum below its maximum."
+        }
+        return null
+    }
+
+    private fun rangeJson(range: Range): JsonObject = JsonObject(
+        linkedMapOf("min" to JsonPrimitive(range.min), "max" to JsonPrimitive(range.max)),
+    )
+
+    private fun cleanFallbacks(fallbacks: List<String>): List<String> =
+        fallbacks.mapNotNull { it.trim().takeIf { value -> value.isNotEmpty() } }.distinct()
+
+    private fun newGroupJson(
+        id: String,
+        channel: String,
+        thresholds: Thresholds.Values,
+        jitter: Map<String, Double?>,
+        fallbacks: List<String>,
+        range: Range?,
+        members: List<Member>,
+    ): JsonObject = JsonObject(
+        buildMap {
+            put("id", JsonPrimitive(id))
+            put("channel", JsonPrimitive(channel))
+            val cleanedFallbacks = cleanFallbacks(fallbacks)
+            if (cleanedFallbacks.isNotEmpty()) {
+                put("fallbacks", JsonArray(cleanedFallbacks.map { JsonPrimitive(it) }))
+            }
+            range?.let { put("range", rangeJson(it)) }
+            for (boundary in Thresholds.BOUNDARIES) {
+                thresholds.get(boundary)?.let { put(boundary, JsonPrimitive(it)) }
+            }
+            jitterObject(jitter)?.let { put("jitter", it) }
+            put("members", JsonArray(members.map(::memberJson)))
+        },
+    )
 
     /** The ordering/margin/fade refusal shared by create and update. */
     private fun validation(
@@ -444,6 +871,11 @@ object GroupEdits {
                 (entries[boundary] as? JsonPrimitive)?.doubleOrNull
             }
         } ?: emptyMap()
+        val range = (group["range"] as? JsonObject)?.let { rangeObj ->
+            val min = (rangeObj["min"] as? JsonPrimitive)?.doubleOrNull
+            val max = (rangeObj["max"] as? JsonPrimitive)?.doubleOrNull
+            if (min != null && max != null) Range(min, max) else null
+        }
         val facts = Facts(
             id = group.text("id") ?: "",
             channel = group.text("channel") ?: "",
@@ -451,6 +883,8 @@ object GroupEdits {
             jitter = jitter,
             fadeMs = null,
             members = membersOf(group),
+            fallbacks = fallbacksOfGroup(group),
+            range = range,
         )
         return facts.copy(fadeMs = fadeOf(dash, facts))
     }

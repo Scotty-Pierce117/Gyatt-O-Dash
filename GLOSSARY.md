@@ -129,6 +129,21 @@ history per orientation layout, dropped when the target switches — and the
 **recovery draft** restores the buffer, not the undo trail.
 _Avoid_: undo stack, changelog, revision list
 
+**Edit clipboard**:
+The **edit session**'s in-memory Copy payload: the selected **instances** and
+their **gauge** documents as they were at copy time. Each Paste mints fresh
+independent **gauges** and placements; it works across that dashboard's pages,
+never persists, and clears on Save, Discard or leaving edit mode.
+_Avoid_: system clipboard, persistent clipboard
+
+**Placement lock**:
+A phone-side entry-metadata flag on one **instance** (`pageId::gaugeRef`),
+kept in `placement-locks.json` beside the documents and never exported. A
+locked **instance** stays selectable and editable from the **edit bubble** but
+cannot be dragged or resized. Lock and unlock are **edit session** actions:
+undoable, mirrored in the **recovery draft**, and committed with Save.
+_Avoid_: instance lock, document lock, read-only gauge
+
 **Renderer**:
 The drawing routine a **gauge** names — built in, or authored through the sandbox.
 _Avoid_: painter, skin, widget type
