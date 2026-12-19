@@ -148,6 +148,33 @@ class OverridesTest {
     }
 
     @Test
+    fun `an unsnapped commit keeps its clean sub-grid rect in the document`() {
+        val store = newStore()
+        val entry = imported(store)
+        val rect = LayoutRect(0.1234, 0.5678, 0.3333, 0.2222)
+        val patch = Overrides().with(
+            "page-main",
+            "fixture-tach",
+            InstanceOverride(layout = rect),
+        )
+
+        val unsnapped = store.patchDash(
+            entry.id,
+            patchJson(patch.normalized(snap = false)),
+        )!!
+        val layout = instance(unsnapped, "fixture-tach")["layout"]!!.jsonObject
+        assertEquals(0.1234, layout["x"]!!.jsonPrimitive.doubleOrNull!!, 1e-9)
+        assertEquals(0.5678, layout["y"]!!.jsonPrimitive.doubleOrNull!!, 1e-9)
+        assertEquals(0.3333, layout["w"]!!.jsonPrimitive.doubleOrNull!!, 1e-9)
+        assertEquals(0.2222, layout["h"]!!.jsonPrimitive.doubleOrNull!!, 1e-9)
+
+        // The default (snap on) path still rounds the same patch to the grid.
+        val snapped = store.patchDash(entry.id, patchJson(patch.normalized()))!!
+        val snappedLayout = instance(snapped, "fixture-tach")["layout"]!!.jsonObject
+        assertEquals(0.12, snappedLayout["x"]!!.jsonPrimitive.doubleOrNull!!, 1e-9)
+    }
+
+    @Test
     fun `only channel edits become decoder overrides`() {
         val overrides = Overrides()
             .with("page-main", "fixture-tach", InstanceOverride(layout = LayoutRect(0.1, 0.1, 0.2, 0.2)))

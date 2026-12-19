@@ -37,10 +37,17 @@ data class InstanceOverride(
      * axis it moved and derived the other side from the ratio, so it is only
      * clamped — re-snapping it here would change the shape it protects.
      */
-    internal fun normalized(mode: AspectMode = AspectMode.Free): InstanceOverride {
+    internal fun normalized(
+        mode: AspectMode = AspectMode.Free,
+        snap: Boolean = true,
+    ): InstanceOverride {
         val next = copy(
             layout = layout?.let {
-                if (mode == AspectMode.Free) EditGeometry.normalize(it) else EditGeometry.clamp(it)
+                if (snap && mode == AspectMode.Free) {
+                    EditGeometry.normalize(it)
+                } else {
+                    EditGeometry.clamp(it)
+                }
             },
             channel = channel?.takeIf { it.isNotBlank() },
             motion = motion?.takeIf { it.preset.isNotBlank() },
@@ -83,10 +90,13 @@ data class Overrides(
      * only, because the mode already snapped the axis it moved and derived the
      * other one from the gauge's ratio (see [InstanceOverride.normalized]).
      */
-    fun normalized(mode: AspectMode = AspectMode.Free): Overrides = Overrides(
+    fun normalized(
+        mode: AspectMode = AspectMode.Free,
+        snap: Boolean = true,
+    ): Overrides = Overrides(
         pages.mapValues { (_, instances) ->
             instances
-                .mapValues { (_, patch) -> patch.normalized(mode) }
+                .mapValues { (_, patch) -> patch.normalized(mode, snap) }
                 .filterValues { !it.isEmpty }
         }.filterValues { it.isNotEmpty() },
     )

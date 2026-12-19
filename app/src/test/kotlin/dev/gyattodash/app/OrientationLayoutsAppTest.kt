@@ -269,7 +269,7 @@ class OrientationLayoutsAppTest {
     fun `the dashboard session saves and normalizes the edit target and lock`() {
         val live = DashboardSession(
             editMode = true,
-            selectedKey = "page-main::fixture-tach",
+            selectedKeys = listOf("page-main::fixture-tach"),
             editTarget = "portrait",
             editOrientationLock = "portrait",
         )

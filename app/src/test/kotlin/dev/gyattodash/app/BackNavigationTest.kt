@@ -190,6 +190,90 @@ class BackNavigationTest {
     }
 
     @Test
+    fun `a selection page in the expanded bubble owns back above collapse and exit`() {
+        for (page in listOf(
+            EditBubblePage.GaugeActions,
+            EditBubblePage.Selection,
+            EditBubblePage.Transform,
+            EditBubblePage.PasteSpecial,
+        )) {
+            assertEquals(
+                "page $page returns to its parent before collapsing",
+                DashboardBack.PopBubblePage,
+                dashboardBack(
+                    editMode = true,
+                    editSheetOpen = false,
+                    settingsOpen = false,
+                    chromeVisible = false,
+                    bubbleExpanded = true,
+                    bubblePage = page,
+                ),
+            )
+        }
+        assertEquals(
+            "the Root page still collapses on back",
+            DashboardBack.CollapseBubble,
+            dashboardBack(
+                editMode = true,
+                editSheetOpen = false,
+                settingsOpen = false,
+                chromeVisible = false,
+                bubbleExpanded = true,
+                bubblePage = EditBubblePage.Root,
+            ),
+        )
+        assertEquals(
+            "a collapsed bubble has no page to pop",
+            DashboardBack.LeaveEdit,
+            dashboardBack(
+                editMode = true,
+                editSheetOpen = false,
+                settingsOpen = false,
+                chromeVisible = false,
+                bubbleExpanded = false,
+                bubblePage = EditBubblePage.GaugeActions,
+            ),
+        )
+    }
+
+    @Test
+    fun `sheets, the warning and settings still outrank a bubble page`() {
+        assertNull(
+            dashboardBack(
+                editMode = true,
+                editSheetOpen = true,
+                settingsOpen = false,
+                chromeVisible = false,
+                bubbleExpanded = true,
+                bubblePage = EditBubblePage.GaugeActions,
+            ),
+        )
+        assertEquals(
+            DashboardBack.DismissWarning,
+            dashboardBack(
+                editMode = true,
+                editSheetOpen = false,
+                settingsOpen = false,
+                chromeVisible = false,
+                warningOpen = true,
+                bubbleExpanded = true,
+                bubblePage = EditBubblePage.Selection,
+            ),
+        )
+        assertEquals(
+            DashboardBack.CloseSettings,
+            dashboardBack(
+                editMode = true,
+                editSheetOpen = false,
+                settingsOpen = true,
+                chromeVisible = false,
+                bubbleExpanded = true,
+                bubblePage = EditBubblePage.Transform,
+            ),
+        )
+    }
+
+    @Test
     fun `a sheet, the warning and settings all outrank an expanded bubble`() {
         // An edit sheet is a dialog window and dismisses itself.
         assertNull(
@@ -318,7 +402,7 @@ class BackNavigationTest {
         // the instance: the sheet is drawn, so Back dismisses it.
         val session = DashboardSession(
             editMode = true,
-            selectedKey = "p1::g1",
+            selectedKeys = listOf("p1::g1"),
             editorOpen = true,
         )
         assertNull(
@@ -341,7 +425,7 @@ class BackNavigationTest {
         // so it must not swallow Back and strand the user in edit.
         val session = DashboardSession(
             editMode = true,
-            selectedKey = "p1::gone",
+            selectedKeys = listOf("p1::gone"),
             editorOpen = true,
             pickerOpen = true,
         )
