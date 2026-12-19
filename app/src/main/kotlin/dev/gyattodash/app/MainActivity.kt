@@ -928,6 +928,11 @@ internal fun App(
     }
 
     val open = openId?.let { id -> entries.firstOrNull { it.id == id } }
+    // Which surface the opened DashboardScreen reports (viewer, edit mode or an
+    // in-dashboard full-screen overlay); shell/overlay branches take precedence.
+    var dashboardSurface by remember(open?.id) {
+        mutableStateOf(OrientationSurface.DashboardViewer)
+    }
 
     // Fade the closing scrim over the still-live dashboard, then clear the
     // dashboard composition atomically and let the reveal effect fade the
@@ -1478,6 +1483,8 @@ internal fun App(
                         onUnmappedWarnings = {
                             onSettings(settings.copy(unmappedWarningsEnabled = it))
                         },
+                        orientation = settings.orientation,
+                        onOrientation = { onSettings(settings.copy(orientation = it)) },
                     )
                 }
             }
@@ -1574,20 +1581,15 @@ internal fun App(
                         // the cached library thumbnail once the scrim is opaque.
                         if (closingId == null) closingId = open.id
                     },
-                    onOrientation = { orientation ->
-                        entries = entries.map {
-                            if (it.id == open.id) it.copy(orientation = orientation) else it
-                        }
-                        scope.launch(Dispatchers.IO) { store.setOrientation(open.id, orientation) }
-                    },
                     onAspect = { aspect ->
-                        // The frame aspect is phone-side entry metadata like the two
-                        // above: the documents and the Baseline do not know it.
+                        // The frame aspect is phone-side entry metadata: the
+                        // documents and the Baseline do not know it.
                         entries = entries.map {
                             if (it.id == open.id) it.copy(aspect = aspect) else it
                         }
                         scope.launch(Dispatchers.IO) { store.setAspect(open.id, aspect) }
                     },
+                    onSurfaceChange = { dashboardSurface = it },
                     onEcuSignature = reportConnectedSignature,
                     onOpenDefinitions = { if (storeReady) definitionsOpen = true },
                     activeDefinition = activeDefinition,
@@ -1685,13 +1687,19 @@ internal fun App(
         )
     }
 
-    // Orientation is a property of the dashboard being viewed, not of the app.
-    val shownEntry = activeStaged?.entry ?: open
-    LaunchedEffect(shownEntry?.id, shownEntry?.orientation) {
-        activity.requestedOrientation = when (shownEntry?.orientation) {
-            "landscape" -> android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
-            "portrait" -> android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-            else -> android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-        }
+    // The Orientation setting locks only the opened library dashboard viewer;
+    // shell tabs, edit mode, full-screen overlays, the paste editor and staged
+    // previews follow the device sensor. PreviewActivity and AuthoringActivity
+    // are separate windows that never request a lock.
+    val orientationSurface = when {
+        definitionsVisible -> OrientationSurface.DefinitionsOverlay
+        activeStaged != null -> OrientationSurface.StagedPreview
+        pasteOpen -> OrientationSurface.PasteEditor
+        open != null -> dashboardSurface
+        else -> OrientationSurface.Shell
+    }
+    LaunchedEffect(orientationSurface, settings.orientation) {
+        activity.requestedOrientation =
+            requestedOrientationFor(orientationSurface, settings.orientation)
     }
 }

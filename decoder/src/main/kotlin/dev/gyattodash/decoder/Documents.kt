@@ -2018,21 +2018,31 @@ class DocumentStore(private val root: File) {
     /**
      * The entry's **page-frame aspect** (ADR 0005): `viewport.aspect` from the
      * Baseline (or the cloned `manifest.json` for a phone-authored entry),
-     * derived from the orientation hint when the bundle records none.
-     *
-     * [orientationHint] is the phone's current setting, which may override the
-     * bundle's hint; when it is null the stored hint is used. The frame itself
-     * never changes with the window — this is the design aspect, queried once
-     * at load and handed to the host and the edit overlay.
+     * derived from the recorded orientation when the bundle records none. The
+     * recorded orientation is the Baseline/manifest hint; there is no
+     * phone-side per-entry override. The frame itself never changes with the
+     * window — this is the design aspect, queried once at load and handed to
+     * the host and the edit overlay.
      */
-    fun frameAspect(id: String, orientationHint: String? = null): Double {
+    fun frameAspect(id: String): Double {
         val envelope = envelopeRoot(id)
         val manifest = if (envelope == null) manifestRoot(id) else null
-        val orientation = orientationHint?.takeIf { it.isNotBlank() }
-            ?: envelope?.string("orientation")
-            ?: manifest?.string("orientation")
+        val orientation = envelope?.string("orientation") ?: manifest?.string("orientation")
         val viewport = envelope?.get("viewport") ?: manifest?.get("viewport")
         return Frames.resolve(viewport, orientation)
+    }
+
+    /**
+     * The entry's recorded orientation hint: `orientation` from the Baseline
+     * (or legacy bundle), else the cloned `manifest.json` of a phone-authored
+     * entry. Null when none is stored; the phone's global Orientation setting
+     * never overrides it.
+     */
+    fun recordedOrientation(id: String): String? {
+        val envelope = envelopeRoot(id)
+        val manifest = if (envelope == null) manifestRoot(id) else null
+        return (envelope?.string("orientation") ?: manifest?.string("orientation"))
+            ?.takeIf { it.isNotBlank() }
     }
 
     /** The imported (or legacy) bundle's envelope, when one is readable. */

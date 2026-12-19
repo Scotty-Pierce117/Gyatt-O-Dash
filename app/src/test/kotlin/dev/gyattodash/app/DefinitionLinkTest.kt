@@ -261,7 +261,6 @@ class DefinitionLinkTest {
         assertNull(entry.definitionId)
         assertNull(entry.definitionVersion)
         assertNull(entry.definitionLink)
-        assertEquals("sensor", entry.orientation)
         assertFalse(entry.id.isEmpty())
         assertNull(entry.aspect)
         assertNull(entry.signature)

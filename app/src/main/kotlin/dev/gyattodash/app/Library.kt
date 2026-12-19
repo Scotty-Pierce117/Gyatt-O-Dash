@@ -47,13 +47,11 @@ data class LibraryEntry(
     val pages: Int,
     val gauges: Int,
     val instances: Int = 0,
-    /** `landscape` | `portrait` | `sensor`; starts as the bundle's hint. */
-    val orientation: String = "sensor",
     /**
      * The phone's page-frame aspect override, width/height (issues #39, #58):
      * `null` is "match Baseline" — the aspect derived from the entry's
-     * Baseline or cloned manifest (ADR 0005). Phone-side metadata like
-     * [orientation]; it never travels in an export.
+     * Baseline or cloned manifest (ADR 0005). Phone-side metadata; it never
+     * travels in an export.
      */
     val aspect: Double? = null,
     val signature: String? = null,
@@ -101,7 +99,6 @@ data class PendingImport(
     val text: String,
     val existing: LibraryEntry?,
     val summary: DashboardSummary,
-    val orientation: String,
     val signature: String?,
 )
 
@@ -308,8 +305,8 @@ sealed interface OpenResult {
  * own: [importText] answers [ImportResult.NeedsDecision] and [resolve] applies
  * the chosen [ReimportChoice] — swap only the Baseline (default), adopt the
  * new bundle over the documents, or keep both as separate entries. Whichever
- * is chosen, the phone's own settings (orientation, frame aspect) survive
- * on the original entry.
+ * is chosen, the phone's own frame-aspect setting survives on the original
+ * entry; recorded orientation comes from the Baseline/source facts.
  *
  * Takes a directory rather than a `Context` so the rules below are testable on
  * the JVM; [LibraryStore] is the Android-facing wrapper.
@@ -356,8 +353,8 @@ class LibraryStore(
 
     /**
      * One lock around every index read-modify-write. Index writers arrive from
-     * concurrent `Dispatchers.IO` calls (`setOrientation`, `setAspect`,
-     * `markOpened`, `rename`, import/resolve/create, duplicate/delete/restore);
+     * concurrent `Dispatchers.IO` calls (`setAspect`, `markOpened`, `rename`,
+     * import/resolve/create, duplicate/delete/restore);
      * without it two writers read the same snapshot and the later write drops
      * the other's update. The monitor is reentrant, so `readIndex()` may heal a
      * corrupt index under the same lock.
@@ -504,9 +501,8 @@ class LibraryStore(
      * The entry's **page-frame aspect** (ADR 0005), queried at load: the
      * phone's own override when it has one (issues #39, #58), else the
      * Baseline's `viewport.aspect`, a from-scratch entry's cloned manifest, or
-     * the fallback for the entry's orientation. The phone's orientation
-     * setting is the fallback key, so changing it changes the derived frame —
-     * an override ignores it.
+     * the fallback for the recorded orientation. The phone's frame-aspect
+     * override ignores it.
      */
     fun frameAspect(entry: LibraryEntry): Double = frameAspect(entry, baselineAspect(entry))
 
@@ -522,11 +518,20 @@ class LibraryStore(
     /**
      * The aspect the entry uses with **no override** — what "Match Baseline"
      * returns to: `viewport.aspect` from the Baseline (or the cloned
-     * manifest), else the orientation fallback. Exports always carry this
-     * value; the override is phone-side only.
+     * manifest), else the recorded orientation's fallback. Exports always
+     * carry this value; the override is phone-side only.
      */
     fun baselineAspect(entry: LibraryEntry): Double =
-        documentsFor(entry.id).frameAspect(entry.id, entry.orientation)
+        documentsFor(entry.id).frameAspect(entry.id)
+
+    /**
+     * The entry's **recorded orientation** (`landscape` | `portrait` |
+     * `sensor`, or null when the documents record none): the Baseline hint, or
+     * a phone-authored entry's cloned-manifest hint. It is a document/source
+     * fact, never a phone-side entry lock.
+     */
+    fun recordedOrientation(entry: LibraryEntry): String? =
+        documentsFor(entry.id).recordedOrientation(entry.id)
 
     /**
      * Sets — or, with `null`, clears — the entry's frame-aspect override. A
@@ -582,7 +587,6 @@ class LibraryStore(
                 pages = created.summary.pages,
                 gauges = created.summary.gauges,
                 instances = created.summary.instances,
-                orientation = created.orientation,
                 signature = created.signature,
             ).withLink(link)
             // On a library with no index yet, readIndex() rebuilds from the
@@ -631,7 +635,6 @@ class LibraryStore(
                 pages = staged.summary.pages,
                 gauges = staged.summary.gauges,
                 instances = staged.summary.instances,
-                orientation = staged.orientation,
                 signature = staged.signature,
             ).withLink(link)
             StageResult.Ok(StagedDashboard(stagedId, entry, link, warnings))
@@ -671,7 +674,6 @@ class LibraryStore(
                 pages = accepted.summary.pages,
                 gauges = accepted.summary.gauges,
                 instances = accepted.summary.instances,
-                orientation = accepted.orientation,
                 signature = accepted.signature,
             ).withLink(link)
             // A first authored entry in an index-less library may already have
@@ -803,7 +805,7 @@ class LibraryStore(
                 definition = prep.target,
                 dash = convertedDash,
                 gauges = outcome.gauges,
-                orientation = prep.entry.orientation,
+                orientation = documentsFor(entryId).recordedOrientation(entryId) ?: "sensor",
                 viewport = documents.viewportHint(entryId),
             )
             createdId = created.id
@@ -815,7 +817,6 @@ class LibraryStore(
                 pages = created.summary.pages,
                 gauges = created.summary.gauges,
                 instances = created.summary.instances,
-                orientation = created.orientation,
                 aspect = prep.entry.aspect,
                 signature = prep.target.signature,
             ).withLink(link)
@@ -893,20 +894,6 @@ class LibraryStore(
         synchronized(indexLock) {
             writeIndex(readIndex().copy(lastUsed = id))
         }
-    }
-
-    fun setOrientation(id: String, orientation: String) {
-        synchronized(indexLock) {
-            val index = readIndex()
-            writeIndex(
-                index.copy(
-                    entries = index.entries.map {
-                        if (it.id == id) it.copy(orientation = orientation) else it
-                    },
-                ),
-            )
-        }
-        invalidateThumbnail(id)
     }
 
     /**
@@ -1829,8 +1816,8 @@ class LibraryStore(
     /**
      * The stored-document source for an entry's thumbnail: the composed bundle,
      * the resolved page-frame aspect, and a content fingerprint over both (plus
-     * orientation and the stamp version). Null when the entry is staged, has no
-     * readable documents, or cannot describe a frame.
+     * the stamp version). Null when the entry is staged, has no readable
+     * documents, or cannot describe a frame.
      */
     fun thumbnailDocument(entry: LibraryEntry): ThumbnailDocument? {
         if (documents.isStaged(entry.id)) return null
@@ -1843,7 +1830,6 @@ class LibraryStore(
                 digest.update(0)
             }
             feed("gyatt-thumbnail-v${ThumbnailRules.STAMP_VERSION}")
-            feed(entry.orientation)
             feed(aspect.toString())
             feed(text)
             val hex = digest.digest().joinToString("") { byte ->
@@ -1961,7 +1947,6 @@ class LibraryStore(
                     text = text,
                     existing = entry(id),
                     summary = freshSummary,
-                    orientation = bundle.orientation,
                     signature = bundle.iniSignature,
                 ),
             )
@@ -1989,7 +1974,6 @@ class LibraryStore(
                 val entry = entryFor(
                     id,
                     freshSummary,
-                    bundle.orientation,
                     bundle.iniSignature,
                     previous,
                 )
@@ -2008,9 +1992,9 @@ class LibraryStore(
 
     /**
      * Applies the answer to a [PendingImport]. The file work is
-     * [DocumentStore]'s; this keeps the index and the phone's own settings —
-     * orientation, frame aspect — on the original entry, whichever
-     * answer was given.
+     * [DocumentStore]'s; this keeps the index and the phone's own frame-aspect
+     * setting on the original entry, whichever answer was given. Recorded
+     * orientation comes from the Baseline/source facts.
      */
     fun resolve(pending: PendingImport, choice: ReimportChoice): ImportResult {
         return try {
@@ -2022,7 +2006,7 @@ class LibraryStore(
                         val previous =
                             index.entries.firstOrNull { it.id == pending.id } ?: pending.existing
                         val entry = entryFor(
-                            pending.id, summary, pending.orientation, pending.signature, previous,
+                            pending.id, summary, pending.signature, previous,
                         )
                         replaceInIndex(index, entry)
                         entry to (previous != null)
@@ -2037,7 +2021,7 @@ class LibraryStore(
                         val previous =
                             index.entries.firstOrNull { it.id == pending.id } ?: pending.existing
                         val entry = entryFor(
-                            pending.id, summary, pending.orientation, pending.signature, previous,
+                            pending.id, summary, pending.signature, previous,
                         )
                         replaceInIndex(index, entry)
                         entry to (previous != null)
@@ -2047,8 +2031,8 @@ class LibraryStore(
 
                 ReimportChoice.KeepBoth -> {
                     val installed = documents.reimportKeepBoth(pending.id, pending.text)
-                    // A separate entry is new, so it takes the bundle's hint
-                    // rather than the original's settings.
+                    // A separate entry is new, so it inherits the phone's
+                    // settings from neither the original nor the bundle.
                     val link = resolveLink(pending.signature)
                     val entry = LibraryEntry(
                         id = installed.id,
@@ -2057,7 +2041,6 @@ class LibraryStore(
                         pages = installed.summary.pages,
                         gauges = installed.summary.gauges,
                         instances = installed.summary.instances,
-                        orientation = pending.orientation,
                         signature = pending.signature,
                     ).withLink(link)
                     synchronized(indexLock) {
@@ -2077,13 +2060,12 @@ class LibraryStore(
 
     /**
      * The index entry an install produces. The bundle supplies the name,
-     * counts and signature; the phone owns orientation and the frame
-     * aspect, so they survive a re-import of an entry the library already knew.
+     * counts and signature; the phone owns the frame aspect, so it survives a
+     * re-import of an entry the library already knew.
      */
     private fun entryFor(
         id: String,
         summary: DashboardSummary,
-        orientationHint: String,
         signature: String?,
         previous: LibraryEntry?,
     ): LibraryEntry {
@@ -2095,7 +2077,6 @@ class LibraryStore(
             pages = summary.pages,
             gauges = summary.gauges,
             instances = summary.instances,
-            orientation = previous?.orientation ?: orientationHint,
             aspect = previous?.aspect,
             signature = signature,
         ).withLink(link)
@@ -2153,10 +2134,11 @@ class LibraryStore(
      * becomes an entry, with its facts taken from the documents and, when
      * those cannot be read, from the Baseline's bundle.
      *
-     * The phone-owned settings that only the index knew — orientation,
-     * the frame-aspect override, last used — fall back to the bundle's hint,
-     * "match" and none. That is an acceptable loss next to losing the
-     * dashboards themselves, and the first settings write records them again.
+     * The phone-owned setting that only the index knew — the frame-aspect
+     * override — falls back to "match" and last used to none. That is an
+     * acceptable loss next to losing the dashboards themselves, and the first
+     * settings write records it again. Recorded orientation and the frame
+     * itself come back from the documents/Baseline.
      */
     private fun rebuiltIndex(): LibraryIndex {
         val dirIds = root.listFiles { file -> file.isDirectory }
@@ -2194,7 +2176,6 @@ class LibraryStore(
             pages = summary.pages,
             gauges = summary.gauges,
             instances = summary.instances,
-            orientation = facts?.orientation ?: "sensor",
             // The frame-aspect override is the phone-side loss this rebuild
             // accepts.
             signature = facts?.signature,

@@ -64,6 +64,8 @@ internal fun DefinitionConversionHost(
     store: LibraryStore,
     previewMode: Boolean,
     onOpenConverted: (LibraryEntry, DefinitionConversion.ConversionSummary) -> Unit,
+    /** Reports when the full-screen conversion wizard is up (releases the viewer lock). */
+    onWizardVisibleChange: (Boolean) -> Unit = {},
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -175,6 +177,10 @@ internal fun DefinitionConversionHost(
         ) {
             beginSheet(chosen)
         }
+    }
+
+    LaunchedEffect(sheet != null) {
+        onWizardVisibleChange(sheet != null)
     }
 
     val showBanner = !previewMode &&

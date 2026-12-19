@@ -82,6 +82,7 @@ import dev.gyattodash.app.ui.InfoHint
 @Composable
 internal fun ChromeBar(
     name: String,
+    /** The current value of the global Orientation setting. */
     orientation: String,
     /** The entry's frame-aspect override; null is "match baseline". */
     aspect: Double?,
@@ -254,8 +255,9 @@ internal fun ChromeBar(
 
 /**
  * The More sheet's secondary controls: Connect / Disconnect, transport,
- * orientation cycle, test-signal switch, frame aspect and Settings. Navigating
- * rows close the sheet first so the dialog/picker/aspect dialog they open sits
+ * global Orientation setting cycle, test-signal switch, frame aspect and
+ * Settings. Navigating rows close the sheet first so the dialog/picker/aspect
+ * dialog they open sits
  * directly over the dashboard, not over a stale sheet.
  */
 @Composable

@@ -68,8 +68,8 @@ class LibraryStoreTest {
         assertEquals(1, result.entry.pages)
         assertEquals(7, result.entry.gauges)
         assertEquals(7, result.entry.instances)
-        // The bundle's own hint becomes the starting orientation.
-        assertEquals("landscape", result.entry.orientation)
+        // Recorded orientation stays a bundle/source fact, not an entry lock.
+        assertEquals("landscape", Bundle.parse(store.bundleText(result.entry.id)!!).orientation)
 
         assertEquals(1, store.entries().size)
         assertNotNull(store.load(result.entry))
@@ -143,10 +143,9 @@ class LibraryStoreTest {
     }
 
     @Test
-    fun `a re-import prompts and the default keeps the phone's settings and edits`() {
+    fun `a re-import prompts and the default keeps the phone's edits`() {
         val store = newStore()
         val first = store.importText(fixtureText()) as ImportResult.Ok
-        store.setOrientation(first.entry.id, "portrait")
         store.patchDash(
             first.entry.id,
             """{"pages":{"page-main":{"fixture-tach":{"channel":"fuelTankLevel"}}}}""",
@@ -156,13 +155,12 @@ class LibraryStoreTest {
         assertTrue("a known id must ask, not replace", prompt is ImportResult.NeedsDecision)
         val pending = (prompt as ImportResult.NeedsDecision).pending
         assertEquals("format-fixture", pending.id)
-        assertEquals("portrait", pending.existing!!.orientation)
+        assertNotNull(pending.existing)
 
         val resolved = store.resolve(pending, ReimportChoice.KeepEdits) as ImportResult.Ok
 
         assertTrue("a known id is an update, not an addition", resolved.replaced)
         assertEquals(1, store.entries().size)
-        assertEquals("portrait", store.entry(first.entry.id)!!.orientation)
         assertTrue("the edit stands under the default", store.dashJson(first.entry.id)!!.contains("fuelTankLevel"))
         assertNotNull(store.load(resolved.entry))
     }
@@ -201,10 +199,9 @@ class LibraryStoreTest {
     }
 
     @Test
-    fun `adopt replaces the documents and the baseline, keeping phone settings`() {
+    fun `adopt replaces the documents and the baseline`() {
         val store = newStore()
         val first = store.importText(fixtureText()) as ImportResult.Ok
-        store.setOrientation(first.entry.id, "portrait")
         store.patchDash(
             first.entry.id,
             """{"pages":{"page-main":{"fixture-tach":{"channel":"fuelTankLevel"}}}}""",
@@ -216,7 +213,6 @@ class LibraryStoreTest {
 
         assertTrue(resolved.replaced)
         assertEquals(1, store.entries().size)
-        assertEquals("portrait", store.entry(first.entry.id)!!.orientation)
         // The edit is the thing adoption discards.
         assertFalse(store.dashJson(first.entry.id)!!.contains("fuelTankLevel"))
         assertTrue(store.dashJson(first.entry.id)!!.contains("Re-exported Fixture"))
@@ -230,7 +226,6 @@ class LibraryStoreTest {
     fun `keep both adds a separate entry and leaves the original alone`() {
         val store = newStore()
         val first = store.importText(fixtureText()) as ImportResult.Ok
-        store.setOrientation(first.entry.id, "portrait")
         store.patchDash(
             first.entry.id,
             """{"pages":{"page-main":{"fixture-tach":{"channel":"fuelTankLevel"}}}}""",
@@ -242,14 +237,59 @@ class LibraryStoreTest {
         assertEquals(false, resolved.replaced)
         assertEquals("format-fixture-2", resolved.entry.id)
         assertEquals(2, store.entries().size)
-        // The original keeps its edits and its phone-owned settings.
-        assertEquals("portrait", store.entry(first.entry.id)!!.orientation)
+        // The original keeps its edits.
         assertTrue(store.dashJson(first.entry.id)!!.contains("fuelTankLevel"))
         // The new entry stands on the new bundle, with no inherited settings.
         assertTrue(store.dashJson(resolved.entry.id)!!.contains("Re-exported Fixture"))
-        assertEquals("landscape", store.entry(resolved.entry.id)!!.orientation)
+        assertEquals("landscape", Bundle.parse(store.bundleText(resolved.entry.id)!!).orientation)
         assertNotNull(store.load(store.entry(first.entry.id)!!))
         assertNotNull(store.load(store.entry(resolved.entry.id)!!))
+    }
+
+    @Test
+    fun `an old per-entry orientation value in the index is ignored`() {
+        val store = newStore()
+        val imported = (store.importText(noViewportText("landscape")) as ImportResult.Ok).entry
+        // A library written before the Orientation setting carried a phone-side
+        // per-entry lock. It is stale metadata now: recorded orientation comes
+        // from the Baseline/source facts and no migration rewrites the index.
+        val index = library.resolve("index.json")
+        val root = Json.parseToJsonElement(index.readText()).jsonObject
+        val entries = (root["entries"] as JsonArray).map { element ->
+            val obj = element.jsonObject
+            if (obj["id"]?.jsonPrimitive?.contentOrNull == imported.id) {
+                JsonObject(obj + ("orientation" to JsonPrimitive("portrait")))
+            } else {
+                element
+            }
+        }
+        index.writeText(JsonObject(root + ("entries" to JsonArray(entries))).toString())
+
+        val reread = LibraryStore(library)
+        val entry = reread.entry(imported.id)!!
+        // The recorded orientation is the Baseline fact; the stale lock is ignored.
+        assertEquals("landscape", reread.recordedOrientation(entry))
+        // The stale per-entry lock must not shape the recorded-orientation fallback.
+        assertEquals(19.5 / 9.0, reread.baselineAspect(entry), 1e-9)
+        // Export keeps writing the Baseline's own hint, not the stale value.
+        assertEquals("landscape", Bundle.parse(reread.exportText(entry.id).text).orientation)
+    }
+
+    @Test
+    fun `recorded orientation comes from the Baseline or cloned manifest facts`() {
+        val store = newStore()
+        val imported = (store.importText(fixtureText()) as ImportResult.Ok).entry
+        assertEquals("landscape", store.recordedOrientation(imported))
+
+        val portrait = (store.importText(noViewportText("portrait").replace(
+            "\"format-fixture\"",
+            "\"portrait-dash\"",
+        )) as ImportResult.Ok).entry
+        assertEquals("portrait", store.recordedOrientation(portrait))
+
+        val definitionId = activeDefinitionFor(store, imported.id)
+        val created = (store.create("Phone Dash", definitionId) as CreateResult.Ok).entry
+        assertEquals("sensor", store.recordedOrientation(created))
     }
 
     @Test
@@ -349,8 +389,8 @@ class LibraryStoreTest {
         assertEquals(1, entry.pages)
         assertEquals(0, entry.gauges)
         assertEquals(0, entry.instances)
-        // A definition carries no dashboard hint; a fresh entry starts sensor.
-        assertEquals("sensor", entry.orientation)
+        // A definition carries no dashboard hint; a fresh entry's manifest starts sensor.
+        assertEquals("sensor", Bundle.parse(store.bundleText(entry.id)!!).orientation)
         assertEquals(donor.signature, entry.signature)
         // The entry records the active definition link it cloned.
         assertEquals(EntryDefinitionLink(definitionId, 1), entry.definitionLink)
@@ -491,7 +531,6 @@ class LibraryStoreTest {
     fun `a corrupt index is rebuilt from the documents, not opened empty`() {
         val store = newStore()
         val entry = (store.importText(fixtureText()) as ImportResult.Ok).entry
-        store.setOrientation(entry.id, "portrait")
         store.setAspect(entry.id, 1.0)
         store.markOpened(entry.id)
         // A torn write, or the disk's last gasp: the index is gone, the
@@ -506,9 +545,9 @@ class LibraryStoreTest {
         assertEquals("Format Fixture", recovered.name)
         assertEquals(7, recovered.gauges)
         assertEquals(7, recovered.instances)
-        // The phone-owned settings are the acceptable loss: orientation comes
-        // back from the bundle's hint, and the frame aspect from its default.
-        assertEquals("landscape", recovered.orientation)
+        // The phone-owned frame-aspect override is the acceptable loss; the
+        // recorded frame comes back from the Baseline.
+        assertEquals(2.1667, reopened.baselineAspect(recovered), 1e-9)
         assertNull(recovered.aspect)
         // The rebuilt index was written back, so the library is whole again.
         assertTrue(library.resolve("index.json").readText().contains("\"format-fixture\""))
@@ -530,7 +569,7 @@ class LibraryStoreTest {
         assertEquals("format-fixture", entry.id)
         assertEquals("Format Fixture", entry.name)
         assertEquals(7, entry.gauges)
-        assertEquals("landscape", entry.orientation)
+        assertEquals("landscape", Bundle.parse(store.bundleText(entry.id)!!).orientation)
         assertNotNull(store.load(entry))
         // Opening records the last-used mark, which writes the index.
         store.markOpened(entry.id)
@@ -758,7 +797,6 @@ class LibraryStoreTest {
         assertEquals(entry.pages, renamed.pages)
         assertEquals(entry.gauges, renamed.gauges)
         assertEquals(entry.instances, renamed.instances)
-        assertEquals(entry.orientation, renamed.orientation)
         assertEquals(entry.signature, renamed.signature)
         assertEquals(entry.importedAt, renamed.importedAt)
 
@@ -882,15 +920,11 @@ class LibraryStoreTest {
         val definitionId = activeDefinitionFor(store, entry.id)
         val second = (store.create("Second", definitionId) as CreateResult.Ok).entry
 
-        val workers = 5
+        val workers = 3
         val iterations = 80
         val start = CountDownLatch(1)
         val pool = Executors.newFixedThreadPool(workers)
         val tasks = listOf(
-            Runnable {
-                start.await()
-                repeat(iterations) { store.setOrientation(entry.id, "portrait") }
-            },
             Runnable {
                 start.await()
                 repeat(iterations) { store.setAspect(entry.id, 1.5) }
@@ -903,10 +937,6 @@ class LibraryStoreTest {
                 start.await()
                 repeat(iterations) { store.markOpened(second.id) }
             },
-            Runnable {
-                start.await()
-                repeat(iterations) { store.setOrientation(second.id, "portrait") }
-            },
         )
         tasks.forEach { pool.submit(it) }
         start.countDown()
@@ -915,11 +945,9 @@ class LibraryStoreTest {
 
         val reread = LibraryStore(library)
         val first = reread.entry(entry.id)!!
-        assertEquals("portrait", first.orientation)
         assertEquals(1.5, first.aspect!!, 1e-9)
         assertEquals(second.id, reread.lastUsed()?.id)
         assertEquals(2.0, reread.entry(second.id)!!.aspect!!, 1e-9)
-        assertEquals("portrait", reread.entry(second.id)!!.orientation)
         assertEquals("Second", reread.entry(second.id)!!.name)
     }
 
@@ -958,11 +986,12 @@ class LibraryStoreTest {
         val index = library.resolve("index.json")
         val before = index.readText()
         assertFalse(before.contains("\"scale\""))
+        assertFalse("no per-entry orientation lock is written: $before", before.contains("\"orientation\""))
 
         // The pre-overhaul index wrote the retired Fill/Fit switch per entry.
         val legacy = before.replaceFirst(
-            "\"orientation\": \"landscape\"",
-            "\"orientation\": \"landscape\",\n            \"scale\": \"fit\"",
+            "\"instances\": 7",
+            "\"instances\": 7,\n            \"scale\": \"fit\"",
         )
         assertTrue("the index format changed; update this fixture", legacy != before)
         index.writeText(legacy)
@@ -971,7 +1000,6 @@ class LibraryStoreTest {
         val loaded = reread.entry(entry.id)
         assertNotNull(loaded)
         assertEquals(entry.name, loaded!!.name)
-        assertEquals("landscape", loaded.orientation)
         assertNotNull(reread.load(loaded))
     }
 
@@ -981,7 +1009,6 @@ class LibraryStoreTest {
     fun `duplicate copies live documents and the re-identified baseline independently`() {
         val store = newStore()
         val source = (store.importText(fixtureText()) as ImportResult.Ok).entry
-        store.setOrientation(source.id, "portrait")
         store.setAspect(source.id, 1.5)
 
         val result = store.duplicate(source.id)
@@ -991,7 +1018,6 @@ class LibraryStoreTest {
         assertEquals(2, store.entries().size)
         assertNotEquals(source.id, copy.id)
         assertEquals("Format Fixture copy", copy.name)
-        assertEquals("portrait", copy.orientation)
         assertEquals(1.5, copy.aspect!!, 1e-9)
         assertEquals(7, copy.gauges)
 
@@ -1121,7 +1147,6 @@ class LibraryStoreTest {
     fun `delete moves every live file to trash and restore returns the same entry and bytes`() {
         val store = newStore()
         val source = (store.importText(fixtureText()) as ImportResult.Ok).entry
-        store.setOrientation(source.id, "portrait")
         store.setAspect(source.id, 1.5)
         store.markOpened(source.id)
         val dashBefore = library.resolve("${source.id}/dash.json").readBytes()
@@ -1155,7 +1180,6 @@ class LibraryStoreTest {
         val restored = (restoredResult as RestoreResult.Ok).entry
         assertEquals(source.id, restored.id)
         assertEquals(source.name, restored.name)
-        assertEquals("portrait", restored.orientation)
         assertEquals(1.5, restored.aspect!!, 1e-9)
         assertEquals(source.importedAt, restored.importedAt)
         assertEquals(listOf(source.id), store.entries().map { it.id })
@@ -1289,6 +1313,15 @@ class LibraryStoreTest {
         val refused = store.deleteForUndo("not-here")
         assertTrue(refused is DeleteResult.Failed)
         assertTrue((refused as DeleteResult.Failed).message.contains("not in the library"))
+    }
+
+    /** The fixture with its viewport removed and its recorded orientation set. */
+    private fun noViewportText(orientation: String): String {
+        val root = Json.parseToJsonElement(fixtureText()).jsonObject
+        val fields = root.toMutableMap()
+        fields.remove("viewport")
+        fields["orientation"] = JsonPrimitive(orientation)
+        return JsonObject(fields).toString()
     }
 
     /**

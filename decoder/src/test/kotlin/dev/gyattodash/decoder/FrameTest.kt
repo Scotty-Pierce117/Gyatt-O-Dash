@@ -142,26 +142,21 @@ class FrameTest {
     }
 
     @Test
-    fun `the phone's orientation setting is the fallback key, not an override of a recorded frame`() {
-        val store = newStore()
-        val noAspect = thaw(store, variant(orientation = "landscape", viewport = null))
-
-        // No recorded frame: the phone's current orientation decides.
-        near(Frames.PORTRAIT, store.frameAspect(noAspect, orientationHint = "portrait"))
-        near(Frames.LANDSCAPE, store.frameAspect(noAspect, orientationHint = "sensor"))
-
-        // A recorded frame is the design contract; changing the phone's
-        // orientation cannot reshape it.
-        val recorded = thaw(store, fixtureText())
-        near(2.1667, store.frameAspect(recorded, orientationHint = "portrait"))
-    }
-
-    @Test
     fun `an authored entry without a viewport derives from its stored orientation`() {
         val store = newStore()
         val authored = store.createAuthored("Phone Dash", activeDefinition())
 
         near(Frames.LANDSCAPE, store.frameAspect(authored.id))
-        near(Frames.PORTRAIT, store.frameAspect(authored.id, orientationHint = "portrait"))
+
+        // The cloned manifest is the authored entry's recorded orientation;
+        // rewriting it changes the fallback without any phone-side lock.
+        val manifest = Json.parseToJsonElement(store.manifestFile(authored.id).readText())
+            .jsonObject
+        val rewritten = JsonObject(
+            manifest.toMutableMap().apply { put("orientation", JsonPrimitive("portrait")) },
+        )
+        store.manifestFile(authored.id).writeText(rewritten.toString())
+
+        near(Frames.PORTRAIT, store.frameAspect(authored.id))
     }
 }

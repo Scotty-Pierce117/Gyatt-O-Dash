@@ -122,7 +122,6 @@ class DashboardAuthoringStoreTest {
         assertTrue(opened is OpenResult.Ready)
         assertEquals("Pasted Cruiser", store.dashJson(staged.stagedId)!!.let { root(it).string("name") })
         assertEquals(1.5, store.baselineAspect(staged.entry), 1e-9)
-        assertEquals("portrait", staged.entry.orientation)
 
         // Binding warnings are per bind: the primary resolves, so the missing
         // fallback is not a false warning.
@@ -133,7 +132,6 @@ class DashboardAuthoringStoreTest {
         val entry = (accepted as AcceptResult.Ok).entry
         assertEquals("pasted-cruiser", entry.id)
         assertEquals("Pasted Cruiser", entry.name)
-        assertEquals("portrait", entry.orientation)
         assertEquals(source.signature, entry.signature)
         assertEquals(EntryDefinitionLink(activeId, 1), entry.definitionLink)
         assertFalse(store.hasBaseline(entry.id))
@@ -204,11 +202,9 @@ class DashboardAuthoringStoreTest {
             pastedBundle(orientation = null, aspect = null),
             activeId,
         ) as StageResult.Ok).staged
-        assertEquals("sensor", staged.entry.orientation)
         assertEquals(2.1666666666666665, store.baselineAspect(staged.entry), 1e-9)
 
         val accepted = (store.acceptStaged(staged) as AcceptResult.Ok).entry
-        assertEquals("sensor", accepted.orientation)
         val exported = Bundle.parse(store.exportText(accepted.id).text)
         val exportedRoot = root(store.exportText(accepted.id).text)
         assertEquals("sensor", exported.orientation)

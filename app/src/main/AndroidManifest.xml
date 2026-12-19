@@ -91,7 +91,6 @@
         <activity
             android:name=".PaletteWindowActivity"
             android:exported="false"
-            android:screenOrientation="sensorLandscape"
             android:windowSoftInputMode="adjustResize"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|uiMode"
             android:theme="@style/Theme.GyattODash" />

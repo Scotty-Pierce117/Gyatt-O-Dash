@@ -150,9 +150,10 @@ fun DashboardScreen(
     authoringConfig: dev.gyattodash.decoder.LlmProviderConfig?,
     onAuthoringConfig: (dev.gyattodash.decoder.LlmProviderConfig) -> Unit,
     onBack: () -> Unit,
-    /** Orientation and frame-aspect changes; unreachable in a staged preview. */
-    onOrientation: (String) -> Unit = {},
+    /** Frame-aspect changes; unreachable in a staged preview. */
     onAspect: (Double?) -> Unit = {},
+    /** Reports which viewer surface is visible so the shell can apply the Orientation policy. */
+    onSurfaceChange: (OrientationSurface) -> Unit = {},
     /** The connected ECU's reported signature, or null when the link stops. */
     onEcuSignature: (String?) -> Unit = {},
     /** Opens Settings → Definitions over the live dashboard (connected ECU stays linked). */
@@ -179,6 +180,18 @@ fun DashboardScreen(
     with(state) {
         val editMode = session.editMode
         val settingsOpen = session.settingsOpen
+        var conversionOpen by remember(entry.id) { mutableStateOf(false) }
+        val viewerSurface = when {
+            editMode -> OrientationSurface.EditMode
+            settingsOpen -> OrientationSurface.SettingsOverlay
+            conversionOpen -> OrientationSurface.ConversionWizard
+            preview != null -> OrientationSurface.StagedPreview
+            else -> OrientationSurface.DashboardViewer
+        }
+        val latestOnSurfaceChange = rememberUpdatedState(onSurfaceChange)
+        LaunchedEffect(viewerSurface) {
+            latestOnSurfaceChange.value(viewerSurface)
+        }
         LaunchedEffect(editMode) {
             if (!editMode) bubbleExpanded = false
         }
@@ -260,7 +273,7 @@ fun DashboardScreen(
     //
     // What "Match Baseline" would use is resolved once and kept: the setting
     // names it, and the chip can tell an override from the derived value.
-    val baselineAspect = remember(entry.id, entry.orientation) {
+    val baselineAspect = remember(entry.id) {
         store.baselineAspect(entry)
     }
     val frameAspect = remember(entry.aspect, baselineAspect) {
@@ -794,6 +807,7 @@ fun DashboardScreen(
         DashboardChromeHost(
             visible = chromeVisible && !editMode && preview == null,
             entry = entry,
+            orientation = settings.orientation,
             baselineAspect = baselineAspect,
             testSignalOn = testSignalOn,
             linkState = linkState,
@@ -807,7 +821,9 @@ fun DashboardScreen(
             topInset = safeInsetTop.dp,
             onMoreOpenChange = { moreOpen = it },
             onBack = { leaveDashboard() },
-            onOrientation = { onOrientation(nextOrientation(entry.orientation)) },
+            onOrientation = {
+                onSettings(settings.copy(orientation = nextOrientation(settings.orientation)))
+            },
             onAspect = { aspectOpen = true },
             onToggleTestSignal = { testSignalOn = !testSignalOn },
             onEdit = { enterEdit() },
@@ -1104,6 +1120,7 @@ fun DashboardScreen(
             store = store,
             previewMode = previewMode,
             onOpenConverted = onOpenConverted,
+            onWizardVisibleChange = { conversionOpen = it },
         )
 
         // The never-silently-lose contract's deliberate-exit guard (issue #62):
@@ -1940,6 +1957,7 @@ private fun DashboardEditBubbleLayer(
 private fun BoxScope.DashboardChromeHost(
     visible: Boolean,
     entry: LibraryEntry,
+    orientation: String,
     baselineAspect: Double,
     testSignalOn: Boolean,
     linkState: LinkState,
@@ -1979,7 +1997,7 @@ private fun BoxScope.DashboardChromeHost(
         ChromeBar(
             modifier = Modifier.fillMaxWidth(),
             name = entry.name,
-            orientation = entry.orientation,
+            orientation = orientation,
             aspect = entry.aspect,
             baselineAspect = baselineAspect,
             testSignalOn = testSignalOn,
@@ -2187,6 +2205,8 @@ private fun DashboardSettingsHost(
             activeDefinitionSignature = activeDefinitionSignature,
             unmappedWarningsEnabled = settings.unmappedWarningsEnabled,
             onUnmappedWarnings = { onSettings(settings.copy(unmappedWarningsEnabled = it)) },
+            orientation = settings.orientation,
+            onOrientation = { onSettings(settings.copy(orientation = it)) },
         )
     }
 }

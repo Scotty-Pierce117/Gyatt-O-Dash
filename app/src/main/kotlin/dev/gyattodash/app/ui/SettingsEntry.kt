@@ -148,6 +148,9 @@ internal fun SettingsScreen(
     /** Unmapped-channel warnings (Spec #98 Ticket D), on unless turned off. */
     unmappedWarningsEnabled: Boolean = true,
     onUnmappedWarnings: (Boolean) -> Unit = {},
+    /** The global Orientation setting (Spec #112): sensor | portrait | landscape. */
+    orientation: String = ORIENTATION_SENSOR,
+    onOrientation: (String) -> Unit = {},
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -703,6 +706,35 @@ internal fun SettingsScreen(
                             enabled = dynamicSupported,
                             onCheckedChange = onDynamicColor,
                         )
+                    }
+                    Spacer(Modifier.height(14.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Orientation", style = MaterialTheme.typography.titleSmall)
+                        InfoHint(
+                            title = "Orientation",
+                            detail = "Locks the opened dashboard viewer to portrait or landscape. " +
+                                "Sensor follows the device and the system auto-rotate setting. Edit " +
+                                "mode, full-screen overlays and every other screen follow the sensor.",
+                        )
+                    }
+                    Text(
+                        "Locks the dashboard viewer only.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    val currentOrientation = normalizeOrientationSetting(orientation)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        for (value in ORIENTATION_VALUES) {
+                            SettingsChip(
+                                label = orientationLabel(value),
+                                selected = currentOrientation == value,
+                                onClick = { onOrientation(value) },
+                            )
+                        }
                     }
                 }
 
