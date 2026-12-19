@@ -29,6 +29,7 @@ class SettingsStoreTest {
         assertNull("no adapter means the USB cable", settings.bluetoothAddress)
         assertNull(settings.bluetoothName)
         assertEquals("nothing has warned yet", emptyList<String>(), settings.bluetoothWarned)
+        assertEquals("the dashboard follows the sensor until told otherwise", "sensor", settings.orientation)
         assertEquals(Settings(), settings)
     }
 
@@ -80,6 +81,7 @@ class SettingsStoreTest {
         first.setFrameRate(60)
         first.setPollHz(10)
         first.setDynamicColor(true)
+        first.setOrientation("landscape")
 
         // A new process: a fresh store reads the same file.
         val reloaded = SettingsStore(root).load()
@@ -87,16 +89,94 @@ class SettingsStoreTest {
         assertEquals(60, reloaded.frameRateFps)
         assertEquals(10, reloaded.pollHz)
         assertEquals(true, reloaded.dynamicColor)
+        assertEquals("landscape", reloaded.orientation)
     }
 
     @Test
     fun `a setter keeps the fields it does not touch`() {
         val store = newStore()
-        store.save(Settings(frameRateFps = 45, pollHz = 5, dynamicColor = true))
+        store.save(Settings(frameRateFps = 45, pollHz = 5, dynamicColor = true, orientation = "portrait"))
 
         store.setPollHz(20)
 
-        assertEquals(Settings(frameRateFps = 45, pollHz = 20, dynamicColor = true), store.load())
+        assertEquals(
+            Settings(
+                frameRateFps = 45,
+                pollHz = 20,
+                dynamicColor = true,
+                orientation = "portrait",
+            ),
+            store.load(),
+        )
+    }
+
+    @Test
+    fun `the orientation setting defaults to sensor and survives a restart`() {
+        val root = tmp.newFolder("orientation")
+        val store = SettingsStore(root)
+        assertEquals("sensor", store.load().orientation)
+
+        store.setPollHz(10)
+        store.setOrientation("landscape")
+        assertEquals("landscape", SettingsStore(root).load().orientation)
+        // Choosing an orientation preserves every other setting.
+        assertEquals(10, SettingsStore(root).load().pollHz)
+
+        store.setOrientation("portrait")
+        assertEquals("portrait", SettingsStore(root).load().orientation)
+
+        store.setOrientation("sensor")
+        assertEquals("sensor", SettingsStore(root).load().orientation)
+    }
+
+    @Test
+    fun `an unknown orientation value falls back to sensor when written`() {
+        val root = tmp.newFolder("bad-orientation")
+        val store = SettingsStore(root)
+        store.setOrientation("landscape")
+
+        store.setOrientation("sideways")
+
+        assertEquals("sensor", SettingsStore(root).load().orientation)
+        val text = File(root, "settings.json").readText()
+        assertTrue(
+            "an invalid choice must be healed on write: $text",
+            text.contains("\"orientation\": \"sensor\""),
+        )
+
+        // Direct saves are validated too: the app's settings callback uses save.
+        store.save(Settings(orientation = "diagonal"))
+        assertEquals("sensor", SettingsStore(root).load().orientation)
+        val saved = File(root, "settings.json").readText()
+        assertTrue(saved, saved.contains("\"orientation\": \"sensor\""))
+    }
+
+    @Test
+    fun `an older settings file without orientation decodes as sensor`() {
+        val root = tmp.newFolder("old-orientation-settings")
+        File(root, "settings.json").writeText("""{ "pollHz": 10 }""")
+        assertEquals("sensor", SettingsStore(root).load().orientation)
+    }
+
+    @Test
+    fun `an invalid stored orientation decodes as sensor`() {
+        val root = tmp.newFolder("invalid-stored-orientation")
+        File(root, "settings.json").writeText(
+            """{ "pollHz": 10, "orientation": "sideways" }""",
+        )
+        val loaded = SettingsStore(root).load()
+        assertEquals(10, loaded.pollHz)
+        assertEquals("sensor", loaded.orientation)
+    }
+
+    @Test
+    fun `an explicit sensor choice is written to the file`() {
+        // encodeDefaults keeps the explicit choice on disk like every other field.
+        val root = tmp.newFolder("explicit-orientation")
+        SettingsStore(root).setOrientation("sensor")
+
+        val text = File(root, "settings.json").readText()
+        assertTrue(text, text.contains("\"orientation\": \"sensor\""))
     }
 
     @Test

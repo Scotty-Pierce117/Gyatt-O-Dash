@@ -49,6 +49,12 @@ data class Settings(
      * them permanently across restarts.
      */
     val unmappedWarningsEnabled: Boolean = true,
+    /**
+     * The global Orientation setting (Spec #112, ADR 0010): `sensor` follows
+     * the device, `portrait` and `landscape` lock only the opened dashboard
+     * viewer. Unknown values fall back to `sensor`.
+     */
+    val orientation: String = "sensor",
 )
 
 /**
@@ -73,16 +79,26 @@ class SettingsStore(private val root: File) {
         encodeDefaults = true
     }
 
-    fun load(): Settings = try {
-        if (file.isFile) json.decodeFromString<Settings>(file.readText()) else Settings()
-    } catch (e: Exception) {
-        // A corrupt settings file must not brick the app: defaults win.
-        Settings()
+    fun load(): Settings {
+        val loaded = try {
+            if (file.isFile) json.decodeFromString<Settings>(file.readText()) else Settings()
+        } catch (e: Exception) {
+            // A corrupt settings file must not brick the app: defaults win.
+            Settings()
+        }
+        return loaded.copy(orientation = normalizeOrientationSetting(loaded.orientation))
     }
 
     fun save(settings: Settings) {
+        val clean = settings.copy(
+            orientation = normalizeOrientationSetting(settings.orientation),
+        )
         root.mkdirs()
-        file.writeText(json.encodeToString(Settings.serializer(), settings))
+        file.writeText(json.encodeToString(Settings.serializer(), clean))
+    }
+
+    fun setOrientation(orientation: String) {
+        save(load().copy(orientation = normalizeOrientationSetting(orientation)))
     }
 
     fun setFrameRate(fps: Int?) {
