@@ -466,55 +466,66 @@ private fun PreviewScreen(
                                 .fillMaxHeight()
                                 .padding(start = 4.dp, end = 12.dp, top = 2.dp, bottom = 8.dp),
                         ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
+                            // The header and name field scroll inside their own
+                            // weight so a short landscape window with the
+                            // keyboard open never pushes Back / confirm off
+                            // screen (issue #116 F2). With room they simply
+                            // leave the action row at the bottom as before.
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .weight(1f)
+                                    .verticalScroll(rememberScrollState()),
                             ) {
-                                IconButton(
-                                    onClick = onCancel,
-                                    modifier = Modifier.size(40.dp),
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
                                 ) {
-                                    Icon(
-                                        Icons.AutoMirrored.Filled.ArrowBack,
-                                        contentDescription = "Back",
+                                    IconButton(
+                                        onClick = onCancel,
+                                        modifier = Modifier.size(40.dp),
+                                    ) {
+                                        Icon(
+                                            Icons.AutoMirrored.Filled.ArrowBack,
+                                            contentDescription = "Back",
+                                        )
+                                    }
+                                    Text(
+                                        gaugeName,
+                                        modifier = Modifier.weight(1f),
+                                        style = MaterialTheme.typography.titleMedium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
                                     )
-                                }
-                                Text(
-                                    gaugeName,
-                                    modifier = Modifier.weight(1f),
-                                    style = MaterialTheme.typography.titleMedium,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                infoHint()
-                                if (actions.saveToDevice) {
-                                    IconButton(
-                                        onClick = { saveToDevice() },
-                                        modifier = Modifier.size(40.dp),
-                                    ) {
-                                        Icon(
-                                            painterResource(R.drawable.ic_save),
-                                            contentDescription = "Save to device",
-                                        )
+                                    infoHint()
+                                    if (actions.saveToDevice) {
+                                        IconButton(
+                                            onClick = { saveToDevice() },
+                                            modifier = Modifier.size(40.dp),
+                                        ) {
+                                            Icon(
+                                                painterResource(R.drawable.ic_save),
+                                                contentDescription = "Save to device",
+                                            )
+                                        }
+                                    }
+                                    if (actions.share) {
+                                        IconButton(
+                                            onClick = { shareGauge() },
+                                            modifier = Modifier.size(40.dp),
+                                        ) {
+                                            Icon(
+                                                painterResource(R.drawable.ic_share),
+                                                contentDescription = "Share",
+                                            )
+                                        }
                                     }
                                 }
-                                if (actions.share) {
-                                    IconButton(
-                                        onClick = { shareGauge() },
-                                        modifier = Modifier.size(40.dp),
-                                    ) {
-                                        Icon(
-                                            painterResource(R.drawable.ic_share),
-                                            contentDescription = "Share",
-                                        )
-                                    }
+                                if (!readOnly) {
+                                    Spacer(Modifier.height(2.dp))
+                                    nameField(true)
                                 }
                             }
-                            if (!readOnly) {
-                                Spacer(Modifier.height(2.dp))
-                                nameField(true)
-                            }
-                            Spacer(Modifier.weight(1f))
                             Spacer(Modifier.height(4.dp))
                             actionButtons()
                         }

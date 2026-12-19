@@ -177,6 +177,10 @@ fun DashboardScreen(
     onOpenConverted: (LibraryEntry, DefinitionConversion.ConversionSummary) -> Unit = { _, _ -> },
     /** Non-null while a pasted dashboard is staged for a read-only preview. */
     preview: StagedPreviewUi? = null,
+    /** True while the staged preview shows its Code tab; compact windows dock the card below it. */
+    stagedPreviewShowsCode: Boolean = false,
+    /** The staged-preview host's header/Code layer, drawn above the dashboard and card. */
+    overlayContent: @Composable BoxScope.() -> Unit = {},
 ) {
     val previewMode = preview != null
     val state = rememberDashboardState(
@@ -780,7 +784,24 @@ fun DashboardScreen(
             widthDp = maxWidth.value,
             heightDp = maxHeight.value,
             imeVisible = rememberImeVisible(),
+            readOnly = preview?.readOnly == true,
         )
+        val dockPreviewCard = stagedPreviewDocksCard(
+            compact = previewLayout.compact,
+            showsCode = stagedPreviewShowsCode,
+        ) && preview != null
+        val stagedPreviewUi = preview?.copy(
+            testSignalOn = testSignalOn,
+            onToggleTestSignal = {
+                testSignalOn = PreviewTestSignal.toggled(testSignalOn)
+            },
+        )
+        Column(modifier = Modifier.fillMaxSize()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+            ) {
         DashboardStageSurface(
             // An unreadable layout file shows the existing failure surface
             // instead of silently rendering the unedited fit view.
@@ -844,6 +865,7 @@ fun DashboardScreen(
                 selectedKey = session.selectedKey,
                 frame = frame,
                 gridOn = gridOn,
+                safeInsetTop = safeInsetTop.dp,
                 safeInsetLeft = safeInsetLeft.dp,
                 safeInsetRight = safeInsetRight.dp,
                 onSelect = { session = session.copy(selectedKey = it).normalized() },
@@ -912,6 +934,8 @@ fun DashboardScreen(
                         pickerOpen = false,
                     ).normalized()
                 },
+                safeInsetLeft = safeInsetLeft.dp,
+                safeInsetRight = safeInsetRight.dp,
             )
         }
 
@@ -1015,18 +1039,15 @@ fun DashboardScreen(
             rightInset = safeInsetRight.dp,
         )
 
-        DashboardStagedPreview(
-            preview = preview?.copy(
-                testSignalOn = testSignalOn,
-                onToggleTestSignal = {
-                    testSignalOn = PreviewTestSignal.toggled(testSignalOn)
-                },
-            ),
-            compact = previewLayout.compact,
-            showStatusRow = previewLayout.showCardStatusRow,
-            safeInsetLeft = safeInsetLeft.dp,
-            safeInsetRight = safeInsetRight.dp,
-        )
+        if (!dockPreviewCard) {
+            DashboardStagedPreview(
+                preview = stagedPreviewUi,
+                compact = previewLayout.compact,
+                showStatusRow = previewLayout.showCardStatusRow,
+                safeInsetLeft = safeInsetLeft.dp,
+                safeInsetRight = safeInsetRight.dp,
+            )
+        }
 
         DashboardSettingsHost(
             settingsOpen = settingsOpen,
@@ -1279,6 +1300,26 @@ fun DashboardScreen(
                 onDiscard = { resolveSwitchPrompt(TargetSwitchChoice.Discard) },
                 onStay = { resolveSwitchPrompt(TargetSwitchChoice.Stay) },
             )
+        }
+        overlayContent()
+            }
+            if (dockPreviewCard) {
+                DashboardStagedPreviewCard(
+                    preview = stagedPreviewUi,
+                    compact = previewLayout.compact,
+                    showStatusRow = previewLayout.showCardStatusRow,
+                    safeInsetLeft = safeInsetLeft.dp,
+                    safeInsetRight = safeInsetRight.dp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .imePadding()
+                        .padding(
+                            start = safeInsetLeft.dp + 12.dp,
+                            end = safeInsetRight.dp + 12.dp,
+                            bottom = 12.dp,
+                        ),
+                )
+            }
         }
     }
     }
@@ -2185,6 +2226,7 @@ private fun DashboardEditOverlayLayer(
     selectedKey: String?,
     frame: LayoutRect?,
     gridOn: Boolean,
+    safeInsetTop: Dp,
     safeInsetLeft: Dp,
     safeInsetRight: Dp,
     onSelect: (String?) -> Unit,
@@ -2199,6 +2241,7 @@ private fun DashboardEditOverlayLayer(
         selectedKey = selectedKey,
         frame = frame,
         grid = gridOn,
+        safeInsetTop = safeInsetTop,
         safeInsetLeft = safeInsetLeft,
         safeInsetRight = safeInsetRight,
         onSelect = onSelect,
@@ -2235,6 +2278,8 @@ private fun DashboardEditBubbleLayer(
     onBackground: () -> Unit,
     onAddGauge: () -> Unit,
     onResetAll: () -> Unit,
+    safeInsetLeft: Dp,
+    safeInsetRight: Dp,
 ) {
     EditBubble(
         modifier = Modifier.fillMaxSize(),
@@ -2262,6 +2307,8 @@ private fun DashboardEditBubbleLayer(
         onBackground = onBackground,
         onResetAll = onResetAll,
         onAddGauge = onAddGauge,
+        safeInsetLeft = safeInsetLeft,
+        safeInsetRight = safeInsetRight,
     )
 }
 
@@ -2411,17 +2458,41 @@ private fun BoxScope.DashboardStagedPreview(
     safeInsetLeft: Dp,
     safeInsetRight: Dp,
 ) {
+    DashboardStagedPreviewCard(
+        preview = preview,
+        compact = compact,
+        showStatusRow = showStatusRow,
+        safeInsetLeft = safeInsetLeft,
+        safeInsetRight = safeInsetRight,
+        modifier = Modifier
+            .align(Alignment.BottomCenter)
+            .fillMaxWidth()
+            .imePadding()
+            .padding(
+                start = safeInsetLeft + 12.dp,
+                end = safeInsetRight + 12.dp,
+                bottom = 12.dp,
+            ),
+    )
+}
+
+/**
+ * The Accept / Discard card itself. In normal windows it is the bottom overlay
+ * above the dashboard WebView; in a compact Code tab the host docks this same
+ * card below the code pane in the Column flow instead (issue #116 F1).
+ */
+@Composable
+private fun DashboardStagedPreviewCard(
+    preview: StagedPreviewUi?,
+    compact: Boolean,
+    showStatusRow: Boolean,
+    safeInsetLeft: Dp,
+    safeInsetRight: Dp,
+    modifier: Modifier = Modifier,
+) {
     preview?.let { stagedPreview ->
         androidx.compose.material3.Surface(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .imePadding()
-                .padding(
-                    start = safeInsetLeft + 12.dp,
-                    end = safeInsetRight + 12.dp,
-                    bottom = 12.dp,
-                ),
+            modifier = modifier,
             shape = androidx.compose.foundation.shape.RoundedCornerShape(18.dp),
             color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.96f),
             contentColor = MaterialTheme.colorScheme.onSurface,

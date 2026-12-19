@@ -129,4 +129,48 @@ class EditBubbleTest {
         assertEquals(20f, target.y, 0f)
         assertEquals(Offset(20f, 20f), bubbleCentre(BubbleSpot(0f, 1f), 40f, 40f, 36f))
     }
+
+    // -- Cutout-aware insets (issue #116 F3) ---------------------------------
+
+    private val cutoutInsets = BubbleInsets(left = 84f, right = 36f, top = 36f, bottom = 36f)
+
+    @Test
+    fun `the edge inset adds the safe inset beyond the handle radius and margin`() {
+        assertEquals(36f, bubbleEdgeInset(radiusPx = 28f, marginPx = 8f, safePx = 0f), 0f)
+        assertEquals(84f, bubbleEdgeInset(radiusPx = 28f, marginPx = 8f, safePx = 48f), 0f)
+        assertEquals(36f, bubbleEdgeInset(radiusPx = 28f, marginPx = 8f, safePx = -12f), 0f)
+    }
+
+    @Test
+    fun `the magnet target uses the inset on the edge it lands on`() {
+        // Left side cutout pushes the rail in; the right side keeps its margin.
+        val left = magnetTarget(Offset(40f, 900f), width, height, cutoutInsets)
+        assertEquals(Offset(84f, 900f), left)
+        val right = magnetTarget(Offset(width - 20f, 700f), width, height, cutoutInsets)
+        assertEquals(Offset(width - 36f, 700f), right)
+        // Top and bottom targets clamp the other axis to the inset-aware rail.
+        val top = magnetTarget(Offset(10f, 20f), width, height, cutoutInsets)
+        assertEquals(Offset(84f, 36f), top)
+        val bottom = magnetTarget(Offset(width - 10f, height - 20f), width, height, cutoutInsets)
+        assertEquals(Offset(width - 36f, height - 36f), bottom)
+    }
+
+    @Test
+    fun `the saved spot round-trips on an inset-aware rail`() {
+        val resting = magnetTarget(Offset(30f, 1200f), width, height, cutoutInsets)
+        val spot = spotOf(resting, width, height, cutoutInsets)
+        assertEquals(resting, bubbleCentre(spot, width, height, cutoutInsets))
+
+        val defaultCentre = bubbleCentre(BubbleSpot.DEFAULT, width, height, cutoutInsets)
+        assertEquals(width - 36f, defaultCentre.x, 0f)
+        assertEquals(BubbleSpot.DEFAULT, spotOf(defaultCentre, width, height, cutoutInsets))
+    }
+
+    @Test
+    fun `a drag is clamped to the inset-aware rail`() {
+        val clampedLeft = clampBubbleCentre(Offset(10f, 500f), width, height, cutoutInsets)
+        assertEquals(Offset(84f, 500f), clampedLeft)
+        val clampedRight = clampBubbleCentre(Offset(width - 10f, height), width, height, cutoutInsets)
+        assertEquals(Offset(width - 36f, height - 36f), clampedRight)
+    }
 }

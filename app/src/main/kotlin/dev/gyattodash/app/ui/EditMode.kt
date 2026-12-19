@@ -176,7 +176,8 @@ internal fun EditOverlay(
     frame: LayoutRect? = null,
     /** The persistent 5%/10% grid over the frame (issue #61). Visual only. */
     grid: Boolean = false,
-    /** Landscape cutout / hidden-bar insets for the readout chip only; the frame mapping is full-window. */
+    /** Cutout / hidden-bar insets for the readout chip only; the frame mapping is full-window. */
+    safeInsetTop: Dp = 0.dp,
     safeInsetLeft: Dp = 0.dp,
     safeInsetRight: Dp = 0.dp,
     onSelect: (String?) -> Unit,
@@ -552,7 +553,7 @@ internal fun EditOverlay(
                     .padding(
                         start = safeInsetLeft,
                         end = safeInsetRight,
-                        top = READOUT_TOP,
+                        top = safeInsetTop + READOUT_TOP,
                     ),
                 contentAlignment = Alignment.TopCenter,
             ) {
@@ -588,9 +589,9 @@ internal fun readoutText(rect: LayoutRect, mode: AspectMode? = null): String {
 private const val ANNOUNCE_MS = 2_200L
 
 /**
- * Where the readout chip sits: the top of the edit surface, its own
- * non-draggable chip (issue #63). The bubble may glide past it; the chip never
- * moves.
+ * Where the readout chip sits below the top safe inset: the top of the edit
+ * surface, its own non-draggable chip (issue #63, cutout inset issue #116 F3).
+ * The bubble may glide past it; the chip never moves.
  */
 private val READOUT_TOP = 12.dp
 

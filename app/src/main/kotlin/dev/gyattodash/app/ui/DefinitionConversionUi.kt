@@ -51,6 +51,23 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
 
 /**
+ * The unmapped-channels Info hint body: the first [limit] channel names plus a
+ * "+K more" remainder so a long list never overflows a short landscape window
+ * (issue #116 M4).
+ */
+internal fun unmappedChannelsHintDetail(
+    targetLabel: String,
+    channels: List<String>,
+    limit: Int = 8,
+): String {
+    val shownCount = limit.coerceAtLeast(1).coerceAtMost(channels.size)
+    val shown = channels.take(shownCount).joinToString(", ")
+    val remaining = channels.size - shownCount
+    val suffix = if (remaining > 0) ", +$remaining more" else ""
+    return "Not in $targetLabel: $shown$suffix"
+}
+
+/**
  * Definition conversion trigger, full-screen wizard and unmapped-channels
  * banner for one open dashboard (Spec #98, Ticket D; issue #109). The wizard
  * auto-opens once per session when the entry's linked definition differs from
@@ -230,14 +247,18 @@ internal fun DefinitionConversionHost(
                         )
                         InfoHint(
                             title = "Unmapped channels",
-                            detail = "Not in ${target.label}: " +
-                                unmappedChannels.joinToString(", "),
+                            detail = unmappedChannelsHintDetail(target.label, unmappedChannels),
                         )
                     }
                     Text(
-                        "${unmappedChannels.joinToString(", ")} " +
-                            "${if (unmappedChannels.size == 1) "is" else "are"} not in " +
-                            "the active definition (${target.label}).",
+                        if (unmappedChannels.size == 1) {
+                            "${unmappedChannels.first()} is not in the active definition " +
+                                "(${target.label})."
+                        } else {
+                            "${unmappedChannels.size} channels are not in the active " +
+                                "definition (${target.label}): " +
+                                unmappedChannels.joinToString(", ")
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         modifier = Modifier.padding(top = 4.dp),
                         maxLines = 2,

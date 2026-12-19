@@ -104,15 +104,28 @@ internal fun stagedPreviewLayoutFor(
     widthDp: Float,
     heightDp: Float,
     imeVisible: Boolean,
+    readOnly: Boolean = false,
 ): StagedPreviewLayout {
     val compact = widthDp > heightDp || heightDp < STAGED_PREVIEW_COMPACT_HEIGHT_DP
-    val hideChromeForIme = compact && imeVisible
+    // Only the editable card has a name field, so only it can summon the
+    // keyboard; the read-only variant keeps its status row even if an IME is
+    // somehow reported.
+    val hideChromeForIme = compact && imeVisible && !readOnly
     return StagedPreviewLayout(
         compact = compact,
         showHeader = !hideChromeForIme,
         showCardStatusRow = !hideChromeForIme,
     )
 }
+
+/**
+ * In a compact window the Code tab docks the Accept card below the code pane
+ * in the Column flow instead of overlaying it, so the raw JSON and its toolbar
+ * always stay visible above the card. The Rendered tab keeps the card over the
+ * live dashboard WebView.
+ */
+internal fun stagedPreviewDocksCard(compact: Boolean, showsCode: Boolean): Boolean =
+    compact && showsCode
 
 // -- Dashboard overlay safe-area insets (issue #115 item 4) ------------------
 

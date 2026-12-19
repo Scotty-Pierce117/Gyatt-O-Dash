@@ -109,6 +109,7 @@ internal fun StagedDashboardPreviewHost(
             widthDp = maxWidth.value,
             heightDp = maxHeight.value,
             imeVisible = rememberImeVisible(),
+            readOnly = readOnly,
         )
         DashboardScreen(
             entry = entry,
@@ -133,74 +134,78 @@ internal fun StagedDashboardPreviewHost(
                 messageIsError = messageIsError,
                 readOnly = readOnly,
             ),
+            stagedPreviewShowsCode = tabState.showsCode,
+            overlayContent = {
+                Column(modifier = Modifier.fillMaxSize()) {
+                    if (previewLayout.showHeader) {
+                        if (previewLayout.compact) {
+                            StagedPreviewCompactHeader(
+                                name = headerName,
+                                busy = busy,
+                                tab = tab,
+                                onSelectTab = { next ->
+                                    tabState = StagedPreviewTabs.select(tabState, next)
+                                },
+                                onBack = onDiscard,
+                                onSaveToDevice = onSaveToDevice,
+                                onShare = onShare,
+                            )
+                        } else {
+                            StagedPreviewHeader(
+                                name = headerName,
+                                readOnly = readOnly,
+                                busy = busy,
+                                tab = tab,
+                                onSelectTab = { next ->
+                                    tabState = StagedPreviewTabs.select(tabState, next)
+                                },
+                                onBack = onDiscard,
+                                onSaveToDevice = onSaveToDevice,
+                                onShare = onShare,
+                            )
+                        }
+                    }
+                    if (tabState.showsCode) {
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f)
+                                .pointerInput(Unit) {
+                                    awaitPointerEventScope {
+                                        while (true) {
+                                            awaitPointerEvent()
+                                        }
+                                    }
+                                },
+                            color = MaterialTheme.colorScheme.background,
+                        ) {
+                            PreviewCodePane(
+                                text = rawJson,
+                                collapsed = codeCollapsed,
+                                onToggleCollapse = {
+                                    tabState = StagedPreviewTabs.toggleCodeCollapsed(tabState)
+                                },
+                                onCopy = {
+                                    clipboard.setText(AnnotatedString(rawJson))
+                                    scope.launch {
+                                        snackbarHostState.showSnackbar("Copied JSON.")
+                                    }
+                                },
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .navigationBarsPadding()
+                                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                            )
+                        }
+                    } else {
+                        // Transparent hit-test hole: touches below the header
+                        // reach the live dashboard WebView; the overlay itself
+                        // owns no input.
+                        Spacer(modifier = Modifier.fillMaxWidth().weight(1f))
+                    }
+                }
+            },
         )
-        Column(modifier = Modifier.fillMaxSize()) {
-            if (previewLayout.showHeader) {
-                if (previewLayout.compact) {
-                    StagedPreviewCompactHeader(
-                        name = headerName,
-                        busy = busy,
-                        tab = tab,
-                        onSelectTab = { next ->
-                            tabState = StagedPreviewTabs.select(tabState, next)
-                        },
-                        onBack = onDiscard,
-                        onSaveToDevice = onSaveToDevice,
-                        onShare = onShare,
-                    )
-                } else {
-                    StagedPreviewHeader(
-                        name = headerName,
-                        readOnly = readOnly,
-                        busy = busy,
-                        tab = tab,
-                        onSelectTab = { next ->
-                            tabState = StagedPreviewTabs.select(tabState, next)
-                        },
-                        onBack = onDiscard,
-                        onSaveToDevice = onSaveToDevice,
-                        onShare = onShare,
-                    )
-                }
-            }
-            if (tabState.showsCode) {
-                Surface(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f)
-                        .pointerInput(Unit) {
-                            awaitPointerEventScope {
-                                while (true) {
-                                    awaitPointerEvent()
-                                }
-                            }
-                        },
-                    color = MaterialTheme.colorScheme.background,
-                ) {
-                    PreviewCodePane(
-                        text = rawJson,
-                        collapsed = codeCollapsed,
-                        onToggleCollapse = {
-                            tabState = StagedPreviewTabs.toggleCodeCollapsed(tabState)
-                        },
-                        onCopy = {
-                            clipboard.setText(AnnotatedString(rawJson))
-                            scope.launch {
-                                snackbarHostState.showSnackbar("Copied JSON.")
-                            }
-                        },
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .navigationBarsPadding()
-                            .padding(horizontal = 16.dp, vertical = 8.dp),
-                    )
-                }
-            } else {
-                // Transparent hit-test hole: touches below the header reach the
-                // live dashboard WebView; the overlay itself owns no input.
-                Spacer(modifier = Modifier.fillMaxWidth().weight(1f))
-            }
-        }
         // The dashboard stays composed behind an opaque Code pane, preserving
         // the live WebView and test-signal state across tab switches.
         SnackbarHost(

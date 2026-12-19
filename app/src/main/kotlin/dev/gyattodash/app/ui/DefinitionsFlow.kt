@@ -4,11 +4,17 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.union
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.ScaffoldDefaults
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
@@ -558,6 +564,9 @@ internal fun DefinitionsFlow(
             contentColor = MaterialTheme.colorScheme.onSurface,
         ) {
             Scaffold(
+                contentWindowInsets = ScaffoldDefaults.contentWindowInsets.union(
+                    WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal),
+                ),
                 topBar = {
                     if (showAdd) {
                         DefinitionsTopBar(title = "Add definitions", onBack = { showAdd = false })

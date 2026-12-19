@@ -160,6 +160,36 @@ class OrientationLayoutTest {
         assertFalse(shortIme.showCardStatusRow)
     }
 
+    @Test
+    fun `staged preview docks the Accept card below the code pane only in compact landscape`() {
+        assertTrue(stagedPreviewDocksCard(compact = true, showsCode = true))
+        assertFalse(stagedPreviewDocksCard(compact = true, showsCode = false))
+        assertFalse(stagedPreviewDocksCard(compact = false, showsCode = true))
+        assertFalse(stagedPreviewDocksCard(compact = false, showsCode = false))
+    }
+
+    @Test
+    fun `read-only staged preview keeps its status row even if IME is reported`() {
+        val readOnly = stagedPreviewLayoutFor(
+            widthDp = 891f,
+            heightDp = 411f,
+            imeVisible = true,
+            readOnly = true,
+        )
+        assertTrue(readOnly.compact)
+        assertTrue(readOnly.showCardStatusRow)
+        assertTrue(readOnly.showHeader)
+
+        // The editable preview still steps aside for the landscape keyboard.
+        val editable = stagedPreviewLayoutFor(
+            widthDp = 891f,
+            heightDp = 411f,
+            imeVisible = true,
+            readOnly = false,
+        )
+        assertFalse(editable.showCardStatusRow)
+    }
+
     // -- Dashboard safe insets -----------------------------------------------
 
     @Test

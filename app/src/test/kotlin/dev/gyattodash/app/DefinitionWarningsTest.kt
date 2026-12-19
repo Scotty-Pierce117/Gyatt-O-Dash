@@ -22,6 +22,23 @@ import org.junit.Test
  */
 class DefinitionWarningsTest {
 
+    @Test
+    fun `the unmapped channels hint caps the list and reports the remainder`() {
+        val names = listOf("a", "b", "c", "d", "e")
+        assertEquals(
+            "Not in MS3: a, b, c, +2 more",
+            unmappedChannelsHintDetail("MS3", names, limit = 3),
+        )
+        assertEquals(
+            "Not in MS3: a, b",
+            unmappedChannelsHintDetail("MS3", listOf("a", "b"), limit = 3),
+        )
+        assertEquals(
+            "Not in MS3: a, +4 more",
+            unmappedChannelsHintDetail("MS3", names, limit = 1),
+        )
+    }
+
     private fun channel(name: String) = ChannelEntry(
         name = name,
         source = EntrySource.raw,

@@ -102,30 +102,67 @@ internal data class BubbleSpot(val x: Float, val y: Float) {
 }
 
 /**
- * The rail a bubble centre may travel along one axis: [inset] from each edge,
- * and the middle when the surface is too small for both margins.
+ * The per-edge centre insets of the Edit bubble's travel rails. Each edge
+ * carries the handle's radius plus its visual margin, and a side display
+ * cutout adds its safe inset on top so the handle never rests under it
+ * (issue #116 F3).
  */
-private fun rail(size: Float, inset: Float): ClosedFloatingPointRange<Float> {
+internal data class BubbleInsets(
+    val left: Float,
+    val right: Float,
+    val top: Float,
+    val bottom: Float,
+) {
+    companion object {
+        fun symmetric(inset: Float) = BubbleInsets(inset, inset, inset, inset)
+    }
+}
+
+/** One edge's centre inset: the handle radius, its margin, and the safe inset beyond them. */
+internal fun bubbleEdgeInset(radiusPx: Float, marginPx: Float, safePx: Float): Float =
+    radiusPx + marginPx + safePx.coerceAtLeast(0f)
+
+/**
+ * The rail a bubble centre may travel along one axis: [startInset] from the
+ * start edge and [endInset] from the end edge, and the middle when the surface
+ * is too small for both margins.
+ */
+private fun rail(
+    size: Float,
+    startInset: Float,
+    endInset: Float,
+): ClosedFloatingPointRange<Float> {
     val half = size / 2f
-    val start = inset.coerceIn(0f, half)
-    val end = (size - inset).coerceAtLeast(half)
+    val start = startInset.coerceIn(0f, half)
+    val end = (size - endInset).coerceAtLeast(half)
     return start..end
 }
+
+private fun xRail(width: Float, insets: BubbleInsets): ClosedFloatingPointRange<Float> =
+    rail(width.coerceAtLeast(1f), insets.left, insets.right)
+
+private fun yRail(height: Float, insets: BubbleInsets): ClosedFloatingPointRange<Float> =
+    rail(height.coerceAtLeast(1f), insets.top, insets.bottom)
 
 /**
  * The edge magnet's one decision (issue #63): a release anywhere becomes a
  * resting spot on the nearest screen edge.
  *
  * Distance is measured from the handle's centre to each edge, so the answer is
- * independent of the handle's size; [inset] is how far that centre stays from
+ * independent of the handle's size; [insets] is how far that centre stays from
  * the edge it lands on. Ties go left, then right, then top, then bottom, so a
  * release in the exact middle is deterministic instead of device-dependent.
  */
-internal fun magnetTarget(centre: Offset, width: Float, height: Float, inset: Float): Offset {
+internal fun magnetTarget(
+    centre: Offset,
+    width: Float,
+    height: Float,
+    insets: BubbleInsets,
+): Offset {
     val w = width.coerceAtLeast(1f)
     val h = height.coerceAtLeast(1f)
-    val xRail = rail(w, inset)
-    val yRail = rail(h, inset)
+    val xRail = xRail(w, insets)
+    val yRail = yRail(h, insets)
     val nearest = when {
         centre.x <= w - centre.x && centre.x <= centre.y && centre.x <= h - centre.y -> Edge.Left
         w - centre.x <= centre.y && w - centre.x <= h - centre.y -> Edge.Right
@@ -140,15 +177,23 @@ internal fun magnetTarget(centre: Offset, width: Float, height: Float, inset: Fl
     }
 }
 
+internal fun magnetTarget(centre: Offset, width: Float, height: Float, inset: Float): Offset =
+    magnetTarget(centre, width, height, BubbleInsets.symmetric(inset))
+
 private enum class Edge { Left, Right, Top, Bottom }
 
 /**
  * A bubble centre as the fraction of its rail that [BubbleSpot] stores; the
  * inverse of [bubbleCentre], so a position survives a recreation unchanged.
  */
-internal fun spotOf(centre: Offset, width: Float, height: Float, inset: Float): BubbleSpot {
-    val xRail = rail(width.coerceAtLeast(1f), inset)
-    val yRail = rail(height.coerceAtLeast(1f), inset)
+internal fun spotOf(
+    centre: Offset,
+    width: Float,
+    height: Float,
+    insets: BubbleInsets,
+): BubbleSpot {
+    val xRail = xRail(width, insets)
+    val yRail = yRail(height, insets)
     fun fraction(value: Float, rail: ClosedFloatingPointRange<Float>): Float {
         val span = rail.endInclusive - rail.start
         if (span <= 0f) return 0.5f
@@ -157,21 +202,36 @@ internal fun spotOf(centre: Offset, width: Float, height: Float, inset: Float): 
     return BubbleSpot(fraction(centre.x, xRail), fraction(centre.y, yRail))
 }
 
+internal fun spotOf(centre: Offset, width: Float, height: Float, inset: Float): BubbleSpot =
+    spotOf(centre, width, height, BubbleInsets.symmetric(inset))
+
 /** The pixel centre a saved [spot] names on a surface of this size. */
-internal fun bubbleCentre(spot: BubbleSpot, width: Float, height: Float, inset: Float): Offset {
-    val xRail = rail(width.coerceAtLeast(1f), inset)
-    val yRail = rail(height.coerceAtLeast(1f), inset)
+internal fun bubbleCentre(
+    spot: BubbleSpot,
+    width: Float,
+    height: Float,
+    insets: BubbleInsets,
+): Offset {
+    val xRail = xRail(width, insets)
+    val yRail = yRail(height, insets)
     fun on(rail: ClosedFloatingPointRange<Float>, fraction: Float): Float =
         rail.start + (rail.endInclusive - rail.start) * fraction.coerceIn(0f, 1f)
     return Offset(on(xRail, spot.x), on(yRail, spot.y))
 }
 
+internal fun bubbleCentre(spot: BubbleSpot, width: Float, height: Float, inset: Float): Offset =
+    bubbleCentre(spot, width, height, BubbleInsets.symmetric(inset))
+
 /** A drag or a magnet target kept on the surface instead of off it. */
-private fun clampCentre(centre: Offset, width: Float, height: Float, inset: Float): Offset =
-    Offset(
-        centre.x.coerceIn(rail(width.coerceAtLeast(1f), inset)),
-        centre.y.coerceIn(rail(height.coerceAtLeast(1f), inset)),
-    )
+internal fun clampBubbleCentre(
+    centre: Offset,
+    width: Float,
+    height: Float,
+    insets: BubbleInsets,
+): Offset = Offset(
+    centre.x.coerceIn(xRail(width, insets)),
+    centre.y.coerceIn(yRail(height, insets)),
+)
 
 /** A range's clamped value, tolerant of a panel larger than the screen. */
 private fun clampTo(value: Float, start: Float, end: Float): Float =
@@ -252,12 +312,22 @@ internal fun EditBubble(
     onResetAll: () -> Unit,
     /** Opens the Add-gauge palette: the phone's way to add a gauge (#65). */
     onAddGauge: () -> Unit,
+    /** Side display-cutout / hidden-bar safe insets the handle and panel must clear (issue #116 F3). */
+    safeInsetLeft: Dp = 0.dp,
+    safeInsetRight: Dp = 0.dp,
 ) {
     val density = LocalDensity.current
     val handlePx = with(density) { BUBBLE_SIZE.toPx() }
     val radiusPx = handlePx / 2f
     val marginPx = with(density) { BUBBLE_EDGE_MARGIN.toPx() }
-    val insetPx = radiusPx + marginPx
+    val safeLeftPx = with(density) { safeInsetLeft.toPx() }
+    val safeRightPx = with(density) { safeInsetRight.toPx() }
+    val insets = BubbleInsets(
+        left = bubbleEdgeInset(radiusPx, marginPx, safeLeftPx),
+        right = bubbleEdgeInset(radiusPx, marginPx, safeRightPx),
+        top = radiusPx + marginPx,
+        bottom = radiusPx + marginPx,
+    )
     val gapPx = with(density) { BUBBLE_GAP.toPx() }
     val latestSpot = rememberUpdatedState(spot)
 
@@ -271,14 +341,15 @@ internal fun EditBubble(
     var placed by remember { mutableStateOf(false) }
 
     // A recreation, a rotation, or the first layout re-reads the saved spot;
-    // the size is the only thing that changes how a fraction maps to pixels.
-    LaunchedEffect(size) {
+    // the size and the cutout insets are what change how a fraction maps to
+    // pixels.
+    LaunchedEffect(size, insets) {
         if (size.width <= 0 || size.height <= 0) return@LaunchedEffect
         centre = bubbleCentre(
             latestSpot.value,
             size.width.toFloat(),
             size.height.toFloat(),
-            insetPx,
+            insets,
         )
         placed = true
     }
@@ -304,7 +375,7 @@ internal fun EditBubble(
         }
         centre = target
         magnetTo = null
-        onSpot(spotOf(target, size.width.toFloat(), size.height.toFloat(), insetPx))
+        onSpot(spotOf(target, size.width.toFloat(), size.height.toFloat(), insets))
     }
 
     val colour = MaterialTheme.colorScheme
@@ -315,8 +386,10 @@ internal fun EditBubble(
             val height = size.height.toFloat()
 
             val measured = panelSize.width > 0 && panelSize.height > 0
+            val panelLeft = marginPx + safeLeftPx.coerceAtLeast(0f)
+            val panelRight = marginPx + safeRightPx.coerceAtLeast(0f)
             val availableForPanel = (
-                width - 2f * marginPx - 2f * radiusPx - gapPx
+                width - panelLeft - panelRight - 2f * radiusPx - gapPx
                 ).coerceAtLeast(with(density) { BUBBLE_PANEL_MIN_WIDTH.toPx() })
             val panelWidth = if (measured) {
                 panelSize.width.toFloat()
@@ -345,7 +418,7 @@ internal fun EditBubble(
                 centre.x + radiusPx + gapPx
             }
             val rawY = centre.y - panelHeight / 2f
-            val panelX = clampTo(rawX, marginPx, width - panelWidth - marginPx)
+            val panelX = clampTo(rawX, panelLeft, width - panelWidth - panelRight)
             val panelY = clampTo(rawY, marginPx, height - panelHeight - marginPx)
             val panelOrigin = TransformOrigin(if (opensLeft) 1f else 0f, 0.5f)
             val handleContainer by animateColorAsState(
@@ -435,7 +508,7 @@ internal fun EditBubble(
                     // read the lift as a tap. A slop-sized wobble is still a
                     // tap, which is what expands the panel.
                     .clickable { onExpandedChange(!expanded) }
-                    .pointerInput(insetPx) {
+                    .pointerInput(insets) {
                         detectDragGestures(
                             onDragStart = {
                                 // A moving panel would be a second thing under
@@ -445,11 +518,11 @@ internal fun EditBubble(
                             },
                             onDrag = { change, amount ->
                                 change.consume()
-                                centre = clampCentre(
+                                centre = clampBubbleCentre(
                                     centre + amount,
                                     size.width.toFloat(),
                                     size.height.toFloat(),
-                                    insetPx,
+                                    insets,
                                 )
                             },
                             onDragEnd = {
@@ -457,7 +530,7 @@ internal fun EditBubble(
                                     centre,
                                     size.width.toFloat(),
                                     size.height.toFloat(),
-                                    insetPx,
+                                    insets,
                                 )
                             },
                             onDragCancel = {
@@ -465,7 +538,7 @@ internal fun EditBubble(
                                     centre,
                                     size.width.toFloat(),
                                     size.height.toFloat(),
-                                    insetPx,
+                                    insets,
                                 )
                             },
                         )

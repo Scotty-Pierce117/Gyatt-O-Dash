@@ -657,7 +657,11 @@ internal fun GaugeEditorSheet(
                 }
             },
             confirmButton = {
-                Row(horizontalArrangement = Arrangement.End) {
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
                     TextButton(onClick = { paletteChoice = false }) { Text("Cancel") }
                     TextButton(
                         onClick = {
@@ -913,15 +917,29 @@ internal fun GroupEditorSheet(
         sheetState = sheetState,
         showCloseButton = false,
     ) {
-        Column(
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
                 .fillMaxHeight(),
         ) {
+            // Same compact-header treatment as GaugeEditorSheet (issue #116 M2):
+            // a short landscape sheet with the keyboard open collapses the
+            // group title to one line so the scroll body and Done/Apply row keep
+            // usable height.
+            val compactSheet = compactSurfaceFor(
+                widthDp = maxWidth.value,
+                heightDp = maxHeight.value,
+                imeVisible = rememberImeVisible(),
+            )
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .fillMaxHeight(),
+            ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 20.dp, end = 8.dp, top = 4.dp),
+                    .padding(start = 20.dp, end = 8.dp, top = if (compactSheet) 0.dp else 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(modifier = Modifier.weight(1f)) {
@@ -929,8 +947,12 @@ internal fun GroupEditorSheet(
                         Text(
                             "Group · ${group.id}",
                             modifier = Modifier.weight(1f),
-                            style = MaterialTheme.typography.headlineSmall,
-                            maxLines = 2,
+                            style = if (compactSheet) {
+                                MaterialTheme.typography.titleLarge
+                            } else {
+                                MaterialTheme.typography.headlineSmall
+                            },
+                            maxLines = if (compactSheet) 1 else 2,
                             overflow = TextOverflow.Ellipsis,
                         )
                         InfoHint(
@@ -940,12 +962,14 @@ internal fun GroupEditorSheet(
                                 "applies to every member's zone motion.",
                         )
                     }
-                    Spacer(Modifier.height(2.dp))
+                    if (!compactSheet) Spacer(Modifier.height(2.dp))
                     Text(
                         "Channel ${group.channel} · ${group.memberCount} " +
                             if (group.memberCount == 1) "member" else "members",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = if (compactSheet) 1 else Int.MAX_VALUE,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
                 TextButton(onClick = dismiss) {
@@ -1054,6 +1078,7 @@ internal fun GroupEditorSheet(
                 TextButton(onClick = onDismiss) { Text("Back to gauge") }
                 Spacer(Modifier.width(8.dp))
                 Button(onClick = { apply() }) { Text("Apply group") }
+            }
             }
         }
     }

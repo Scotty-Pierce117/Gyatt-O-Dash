@@ -23,10 +23,15 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.isImeVisible
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Settings
@@ -35,6 +40,7 @@ import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarDefaults
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarDuration
@@ -1173,7 +1179,11 @@ internal fun App(
                         animationSpec = tween(durationMillis = 170, easing = FastOutLinearInEasing),
                     ) + fadeOut(tween(durationMillis = 120)),
                 ) {
-                    NavigationBar {
+                    NavigationBar(
+                        windowInsets = NavigationBarDefaults.windowInsets.union(
+                            WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal),
+                        ),
+                    ) {
                         NavigationBarItem(
                             selected = selectedTab == AppTab.AI,
                             onClick = {
@@ -1231,11 +1241,17 @@ internal fun App(
                         animationSpec = tween(durationMillis = 160, easing = FastOutLinearInEasing),
                     ),
                 ) {
-                    ExtendedFloatingActionButton(
-                        onClick = { if (storeReady) newDashboardOpen = true },
-                        icon = { Icon(Icons.Filled.Add, contentDescription = null) },
-                        text = { Text("New dashboard") },
-                    )
+                    Box(
+                        modifier = Modifier.windowInsetsPadding(
+                            WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal),
+                        ),
+                    ) {
+                        ExtendedFloatingActionButton(
+                            onClick = { if (storeReady) newDashboardOpen = true },
+                            icon = { Icon(Icons.Filled.Add, contentDescription = null) },
+                            text = { Text("New dashboard") },
+                        )
+                    }
                 }
             },
             // Material 3's SnackbarHost already wraps snackbar content in
