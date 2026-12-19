@@ -2,12 +2,21 @@ package dev.gyattodash.app
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -91,11 +100,16 @@ internal fun StagedDashboardPreviewHost(
     val tab = tabState.tab
     val codeCollapsed = tabState.codeCollapsed
 
-    Box(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background),
     ) {
+        val previewLayout = stagedPreviewLayoutFor(
+            widthDp = maxWidth.value,
+            heightDp = maxHeight.value,
+            imeVisible = rememberImeVisible(),
+        )
         DashboardScreen(
             entry = entry,
             bundle = bundle,
@@ -121,18 +135,34 @@ internal fun StagedDashboardPreviewHost(
             ),
         )
         Column(modifier = Modifier.fillMaxSize()) {
-            StagedPreviewHeader(
-                name = headerName,
-                readOnly = readOnly,
-                busy = busy,
-                tab = tab,
-                onSelectTab = { next ->
-                    tabState = StagedPreviewTabs.select(tabState, next)
-                },
-                onBack = onDiscard,
-                onSaveToDevice = onSaveToDevice,
-                onShare = onShare,
-            )
+            if (previewLayout.showHeader) {
+                if (previewLayout.compact) {
+                    StagedPreviewCompactHeader(
+                        name = headerName,
+                        busy = busy,
+                        tab = tab,
+                        onSelectTab = { next ->
+                            tabState = StagedPreviewTabs.select(tabState, next)
+                        },
+                        onBack = onDiscard,
+                        onSaveToDevice = onSaveToDevice,
+                        onShare = onShare,
+                    )
+                } else {
+                    StagedPreviewHeader(
+                        name = headerName,
+                        readOnly = readOnly,
+                        busy = busy,
+                        tab = tab,
+                        onSelectTab = { next ->
+                            tabState = StagedPreviewTabs.select(tabState, next)
+                        },
+                        onBack = onDiscard,
+                        onSaveToDevice = onSaveToDevice,
+                        onShare = onShare,
+                    )
+                }
+            }
             if (tabState.showsCode) {
                 Surface(
                     modifier = Modifier
@@ -272,6 +302,91 @@ private fun StagedPreviewHeader(
                     onClick = { onSelectTab(item) },
                     text = { Text(item.label) },
                 )
+            }
+        }
+    }
+}
+
+/**
+ * The compact single-row header for landscape and short staged-preview
+ * windows: Back, title, the Rendered / Code tabs and Save to device / Share
+ * share one 48 dp row so the live preview and bottom Accept card keep the
+ * remaining height.
+ */
+@Composable
+private fun StagedPreviewCompactHeader(
+    name: String,
+    busy: Boolean,
+    tab: PreviewTab,
+    onSelectTab: (PreviewTab) -> Unit,
+    onBack: () -> Unit,
+    onSaveToDevice: (() -> Unit)?,
+    onShare: (() -> Unit)?,
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        color = MaterialTheme.colorScheme.surface,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .statusBarsPadding()
+                .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
+                .padding(horizontal = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconButton(onClick = onBack, enabled = !busy) {
+                Icon(
+                    Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = "Back to chat",
+                )
+            }
+            Text(
+                name,
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(horizontal = 4.dp),
+                style = MaterialTheme.typography.titleMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Box(modifier = Modifier.width(200.dp)) {
+                TabRow(
+                    selectedTabIndex = tab.ordinal,
+                    containerColor = MaterialTheme.colorScheme.surface,
+                    contentColor = MaterialTheme.colorScheme.onSurface,
+                ) {
+                    PreviewTab.entries.forEach { item ->
+                        Tab(
+                            selected = tab == item,
+                            onClick = { onSelectTab(item) },
+                            text = {
+                                Text(
+                                    item.label,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            },
+                        )
+                    }
+                }
+            }
+            if (onSaveToDevice != null) {
+                IconButton(onClick = onSaveToDevice, enabled = !busy) {
+                    Icon(
+                        painterResource(R.drawable.ic_save),
+                        contentDescription = "Save to device",
+                    )
+                }
+            }
+            if (onShare != null) {
+                IconButton(onClick = onShare, enabled = !busy) {
+                    Icon(
+                        painterResource(R.drawable.ic_share),
+                        contentDescription = "Share",
+                    )
+                }
             }
         }
     }

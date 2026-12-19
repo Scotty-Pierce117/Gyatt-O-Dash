@@ -71,6 +71,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -178,6 +179,9 @@ internal fun EditOverlay(
     frame: LayoutRect? = null,
     /** The persistent 5%/10% grid over the frame (issue #61). Visual only. */
     grid: Boolean = false,
+    /** Landscape cutout / hidden-bar insets for the readout chip only; the frame mapping is full-window. */
+    safeInsetLeft: Dp = 0.dp,
+    safeInsetRight: Dp = 0.dp,
     onSelect: (String?) -> Unit,
     onOpenEditor: (PlacedInstance) -> Unit,
     onManipulating: (Boolean) -> Unit,
@@ -545,16 +549,25 @@ internal fun EditOverlay(
             else -> null
         }
         liveRect?.let { rect ->
-            Text(
-                readoutText(rect, mode),
+            Box(
                 modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .padding(top = READOUT_TOP)
-                    .background(chipColor, RoundedCornerShape(8.dp))
-                    .padding(horizontal = 10.dp, vertical = 4.dp),
-                style = MaterialTheme.typography.labelMedium,
-                fontFamily = FontFamily.Monospace,
-            )
+                    .fillMaxWidth()
+                    .padding(
+                        start = safeInsetLeft,
+                        end = safeInsetRight,
+                        top = READOUT_TOP,
+                    ),
+                contentAlignment = Alignment.TopCenter,
+            ) {
+                Text(
+                    readoutText(rect, mode),
+                    modifier = Modifier
+                        .background(chipColor, RoundedCornerShape(8.dp))
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                    style = MaterialTheme.typography.labelMedium,
+                    fontFamily = FontFamily.Monospace,
+                )
+            }
         }
     }
 }

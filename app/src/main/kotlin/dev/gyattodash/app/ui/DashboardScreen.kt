@@ -30,13 +30,17 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
@@ -61,6 +65,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
@@ -696,7 +702,11 @@ fun DashboardScreen(
         }
     }
 
-    DashboardWindowEffects(onSafeInsetTop = { safeInsetTop = it })
+    DashboardWindowEffects { insets ->
+        safeInsetTop = insets.topCssPx
+        safeInsetLeft = insets.leftCssPx
+        safeInsetRight = insets.rightCssPx
+    }
 
     // Back's route in one place: settings, then the unsaved-changes warning,
     // then an edit sheet, then an open Edit bubble, then the edit surface,
@@ -753,7 +763,12 @@ fun DashboardScreen(
         }
     }
 
-    Box(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+    BoxWithConstraints(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+        val previewLayout = stagedPreviewLayoutFor(
+            widthDp = maxWidth.value,
+            heightDp = maxHeight.value,
+            imeVisible = rememberImeVisible(),
+        )
         DashboardStageSurface(
             bundleJson = bundleJson,
             bundle = bundle,
@@ -815,6 +830,8 @@ fun DashboardScreen(
                 selectedKey = session.selectedKey,
                 frame = frame,
                 gridOn = gridOn,
+                safeInsetLeft = safeInsetLeft.dp,
+                safeInsetRight = safeInsetRight.dp,
                 onSelect = { session = session.copy(selectedKey = it).normalized() },
                 onOpenEditor = {
                     // A body hold selects the gauge it opens (issue #60).
@@ -901,6 +918,8 @@ fun DashboardScreen(
             currentPage = currentPage,
             moreOpen = moreOpen,
             topInset = safeInsetTop.dp,
+            leftInset = safeInsetLeft.dp,
+            rightInset = safeInsetRight.dp,
             onMoreOpenChange = { moreOpen = it },
             onBack = { leaveDashboard() },
             onOrientation = {
@@ -973,15 +992,24 @@ fun DashboardScreen(
             )
         }
 
-        DashboardStatusStrips(sensorHint = sensorHint, error = error)
+        DashboardStatusStrips(
+            sensorHint = sensorHint,
+            error = error,
+            leftInset = safeInsetLeft.dp,
+            rightInset = safeInsetRight.dp,
+        )
 
         DashboardStagedPreview(
-            preview?.copy(
+            preview = preview?.copy(
                 testSignalOn = testSignalOn,
                 onToggleTestSignal = {
                     testSignalOn = PreviewTestSignal.toggled(testSignalOn)
                 },
             ),
+            compact = previewLayout.compact,
+            showStatusRow = previewLayout.showCardStatusRow,
+            safeInsetLeft = safeInsetLeft.dp,
+            safeInsetRight = safeInsetRight.dp,
         )
 
         DashboardSettingsHost(
@@ -1302,6 +1330,11 @@ private class DashboardState(
     // The top system inset in CSS pixels (issue #67): the region Android owns
     // for its transient bars; a swipe starting there never opens app chrome.
     var safeInsetTop by mutableStateOf(0f)
+    // Landscape display-cutout / hidden-bar insets in CSS pixels (issue #115):
+    // chrome overlays inset from the sides while the page frame stays the full
+    // window so the host's fit and the edit mapping are unchanged.
+    var safeInsetLeft by mutableStateOf(0f)
+    var safeInsetRight by mutableStateOf(0f)
     val idleState = MutableStateFlow<LinkState>(LinkState.Idle)
     var serviceStarted by mutableStateOf(false)
     // Whether a USB serial adapter is plugged in right now; the Connect button
@@ -2143,6 +2176,8 @@ private fun DashboardEditOverlayLayer(
     selectedKey: String?,
     frame: LayoutRect?,
     gridOn: Boolean,
+    safeInsetLeft: Dp,
+    safeInsetRight: Dp,
     onSelect: (String?) -> Unit,
     onOpenEditor: (PlacedInstance) -> Unit,
     onManipulating: (Boolean) -> Unit,
@@ -2155,6 +2190,8 @@ private fun DashboardEditOverlayLayer(
         selectedKey = selectedKey,
         frame = frame,
         grid = gridOn,
+        safeInsetLeft = safeInsetLeft,
+        safeInsetRight = safeInsetRight,
         onSelect = onSelect,
         onOpenEditor = onOpenEditor,
         onManipulating = onManipulating,
@@ -2237,6 +2274,8 @@ private fun BoxScope.DashboardChromeHost(
     currentPage: Int,
     moreOpen: Boolean,
     topInset: androidx.compose.ui.unit.Dp,
+    leftInset: androidx.compose.ui.unit.Dp,
+    rightInset: androidx.compose.ui.unit.Dp,
     onMoreOpenChange: (Boolean) -> Unit,
     onBack: () -> Unit,
     onOrientation: () -> Unit,
@@ -2263,7 +2302,9 @@ private fun BoxScope.DashboardChromeHost(
         ) + fadeOut(tween(durationMillis = 140)),
     ) {
         ChromeBar(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = leftInset, end = rightInset),
             name = entry.name,
             orientation = orientation,
             layoutOrientation = layoutOrientation,
@@ -2297,11 +2338,17 @@ private fun BoxScope.DashboardChromeHost(
 }
 
 @Composable
-private fun BoxScope.DashboardStatusStrips(sensorHint: String?, error: String?) {
+private fun BoxScope.DashboardStatusStrips(
+    sensorHint: String?,
+    error: String?,
+    leftInset: Dp,
+    rightInset: Dp,
+) {
     Column(
         modifier = Modifier
             .align(Alignment.BottomCenter)
             .fillMaxWidth()
+            .padding(start = leftInset, end = rightInset)
             .padding(bottom = 8.dp),
     ) {
         AnimatedStatusStrip(
@@ -2346,41 +2393,62 @@ private fun AnimatedStatusStrip(text: String?, container: Color, content: Color)
 }
 
 @Composable
-private fun BoxScope.DashboardStagedPreview(preview: StagedPreviewUi?) {
+private fun BoxScope.DashboardStagedPreview(
+    preview: StagedPreviewUi?,
+    compact: Boolean,
+    showStatusRow: Boolean,
+    safeInsetLeft: Dp,
+    safeInsetRight: Dp,
+) {
     preview?.let { stagedPreview ->
         androidx.compose.material3.Surface(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
-                .padding(12.dp),
+                .imePadding()
+                .padding(
+                    start = safeInsetLeft + 12.dp,
+                    end = safeInsetRight + 12.dp,
+                    bottom = 12.dp,
+                ),
             shape = androidx.compose.foundation.shape.RoundedCornerShape(18.dp),
             color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.96f),
             contentColor = MaterialTheme.colorScheme.onSurface,
             tonalElevation = 4.dp,
         ) {
-            Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        if (stagedPreview.readOnly) {
-                            "Preview — read-only, not in the library"
-                        } else {
-                            "Preview — not in the library yet"
-                        },
-                        style = MaterialTheme.typography.titleSmall,
-                        modifier = Modifier.weight(1f),
-                    )
-                    if (stagedPreview.onToggleTestSignal != null) {
-                        FilterChip(
-                            selected = stagedPreview.testSignalOn,
-                            onClick = {
-                                stagedPreview.onToggleTestSignal?.invoke()
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(
+                        horizontal = if (compact) 12.dp else 14.dp,
+                        vertical = if (compact) 8.dp else 10.dp,
+                    ),
+            ) {
+                if (showStatusRow) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            if (stagedPreview.readOnly) {
+                                "Preview — read-only, not in the library"
+                            } else {
+                                "Preview — not in the library yet"
                             },
-                            enabled = !stagedPreview.busy,
-                            label = { Text("Test signal") },
+                            style = MaterialTheme.typography.titleSmall,
+                            modifier = Modifier.weight(1f),
                         )
+                        if (stagedPreview.onToggleTestSignal != null) {
+                            FilterChip(
+                                selected = stagedPreview.testSignalOn,
+                                onClick = {
+                                    stagedPreview.onToggleTestSignal?.invoke()
+                                },
+                                enabled = !stagedPreview.busy,
+                                label = { Text("Test signal") },
+                            )
+                        }
                     }
                 }
                 val warnings = dev.gyattodash.app.DashboardPasteUi.warningSummary(
@@ -2394,6 +2462,8 @@ private fun BoxScope.DashboardStagedPreview(preview: StagedPreviewUi?) {
                     } else {
                         MaterialTheme.colorScheme.tertiary
                     },
+                    maxLines = if (compact) 1 else Int.MAX_VALUE,
+                    overflow = TextOverflow.Ellipsis,
                 )
                 stagedPreview.message?.let { message ->
                     Text(
@@ -2414,7 +2484,9 @@ private fun BoxScope.DashboardStagedPreview(preview: StagedPreviewUi?) {
                     OutlinedTextField(
                         value = stagedPreview.editableName,
                         onValueChange = stagedPreview.onEditableNameChange,
-                        modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = if (compact) 4.dp else 6.dp),
                         singleLine = true,
                         enabled = !stagedPreview.busy,
                         label = { Text("Name") },
@@ -2422,8 +2494,11 @@ private fun BoxScope.DashboardStagedPreview(preview: StagedPreviewUi?) {
                 }
                 if (!stagedPreview.readOnly) {
                     Row(
-                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = if (compact) 6.dp else 8.dp),
                         horizontalArrangement = Arrangement.End,
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
                         OutlinedButton(
                             enabled = !stagedPreview.busy,
@@ -2914,10 +2989,12 @@ internal fun discardGaugeTexts(
 
 /** Hides the system bars and keeps the screen on — only while a dash is open. */
 @Composable
-private fun DashboardWindowEffects(onSafeInsetTop: (Float) -> Unit = {}) {
+private fun DashboardWindowEffects(
+    onSafeInsets: (DashboardSafeInsets) -> Unit = {},
+) {
     val context = LocalContext.current
     val density = LocalDensity.current.density
-    val latestSafeInset = rememberUpdatedState(onSafeInsetTop)
+    val latestSafeInsets = rememberUpdatedState(onSafeInsets)
     DisposableEffect(Unit) {
         val activity = context.findActivity()
         val window = activity?.window
@@ -2935,19 +3012,29 @@ private fun DashboardWindowEffects(onSafeInsetTop: (Float) -> Unit = {}) {
                 WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
             // The hidden bars' own insets still describe Android's swipe zone
             // (issue #67): status bars ignoring visibility plus any top cutout.
+            // Side bars/cutouts (issue #115) inset chrome overlays in landscape
+            // without changing the host's page frame.
             ViewCompat.setOnApplyWindowInsetsListener(decor) { _, insets ->
                 val bars = insets.getInsetsIgnoringVisibility(WindowInsetsCompat.Type.systemBars())
                 val cutout = insets.getInsets(WindowInsetsCompat.Type.displayCutout())
-                val topPx = maxOf(bars.top, cutout.top)
-                val topCssPx = if (density > 0f) topPx / density else 0f
-                latestSafeInset.value(topCssPx)
+                latestSafeInsets.value(
+                    dashboardSafeInsetsFor(
+                        barsTopPx = bars.top,
+                        barsLeftPx = bars.left,
+                        barsRightPx = bars.right,
+                        cutoutTopPx = cutout.top,
+                        cutoutLeftPx = cutout.left,
+                        cutoutRightPx = cutout.right,
+                        density = density,
+                    ),
+                )
                 insets
             }
             ViewCompat.requestApplyInsets(decor)
             window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             onDispose {
                 ViewCompat.setOnApplyWindowInsetsListener(decor, null)
-                latestSafeInset.value(0f)
+                latestSafeInsets.value(DashboardSafeInsets(0f, 0f, 0f))
                 window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 controller.show(WindowInsetsCompat.Type.systemBars())
                 // Edge-to-edge is app-wide (enableGyattEdgeToEdge in every

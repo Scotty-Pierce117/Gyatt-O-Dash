@@ -25,8 +25,10 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
@@ -323,10 +325,14 @@ internal fun EditBubble(
                     availableForPanel,
                 )
             }
+            val panelMaxHeight = editBubblePanelMaxHeightPx(height, marginPx)
             val panelHeight = if (measured) {
                 panelSize.height.toFloat()
             } else {
-                with(density) { BUBBLE_PANEL_ESTIMATE.toPx() }
+                minOf(
+                    with(density) { BUBBLE_PANEL_ESTIMATE.toPx() },
+                    panelMaxHeight,
+                )
             }
             // The panel opens toward the middle of the screen: on the
             // right half it sits to the handle's left, and the other way
@@ -389,6 +395,7 @@ internal fun EditBubble(
                         .graphicsLayer { alpha = if (measured) 1f else 0f }
                         .onSizeChanged { panelSize = it },
                     panelWidth = with(density) { panelWidth.toDp() },
+                    maxPanelHeight = with(density) { panelMaxHeight.toDp() },
                     gaugeName = gaugeName,
                     note = note,
                     canReset = canReset,
@@ -497,6 +504,7 @@ internal fun EditBubble(
 private fun EditBubblePanel(
     modifier: Modifier,
     panelWidth: Dp,
+    maxPanelHeight: Dp,
     gaugeName: String?,
     note: String?,
     canReset: Boolean,
@@ -532,7 +540,9 @@ private fun EditBubblePanel(
     }
 
     Surface(
-        modifier = modifier.width(panelWidth),
+        modifier = modifier
+            .width(panelWidth)
+            .heightIn(max = maxPanelHeight),
         shape = MaterialTheme.shapes.extraLarge,
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
         tonalElevation = 6.dp,
@@ -541,6 +551,7 @@ private fun EditBubblePanel(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .padding(10.dp),
             verticalArrangement = Arrangement.spacedBy(5.dp),
         ) {

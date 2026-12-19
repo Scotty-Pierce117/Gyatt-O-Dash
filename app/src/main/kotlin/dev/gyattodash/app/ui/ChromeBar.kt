@@ -557,7 +557,7 @@ internal fun FrameAspectDialog(
             }
         },
         text = {
-            Column {
+            DialogTextColumn {
                 FilterChip(
                     selected = current == null,
                     onClick = { onPick(null) },
