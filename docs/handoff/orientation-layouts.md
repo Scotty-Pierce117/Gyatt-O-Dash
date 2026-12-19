@@ -1,9 +1,12 @@
 # Handoff — orientation setting, rotation policy and per-orientation layouts (Spec #112)
 
-> **Status (2026-12-19): design settled after the grilling session; issues open; no
-> implementation has started.** Baseline `main` at `e36937d` (0.18.0, versionCode 65)
-> plus the docs commit that added this file. Local `main` is not pushed or tagged.
-> Tracker: Spec **#112**, Tickets **#113–#116**.
+> **Status (2026-12-19): implemented in 0.19.0 (versionCode 66), merged to local `main`;
+> Spec #112 and tickets #113–#116 closed.** The sections below are the settled design,
+> original audit and pre-implementation code map, kept as the historical reference.
+> Local `main` is not pushed or tagged. The debug APK is delivered to
+> `C:\Users\SPTuner\My Drive\Projects\Gyatt-O-Dash\Gyatt-O-Dash-0.19.0-debug.apk` with
+> its SHA-256 in `SHA256SUMS.txt` and `INSTALL.md` updated. The on-phone manual
+> checklist from Ticket D remains the manual verification pass for the driving dev.
 
 ## Tracker
 

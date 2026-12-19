@@ -139,11 +139,12 @@ delivering it there.
   cover MS3 `.ini` parsing and alias-aware conversion; read that handoff and the
   git log before resuming definition work.
 - **Orientation setting, landscape/portrait interfaces and per-orientation dashboard
-  layouts — Spec #112, tickets #113–#116 — design settled, implementation not started
-  (2026-12-19).** Settled decisions, glossary terms, ADR 0010 (plus the amendment
-  notes in ADRs 0005/0006) and the concrete interface landscape/portrait audit live in
-  `docs/handoff/orientation-layouts.md`. Read that handoff before touching rotation,
-  the page frame, the palette window or any interface layout.
+  layouts — Spec #112, tickets #113–#116 — implemented in 0.19.0** (closed 2026-12-19;
+  commits `71f2458` through the 0.19.0 version bump on local `main`, not pushed or
+  tagged). Settled decisions, glossary terms, ADR 0010 (plus the amendment notes in
+  ADRs 0005/0006), the historical interface audit and the Ticket D review/audit record
+  live in `docs/handoff/orientation-layouts.md`. Read that handoff before touching
+  rotation, the page frame, the palette window or any interface layout.
 - LibreTune is the sibling repo (`C:\Users\SPTuner\Documents\Projects\LibreTune`):
   the shared Rust model, the engine we vendor, and the desktop's own repo.
   Format-level changes build there first (`source_code/AGENTS.md` has its
