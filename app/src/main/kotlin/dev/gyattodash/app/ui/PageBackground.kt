@@ -30,6 +30,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -77,6 +78,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.exifinterface.media.ExifInterface
 import dev.gyattodash.app.ui.InfoHint
@@ -229,26 +231,48 @@ internal fun PageBackgroundSheet(
         sheetState = sheetState,
         showCloseButton = false,
     ) {
-        Column(
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
                 .fillMaxHeight(),
         ) {
-            Row(
+            val compactSheet = compactSurfaceFor(
+                widthDp = maxWidth.value,
+                heightDp = maxHeight.value,
+                imeVisible = rememberImeVisible(),
+            )
+            val previewHeight = backgroundPreviewHeightDp(maxHeight.value).dp
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 20.dp, end = 8.dp, top = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                    .fillMaxHeight(),
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("Page background", style = MaterialTheme.typography.headlineSmall)
-                    Spacer(Modifier.height(2.dp))
-                    Text(
-                        draft.pageName,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 20.dp, end = 8.dp, top = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            "Page background",
+                            style = if (compactSheet) {
+                                MaterialTheme.typography.titleLarge
+                            } else {
+                                MaterialTheme.typography.headlineSmall
+                            },
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (!compactSheet) Spacer(Modifier.height(2.dp))
+                        Text(
+                            draft.pageName,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 TextButton(onClick = dismiss) {
                     Icon(
                         Icons.Filled.Close,
@@ -324,7 +348,7 @@ internal fun PageBackgroundSheet(
                 Surface(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(150.dp),
+                        .height(previewHeight),
                     shape = MaterialTheme.shapes.large,
                     color = MaterialTheme.colorScheme.surfaceVariant,
                 ) {
@@ -338,7 +362,7 @@ internal fun PageBackgroundSheet(
                                 Image(
                                     bitmap = bitmap.asImageBitmap(),
                                     contentDescription = "Page background preview",
-                                    modifier = Modifier.fillMaxWidth().height(150.dp),
+                                    modifier = Modifier.fillMaxWidth().height(previewHeight),
                                     contentScale = ContentScale.Crop,
                                 )
                             } else {
@@ -424,6 +448,7 @@ internal fun PageBackgroundSheet(
                     Spacer(Modifier.width(6.dp))
                     Text("Apply")
                 }
+            }
             }
         }
     }

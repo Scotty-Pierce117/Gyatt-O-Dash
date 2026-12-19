@@ -8,11 +8,12 @@ import androidx.activity.compose.setContent
 import dev.gyattodash.decoder.PaletteExpansion
 
 /**
- * The **palette window** (issue #71, ADR 0006): the add-gauge interface as a
- * dedicated Activity, not a sheet over the edit overlay. Its landscape split
- * carries the catalogue on the left (~40%) and the live preview pane with
- * Place on the right (~60%). Back is the only exit: no top-bar chrome and no
- * Done button.
+ * The **palette window** (issue #71, ADR 0006; issue #115): the add-gauge
+ * interface as a dedicated Activity, not a sheet over the edit overlay. Its
+ * landscape split carries the catalogue on the left (~40%) and the live
+ * preview pane with Edit / Place on the right (~60%); in portrait it stacks
+ * the preview pane above the scrolling catalogue. Back is the only exit: no
+ * top-bar chrome and no Done button.
  *
  * The window's own preview pane shares the `preview.html` / `preview.js`
  * WebView mount ([PreviewGaugeSurface]) with the in-app authoring accept

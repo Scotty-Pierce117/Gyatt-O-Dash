@@ -59,7 +59,7 @@ internal fun ConversionSummaryDialog(
         onDismissRequest = onDismiss,
         title = { Text("Converted \"$entryName\"") },
         text = {
-            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+            DialogTextColumn {
                 if (summary.mapped.isNotEmpty()) {
                     SummarySectionTitle("Mapped (${summary.mapped.size})")
                     for (item in summary.mapped) {

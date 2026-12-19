@@ -20,17 +20,22 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
@@ -320,184 +325,314 @@ private fun PreviewScreen(
     }
 
     BackHandler(enabled = true) { onCancel() }
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                gaugeName,
-                                style = MaterialTheme.typography.titleMedium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                "Test-signal preview",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        InfoHint(
-                            title = "Test-signal preview",
-                            detail = "The test signal sweeps through the gauge's range so motion, " +
-                                "state colours and threshold transitions render with no ECU attached.",
-                        )
-                    }
-                },
-                navigationIcon = {
-                    IconButton(onClick = onCancel) {
-                        Icon(
-                            Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = "Back",
-                        )
-                    }
-                },
-                actions = {
-                    if (actions.saveToDevice) {
-                        IconButton(onClick = { saveToDevice() }) {
-                            Icon(
-                                painterResource(R.drawable.ic_save),
-                                contentDescription = "Save to device",
-                            )
-                        }
-                    }
-                    if (actions.share) {
-                        IconButton(onClick = { shareGauge() }) {
-                            Icon(
-                                painterResource(R.drawable.ic_share),
-                                contentDescription = "Share",
-                            )
-                        }
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.surface,
-                    titleContentColor = MaterialTheme.colorScheme.onSurface,
-                ),
-            )
-        },
-        bottomBar = {
-            Surface(
-                color = MaterialTheme.colorScheme.surface,
-                tonalElevation = 3.dp,
-            ) {
-                Row(
-                    // Union IME with navigation bars so the action bar sits
-                    // directly above the keyboard, with no stacked nav-bar gap
-                    // above the IME; Scaffold's content padding keeps the
-                    // name field and preview above this bar.
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    FilledTonalButton(
-                        onClick = onCancel,
-                        modifier = Modifier
-                            .weight(1f)
-                            .pressScale(backInteraction),
-                        interactionSource = backInteraction,
-                    ) { Text("Back") }
-                    if (actions.saveToLibrary && confirmLabel != null) {
-                        Button(
-                            onClick = {
-                                onConfirm(chosenName.trim().ifEmpty { fallbackName })
-                            },
-                            modifier = Modifier
-                                .weight(1f)
-                                .pressScale(confirmInteraction),
-                            interactionSource = confirmInteraction,
-                        ) { Text(confirmLabel) }
-                    }
-                }
-            }
-        },
-        snackbarHost = { SnackbarHost(snackbarHostState) },
-        containerColor = MaterialTheme.colorScheme.background,
-    ) { padding ->
-        Column(
+
+    val infoHint: @Composable () -> Unit = {
+        InfoHint(
+            title = "Test-signal preview",
+            detail = "The test signal sweeps through the gauge's range so motion, " +
+                "state colours and threshold transitions render with no ECU attached.",
+        )
+    }
+    val nameField: @Composable (Boolean) -> Unit = { compact ->
+        OutlinedTextField(
+            value = chosenName,
+            onValueChange = { chosenName = it },
             modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
-                .padding(horizontal = 16.dp, vertical = 8.dp),
-        ) {
-            if (!readOnly) {
-                AnimatedVisibility(
-                    visibleState = fieldEntrance,
-                    enter = fadeIn(tween(durationMillis = 180)) + scaleIn(
-                        initialScale = 0.98f,
-                        animationSpec = tween(
-                            durationMillis = 200,
-                            easing = FastOutSlowInEasing,
-                        ),
-                    ),
-                ) {
-                    OutlinedTextField(
-                        value = chosenName,
-                        onValueChange = { chosenName = it },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .onFocusChanged { nameFocused = it.isFocused },
-                        singleLine = true,
-                        shape = MaterialTheme.shapes.medium,
-                        label = { Text("Name") },
-                        supportingText = {
-                            Text("Leave blank to use \"$fallbackName\".")
-                        },
-                        colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = nameBorder,
-                            unfocusedBorderColor = nameBorder,
-                        ),
+                .fillMaxWidth()
+                .onFocusChanged { nameFocused = it.isFocused },
+            singleLine = true,
+            shape = MaterialTheme.shapes.medium,
+            label = { Text("Name") },
+            placeholder = if (compact) {
+                { Text("Use \"$fallbackName\"") }
+            } else {
+                null
+            },
+            supportingText = if (compact) {
+                null
+            } else {
+                { Text("Leave blank to use \"$fallbackName\".") }
+            },
+            colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
+                focusedBorderColor = nameBorder,
+                unfocusedBorderColor = nameBorder,
+            ),
+        )
+    }
+    val tabRow: @Composable () -> Unit = {
+        if (actions.codeTab) {
+            TabRow(
+                selectedTabIndex = selectedTab.ordinal,
+                containerColor = MaterialTheme.colorScheme.surface,
+                contentColor = MaterialTheme.colorScheme.onSurface,
+            ) {
+                PreviewTab.entries.forEach { tab ->
+                    Tab(
+                        selected = selectedTab == tab,
+                        onClick = { selectedTab = tab },
+                        text = { Text(tab.label) },
                     )
                 }
-                Spacer(Modifier.height(10.dp))
             }
-            if (actions.codeTab) {
-                TabRow(
-                    selectedTabIndex = selectedTab.ordinal,
-                    containerColor = MaterialTheme.colorScheme.surface,
-                    contentColor = MaterialTheme.colorScheme.onSurface,
-                ) {
-                    PreviewTab.entries.forEach { tab ->
-                        Tab(
-                            selected = selectedTab == tab,
-                            onClick = { selectedTab = tab },
-                            text = { Text(tab.label) },
-                        )
-                    }
-                }
-                Spacer(Modifier.height(8.dp))
+        }
+    }
+    val previewPane: @Composable (Modifier) -> Unit = { paneModifier ->
+        if (selectedTab == PreviewTab.Code && actions.codeTab) {
+            PreviewCodePane(
+                text = gaugeJson,
+                collapsed = codeCollapsed,
+                onToggleCollapse = { codeCollapsed = !codeCollapsed },
+                onCopy = {
+                    clipboard.setText(AnnotatedString(gaugeJson))
+                    reportNotice("Copied JSON.")
+                },
+                modifier = paneModifier,
+            )
+        } else {
+            Surface(
+                modifier = paneModifier,
+                shape = MaterialTheme.shapes.large,
+                color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            ) {
+                PreviewGaugeSurface(
+                    gaugeJson = gaugeJson,
+                    modifier = Modifier.fillMaxSize(),
+                )
             }
-            if (selectedTab == PreviewTab.Code && actions.codeTab) {
-                PreviewCodePane(
-                    text = gaugeJson,
-                    collapsed = codeCollapsed,
-                    onToggleCollapse = { codeCollapsed = !codeCollapsed },
-                    onCopy = {
-                        clipboard.setText(AnnotatedString(gaugeJson))
-                        reportNotice("Copied JSON.")
+        }
+    }
+    val actionButtons: @Composable () -> Unit = {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            FilledTonalButton(
+                onClick = onCancel,
+                modifier = Modifier
+                    .weight(1f)
+                    .pressScale(backInteraction),
+                interactionSource = backInteraction,
+            ) { Text("Back") }
+            if (actions.saveToLibrary && confirmLabel != null) {
+                Button(
+                    onClick = {
+                        onConfirm(chosenName.trim().ifEmpty { fallbackName })
                     },
                     modifier = Modifier
                         .weight(1f)
-                        .fillMaxWidth(),
-                )
-            } else {
-                Surface(
+                        .pressScale(confirmInteraction),
+                    interactionSource = confirmInteraction,
+                ) { Text(confirmLabel) }
+            }
+        }
+    }
+
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        if (landscapeTwoPaneFor(maxWidth.value, maxHeight.value)) {
+            // Landscape: preview/Code keeps the left pane at full available
+            // height and the controls (name, Back/confirm, Save/Share) sit in
+            // a right pane so the keyboard only shortens both columns
+            // proportionally instead of collapsing the preview to zero.
+            Surface(
+                modifier = Modifier.fillMaxSize(),
+                color = MaterialTheme.colorScheme.background,
+                contentColor = MaterialTheme.colorScheme.onBackground,
+            ) {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .windowInsetsPadding(WindowInsets.safeDrawing),
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .weight(0.58f)
+                                .fillMaxHeight()
+                                .padding(start = 12.dp, end = 8.dp, top = 4.dp, bottom = 8.dp),
+                        ) {
+                            tabRow()
+                            if (actions.codeTab) Spacer(Modifier.height(4.dp))
+                            previewPane(
+                                Modifier
+                                    .weight(1f)
+                                    .fillMaxWidth(),
+                            )
+                        }
+                        Column(
+                            modifier = Modifier
+                                .weight(0.42f)
+                                .fillMaxHeight()
+                                .padding(start = 4.dp, end = 12.dp, top = 2.dp, bottom = 8.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                IconButton(
+                                    onClick = onCancel,
+                                    modifier = Modifier.size(40.dp),
+                                ) {
+                                    Icon(
+                                        Icons.AutoMirrored.Filled.ArrowBack,
+                                        contentDescription = "Back",
+                                    )
+                                }
+                                Text(
+                                    gaugeName,
+                                    modifier = Modifier.weight(1f),
+                                    style = MaterialTheme.typography.titleMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                infoHint()
+                                if (actions.saveToDevice) {
+                                    IconButton(
+                                        onClick = { saveToDevice() },
+                                        modifier = Modifier.size(40.dp),
+                                    ) {
+                                        Icon(
+                                            painterResource(R.drawable.ic_save),
+                                            contentDescription = "Save to device",
+                                        )
+                                    }
+                                }
+                                if (actions.share) {
+                                    IconButton(
+                                        onClick = { shareGauge() },
+                                        modifier = Modifier.size(40.dp),
+                                    ) {
+                                        Icon(
+                                            painterResource(R.drawable.ic_share),
+                                            contentDescription = "Share",
+                                        )
+                                    }
+                                }
+                            }
+                            if (!readOnly) {
+                                Spacer(Modifier.height(2.dp))
+                                nameField(true)
+                            }
+                            Spacer(Modifier.weight(1f))
+                            Spacer(Modifier.height(4.dp))
+                            actionButtons()
+                        }
+                    }
+                    SnackbarHost(
+                        snackbarHostState,
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars)),
+                    )
+                }
+            }
+        } else {
+            Scaffold(
+                modifier = Modifier.fillMaxSize(),
+                topBar = {
+                    TopAppBar(
+                        title = {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        gaugeName,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        "Test-signal preview",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                infoHint()
+                            }
+                        },
+                        navigationIcon = {
+                            IconButton(onClick = onCancel) {
+                                Icon(
+                                    Icons.AutoMirrored.Filled.ArrowBack,
+                                    contentDescription = "Back",
+                                )
+                            }
+                        },
+                        actions = {
+                            if (actions.saveToDevice) {
+                                IconButton(onClick = { saveToDevice() }) {
+                                    Icon(
+                                        painterResource(R.drawable.ic_save),
+                                        contentDescription = "Save to device",
+                                    )
+                                }
+                            }
+                            if (actions.share) {
+                                IconButton(onClick = { shareGauge() }) {
+                                    Icon(
+                                        painterResource(R.drawable.ic_share),
+                                        contentDescription = "Share",
+                                    )
+                                }
+                            }
+                        },
+                        colors = TopAppBarDefaults.topAppBarColors(
+                            containerColor = MaterialTheme.colorScheme.surface,
+                            titleContentColor = MaterialTheme.colorScheme.onSurface,
+                        ),
+                    )
+                },
+                bottomBar = {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surface,
+                        tonalElevation = 3.dp,
+                    ) {
+                        Box(
+                            // Union IME with navigation bars so the action bar sits
+                            // directly above the keyboard, with no stacked nav-bar gap
+                            // above the IME; Scaffold's content padding keeps the
+                            // name field and preview above this bar.
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))
+                                .padding(horizontal = 16.dp, vertical = 10.dp),
+                        ) {
+                            actionButtons()
+                        }
+                    }
+                },
+                snackbarHost = { SnackbarHost(snackbarHostState) },
+                containerColor = MaterialTheme.colorScheme.background,
+            ) { padding ->
+                Column(
                     modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth(),
-                    shape = MaterialTheme.shapes.large,
-                    color = MaterialTheme.colorScheme.surfaceContainerLowest,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        .fillMaxSize()
+                        .padding(padding)
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
                 ) {
-                    PreviewGaugeSurface(
-                        gaugeJson = gaugeJson,
-                        modifier = Modifier.fillMaxSize(),
+                    if (!readOnly) {
+                        AnimatedVisibility(
+                            visibleState = fieldEntrance,
+                            enter = fadeIn(tween(durationMillis = 180)) + scaleIn(
+                                initialScale = 0.98f,
+                                animationSpec = tween(
+                                    durationMillis = 200,
+                                    easing = FastOutSlowInEasing,
+                                ),
+                            ),
+                        ) {
+                            nameField(false)
+                        }
+                        Spacer(Modifier.height(10.dp))
+                    }
+                    tabRow()
+                    if (actions.codeTab) Spacer(Modifier.height(8.dp))
+                    previewPane(
+                        Modifier
+                            .weight(1f)
+                            .fillMaxWidth(),
                     )
                 }
             }
