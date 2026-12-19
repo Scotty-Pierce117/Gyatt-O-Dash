@@ -122,6 +122,18 @@ internal object EditSelection {
         refs.filter { it.isNotBlank() }.map { "$pageId::$it" }
 
     /**
+     * The Edit bubble page for the current selection count: Gauge actions for
+     * one selected gauge, Selection for two or more, Root when nothing is
+     * selected. Used when the floating pencil expands and when a tap selects
+     * or toggles a gauge, so the expanded menu always matches the selection.
+     */
+    fun pageForSelection(selectedCount: Int): EditBubblePage = when {
+        selectedCount <= 0 -> EditBubblePage.Root
+        selectedCount == 1 -> EditBubblePage.GaugeActions
+        else -> EditBubblePage.Selection
+    }
+
+    /**
      * The Edit bubble page shown after creating [copyCount] copies: Selection
      * for two or more copies, Gauge actions for one. The result is never Root,
      * so Paste/Duplicate always reveal the new selection's page.

@@ -95,10 +95,11 @@ family), its pictogram art where applicable, and its palette copy when
 allowed. Its top jump chips move between the ordered sections without dropping
 in-progress fields, sticky section headers track the current section, and its
 header carries an explicit **Done** action. Opened from **Attributes** on the
-**Edit bubble**'s Gauge actions page; a long press on the **instance**'s body
-in edit mode selects that gauge, gives the platform long-press haptic feedback
-and opens the Gauge actions page, a long press on a corner handle still cycles
-the **aspect mode**, and a tap only selects.
+**Edit bubble**'s Gauge actions page; a tap or long press on the **instance**'s
+body in edit mode selects that gauge and opens Gauge actions (one selected:
+Gauge actions; tapping another gauge toggles it and switches to Selection for
+two or more), a long press on the body also gives platform long-press haptic
+feedback, and a long press on a corner handle still cycles the **aspect mode**.
 _Avoid_: properties sheet, attribute sheet, inspector
 
 **Instance**:
@@ -312,7 +313,7 @@ never clears the crash log — and its Dismiss clears the report.
 _Avoid_: log button, debug menu
 
 **Edit bubble**:
-The floating, draggable handle that carries the edit surface's controls — tap to expand into a compact panel, tap again (or Back) to collapse; while the Root layout panel is showing, touching a gauge also collapses it. Released, it glides to the nearest screen edge and remembers where you left it for the session. Its Root page carries the global controls (layout target, Done, Save, Undo, Redo, Grid, frame Align, Background, Reset to baseline, **Add gauge**, and a contextual Paste row when the **edit clipboard** is non-empty); the selection-driven pages host Gauge actions, Selection, Transform and Paste special. A gauge body hold opens Gauge actions, and **Attributes** there opens the **gauge editor**. The panel's **Add gauge** action opens the **palette window**, and its Portrait | Landscape layout target control switches which **orientation layout** is being edited, turning the window to that orientation. Its header reads "Editing <name>" when an anchor gauge is selected, else "Edit layout".
+The floating, draggable handle that carries the edit surface's controls - tap to expand into a compact panel, tap again (or Back) to collapse. Expanding with a selection opens the selection-driven page (Gauge actions for one selected gauge, Selection for two or more), and with nothing selected opens Root; Back from Gauge actions/Selection returns to Root, and tapping empty frame clears the selection to Root. Released, it glides to the nearest screen edge and remembers where you left it for the session. Its Root page carries the global controls (layout target, Done, Save, Undo, Redo, Grid, frame Align, Background, Reset to baseline, **Add gauge**, and a contextual Paste row when the **edit clipboard** is non-empty); the selection-driven pages host Gauge actions, Selection, Transform and Paste special. A tap or hold on a gauge body selects it and opens Gauge actions (a second gauge tap toggles to Selection), and **Attributes** there opens the **gauge editor**. The panel's **Add gauge** action opens the **palette window**, and its Portrait | Landscape layout target control switches which **orientation layout** is being edited, turning the window to that orientation. Its header reads "Editing <name>" when an anchor gauge is selected, else "Edit layout".
 _Avoid_: toolbar, FAB, menu
 
 **More sheet**:

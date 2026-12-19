@@ -83,8 +83,19 @@ internal fun DashboardState.tapGauge(instance: PlacedInstance, selectionMode: Bo
     } else {
         EditSelection.single(instance.key)
     }
-    if (next == old) return
-    replaceSelection(next)
+    // A tap always selects and opens the selection-driven Edit bubble page:
+    // Gauge actions for one gauge, Selection for two or more, Root when a
+    // toggle removed the last gauge. This also reopens the panel when the
+    // tapped gauge was already the only selection.
+    val page = EditSelection.pageForSelection(next.size)
+    if (next != old || session.bubblePage != page) {
+        session = session.copy(
+            selectedKeys = next,
+            bubblePage = page,
+        ).normalized()
+        syncAspect()
+    }
+    bubbleExpanded = true
 }
 
 internal fun DashboardState.holdGauge(instance: PlacedInstance) {
@@ -134,10 +145,20 @@ internal fun DashboardState.setAspectMode(mode: AspectMode) {
     aspect = aspect.select(key).copy(mode = mode)
 }
 
-/** Handle tap/drag: expanding opens Root; collapsing resets the page to Root. */
+/**
+ * Handle tap/drag: expanding opens the selection-driven page (Gauge actions
+ * for one selected gauge, Selection for two or more, Root when nothing is
+ * selected); collapsing resets the page to Root while keeping the selection.
+ */
 internal fun DashboardState.changeBubbleExpanded(expanded: Boolean) {
-    session = session.copy(bubblePage = EditBubblePage.Root).normalized()
+    val page = if (expanded) {
+        EditSelection.pageForSelection(session.selectedKeys.size)
+    } else {
+        EditBubblePage.Root
+    }
+    session = session.copy(bubblePage = page).normalized()
     bubbleExpanded = expanded
+    syncAspect()
 }
 
 internal fun DashboardState.collapseBubble() {

@@ -44,6 +44,14 @@ class EditSelectionTest {
     }
 
     @Test
+    fun `page for the current selection count is selection-driven`() {
+        assertEquals(EditBubblePage.Root, EditSelection.pageForSelection(0))
+        assertEquals(EditBubblePage.GaugeActions, EditSelection.pageForSelection(1))
+        assertEquals(EditBubblePage.Selection, EditSelection.pageForSelection(2))
+        assertEquals(EditBubblePage.Selection, EditSelection.pageForSelection(5))
+    }
+
+    @Test
     fun `a single selection helper rejects blanks`() {
         assertEquals(listOf("p1::a"), EditSelection.single("p1::a"))
         assertEquals(emptyList<String>(), EditSelection.single("  "))
