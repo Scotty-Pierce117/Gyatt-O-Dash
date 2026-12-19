@@ -18,8 +18,16 @@ internal enum class DashboardBack {
     DismissWarning,
 
     /**
-     * The expanded Edit bubble owns Back like a sheet (issue #63): Back
-     * collapses the panel and leaves the edit surface exactly where it was.
+     * A sub-page of the expanded Edit bubble owns Back: Back returns to its
+     * parent page (GaugeActions/Selection to Root) and leaves the selection
+     * and edit surface where they were.
+     */
+    PopBubblePage,
+
+    /**
+     * The expanded Edit bubble's Root page owns Back like a sheet (issue
+     * #63): Back collapses the panel and leaves the edit surface exactly
+     * where it was.
      */
     CollapseBubble,
 
@@ -62,10 +70,12 @@ internal fun dashboardBack(
     warningOpen: Boolean = false,
     bubbleExpanded: Boolean = false,
     moreOpen: Boolean = false,
+    bubblePage: EditBubblePage = EditBubblePage.Root,
 ): DashboardBack? = when {
     settingsOpen -> DashboardBack.CloseSettings
     warningOpen -> DashboardBack.DismissWarning
     editMode && editSheetOpen -> null
+    editMode && bubbleExpanded && bubblePage.isSelectionPage -> DashboardBack.PopBubblePage
     editMode && bubbleExpanded -> DashboardBack.CollapseBubble
     editMode -> DashboardBack.LeaveEdit
     moreOpen -> DashboardBack.DismissMore

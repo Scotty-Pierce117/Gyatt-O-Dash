@@ -18,7 +18,8 @@ import dev.gyattodash.decoder.OrientationLayouts
  * The flags live together so [normalized] can reason about them together: a
  * gauge editor whose gauge is gone, a picker over no gauge editor, or
  * settings on top of the edit surface are not states a tap could have produced,
- * and a restore must not invent them.
+ * and a restore must not invent them. The selection is an ordered list whose
+ * first key is the anchor; the sheets belong to a single selection only.
  *
  * Deliberately absent:
  * - an in-flight gesture. The finger is gone and only a completed action
@@ -26,13 +27,15 @@ import dev.gyattodash.decoder.OrientationLayouts
  *   buffered geometry stands.
  * - the page the host was showing. The WebView is rebuilt from the document
  *   and opens on page one, so the session follows it rather than disagreeing.
+ * - the edit-session clipboard, the snap toggle and the aspect mode: those are
+ *   transient edit-surface memory, cleared on leave and never restored.
  */
 internal data class DashboardSession(
     /** The edit surface is up, as if Edit had just been tapped. */
     val editMode: Boolean = false,
-    /** `pageId::gaugeRef` of the selected instance, or null for none. */
-    val selectedKey: String? = null,
-    /** The gauge editor (issues #37, #60) is up for the selection. */
+    /** Ordered `pageId::gaugeRef` selection; the first key is the anchor. */
+    val selectedKeys: List<String> = emptyList(),
+    /** The gauge editor (issues #37, #60) is up for the single selection. */
     val editorOpen: Boolean = false,
     /** The group editor is the gauge editor's current surface (issue #60). */
     val groupEditorOpen: Boolean = false,
@@ -49,12 +52,17 @@ internal data class DashboardSession(
      * follows the sensor (and outside edit the global setting applies).
      */
     val editOrientationLock: String? = null,
+    /** The Edit bubble page currently shown while the bubble is expanded. */
+    val bubblePage: EditBubblePage = EditBubblePage.Root,
 ) {
+    /** The anchor of the selection, or null for none. */
+    val selectedKey: String? get() = selectedKeys.firstOrNull()
+
     /**
      * The same session cut back to what the screen can actually show.
      *
-     * Restored flags can outlive their meaning: the selected key may name a
-     * gauge the rebuilt document no longer carries, a picker is only ever
+     * Restored flags can outlive their meaning: the selected keys may name
+     * gauges the rebuilt document no longer carries, a picker is only ever
      * opened from the gauge editor that stays up beneath it, and settings
      * opens from chrome, which edit mode hides. The dashboard takes Back's
      * precedence from these flags, so a flag that cannot be drawn must not be
@@ -65,28 +73,29 @@ internal data class DashboardSession(
             // Settings is the one part of the session that lives outside edit.
             return DashboardSession(settingsOpen = settingsOpen)
         }
-        val selection = selectedKey?.takeIf { it.isNotBlank() }
-        val picker = selection != null && pickerOpen
+        val selection = EditSelection.clean(selectedKeys)
+        val single = selection.size == 1
+        val picker = single && pickerOpen
         val target = OrientationLayouts.normalizeOrientation(editTarget)
         val lock = OrientationLayouts.normalizeOrientation(editOrientationLock)
         return DashboardSession(
             editMode = true,
-            selectedKey = selection,
-            editorOpen = selection != null && (editorOpen || picker),
-            groupEditorOpen = selection != null && editorOpen && groupEditorOpen,
+            selectedKeys = selection,
+            editorOpen = single && (editorOpen || picker),
+            groupEditorOpen = single && editorOpen && groupEditorOpen,
             pickerOpen = picker,
             backgroundPageId = backgroundPageId?.takeIf { it.isNotBlank() },
             settingsOpen = false,
             editTarget = target,
             editOrientationLock = lock,
+            bubblePage = EditSelection.normalizePage(bubblePage, selection.size),
         )
     }
 
-    /** The saved form; every value is a primitive a Bundle can hold. */
+    /** The saved form; every value is a primitive or array a Bundle can hold. */
     fun saved(): Map<String, Any?> = mapOf(
         KEY_EDIT to editMode,
-        // Blank means "none": a saved Bundle carries only plain values.
-        KEY_SELECTED to (selectedKey ?: ""),
+        KEY_SELECTION to ArrayList(EditSelection.clean(selectedKeys)),
         KEY_EDITOR to editorOpen,
         KEY_GROUP_EDITOR to groupEditorOpen,
         KEY_PICKER to pickerOpen,
@@ -94,6 +103,7 @@ internal data class DashboardSession(
         KEY_SETTINGS to settingsOpen,
         KEY_EDIT_TARGET to (editTarget ?: ""),
         KEY_EDIT_LOCK to (editOrientationLock ?: ""),
+        KEY_BUBBLE_PAGE to bubblePage.id,
     )
 
     /**
@@ -117,17 +127,31 @@ internal data class DashboardSession(
          * by another build must never crash the launch, and a dropped flag is
          * only a session the user opens again.
          */
-        fun fromSaved(saved: Map<String, Any?>): DashboardSession = DashboardSession(
-            editMode = saved[KEY_EDIT] as? Boolean ?: false,
-            selectedKey = saved[KEY_SELECTED] as? String,
-            editorOpen = saved[KEY_EDITOR] as? Boolean ?: false,
-            groupEditorOpen = saved[KEY_GROUP_EDITOR] as? Boolean ?: false,
-            pickerOpen = saved[KEY_PICKER] as? Boolean ?: false,
-            backgroundPageId = saved[KEY_BACKGROUND] as? String,
-            settingsOpen = saved[KEY_SETTINGS] as? Boolean ?: false,
-            editTarget = saved[KEY_EDIT_TARGET] as? String,
-            editOrientationLock = saved[KEY_EDIT_LOCK] as? String,
-        ).normalized()
+        fun fromSaved(saved: Map<String, Any?>): DashboardSession {
+            val rawSelection = saved[KEY_SELECTION]
+            val keys: List<String> = when (rawSelection) {
+                is List<*> -> rawSelection.filterIsInstance<String>()
+                is Array<*> -> rawSelection.filterIsInstance<String>()
+                is String -> listOf(rawSelection)
+                else -> {
+                    // A Bundle written before the ordered multi selection used
+                    // the single "selectedKey" entry; keep it when readable.
+                    (saved[KEY_SELECTED] as? String)?.let(::listOf) ?: emptyList()
+                }
+            }
+            return DashboardSession(
+                editMode = saved[KEY_EDIT] as? Boolean ?: false,
+                selectedKeys = keys,
+                editorOpen = saved[KEY_EDITOR] as? Boolean ?: false,
+                groupEditorOpen = saved[KEY_GROUP_EDITOR] as? Boolean ?: false,
+                pickerOpen = saved[KEY_PICKER] as? Boolean ?: false,
+                backgroundPageId = saved[KEY_BACKGROUND] as? String,
+                settingsOpen = saved[KEY_SETTINGS] as? Boolean ?: false,
+                editTarget = saved[KEY_EDIT_TARGET] as? String,
+                editOrientationLock = saved[KEY_EDIT_LOCK] as? String,
+                bubblePage = EditBubblePage.fromSaved(saved[KEY_BUBBLE_PAGE]),
+            ).normalized()
+        }
 
         /** What `rememberSaveable` keeps across a recreation. */
         val Saver: Saver<DashboardSession, Any> = mapSaver(
@@ -136,6 +160,7 @@ internal data class DashboardSession(
         )
 
         private const val KEY_EDIT = "editMode"
+        private const val KEY_SELECTION = "selectedKeys"
         private const val KEY_SELECTED = "selectedKey"
         private const val KEY_EDITOR = "editorOpen"
         private const val KEY_GROUP_EDITOR = "groupEditorOpen"
@@ -144,5 +169,6 @@ internal data class DashboardSession(
         private const val KEY_SETTINGS = "settingsOpen"
         private const val KEY_EDIT_TARGET = "editTarget"
         private const val KEY_EDIT_LOCK = "editOrientationLock"
+        private const val KEY_BUBBLE_PAGE = "bubblePage"
     }
 }

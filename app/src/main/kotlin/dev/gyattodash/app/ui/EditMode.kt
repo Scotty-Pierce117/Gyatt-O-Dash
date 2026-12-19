@@ -57,6 +57,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.AwaitPointerEventScope
 import androidx.compose.ui.input.pointer.PointerInputChange
@@ -171,7 +172,15 @@ private val frameJson = Json { ignoreUnknownKeys = true }
 internal fun EditOverlay(
     modifier: Modifier,
     instances: List<PlacedInstance>,
-    selectedKey: String?,
+    /** Ordered selection; the first key is the anchor. */
+    selectedKeys: List<String>,
+    /** Phone-side locked placement keys (`pageId::gaugeRef`). */
+    lockedKeys: Set<String> = emptySet(),
+    /** The anchor's hoisted aspect mode (cycles on a corner hold, Transform chips edit it). */
+    aspectMode: AspectMode = AspectMode.Locked,
+    onCycleAspect: () -> Unit = {},
+    /** The edit session's Snap toggle; off keeps raw positions and suppresses guides. */
+    snap: Boolean = true,
     /** The page frame's on-screen rect, as the host mapped it; null before it reports. */
     frame: LayoutRect? = null,
     /** The persistent 5%/10% grid over the frame (issue #61). Visual only. */
@@ -180,12 +189,15 @@ internal fun EditOverlay(
     safeInsetTop: Dp = 0.dp,
     safeInsetLeft: Dp = 0.dp,
     safeInsetRight: Dp = 0.dp,
-    onSelect: (String?) -> Unit,
-    onOpenEditor: (PlacedInstance) -> Unit,
+    onTapGauge: (PlacedInstance) -> Unit,
+    onHoldGauge: (PlacedInstance) -> Unit,
+    onDragStart: (PlacedInstance) -> Unit,
+    onEmptyTap: () -> Unit,
     onManipulating: (Boolean) -> Unit,
     /**
      * A press that starts on a gauge or one of its corners. The Edit bubble
-     * collapses on it (issue #63); a press that misses every gauge is not one.
+     * collapses on it while on its Root page (issue #63); a press that misses
+     * every gauge is not one.
      */
     onGaugeInteraction: () -> Unit = {},
     /**
@@ -195,32 +207,30 @@ internal fun EditOverlay(
     onLayout: (PlacedInstance, LayoutRect, Boolean, AspectMode) -> Unit,
 ) {
     val latestInstances = rememberUpdatedState(instances)
-    val latestSelected = rememberUpdatedState(selectedKey)
+    val latestSelectedKeys = rememberUpdatedState(selectedKeys)
+    val latestLockedKeys = rememberUpdatedState(lockedKeys)
+    val latestAspectMode = rememberUpdatedState(aspectMode)
+    val latestSnap = rememberUpdatedState(snap)
     val latestFrame = rememberUpdatedState(frame)
-    val latestSelect = rememberUpdatedState(onSelect)
-    val latestOpen = rememberUpdatedState(onOpenEditor)
+    val latestTap = rememberUpdatedState(onTapGauge)
+    val latestHold = rememberUpdatedState(onHoldGauge)
+    val latestDragStart = rememberUpdatedState(onDragStart)
+    val latestEmptyTap = rememberUpdatedState(onEmptyTap)
     val latestManipulating = rememberUpdatedState(onManipulating)
     val latestGaugeTouch = rememberUpdatedState(onGaugeInteraction)
     val latestLayout = rememberUpdatedState(onLayout)
+    val latestCycleAspect = rememberUpdatedState(onCycleAspect)
     val density = LocalDensity.current
-    // The platform's own long-press feedback is the editor's confirmation
-    // (issue #60); it needs a View, and the overlay is the thing that saw the
-    // press.
+    // The platform's own long-press feedback is the hold's confirmation; it
+    // needs a View, and the overlay is the thing that saw the press.
     val view = LocalView.current
     var preview by remember { mutableStateOf(EditPreview()) }
-    // The aspect mode is per interaction (issues #39, #58): it follows the
-    // selection, is never persisted, and the readout chip keeps telling the
-    // user which one is active.
-    var aspect by remember { mutableStateOf(AspectModeState()) }
     // A cycle is announced even when it lands back on the default, so the
     // last step of the ring says what it did.
     var announced by remember { mutableStateOf<AspectMode?>(null) }
 
-    // Selecting another instance (or nothing) re-asserts the default. The
-    // gesture paths below do this the moment the selection changes; this
-    // catches a selection that arrives from outside the overlay, such as a
-    // restored edit session.
-    LaunchedEffect(selectedKey) { aspect = aspect.select(selectedKey) }
+    val anchorKey = selectedKeys.firstOrNull()
+    LaunchedEffect(anchorKey, selectedKeys.size) { announced = null }
     LaunchedEffect(announced) {
         if (announced != null) {
             delay(ANNOUNCE_MS)
@@ -229,6 +239,7 @@ internal fun EditOverlay(
     }
 
     val primary = MaterialTheme.colorScheme.primary
+    val tertiary = MaterialTheme.colorScheme.tertiary
     val handleFill = MaterialTheme.colorScheme.surfaceVariant
     val guideColor = MaterialTheme.colorScheme.secondary
     val chipColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.92f)
@@ -238,7 +249,7 @@ internal fun EditOverlay(
     // little so it reads through a gauge but never competes with it (#40, #61).
     val gridMajor = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
     val gridMinor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.75f)
-    val selected = instances.firstOrNull { it.key == selectedKey }
+    val selected = instances.firstOrNull { it.key == anchorKey }
 
     Box(modifier = modifier) {
         Canvas(
@@ -252,11 +263,22 @@ internal fun EditOverlay(
                         val down = awaitFirstDown(requireUnconsumed = false)
                         val width = size.width.toFloat().coerceAtLeast(1f)
                         val height = size.height.toFloat().coerceAtLeast(1f)
-                        val selected = latestInstances.value.firstOrNull {
-                            it.key == latestSelected.value
+                        val keysNow = latestSelectedKeys.value
+                        val lockedNow = latestLockedKeys.value
+                        // Corner handles exist only for a single unlocked selection.
+                        val singleKey = keysNow.singleOrNull()
+                        val handleInstance = if (singleKey != null && singleKey !in lockedNow) {
+                            latestInstances.value.firstOrNull { it.key == singleKey }
+                        } else {
+                            null
                         }
-
-                        val corner = handleAt(down.position, selected, width, height, handleRadiusPx)
+                        val corner = handleAt(
+                            down.position,
+                            handleInstance,
+                            width,
+                            height,
+                            handleRadiusPx,
+                        )
                         val hit = instanceAt(down.position, latestInstances.value, width, height)
                         // Only the frame is editable: a `fit` dash's letterbox
                         // is not part of the page, and nothing is placed there.
@@ -268,66 +290,66 @@ internal fun EditOverlay(
                         val startCorner = if (inFrame) corner else null
                         val startHit = if (inFrame) hit else null
                         // A press on a gauge or its corner is a gauge
-                        // interaction: the Edit bubble's panel gets out of the
-                        // way (issue #63).
+                        // interaction: on the Root page the Edit panel gets
+                        // out of the way (issue #63); selection pages stay.
                         if (startCorner != null || startHit != null) latestGaugeTouch.value()
-                        val wasSelected = startHit != null && startHit.key == latestSelected.value
+                        val hitLocked = startHit != null && startHit.key in lockedNow
 
                         var gesture = EditGesture.None
                         var start: PlacedInstance? = null
                         var current = LayoutRect(0.0, 0.0, 0.0, 0.0)
 
                         when {
-                            startCorner != null && selected != null -> {
+                            startCorner != null && handleInstance != null -> {
                                 // A still press on a corner cycles the aspect
                                 // mode (issues #39, #58) instead of resizing:
                                 // it is the one gesture that must not move
                                 // the gauge.
                                 when (holdForLongPress(down, touchSlop)) {
                                     Hold.Pressed -> {
-                                        aspect = aspect.select(selected.key).cycle()
-                                        announced = aspect.mode
+                                        val next = latestAspectMode.value.next
+                                        latestCycleAspect.value()
+                                        announced = next
                                         return@awaitEachGesture
                                     }
                                     Hold.Released -> return@awaitEachGesture
                                     Hold.Moved -> Unit
                                 }
                                 gesture = EditGesture.Resize
-                                start = selected
-                                current = selected.layout
+                                start = handleInstance
+                                current = handleInstance.layout
                             }
                             startHit != null -> {
-                                // A fresh selection starts locked.
-                                if (!wasSelected) {
-                                    latestSelect.value(startHit.key)
-                                    aspect = aspect.select(startHit.key)
-                                }
-                                // A still press on the body opens the gauge
-                                // editor (issues #37, #60), and the platform's
-                                // own long-press feedback is its confirmation.
-                                // A lift before the timeout is a tap, which
-                                // only selects; a past-slop move is a drag and
-                                // starts on the first one, exactly as a corner
-                                // resize does — so neither long-press steals the
-                                // other's press.
+                                // A tap toggles in selection mode or selects
+                                // singly otherwise; a hold promotes this gauge
+                                // and opens the single page; past-slop motion
+                                // promotes it singly and starts a move. The
+                                // screen owns those transitions; a locked hit
+                                // still selects/holds but a drag does nothing.
                                 when (holdForLongPress(down, touchSlop)) {
                                     Hold.Pressed -> {
                                         view.performHapticFeedback(
                                             HapticFeedbackConstants.LONG_PRESS,
                                         )
-                                        latestOpen.value(startHit)
+                                        latestHold.value(startHit)
                                         return@awaitEachGesture
                                     }
-                                    Hold.Released -> return@awaitEachGesture
-                                    Hold.Moved -> Unit
+                                    Hold.Released -> {
+                                        latestTap.value(startHit)
+                                        return@awaitEachGesture
+                                    }
+                                    Hold.Moved -> {
+                                        if (hitLocked) return@awaitEachGesture
+                                    }
                                 }
+                                latestDragStart.value(startHit)
                                 gesture = EditGesture.Move
                                 start = startHit
                                 current = startHit.layout
                             }
-                            else -> if (inFrame) {
-                                latestSelect.value(null)
-                                aspect = aspect.select(null)
+                            else -> {
+                                if (inFrame) latestEmptyTap.value()
+                                return@awaitEachGesture
                             }
                         }
 
@@ -343,6 +365,8 @@ internal fun EditOverlay(
 
                             val active = start
                             if (active != null) {
+                                val modeNow = latestAspectMode.value
+                                val snapNow = latestSnap.value
                                 if (pressed.size >= 2) {
                                     val distance = (pressed[0].position - pressed[1].position).getDistance()
                                     if (pinchStart == 0f) {
@@ -354,11 +378,12 @@ internal fun EditOverlay(
                                         current = EditGeometry.scaleBy(
                                             pinchBase,
                                             (distance / pinchStart).toDouble(),
-                                            aspect.mode,
+                                            modeNow,
+                                            snap = snapNow,
                                         )
                                         moved = true
                                         preview = previewFor(current, null)
-                                        latestLayout.value(active, current, false, aspect.mode)
+                                        latestLayout.value(active, current, false, modeNow)
                                     }
                                 } else {
                                     val change = event.changes.firstOrNull { it.id == down.id }
@@ -382,6 +407,7 @@ internal fun EditOverlay(
                                                     neighbours = latestInstances.value
                                                         .filter { it.key != active.key }
                                                         .map { it.layout },
+                                                    snap = snapNow,
                                                 )
                                                 current = result.rect
                                                 preview = previewFor(current, result.guides)
@@ -391,11 +417,12 @@ internal fun EditOverlay(
                                                     startCorner,
                                                     pageDx,
                                                     pageDy,
-                                                    aspect.mode,
+                                                    modeNow,
+                                                    snap = snapNow,
                                                 )
                                                 preview = previewFor(current, null)
                                             }
-                                            latestLayout.value(active, current, false, aspect.mode)
+                                            latestLayout.value(active, current, false, modeNow)
                                         }
                                     }
                                 }
@@ -408,8 +435,8 @@ internal fun EditOverlay(
                                 // The selection's mode decides how the commit
                                 // stores the rect: the shaped modes keep what
                                 // the gesture measured, the default Free keeps
-                                // the 1% grid (see EditGeometry.clamp).
-                                latestLayout.value(start, current, true, aspect.mode)
+                                // the 1% grid unless Snap is off (see EditGeometry.clamp).
+                                latestLayout.value(start, current, true, latestAspectMode.value)
                             }
                             latestManipulating.value(false)
                         }
@@ -475,37 +502,68 @@ internal fun EditOverlay(
                 }
             }
 
-            if (selected != null) {
-                val left = selected.screen.x.toFloat() * size.width
-                val top = selected.screen.y.toFloat() * size.height
-                val right = (selected.screen.x + selected.screen.w).toFloat() * size.width
-                val bottom = (selected.screen.y + selected.screen.h).toFloat() * size.height
-                drawRect(
-                    color = primary,
-                    topLeft = Offset(left, top),
-                    size = Size(right - left, bottom - top),
-                    style = Stroke(width = 2.dp.toPx()),
-                )
+            // Every selected gauge is outlined; the anchor is thicker when
+            // there is more than one, and a locked selection is dashed.
+            selectedKeys.forEachIndexed { index, key ->
+                val instance = instances.firstOrNull { it.key == key }
+                if (instance != null) {
+                    val left = instance.screen.x.toFloat() * size.width
+                    val top = instance.screen.y.toFloat() * size.height
+                    val right = (instance.screen.x + instance.screen.w).toFloat() * size.width
+                    val bottom = (instance.screen.y + instance.screen.h).toFloat() * size.height
+                    val locked = key in lockedKeys
+                    val anchor = index == 0
+                    val stroke = when {
+                        anchor && selectedKeys.size > 1 -> 3.dp.toPx()
+                        else -> 2.dp.toPx()
+                    }
+                    drawRect(
+                        color = if (locked) tertiary else primary,
+                        topLeft = Offset(left, top),
+                        size = Size(right - left, bottom - top),
+                        style = Stroke(
+                            width = stroke,
+                            pathEffect = if (locked) {
+                                PathEffect.dashPathEffect(
+                                    floatArrayOf(8.dp.toPx(), 6.dp.toPx()),
+                                )
+                            } else {
+                                null
+                            },
+                        ),
+                    )
+                }
+            }
 
-                val radius = 7.dp.toPx()
-                listOf(
-                    Offset(left, top),
-                    Offset(right, top),
-                    Offset(left, bottom),
-                    Offset(right, bottom),
-                ).forEach { center ->
-                    drawCircle(handleFill, radius = radius, center = center)
-                    drawCircle(primary, radius = radius, center = center, style = Stroke(2.dp.toPx()))
+            // Corner handles belong to a single unlocked selection only.
+            val singleSelectedKey = selectedKeys.singleOrNull()
+            if (singleSelectedKey != null && singleSelectedKey !in lockedKeys) {
+                val instance = instances.firstOrNull { it.key == singleSelectedKey }
+                if (instance != null) {
+                    val left = instance.screen.x.toFloat() * size.width
+                    val top = instance.screen.y.toFloat() * size.height
+                    val right = (instance.screen.x + instance.screen.w).toFloat() * size.width
+                    val bottom = (instance.screen.y + instance.screen.h).toFloat() * size.height
+                    val radius = 7.dp.toPx()
+                    listOf(
+                        Offset(left, top),
+                        Offset(right, top),
+                        Offset(left, bottom),
+                        Offset(right, bottom),
+                    ).forEach { center ->
+                        drawCircle(handleFill, radius = radius, center = center)
+                        drawCircle(primary, radius = radius, center = center, style = Stroke(2.dp.toPx()))
+                    }
                 }
             }
 
             preview.guides.vertical?.let { pageX ->
-                val selectedOrStart = selected
-                if (selectedOrStart != null && selectedOrStart.layout.w > 0.0) {
+                val anchor = selected
+                if (anchor != null && anchor.layout.w > 0.0) {
                     val x = (
-                        selectedOrStart.screen.x +
-                            (pageX - selectedOrStart.layout.x) *
-                            (selectedOrStart.screen.w / selectedOrStart.layout.w)
+                        anchor.screen.x +
+                            (pageX - anchor.layout.x) *
+                            (anchor.screen.w / anchor.layout.w)
                         ).toFloat() * size.width
                     drawLine(
                         color = guideColor,
@@ -516,12 +574,12 @@ internal fun EditOverlay(
                 }
             }
             preview.guides.horizontal?.let { pageY ->
-                val selectedOrStart = selected
-                if (selectedOrStart != null && selectedOrStart.layout.h > 0.0) {
+                val anchor = selected
+                if (anchor != null && anchor.layout.h > 0.0) {
                     val y = (
-                        selectedOrStart.screen.y +
-                            (pageY - selectedOrStart.layout.y) *
-                            (selectedOrStart.screen.h / selectedOrStart.layout.h)
+                        anchor.screen.y +
+                            (pageY - anchor.layout.y) *
+                            (anchor.screen.h / anchor.layout.h)
                         ).toFloat() * size.height
                     drawLine(
                         color = guideColor,
@@ -538,14 +596,16 @@ internal fun EditOverlay(
         // as percentages of the frame — the values the document stores — and a
         // live drag replaces them with the finger's rect as it moves. The
         // aspect mode rides beside them while a gesture runs, a cycle is
-        // announced, or a non-default mode is active.
+        // announced, or a non-default mode is active; a locked selection and
+        // Snap off are named too.
         val liveRect = preview.rect ?: selected?.layout
         val mode = when {
-            preview.rect != null -> aspect.mode
+            preview.rect != null -> aspectMode
             announced != null -> announced
-            aspect.mode != AspectMode.Locked -> aspect.mode
+            aspectMode != AspectMode.Locked -> aspectMode
             else -> null
         }
+        val lockedReadout = selectedKeys.isNotEmpty() && selectedKeys.all { it in lockedKeys }
         liveRect?.let { rect ->
             Box(
                 modifier = Modifier
@@ -558,7 +618,13 @@ internal fun EditOverlay(
                 contentAlignment = Alignment.TopCenter,
             ) {
                 Text(
-                    readoutText(rect, mode),
+                    readoutText(
+                        rect = rect,
+                        mode = mode,
+                        locked = lockedReadout,
+                        snap = snap,
+                        count = selectedKeys.size,
+                    ),
                     modifier = Modifier
                         .background(chipColor, RoundedCornerShape(8.dp))
                         .padding(horizontal = 10.dp, vertical = 4.dp),
@@ -575,14 +641,26 @@ internal fun EditOverlay(
  * page frame — the very numbers the document stores — with the aspect mode
  * named beside them when there is one active.
  */
-internal fun readoutText(rect: LayoutRect, mode: AspectMode? = null): String {
+internal fun readoutText(
+    rect: LayoutRect,
+    mode: AspectMode? = null,
+    locked: Boolean = false,
+    snap: Boolean = true,
+    count: Int = 1,
+): String {
     val values = "x %.1f  y %.1f  w %.1f  h %.1f".format(
         rect.x * 100.0,
         rect.y * 100.0,
         rect.w * 100.0,
         rect.h * 100.0,
     )
-    return if (mode == null) values else "$values  ·  ${mode.readout}"
+    val prefix = if (count > 1) "$count selected  ·  " else ""
+    val parts = buildList {
+        if (mode != null) add(mode.readout)
+        if (locked) add("locked")
+        if (!snap) add("snap off")
+    }
+    return prefix + values + parts.joinToString("") { "  ·  $it" }
 }
 
 /** How long a mode cycle stays announced when the mode is the default again. */

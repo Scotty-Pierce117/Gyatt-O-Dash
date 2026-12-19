@@ -88,9 +88,11 @@ import dev.gyattodash.app.transport.lossDialogVisible
 import dev.gyattodash.app.transport.normaliseBluetoothAddress
 import dev.gyattodash.app.ui.GaugeSurface
 import dev.gyattodash.app.ui.setOrientationLayout
+import dev.gyattodash.decoder.AttributeSubset
 import dev.gyattodash.decoder.Backgrounds
 import dev.gyattodash.decoder.Bundle
 import dev.gyattodash.decoder.ChannelEntry
+import dev.gyattodash.decoder.ClipboardEntry
 import dev.gyattodash.decoder.DefinitionConversion
 import dev.gyattodash.decoder.DocumentStore
 import dev.gyattodash.decoder.EcuDefinition
@@ -99,13 +101,21 @@ import dev.gyattodash.decoder.GaugeEdits
 import dev.gyattodash.decoder.GaugeLibrary
 import dev.gyattodash.decoder.GroupEdits
 import dev.gyattodash.decoder.OrientationLayouts
+import dev.gyattodash.decoder.PlacementLocks
 import dev.gyattodash.decoder.Thresholds
 import dev.gyattodash.decoder.UnresolvedBinding
+import dev.gyattodash.decoder.ZOrderCommand
 import dev.gyattodash.decoder.deviceChannels
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import org.json.JSONObject
 
@@ -238,7 +248,13 @@ fun DashboardScreen(
             }
         }
         LaunchedEffect(editMode) {
-            if (!editMode) bubbleExpanded = false
+            if (!editMode) {
+                bubbleExpanded = false
+                snapEnabled = true
+            }
+        }
+        LaunchedEffect(session.selectedKeys.firstOrNull(), session.selectedKeys.size) {
+            syncAspect()
         }
 
     // The Bluetooth link (issue #14). The saved adapter address IS the
@@ -364,9 +380,56 @@ fun DashboardScreen(
         viewerLayout?.frameAspect ?: baselineAspect
     }
 
-    val selected = placed.firstOrNull { it.key == session.selectedKey }
+    val selectedInstances = session.selectedKeys.mapNotNull { key ->
+        placed.firstOrNull { it.key == key }
+    }
+    val selected = selectedInstances.firstOrNull()
     state.selected = selected
     val selectedGauge = selected?.let { gauges[it.gaugeRef] }
+    val selectionMode = bubbleExpanded && session.bubblePage.isSelectionPage
+    val selectionPageId = session.selectedKeys.firstOrNull()?.let(PlacementLocks::pageId)
+    val selectionRefs = session.selectedKeys.mapNotNull(PlacementLocks::gaugeRef)
+    val anchorInstanceDoc = dashDoc?.let { doc ->
+        selected?.let { DocumentStore.instanceOf(doc, it.pageId, it.gaugeRef) }
+    }
+    val canResetOverrides = session.selectedKeys.size == 1 &&
+        anchorInstanceDoc != null &&
+        anchorInstanceDoc.keys.any { it in RESET_OVERRIDE_KEYS }
+    val selectionGroupState = remember(
+        entry.id,
+        dashJson,
+        session.selectedKeys,
+        gaugeVersion,
+        selectionPageId,
+    ) {
+        if (session.selectedKeys.size >= 2 && selectionPageId != null) {
+            runCatching {
+                store.selectionGroupState(entry.id, selectionPageId, selectionRefs)
+            }.getOrNull()
+        } else {
+            null
+        }
+    }
+    val zOrderEnablement = remember(
+        entry.id,
+        dashJson,
+        selectionPageId,
+        selectionRefs,
+    ) {
+        if (selectionPageId == null || selectionRefs.isEmpty()) {
+            ZOrderEnablement()
+        } else {
+            fun can(command: ZOrderCommand): Boolean = runCatching {
+                store.canMoveInstances(entry.id, selectionPageId, selectionRefs, command)
+            }.getOrDefault(false)
+            ZOrderEnablement(
+                bringForward = can(ZOrderCommand.BringForward),
+                sendBackward = can(ZOrderCommand.SendBackward),
+                bringToFront = can(ZOrderCommand.BringToFront),
+                sendToBack = can(ZOrderCommand.SendToBack),
+            )
+        }
+    }
     // A sheet is open for rendering *and* for Back only once the instance it
     // describes is on the rebuilt surface: a restored key the host has not
     // reported yet must not leave Back swallowed behind an invisible sheet.
@@ -746,6 +809,7 @@ fun DashboardScreen(
             warningOpen = unsavedWarning || pendingSwitch != null,
             bubbleExpanded = bubbleExpanded,
             moreOpen = moreOpen,
+            bubblePage = session.bubblePage,
         )
         BackHandler(enabled = back == DashboardBack.CloseSettings) {
             session = session.copy(settingsOpen = false)
@@ -758,10 +822,13 @@ fun DashboardScreen(
                 unsavedWarning = false
             }
         }
+        BackHandler(enabled = back == DashboardBack.PopBubblePage) {
+            bubbleBack()
+        }
         BackHandler(enabled = back == DashboardBack.CollapseBubble) {
-            // The expanded bubble owns Back like a sheet (issue #63): the first
-            // Back closes the panel, the next leaves edit.
-            bubbleExpanded = false
+            // The expanded Root bubble owns Back like a sheet (issue #63): the
+            // first Back closes the panel, the next leaves edit.
+            collapseBubble()
         }
         BackHandler(enabled = back == DashboardBack.LeaveEdit) {
             requestExitEdit()
@@ -837,11 +904,14 @@ fun DashboardScreen(
             onInstances = { json ->
                 if (editMode && !manipulating) {
                     placed = parseInstances(json)
-                    // A restored selection the rebuilt surface does not
-                    // report is gone: drop it and every sheet that hung
-                    // off it, so Back keeps a route out of edit.
-                    if (placed.none { it.key == session.selectedKey }) {
-                        session = session.copy(selectedKey = null).normalized()
+                    // Revalidate the ordered selection against the surface's
+                    // report, keeping every valid key in selection order. A
+                    // stale/restored key is dropped and the session normalized
+                    // so sheets and pages never hang off nothing.
+                    val valid = EditSelection.retainValid(session.selectedKeys, placed.map { it.key })
+                    if (valid != session.selectedKeys) {
+                        session = session.copy(selectedKeys = valid).normalized()
+                        syncAspect()
                     }
                 }
             },
@@ -860,29 +930,34 @@ fun DashboardScreen(
         }
 
         if (editMode) {
+            val anchorKey = session.selectedKeys.firstOrNull()
+            val aspectModeNow = aspect.select(anchorKey).mode
             DashboardEditOverlayLayer(
                 placed = placed,
-                selectedKey = session.selectedKey,
+                selectedKeys = session.selectedKeys,
+                lockedKeys = lockedKeys,
+                aspectMode = aspectModeNow,
+                onCycleAspect = { cycleAspect() },
+                snap = snapEnabled,
                 frame = frame,
                 gridOn = gridOn,
                 safeInsetTop = safeInsetTop.dp,
                 safeInsetLeft = safeInsetLeft.dp,
                 safeInsetRight = safeInsetRight.dp,
-                onSelect = { session = session.copy(selectedKey = it).normalized() },
-                onOpenEditor = {
-                    // A body hold selects the gauge it opens (issue #60).
-                    editorMessage = null
-                    paletteSaveMessage = null
-                    session = session.copy(
-                        selectedKey = it.key,
-                        editorOpen = true,
-                        groupEditorOpen = false,
-                    )
-                },
+                onTapGauge = { instance -> tapGauge(instance, selectionMode) },
+                onHoldGauge = { holdGauge(it) },
+                onDragStart = { dragStartGauge(it) },
+                onEmptyTap = { onEmptyTap() },
                 onManipulating = { manipulating = it },
-                onGaugeInteraction = { bubbleExpanded = false },
+                onGaugeInteraction = { gaugeInteraction() },
                 onLayout = { instance, rect, commit, mode ->
-                    patch(instance.pageId, instance.gaugeRef, persist = commit, mode = mode) {
+                    patch(
+                        instance.pageId,
+                        instance.gaugeRef,
+                        persist = commit,
+                        mode = mode,
+                        snap = snapEnabled,
+                    ) {
                         it.copy(layout = rect)
                     }
                     placed = placed.map {
@@ -893,12 +968,13 @@ fun DashboardScreen(
                     layoutPreview = if (commit) "" else layoutPreviewFor(instance, rect)
                 },
             )
-            DashboardEditBubbleLayer(
-                spot = bubbleSpot,
-                onSpot = { bubbleSpot = it },
-                expanded = bubbleExpanded,
-                onExpandedChange = { bubbleExpanded = it },
-                gaugeName = selectedGauge?.name,
+            val anchorName = selected?.let { gauges[it.gaugeRef]?.name ?: it.gaugeRef }
+            val bubbleUi = EditBubbleUi(
+                page = session.bubblePage,
+                selectionCount = session.selectedKeys.size,
+                anchorKey = anchorKey,
+                anchorName = anchorName,
+                note = sessionNote,
                 canReset = canResetLayout,
                 gridOn = gridOn,
                 canAlign = selected != null,
@@ -907,33 +983,24 @@ fun DashboardScreen(
                 dirty = editSessionIsDirty(store, entry.id),
                 savedFlash = savedFlash,
                 layoutTarget = session.editTarget ?: windowOrientation,
-                onLayoutTarget = { target -> requestTargetSwitch(target, explicit = true) },
-                note = sessionNote,
-                onDone = { requestExitEdit() },
-                onUndo = { undo() },
-                onRedo = { redo() },
-                onSave = { saveNow(thenExit = false) },
-                onToggleGrid = { gridOn = !gridOn },
-                onAlign = { alignSelected(it) },
-                onBackground = { openBackground() },
-                onAddGauge = { openPaletteWindow() },
-                onResetAll = {
-                    // "Reset to baseline": the whole document set restored
-                    // **in the buffer**, so it is an ordinary undoable
-                    // action until Save (issue #62).
-                    if (store.resetToBaseline(entry.id)) {
-                        pending = Overrides.EMPTY
-                        applySession(
-                            store.editSessionState(entry.id),
-                            pushGauges = true,
-                        )
-                    }
-                    session = session.copy(
-                        selectedKey = null,
-                        editorOpen = false,
-                        pickerOpen = false,
-                    ).normalized()
-                },
+                snapOn = snapEnabled,
+                locked = EditSelection.allLocked(session.selectedKeys, lockedKeys),
+                anchorLocked = anchorKey != null && anchorKey in lockedKeys,
+                canPastePlacement = placementClipboard.isNotEmpty(),
+                canPasteAttributes = attributeClipboard != null,
+                canResetOverrides = canResetOverrides,
+                zOrder = zOrderEnablement,
+                groupState = selectionGroupState,
+                transformRect = if (session.selectedKeys.size == 1) selected?.layout else null,
+                aspectMode = aspectModeNow,
+            )
+            DashboardEditBubbleLayer(
+                spot = bubbleSpot,
+                onSpot = { bubbleSpot = it },
+                expanded = bubbleExpanded,
+                onExpandedChange = { changeBubbleExpanded(it) },
+                ui = bubbleUi,
+                actions = bubbleActions(),
                 safeInsetLeft = safeInsetLeft.dp,
                 safeInsetRight = safeInsetRight.dp,
             )
@@ -1347,6 +1414,7 @@ private class DashboardState(
     gridOnState: MutableState<Boolean>,
     bubbleSpotState: MutableState<BubbleSpot>,
     bubbleExpandedState: MutableState<Boolean>,
+    snapEnabledState: MutableState<Boolean>,
 ) {
     var entry: LibraryEntry = entry
     var bundle: Bundle? = bundle
@@ -1378,6 +1446,15 @@ private class DashboardState(
     var gridOn by gridOnState
     var bubbleSpot by bubbleSpotState
     var bubbleExpanded by bubbleExpandedState
+    /** Session-only Snap toggle: default on, reset on leaving/re-entering edit. */
+    var snapEnabled by snapEnabledState
+    /** Phone-side placement locks in the buffered session (`pageId::gaugeRef`). */
+    var lockedKeys by mutableStateOf<Set<String>>(emptySet())
+    /** The anchor's hoisted Aspect mode (corner hold cycles it; Transform chips edit it). */
+    var aspect by mutableStateOf(AspectModeState())
+    /** Edit-session clipboard snapshots; never persisted. */
+    var placementClipboard by mutableStateOf<List<ClipboardEntry>>(emptyList())
+    var attributeClipboard by mutableStateOf<JsonObject?>(null)
 
     var error by mutableStateOf<String?>(null)
     val webViewRef = mutableStateOf<WebView?>(null)
@@ -1525,6 +1602,7 @@ private class DashboardState(
         sessionNote = state.note
         editFrameAspect = state.frameAspect
         canResetLayout = state.canReset
+        lockedKeys = state.lockedKeys
         // A new edit after a Save ends the "Saved" confirmation immediately.
         if (state.dirty) savedFlash = false
         if (state.canUndo || state.canRedo || state.dirty || state.restored) {
@@ -1553,7 +1631,7 @@ private class DashboardState(
      * can dismiss. Back from it returns to this edit surface.
      */
     fun openPaletteWindow() {
-        bubbleExpanded = false
+        collapseBubble()
         runCatching { context.startActivity(PaletteWindowActivity.intent(context)) }
             .onFailure {
                 error = "There is no palette window to open: ${it.message}"
@@ -1590,11 +1668,12 @@ private class DashboardState(
                     applySession(outcome.state, pushGauges = true)
                     paletteVersion += 1
                     session = session.copy(
-                        selectedKey = "$pageId::${outcome.gaugeId}",
+                        selectedKeys = EditSelection.single("$pageId::${outcome.gaugeId}"),
                         editorOpen = false,
                         groupEditorOpen = false,
                         pickerOpen = false,
                     ).normalized()
+                    syncAspect()
                     onResult(null)
                 }
             }
@@ -1667,8 +1746,13 @@ private class DashboardState(
                 editorMessage = null
                 applySession(outcome.state, pushGauges = true)
                 session = session.copy(
-                    selectedKey = "$pageId::${outcome.gaugeId}",
+                    selectedKeys = EditSelection.replaceRef(
+                        session.selectedKeys,
+                        gaugeId,
+                        outcome.gaugeId,
+                    ),
                 ).normalized()
+                syncAspect()
                 paletteVersion += 1
                 Toast.makeText(context, FACTORY_FORK_TOAST, Toast.LENGTH_SHORT).show()
                 outcome.gaugeId
@@ -1690,12 +1774,13 @@ private class DashboardState(
         gaugeRef: String,
         persist: Boolean,
         mode: AspectMode = AspectMode.Free,
+        snap: Boolean = true,
         transform: (InstanceOverride) -> InstanceOverride,
     ) {
         val existing = pending.patch(pageId, gaugeRef) ?: InstanceOverride()
         pending = pending.with(pageId, gaugeRef, transform(existing))
         if (persist) {
-            val written = store.patchDash(entry.id, pending.normalized(mode).toJson())
+            val written = store.patchDash(entry.id, pending.normalized(mode, snap).toJson())
             pending = Overrides.EMPTY
             if (written != null) dashJson = written
             refreshSession()
@@ -1769,6 +1854,10 @@ private class DashboardState(
         unsavedWarning = false
         pendingSwitch = null
         sessionTouched = false
+        clearClipboards()
+        snapEnabled = true
+        bubbleExpanded = false
+        aspect = AspectModeState()
         applySession(opened, pushGauges = opened.restored)
         pushOrientationLayout(opened.frameAspect, opened.dashJson)
         // A restored draft may name the other orientation layout; turn the
@@ -1822,6 +1911,11 @@ private class DashboardState(
         pendingRemap = null
         editFrameAspect = null
         canResetLayout = false
+        clearClipboards()
+        snapEnabled = true
+        bubbleExpanded = false
+        aspect = AspectModeState()
+        lockedKeys = emptySet()
         layoutRevision += 1
         if (layoutPreview.isNotEmpty()) {
             // A drag that never committed: the host goes back to the document.
@@ -1884,6 +1978,7 @@ private class DashboardState(
         dirty = false
         savedFlash = true
         sessionTouched = true
+        clearClipboards()
         store.invalidateThumbnail(entry.id)
         layoutRevision += 1
         if (thenExit) finishExit(discardBuffer = false)
@@ -1984,25 +2079,30 @@ private class DashboardState(
         }
         applySession(opened, pushGauges = true)
         pushOrientationLayout(opened.frameAspect, opened.dashJson)
+        clearClipboards()
+        aspect = aspect.select(null)
         session = session.copy(
             editTarget = opened.layoutOrientation,
             editOrientationLock = resolution.orientationLock,
-            selectedKey = null,
+            selectedKeys = emptyList(),
             editorOpen = false,
             groupEditorOpen = false,
             pickerOpen = false,
             backgroundPageId = null,
+            bubblePage = EditBubblePage.Root,
         ).normalized()
         layoutRevision += 1
     }
 
     fun undo() {
         applySession(store.undoEditSession(entry.id), pushGauges = true)
+        reconcileSelectionWithDash()
         editorMessage = null
     }
 
     fun redo() {
         applySession(store.redoEditSession(entry.id), pushGauges = true)
+        reconcileSelectionWithDash()
         editorMessage = null
     }
 
@@ -2098,6 +2198,600 @@ private class DashboardState(
         }
     }
 
+    // -- gauge-editing overhaul UI actions -------------------------------------
+
+    fun toast(message: String) {
+        Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+    }
+
+    fun clearClipboards() {
+        placementClipboard = emptyList()
+        attributeClipboard = null
+    }
+
+    fun selectedInstancesNow(): List<PlacedInstance> = session.selectedKeys.mapNotNull { key ->
+        placed.firstOrNull { it.key == key }
+    }
+
+    fun syncAspect() {
+        aspect = if (session.selectedKeys.size == 1) {
+            aspect.select(session.selectedKeys.firstOrNull())
+        } else {
+            aspect.select(null)
+        }
+    }
+
+    fun replaceSelection(keys: List<String>) {
+        session = session.copy(selectedKeys = keys).normalized()
+        syncAspect()
+    }
+
+    fun tapGauge(instance: PlacedInstance, selectionMode: Boolean) {
+        val old = session.selectedKeys
+        val next = if (selectionMode) {
+            EditSelection.toggle(old, instance.key)
+        } else {
+            EditSelection.single(instance.key)
+        }
+        if (next == old) return
+        replaceSelection(next)
+    }
+
+    fun holdGauge(instance: PlacedInstance) {
+        editorMessage = null
+        paletteSaveMessage = null
+        session = session.copy(
+            selectedKeys = EditSelection.single(instance.key),
+            editorOpen = false,
+            groupEditorOpen = false,
+            pickerOpen = false,
+            bubblePage = EditBubblePage.GaugeActions,
+        ).normalized()
+        syncAspect()
+        bubbleExpanded = true
+    }
+
+    fun dragStartGauge(instance: PlacedInstance) {
+        val next = EditSelection.single(instance.key)
+        if (next != session.selectedKeys) {
+            replaceSelection(next)
+        }
+    }
+
+    fun onEmptyTap() {
+        session = session.copy(
+            selectedKeys = emptyList(),
+            bubblePage = EditBubblePage.Root,
+        ).normalized()
+        aspect = aspect.select(null)
+    }
+
+    fun gaugeInteraction() {
+        // Pressing a gauge collapses only the Root panel; selection pages stay
+        // open so taps and gestures keep working on them.
+        if (bubbleExpanded && session.bubblePage == EditBubblePage.Root) {
+            bubbleExpanded = false
+        }
+    }
+
+    fun cycleAspect() {
+        val key = session.selectedKeys.firstOrNull() ?: return
+        aspect = aspect.select(key).cycle()
+    }
+
+    fun setAspectMode(mode: AspectMode) {
+        val key = session.selectedKeys.firstOrNull() ?: return
+        aspect = aspect.select(key).copy(mode = mode)
+    }
+
+    /** Handle tap/drag: expanding opens Root; collapsing resets the page to Root. */
+    fun changeBubbleExpanded(expanded: Boolean) {
+        session = session.copy(bubblePage = EditBubblePage.Root).normalized()
+        bubbleExpanded = expanded
+    }
+
+    fun collapseBubble() {
+        session = session.copy(bubblePage = EditBubblePage.Root).normalized()
+        bubbleExpanded = false
+    }
+
+    fun bubbleBack() {
+        val next = EditSelection.parentOf(session.bubblePage, session.selectedKeys.size)
+        session = session.copy(bubblePage = next).normalized()
+    }
+
+    fun setBubblePage(page: EditBubblePage) {
+        session = session.copy(bubblePage = page).normalized()
+    }
+
+    fun reconcileSelectionWithDash() {
+        val valid = EditSelection.retainValid(session.selectedKeys, keysInDash(dashJson))
+        if (valid != session.selectedKeys) {
+            session = session.copy(selectedKeys = valid).normalized()
+        } else {
+            session = session.normalized()
+        }
+        syncAspect()
+    }
+
+    fun copySelected() {
+        val instances = selectedInstancesNow()
+        if (instances.isEmpty()) {
+            toast("Select a gauge to copy.")
+            return
+        }
+        val pageId = instances.first().pageId
+        val refs = instances.map { it.gaugeRef }
+        val entries = runCatching { store.copySelection(entry.id, pageId, refs) }
+            .getOrNull()
+            .orEmpty()
+        if (entries.isEmpty()) {
+            toast("Nothing to copy.")
+            return
+        }
+        placementClipboard = entries
+        toast(if (entries.size == 1) "Copied gauge" else "Copied ${entries.size} gauges")
+    }
+
+    fun pasteSelected() {
+        val clipboard = placementClipboard
+        if (clipboard.isEmpty()) {
+            toast("Copy a gauge first.")
+            return
+        }
+        val targetPageId = selectedInstancesNow().firstOrNull()?.pageId
+            ?: session.selectedKeys.firstOrNull()?.let(PlacementLocks::pageId)
+        if (targetPageId == null) {
+            toast("Select a gauge on the page to paste onto.")
+            return
+        }
+        when (val outcome = store.pasteInstances(entry.id, targetPageId, clipboard)) {
+            is DocumentStore.CopyInstancesOutcome.Refused -> toast(outcome.message)
+            is DocumentStore.CopyInstancesOutcome.Copied -> {
+                applySession(outcome.state, pushGauges = true)
+                paletteVersion += 1
+                outcome.paletteProblem?.let { toast(it) }
+                val keys = outcome.refs.map { "$targetPageId::$it" }
+                replaceSelection(keys)
+                toast(if (keys.size == 1) "Pasted gauge" else "Pasted ${keys.size} gauges")
+            }
+        }
+    }
+
+    fun duplicateSelected() {
+        val instances = selectedInstancesNow()
+        if (instances.isEmpty()) {
+            toast("Select a gauge to duplicate.")
+            return
+        }
+        val pageId = instances.first().pageId
+        val refs = instances.map { it.gaugeRef }
+        when (val outcome = store.duplicateInstances(entry.id, pageId, refs)) {
+            is DocumentStore.CopyInstancesOutcome.Refused -> toast(outcome.message)
+            is DocumentStore.CopyInstancesOutcome.Copied -> {
+                applySession(outcome.state, pushGauges = true)
+                paletteVersion += 1
+                outcome.paletteProblem?.let { toast(it) }
+                val keys = outcome.refs.map { "$pageId::$it" }
+                replaceSelection(keys)
+                toast(if (keys.size == 1) "Duplicated gauge" else "Duplicated ${keys.size} gauges")
+            }
+        }
+    }
+
+    fun deleteSelected() {
+        val instances = selectedInstancesNow()
+        if (instances.isEmpty()) return
+        val pageId = instances.first().pageId
+        val refs = instances.map { it.gaugeRef }
+        when (val outcome = store.deleteInstances(entry.id, pageId, refs)) {
+            is DocumentStore.DeleteInstancesOutcome.Refused -> toast(outcome.message)
+            is DocumentStore.DeleteInstancesOutcome.Deleted -> {
+                applySession(outcome.state, pushGauges = true)
+                session = session.copy(
+                    selectedKeys = emptyList(),
+                    editorOpen = false,
+                    groupEditorOpen = false,
+                    pickerOpen = false,
+                    bubblePage = EditBubblePage.Root,
+                ).normalized()
+                aspect = aspect.select(null)
+                toast(if (outcome.refs.size == 1) "Deleted gauge" else "Deleted ${outcome.refs.size} gauges")
+            }
+        }
+    }
+
+    fun openAttributes() {
+        editorMessage = null
+        paletteSaveMessage = null
+        session = session.copy(
+            editorOpen = true,
+            groupEditorOpen = false,
+            pickerOpen = false,
+        ).normalized()
+    }
+
+    fun copyAttributes() {
+        val anchor = selectedInstancesNow().firstOrNull()
+        if (anchor == null) {
+            toast("Select a gauge to copy attributes from.")
+            return
+        }
+        val document = runCatching { store.gaugeDocument(entry.id, anchor.gaugeRef) }.getOrNull()
+        if (document == null) {
+            toast("This gauge's document could not be read.")
+            return
+        }
+        attributeClipboard = document
+        toast("Copied attributes")
+    }
+
+    /**
+     * Apply the attribute clipboard to every selected gauge as one action.
+     * Factory targets are forked first through the existing fork path, so the
+     * paste never writes a factory document and selection keys follow the
+     * copies. True when the action ran (even if nothing changed).
+     */
+    fun pasteAttributes(subset: AttributeSubset): Boolean {
+        val source = attributeClipboard
+        if (source == null) {
+            toast("Copy attributes first.")
+            return false
+        }
+        val instances = selectedInstancesNow()
+        if (instances.isEmpty()) {
+            toast("Select a gauge first.")
+            return false
+        }
+        val byOld = LinkedHashMap<String, String>()
+        var forked = false
+        var refusal: String? = null
+        var changed = 0
+        var pasted = false
+        // One batched session action covers any factory forks plus the paste,
+        // so Undo reverses the whole attribute paste.
+        store.batchEditSession(entry.id) {
+            for (instance in instances) {
+                val old = instance.gaugeRef
+                if (old in byOld) continue
+                val factory = runCatching { store.isFactoryGauge(old) }.getOrDefault(false)
+                if (!factory) {
+                    byOld[old] = old
+                    continue
+                }
+                val outcome = runCatching { store.forkFactoryGauge(entry.id, old) }.getOrElse {
+                    FactoryForkOutcome.Refused(it.message ?: "The gauge could not be copied.")
+                }
+                when (outcome) {
+                    is FactoryForkOutcome.Refused -> {
+                        refusal = outcome.message
+                        break
+                    }
+                    is FactoryForkOutcome.Forked -> {
+                        byOld[old] = outcome.gaugeId
+                        forked = true
+                    }
+                }
+            }
+            if (refusal == null) {
+                val targetIds = instances.map { byOld[it.gaugeRef] ?: it.gaugeRef }.distinct()
+                val paste = store.pasteGaugeAttributes(entry.id, targetIds, source, subset)
+                if (paste != null) {
+                    changed = paste.changed
+                    pasted = true
+                }
+            }
+        }
+        if (forked) {
+            var keys = session.selectedKeys
+            for (instance in instances) {
+                val next = byOld[instance.gaugeRef]
+                if (next != null && next != instance.gaugeRef) {
+                    keys = EditSelection.replaceRef(keys, instance.gaugeRef, next)
+                }
+            }
+            session = session.copy(selectedKeys = keys).normalized()
+            syncAspect()
+            paletteVersion += 1
+        }
+        if (forked || pasted) {
+            applySession(store.editSessionState(entry.id), pushGauges = true)
+        }
+        if (refusal != null) {
+            editorMessage = refusal
+            toast(refusal!!)
+            return false
+        }
+        if (!pasted) {
+            toast("Open this dashboard's edit surface before pasting attributes.")
+            return false
+        }
+        val word = when (subset) {
+            AttributeSubset.All -> "attributes"
+            AttributeSubset.Look -> "look"
+            AttributeSubset.Motion -> "motion"
+            AttributeSubset.Data -> "data"
+        }
+        if (changed > 0) {
+            val targetWord = if (changed == 1) "gauge" else "gauges"
+            toast("Pasted $word into $changed $targetWord")
+        } else {
+            toast("Those attributes already match")
+        }
+        return true
+    }
+
+    fun pasteSubset(subset: AttributeSubset) {
+        if (pasteAttributes(subset)) {
+            val parent = EditSelection.parentOf(session.bubblePage, session.selectedKeys.size)
+            session = session.copy(bubblePage = parent).normalized()
+        }
+    }
+
+    fun resetOverridesSelected() {
+        val anchor = selectedInstancesNow().firstOrNull() ?: return
+        val state = store.clearInstanceOverrides(entry.id, anchor.pageId, anchor.gaugeRef)
+        if (state == null) {
+            toast("No instance overrides to reset.")
+            return
+        }
+        pending = pending.without(anchor.pageId, anchor.gaugeRef)
+        applySession(state)
+        toast("Instance overrides reset")
+    }
+
+    fun applyMultiLayouts(rects: Map<String, LayoutRect>, message: String) {
+        if (rects.isEmpty()) return
+        val instances = selectedInstancesNow()
+        val pageId = instances.firstOrNull()?.pageId ?: return
+        val changed = rects.any { (ref, rect) ->
+            instances.firstOrNull { it.gaugeRef == ref }?.layout != rect
+        }
+        if (!changed) {
+            toast("No change")
+            return
+        }
+        val state = store.applyLayouts(
+            entry.id,
+            pageId,
+            rects.mapValues { (_, rect) -> rect.toLayoutJson() },
+        )
+        if (state == null) {
+            toast("The layout could not be updated.")
+            return
+        }
+        applySession(state)
+        placed = placed.map { instance ->
+            val next = rects[instance.gaugeRef]
+            if (instance.pageId == pageId && next != null) instance.withLayout(next) else instance
+        }
+        layoutPreview = layoutPreviewsFor(pageId, rects)
+        toast(message)
+    }
+
+    fun alignToAnchorSelected(command: AnchorAlignCommand) {
+        val instances = selectedInstancesNow()
+        if (instances.size < 2) return
+        val anchor = instances.first()
+        val rects = LinkedHashMap<String, LayoutRect>()
+        for (index in 1 until instances.size) {
+            val instance = instances[index]
+            val next = EditGeometry.alignToAnchor(anchor.layout, instance.layout, command)
+            if (next != instance.layout) rects[instance.gaugeRef] = next
+        }
+        if (rects.isEmpty()) {
+            toast("Already aligned.")
+            return
+        }
+        applyMultiLayouts(rects, "Aligned ${instances.size} gauges")
+    }
+
+    fun distributeSelected(horizontal: Boolean) {
+        val instances = selectedInstancesNow()
+        if (instances.size < 3) {
+            toast("Select at least three gauges to distribute.")
+            return
+        }
+        val next = EditGeometry.distribute(instances.map { it.layout }, horizontal)
+        val rects = LinkedHashMap<String, LayoutRect>()
+        instances.forEachIndexed { index, instance ->
+            if (next[index] != instance.layout) rects[instance.gaugeRef] = next[index]
+        }
+        if (rects.isEmpty()) {
+            toast("Already evenly spaced.")
+            return
+        }
+        applyMultiLayouts(
+            rects,
+            if (horizontal) "Distributed horizontally" else "Distributed vertically",
+        )
+    }
+
+    fun matchSizeSelected(match: MatchSize) {
+        val instances = selectedInstancesNow()
+        if (instances.size < 2) return
+        val anchor = instances.first()
+        val rects = LinkedHashMap<String, LayoutRect>()
+        for (index in 1 until instances.size) {
+            val instance = instances[index]
+            val next = EditGeometry.matchSize(anchor.layout, instance.layout, match)
+            if (next != instance.layout) rects[instance.gaugeRef] = next
+        }
+        if (rects.isEmpty()) {
+            toast("Already matched.")
+            return
+        }
+        applyMultiLayouts(rects, "Matched ${instances.size} gauges")
+    }
+
+    fun groupSelectedNow() {
+        val instances = selectedInstancesNow()
+        if (instances.isEmpty()) return
+        val pageId = instances.first().pageId
+        val refs = instances.map { it.gaugeRef }
+        val anchorRef = instances.first().gaugeRef
+        when (val outcome = store.groupSelected(entry.id, pageId, refs, anchorRef)) {
+            is DocumentStore.GroupSelectedOutcome.Refused -> toast(outcome.message)
+            is DocumentStore.GroupSelectedOutcome.Grouped -> {
+                applySession(outcome.state)
+                groupVersion += 1
+                toast("Grouped in “${outcome.groupId}”")
+            }
+        }
+    }
+
+    fun ungroupSelectedNow() {
+        val instances = selectedInstancesNow()
+        if (instances.isEmpty()) return
+        val pageId = instances.first().pageId
+        val refs = instances.map { it.gaugeRef }
+        val state = store.ungroupSelected(entry.id, pageId, refs)
+        if (state == null) {
+            toast("Nothing to ungroup.")
+            return
+        }
+        applySession(state)
+        groupVersion += 1
+        toast("Ungrouped")
+    }
+
+    fun reorderSelected(command: ZOrderCommand) {
+        val instances = selectedInstancesNow()
+        if (instances.isEmpty()) return
+        val pageId = instances.first().pageId
+        val refs = instances.map { it.gaugeRef }
+        val state = store.reorderInstances(entry.id, pageId, refs, command)
+        if (state == null) {
+            toast("Already at the edge.")
+            return
+        }
+        applySession(state)
+        placed = placedWithZFromDash(placed, state.dashJson, pageId)
+        val message = when (command) {
+            ZOrderCommand.BringForward -> "Brought forward"
+            ZOrderCommand.SendBackward -> "Sent backward"
+            ZOrderCommand.BringToFront -> "Brought to front"
+            ZOrderCommand.SendToBack -> "Sent to back"
+        }
+        toast(message)
+    }
+
+    fun toggleLockSelected() {
+        val instances = selectedInstancesNow()
+        if (instances.isEmpty()) return
+        val pageId = instances.first().pageId
+        val refs = instances.map { it.gaugeRef }
+        val allLocked = EditSelection.allLocked(session.selectedKeys, lockedKeys)
+        val nextLocked = !allLocked
+        val state = store.setLocked(entry.id, pageId, refs, nextLocked)
+        if (state == null) {
+            toast(if (nextLocked) "Already locked" else "Already unlocked")
+            return
+        }
+        applySession(state)
+        toast(
+            if (nextLocked) {
+                if (refs.size == 1) "Gauge locked" else "${refs.size} gauges locked"
+            } else {
+                if (refs.size == 1) "Gauge unlocked" else "${refs.size} gauges unlocked"
+            },
+        )
+    }
+
+    fun toggleSnap() {
+        snapEnabled = !snapEnabled
+        toast(if (snapEnabled) "Snap on" else "Snap off")
+    }
+
+    fun applyTransformSelected(rect: LayoutRect): String? {
+        val instance = selectedInstancesNow().singleOrNull()
+            ?: return "Select one gauge to transform."
+        if (rect == instance.layout) {
+            toast("No change")
+            return null
+        }
+        val state = store.applyLayouts(
+            entry.id,
+            instance.pageId,
+            mapOf(instance.gaugeRef to rect.toLayoutJson()),
+        ) ?: return "This layout could not be updated."
+        applySession(state)
+        placed = placed.map { if (it.key == instance.key) it.withLayout(rect) else it }
+        layoutPreview = layoutPreviewFor(instance, rect)
+        toast("Transform applied")
+        return null
+    }
+
+    fun resetLayoutSelected() {
+        val instance = selectedInstancesNow().singleOrNull()
+            ?: return
+        val state = store.resetInstanceLayout(entry.id, instance.pageId, instance.gaugeRef)
+        if (state == null) {
+            toast("Nothing to reset.")
+            return
+        }
+        applySession(state)
+        instanceLayoutFromDash(state.dashJson, instance.pageId, instance.gaugeRef)?.let { rect ->
+            placed = placed.map { if (it.key == instance.key) it.withLayout(rect) else it }
+            layoutPreview = layoutPreviewFor(instance, rect)
+        }
+        toast("Position reset to baseline")
+    }
+
+    fun resetAll() {
+        if (store.resetToBaseline(entry.id)) {
+            pending = Overrides.EMPTY
+            applySession(store.editSessionState(entry.id), pushGauges = true)
+        }
+        session = session.copy(
+            selectedKeys = emptyList(),
+            editorOpen = false,
+            groupEditorOpen = false,
+            pickerOpen = false,
+            bubblePage = EditBubblePage.Root,
+        ).normalized()
+        aspect = aspect.select(null)
+    }
+
+    fun bubbleActions(): EditBubbleActions = EditBubbleActions(
+        onLayoutTarget = { target -> requestTargetSwitch(target, explicit = true) },
+        onDone = { requestExitEdit() },
+        onUndo = { undo() },
+        onRedo = { redo() },
+        onSave = { saveNow(thenExit = false) },
+        onToggleGrid = { gridOn = !gridOn },
+        onAlign = { alignSelected(it) },
+        onBackground = { openBackground() },
+        onResetAll = { resetAll() },
+        onAddGauge = { openPaletteWindow() },
+        onBack = { bubbleBack() },
+        onToggleSnap = { toggleSnap() },
+        onCopy = { copySelected() },
+        onPaste = { pasteSelected() },
+        onDuplicate = { duplicateSelected() },
+        onDelete = { deleteSelected() },
+        onAttributes = { openAttributes() },
+        onTransform = { setBubblePage(EditBubblePage.Transform) },
+        onCopyAttributes = { copyAttributes() },
+        onPasteAttributes = { pasteAttributes(AttributeSubset.All) },
+        onPasteSpecial = { setBubblePage(EditBubblePage.PasteSpecial) },
+        onBringForward = { reorderSelected(ZOrderCommand.BringForward) },
+        onSendBackward = { reorderSelected(ZOrderCommand.SendBackward) },
+        onBringToFront = { reorderSelected(ZOrderCommand.BringToFront) },
+        onSendToBack = { reorderSelected(ZOrderCommand.SendToBack) },
+        onToggleLock = { toggleLockSelected() },
+        onResetOverrides = { resetOverridesSelected() },
+        onAlignToAnchor = { alignToAnchorSelected(it) },
+        onDistribute = { distributeSelected(it) },
+        onMatchSize = { matchSizeSelected(it) },
+        onGroup = { groupSelectedNow() },
+        onUngroup = { ungroupSelectedNow() },
+        onApplyTransform = { rect -> applyTransformSelected(rect) },
+        onResetLayout = { resetLayoutSelected() },
+        onAspectMode = { setAspectMode(it) },
+        onPasteSubset = { subset -> pasteSubset(subset) },
+    )
+
     fun leaveDashboard() {
         if (sessionTouched) {
             store.invalidateThumbnail(entry.id)
@@ -2142,6 +2836,7 @@ private fun rememberDashboardState(
         mutableStateOf(BubbleSpot.DEFAULT)
     }
     val bubbleExpandedState = rememberSaveable(entry.id) { mutableStateOf(false) }
+    val snapEnabledState = rememberSaveable(entry.id) { mutableStateOf(true) }
     val context = LocalContext.current
     val state = remember(entry.id) {
         DashboardState(
@@ -2158,6 +2853,7 @@ private fun rememberDashboardState(
             gridOnState = gridOnState,
             bubbleSpotState = bubbleSpotState,
             bubbleExpandedState = bubbleExpandedState,
+            snapEnabledState = snapEnabledState,
         )
     }
     state.entry = entry
@@ -2223,14 +2919,20 @@ private fun BoxScope.DashboardStageSurface(
 @Composable
 private fun DashboardEditOverlayLayer(
     placed: List<PlacedInstance>,
-    selectedKey: String?,
+    selectedKeys: List<String>,
+    lockedKeys: Set<String>,
+    aspectMode: AspectMode,
+    onCycleAspect: () -> Unit,
+    snap: Boolean,
     frame: LayoutRect?,
     gridOn: Boolean,
     safeInsetTop: Dp,
     safeInsetLeft: Dp,
     safeInsetRight: Dp,
-    onSelect: (String?) -> Unit,
-    onOpenEditor: (PlacedInstance) -> Unit,
+    onTapGauge: (PlacedInstance) -> Unit,
+    onHoldGauge: (PlacedInstance) -> Unit,
+    onDragStart: (PlacedInstance) -> Unit,
+    onEmptyTap: () -> Unit,
     onManipulating: (Boolean) -> Unit,
     onGaugeInteraction: () -> Unit,
     onLayout: (PlacedInstance, LayoutRect, Boolean, AspectMode) -> Unit,
@@ -2238,14 +2940,20 @@ private fun DashboardEditOverlayLayer(
     EditOverlay(
         modifier = Modifier.fillMaxSize(),
         instances = placed,
-        selectedKey = selectedKey,
+        selectedKeys = selectedKeys,
+        lockedKeys = lockedKeys,
+        aspectMode = aspectMode,
+        onCycleAspect = onCycleAspect,
+        snap = snap,
         frame = frame,
         grid = gridOn,
         safeInsetTop = safeInsetTop,
         safeInsetLeft = safeInsetLeft,
         safeInsetRight = safeInsetRight,
-        onSelect = onSelect,
-        onOpenEditor = onOpenEditor,
+        onTapGauge = onTapGauge,
+        onHoldGauge = onHoldGauge,
+        onDragStart = onDragStart,
+        onEmptyTap = onEmptyTap,
         onManipulating = onManipulating,
         onGaugeInteraction = onGaugeInteraction,
         onLayout = onLayout,
@@ -2258,26 +2966,8 @@ private fun DashboardEditBubbleLayer(
     onSpot: (BubbleSpot) -> Unit,
     expanded: Boolean,
     onExpandedChange: (Boolean) -> Unit,
-    gaugeName: String?,
-    canReset: Boolean,
-    gridOn: Boolean,
-    canAlign: Boolean,
-    canUndo: Boolean,
-    canRedo: Boolean,
-    dirty: Boolean,
-    savedFlash: Boolean,
-    layoutTarget: String,
-    onLayoutTarget: (String) -> Unit,
-    note: String?,
-    onDone: () -> Unit,
-    onUndo: () -> Unit,
-    onRedo: () -> Unit,
-    onSave: () -> Unit,
-    onToggleGrid: () -> Unit,
-    onAlign: (AlignCommand) -> Unit,
-    onBackground: () -> Unit,
-    onAddGauge: () -> Unit,
-    onResetAll: () -> Unit,
+    ui: EditBubbleUi,
+    actions: EditBubbleActions,
     safeInsetLeft: Dp,
     safeInsetRight: Dp,
 ) {
@@ -2287,26 +2977,8 @@ private fun DashboardEditBubbleLayer(
         onSpot = onSpot,
         expanded = expanded,
         onExpandedChange = onExpandedChange,
-        gaugeName = gaugeName,
-        note = note,
-        canReset = canReset,
-        gridOn = gridOn,
-        canAlign = canAlign,
-        canUndo = canUndo,
-        canRedo = canRedo,
-        dirty = dirty,
-        savedFlash = savedFlash,
-        layoutTarget = layoutTarget,
-        onLayoutTarget = onLayoutTarget,
-        onDone = onDone,
-        onUndo = onUndo,
-        onRedo = onRedo,
-        onSave = onSave,
-        onToggleGrid = onToggleGrid,
-        onAlign = onAlign,
-        onBackground = onBackground,
-        onResetAll = onResetAll,
-        onAddGauge = onAddGauge,
+        ui = ui,
+        actions = actions,
         safeInsetLeft = safeInsetLeft,
         safeInsetRight = safeInsetRight,
     )
@@ -3011,18 +3683,93 @@ private fun DashboardRemapHost(
  * document or its assets.
  */
 private fun layoutPreviewFor(instance: PlacedInstance, rect: LayoutRect): String =
-    "[" + JSONObject()
-        .put("page_id", instance.pageId)
-        .put("gauge_ref", instance.gaugeRef)
-        .put(
-            "layout",
-            JSONObject()
-                .put("x", rect.x)
-                .put("y", rect.y)
-                .put("w", rect.w)
-                .put("h", rect.h),
-        )
-        .toString() + "]"
+    layoutPreviewsFor(instance.pageId, mapOf(instance.gaugeRef to rect))
+
+/** Several placements' rects as one geometry-only host preview payload. */
+private fun layoutPreviewsFor(pageId: String, rects: Map<String, LayoutRect>): String =
+    "[" + rects.entries.joinToString(",") { (gaugeRef, rect) ->
+        JSONObject()
+            .put("page_id", pageId)
+            .put("gauge_ref", gaugeRef)
+            .put(
+                "layout",
+                JSONObject()
+                    .put("x", rect.x)
+                    .put("y", rect.y)
+                    .put("w", rect.w)
+                    .put("h", rect.h),
+            )
+            .toString()
+    } + "]"
+
+/** Instance fields Reset overrides clears through the store. */
+private val RESET_OVERRIDE_KEYS = setOf(
+    "channel_override",
+    "motion_overrides",
+    "style_overrides",
+    "state_style",
+    "enabled_condition",
+)
+
+/** Every `pageId::gaugeRef` placement key the rendered dash document carries. */
+private fun keysInDash(dashJson: String): Set<String> {
+    val root = runCatching { Json.parseToJsonElement(dashJson).jsonObject }.getOrNull() ?: return emptySet()
+    val pages = root["pages"] as? JsonArray ?: return emptySet()
+    val keys = HashSet<String>()
+    for (pageElement in pages) {
+        val page = pageElement as? JsonObject ?: continue
+        val pageId = (page["id"] as? JsonPrimitive)?.contentOrNull ?: continue
+        val items = page["items"] as? JsonArray ?: continue
+        for (itemElement in items) {
+            val item = itemElement as? JsonObject ?: continue
+            val ref = (item["gauge_ref"] as? JsonPrimitive)?.contentOrNull ?: continue
+            keys.add("$pageId::$ref")
+        }
+    }
+    return keys
+}
+
+/** Updates the local placed list's z values after a z-order session action. */
+private fun placedWithZFromDash(
+    current: List<PlacedInstance>,
+    dashJson: String,
+    pageId: String,
+): List<PlacedInstance> {
+    val root = runCatching { Json.parseToJsonElement(dashJson).jsonObject }.getOrNull() ?: return current
+    val page = (root["pages"] as? JsonArray)
+        ?.mapNotNull { it as? JsonObject }
+        ?.firstOrNull { (it["id"] as? JsonPrimitive)?.contentOrNull == pageId }
+        ?: return current
+    val zByRef = LinkedHashMap<String, Int>()
+    for (element in page["items"] as? JsonArray ?: JsonArray(emptyList())) {
+        val item = element as? JsonObject ?: continue
+        val ref = (item["gauge_ref"] as? JsonPrimitive)?.contentOrNull ?: continue
+        val z = (item["z"] as? JsonPrimitive)?.let { it.intOrNull ?: it.doubleOrNull?.toInt() } ?: 0
+        zByRef[ref] = z
+    }
+    return current.map { instance ->
+        val z = zByRef[instance.gaugeRef]
+        if (instance.pageId == pageId && z != null) instance.copy(z = z) else instance
+    }
+}
+
+/** One placement's active-layout rect read back from a rendered session dash. */
+private fun instanceLayoutFromDash(
+    dashJson: String,
+    pageId: String,
+    gaugeRef: String,
+): LayoutRect? {
+    val root = runCatching { Json.parseToJsonElement(dashJson).jsonObject }.getOrNull() ?: return null
+    val item = DocumentStore.instanceOf(root, pageId, gaugeRef) ?: return null
+    val layout = item["layout"] as? JsonObject ?: return null
+    fun number(key: String): Double? = (layout[key] as? JsonPrimitive)?.doubleOrNull
+    return LayoutRect(
+        number("x") ?: return null,
+        number("y") ?: return null,
+        number("w") ?: return null,
+        number("h") ?: return null,
+    )
+}
 
 /** Units are compared case-insensitively; absent means "no units" on both sides. */
 private fun sameUnits(a: String?, b: String?): Boolean {

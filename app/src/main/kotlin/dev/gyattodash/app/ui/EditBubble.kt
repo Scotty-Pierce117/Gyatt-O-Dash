@@ -286,32 +286,8 @@ internal fun EditBubble(
     onSpot: (BubbleSpot) -> Unit,
     expanded: Boolean,
     onExpandedChange: (Boolean) -> Unit,
-    gaugeName: String?,
-    /** A restored draft's note, shown under the panel's header. */
-    note: String?,
-    canReset: Boolean,
-    /** The persistent grid overlay is on (issue #61); visual only. */
-    gridOn: Boolean,
-    /** A gauge is selected, so there is a rect for the nine commands to place. */
-    canAlign: Boolean,
-    canUndo: Boolean,
-    canRedo: Boolean,
-    dirty: Boolean,
-    savedFlash: Boolean,
-    /** The orientation layout being edited: `portrait` or `landscape`. */
-    layoutTarget: String,
-    /** A tap on the other Portrait/Landscape target switches the edit target. */
-    onLayoutTarget: (String) -> Unit,
-    onDone: () -> Unit,
-    onUndo: () -> Unit,
-    onRedo: () -> Unit,
-    onSave: () -> Unit,
-    onToggleGrid: () -> Unit,
-    onAlign: (AlignCommand) -> Unit,
-    onBackground: () -> Unit,
-    onResetAll: () -> Unit,
-    /** Opens the Add-gauge palette: the phone's way to add a gauge (#65). */
-    onAddGauge: () -> Unit,
+    ui: EditBubbleUi,
+    actions: EditBubbleActions,
     /** Side display-cutout / hidden-bar safe insets the handle and panel must clear (issue #116 F3). */
     safeInsetLeft: Dp = 0.dp,
     safeInsetRight: Dp = 0.dp,
@@ -470,26 +446,8 @@ internal fun EditBubble(
                         .onSizeChanged { panelSize = it },
                     panelWidth = with(density) { panelWidth.toDp() },
                     maxPanelHeight = with(density) { panelMaxHeight.toDp() },
-                    gaugeName = gaugeName,
-                    note = note,
-                    canReset = canReset,
-                    gridOn = gridOn,
-                    canAlign = canAlign,
-                    canUndo = canUndo,
-                    canRedo = canRedo,
-                    dirty = dirty,
-                    savedFlash = savedFlash,
-                    layoutTarget = layoutTarget,
-                    onLayoutTarget = onLayoutTarget,
-                    onDone = onDone,
-                    onUndo = onUndo,
-                    onRedo = onRedo,
-                    onSave = onSave,
-                    onToggleGrid = onToggleGrid,
-                    onAlign = onAlign,
-                    onBackground = onBackground,
-                    onResetAll = onResetAll,
-                    onAddGauge = onAddGauge,
+                    ui = ui,
+                    actions = actions,
                 )
             }
 
@@ -568,51 +526,19 @@ internal fun EditBubble(
 }
 
 /**
- * The panel the bubble opens (issue #63): the "Editing <name>" header, then
- * two four-button rows (Done / Save / Undo / Redo, and Grid / Align /
- * Background / Reset to baseline), with Add gauge on its own full-width row.
- * The actions are the ones the static bar carried — moving their home did not
- * change what they do, including the unsaved-changes warning behind Done.
+ * The panel the bubble opens (issue #63): the Root page carries the global
+ * controls (Portrait/Landscape target, Done, Save, Undo, Redo, Grid, the
+ * single frame Align, Background, Reset to baseline and Add gauge); the
+ * selection pages are drawn by their own composables in EditBubblePages.kt.
  */
 @Composable
 private fun EditBubblePanel(
     modifier: Modifier,
     panelWidth: Dp,
     maxPanelHeight: Dp,
-    gaugeName: String?,
-    note: String?,
-    canReset: Boolean,
-    gridOn: Boolean,
-    canAlign: Boolean,
-    canUndo: Boolean,
-    canRedo: Boolean,
-    dirty: Boolean,
-    savedFlash: Boolean,
-    /** The orientation layout being edited: `portrait` or `landscape`. */
-    layoutTarget: String,
-    /** A tap on the other Portrait/Landscape target switches the edit target. */
-    onLayoutTarget: (String) -> Unit,
-    onDone: () -> Unit,
-    onUndo: () -> Unit,
-    onRedo: () -> Unit,
-    onSave: () -> Unit,
-    onToggleGrid: () -> Unit,
-    onAlign: (AlignCommand) -> Unit,
-    onBackground: () -> Unit,
-    onResetAll: () -> Unit,
-    onAddGauge: () -> Unit,
+    ui: EditBubbleUi,
+    actions: EditBubbleActions,
 ) {
-    // The 9-point popover is a detail of the panel: it closes on any command,
-    // and a selection that goes away takes it with the commands it offered.
-    var alignOpen by remember { mutableStateOf(false) }
-    LaunchedEffect(canAlign) {
-        if (!canAlign) alignOpen = false
-    }
-    val pick: (AlignCommand) -> Unit = { command ->
-        onAlign(command)
-        alignOpen = false
-    }
-
     Surface(
         modifier = modifier
             .width(panelWidth)
@@ -629,150 +555,172 @@ private fun EditBubblePanel(
                 .padding(10.dp),
             verticalArrangement = Arrangement.spacedBy(5.dp),
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 4.dp, vertical = 2.dp),
-            ) {
-                Text(
-                    gaugeName?.let { "Editing $it" } ?: "Edit layout",
-                    style = MaterialTheme.typography.titleMedium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                note?.let { message ->
-                    Text(
-                        message,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
+            when (ui.page) {
+                EditBubblePage.Root -> RootBubblePage(ui, actions)
+                EditBubblePage.GaugeActions -> GaugeActionsBubblePage(ui, actions)
+                EditBubblePage.Selection -> SelectionBubblePage(ui, actions)
+                EditBubblePage.Transform -> TransformBubblePage(ui, actions)
+                EditBubblePage.PasteSpecial -> PasteSpecialBubblePage(ui, actions)
             }
-
-            // Layout target (Spec #112): which orientation layout is edited.
-            // Tapping the other target turns the window to that orientation.
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
-            ) {
-                val target = orientationTargetOf(layoutTarget)
-                BubbleAction(
-                    label = "Portrait",
-                    active = target == "portrait",
-                    onClick = { if (target != "portrait") onLayoutTarget("portrait") },
-                    modifier = Modifier.weight(1f),
-                ) { BubbleIcon(painterResource(R.drawable.ic_rotate_screen)) }
-                BubbleAction(
-                    label = "Landscape",
-                    active = target == "landscape",
-                    onClick = { if (target != "landscape") onLayoutTarget("landscape") },
-                    modifier = Modifier.weight(1f),
-                ) { BubbleIcon(painterResource(R.drawable.ic_rotate_screen)) }
-            }
-
-            // Primary edit actions: finish or commit the session.
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
-            ) {
-                BubbleAction(
-                    label = "Done",
-                    onClick = onDone,
-                    tone = BubbleTone.Primary,
-                    modifier = Modifier.weight(1f),
-                ) { BubbleIcon(Icons.Filled.Check) }
-                BubbleAction(
-                    label = if (savedFlash) "Saved" else "Save",
-                    enabled = dirty && !savedFlash,
-                    onClick = onSave,
-                    tone = BubbleTone.Tonal,
-                    modifier = Modifier.weight(1f),
-                ) { BubbleIcon(painterResource(R.drawable.ic_save)) }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
-            ) {
-                BubbleAction(
-                    label = "Undo",
-                    enabled = canUndo,
-                    onClick = onUndo,
-                    modifier = Modifier.weight(1f),
-                ) { BubbleIcon(painterResource(R.drawable.ic_undo)) }
-                BubbleAction(
-                    label = "Redo",
-                    enabled = canRedo,
-                    onClick = onRedo,
-                    modifier = Modifier.weight(1f),
-                ) { BubbleIcon(painterResource(R.drawable.ic_redo)) }
-            }
-
-            // View and placement tools.
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
-            ) {
-                BubbleAction(
-                    label = "Grid",
-                    active = gridOn,
-                    onClick = onToggleGrid,
-                    modifier = Modifier.weight(1f),
-                ) { BubbleIcon(painterResource(R.drawable.ic_grid)) }
-                Box(modifier = Modifier.weight(1f)) {
-                    BubbleAction(
-                        label = "Align",
-                        enabled = canAlign,
-                        active = alignOpen,
-                        onClick = { alignOpen = true },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) { BubbleIcon(painterResource(R.drawable.ic_align)) }
-                    DropdownMenu(
-                        expanded = alignOpen && canAlign,
-                        onDismissRequest = { alignOpen = false },
-                    ) {
-                        AlignCommand.entries.filter { it.horizontal }
-                            .forEach { command ->
-                                BubbleAlignItem(command, pick)
-                            }
-                        HorizontalDivider()
-                        AlignCommand.entries.filterNot { it.horizontal }
-                            .forEach { command ->
-                                BubbleAlignItem(command, pick)
-                            }
-                    }
-                }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
-            ) {
-                BubbleAction(
-                    label = "Background",
-                    onClick = onBackground,
-                    modifier = Modifier.weight(1f),
-                ) { BubbleIcon(painterResource(R.drawable.ic_background)) }
-                BubbleAction(
-                    label = "Reset to baseline",
-                    enabled = canReset,
-                    onClick = onResetAll,
-                    modifier = Modifier.weight(1f),
-                ) { BubbleIcon(painterResource(R.drawable.ic_reset)) }
-            }
-
-            // Adding is the one command that grows the dash rather than
-            // changing it, so it gets its own full-width row (issue #65).
-            BubbleAction(
-                label = "Add gauge",
-                onClick = onAddGauge,
-                tone = BubbleTone.Tonal,
-                modifier = Modifier.fillMaxWidth(),
-            ) { BubbleIcon(Icons.Filled.Add) }
         }
     }
+}
+
+@Composable
+private fun RootBubblePage(ui: EditBubbleUi, actions: EditBubbleActions) {
+    // The 9-point popover is a detail of the panel: it closes on any command,
+    // and a selection that goes away takes it with the commands it offered.
+    var alignOpen by remember { mutableStateOf(false) }
+    LaunchedEffect(ui.canAlign) {
+        if (!ui.canAlign) alignOpen = false
+    }
+    val pick: (AlignCommand) -> Unit = { command ->
+        actions.onAlign(command)
+        alignOpen = false
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 4.dp, vertical = 2.dp),
+    ) {
+        Text(
+            "Edit layout",
+            style = MaterialTheme.typography.titleMedium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        ui.note?.let { message ->
+            Text(
+                message,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+
+    // Layout target (Spec #112): which orientation layout is edited.
+    // Tapping the other target turns the window to that orientation.
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        val target = orientationTargetOf(ui.layoutTarget)
+        BubbleAction(
+            label = "Portrait",
+            active = target == "portrait",
+            onClick = { if (target != "portrait") actions.onLayoutTarget("portrait") },
+            modifier = Modifier.weight(1f),
+        ) { BubbleIcon(painterResource(R.drawable.ic_rotate_screen)) }
+        BubbleAction(
+            label = "Landscape",
+            active = target == "landscape",
+            onClick = { if (target != "landscape") actions.onLayoutTarget("landscape") },
+            modifier = Modifier.weight(1f),
+        ) { BubbleIcon(painterResource(R.drawable.ic_rotate_screen)) }
+    }
+
+    // Primary edit actions: finish or commit the session.
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        BubbleAction(
+            label = "Done",
+            onClick = actions.onDone,
+            tone = BubbleTone.Primary,
+            modifier = Modifier.weight(1f),
+        ) { BubbleIcon(Icons.Filled.Check) }
+        BubbleAction(
+            label = if (ui.savedFlash) "Saved" else "Save",
+            enabled = ui.dirty && !ui.savedFlash,
+            onClick = actions.onSave,
+            tone = BubbleTone.Tonal,
+            modifier = Modifier.weight(1f),
+        ) { BubbleIcon(painterResource(R.drawable.ic_save)) }
+    }
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        BubbleAction(
+            label = "Undo",
+            enabled = ui.canUndo,
+            onClick = actions.onUndo,
+            modifier = Modifier.weight(1f),
+        ) { BubbleIcon(painterResource(R.drawable.ic_undo)) }
+        BubbleAction(
+            label = "Redo",
+            enabled = ui.canRedo,
+            onClick = actions.onRedo,
+            modifier = Modifier.weight(1f),
+        ) { BubbleIcon(painterResource(R.drawable.ic_redo)) }
+    }
+
+    // View and placement tools.
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        BubbleAction(
+            label = "Grid",
+            active = ui.gridOn,
+            onClick = actions.onToggleGrid,
+            modifier = Modifier.weight(1f),
+        ) { BubbleIcon(painterResource(R.drawable.ic_grid)) }
+        Box(modifier = Modifier.weight(1f)) {
+            BubbleAction(
+                label = "Align",
+                enabled = ui.canAlign,
+                active = alignOpen,
+                onClick = { alignOpen = true },
+                modifier = Modifier.fillMaxWidth(),
+            ) { BubbleIcon(painterResource(R.drawable.ic_align)) }
+            DropdownMenu(
+                expanded = alignOpen && ui.canAlign,
+                onDismissRequest = { alignOpen = false },
+            ) {
+                AlignCommand.entries.filter { it.horizontal }
+                    .forEach { command ->
+                        BubbleAlignItem(command, pick)
+                    }
+                HorizontalDivider()
+                AlignCommand.entries.filterNot { it.horizontal }
+                    .forEach { command ->
+                        BubbleAlignItem(command, pick)
+                    }
+            }
+        }
+    }
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        BubbleAction(
+            label = "Background",
+            onClick = actions.onBackground,
+            modifier = Modifier.weight(1f),
+        ) { BubbleIcon(painterResource(R.drawable.ic_background)) }
+        BubbleAction(
+            label = "Reset to baseline",
+            enabled = ui.canReset,
+            onClick = actions.onResetAll,
+            modifier = Modifier.weight(1f),
+        ) { BubbleIcon(painterResource(R.drawable.ic_reset)) }
+    }
+
+    // Adding is the one command that grows the dash rather than
+    // changing it, so it gets its own full-width row (issue #65).
+    BubbleAction(
+        label = "Add gauge",
+        onClick = actions.onAddGauge,
+        tone = BubbleTone.Tonal,
+        modifier = Modifier.fillMaxWidth(),
+    ) { BubbleIcon(Icons.Filled.Add) }
 }
 
 @Composable
@@ -786,7 +734,7 @@ private fun BubbleAlignItem(command: AlignCommand, pick: (AlignCommand) -> Unit)
 
 /** One 18dp Material icon inside a [BubbleAction]. */
 @Composable
-private fun BubbleIcon(imageVector: androidx.compose.ui.graphics.vector.ImageVector) {
+internal fun BubbleIcon(imageVector: androidx.compose.ui.graphics.vector.ImageVector) {
     Icon(
         imageVector,
         contentDescription = null,
@@ -796,7 +744,7 @@ private fun BubbleIcon(imageVector: androidx.compose.ui.graphics.vector.ImageVec
 
 /** One 18dp curated drawable inside a [BubbleAction]. */
 @Composable
-private fun BubbleIcon(painter: androidx.compose.ui.graphics.painter.Painter) {
+internal fun BubbleIcon(painter: androidx.compose.ui.graphics.painter.Painter) {
     Icon(
         painter,
         contentDescription = null,
@@ -804,7 +752,7 @@ private fun BubbleIcon(painter: androidx.compose.ui.graphics.painter.Painter) {
     )
 }
 
-private enum class BubbleTone { Neutral, Primary, Tonal }
+internal enum class BubbleTone { Neutral, Primary, Tonal, Destructive }
 
 /**
  * One labelled icon in the panel: an icon beside the word it stands for so a
@@ -812,7 +760,7 @@ private enum class BubbleTone { Neutral, Primary, Tonal }
  * minimum height keeps it a thumb target; the label is the accessibility name.
  */
 @Composable
-private fun BubbleAction(
+internal fun BubbleAction(
     label: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
@@ -823,10 +771,11 @@ private fun BubbleAction(
 ) {
     val colours = MaterialTheme.colorScheme
     val targetContainer = when {
-        active -> colours.secondaryContainer
         !enabled -> Color.Transparent
+        active -> colours.secondaryContainer
         tone == BubbleTone.Primary -> colours.primary
         tone == BubbleTone.Tonal -> colours.secondaryContainer
+        tone == BubbleTone.Destructive -> colours.errorContainer
         else -> colours.surfaceContainerHighest.copy(alpha = 0.55f)
     }
     val targetContent = when {
@@ -834,6 +783,7 @@ private fun BubbleAction(
         active -> colours.onSecondaryContainer
         tone == BubbleTone.Primary -> colours.onPrimary
         tone == BubbleTone.Tonal -> colours.onSecondaryContainer
+        tone == BubbleTone.Destructive -> colours.onErrorContainer
         else -> colours.onSurface
     }
     val containerColor by animateColorAsState(

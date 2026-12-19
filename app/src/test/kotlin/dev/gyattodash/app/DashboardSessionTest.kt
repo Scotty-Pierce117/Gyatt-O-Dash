@@ -20,7 +20,7 @@ class DashboardSessionTest {
     fun `a recreation brings back edit mode, the selection and its sheets`() {
         val live = DashboardSession(
             editMode = true,
-            selectedKey = "p1::g1",
+            selectedKeys = listOf("p1::g1"),
             editorOpen = true,
             groupEditorOpen = true,
             backgroundPageId = "p1",
@@ -29,15 +29,78 @@ class DashboardSessionTest {
     }
 
     @Test
+    fun `an ordered multi selection restores with its anchor first and closes single-only sheets`() {
+        val live = DashboardSession(
+            editMode = true,
+            selectedKeys = listOf("p1::b", "p1::a"),
+            editorOpen = true,
+            pickerOpen = true,
+            groupEditorOpen = true,
+            bubblePage = EditBubblePage.Selection,
+        )
+        val restored = live.normalized()
+        assertEquals(listOf("p1::b", "p1::a"), restored.selectedKeys)
+        assertEquals("p1::b", restored.selectedKey)
+        assertEquals(false, restored.editorOpen)
+        assertEquals(false, restored.pickerOpen)
+        assertEquals(false, restored.groupEditorOpen)
+        assertEquals(EditBubblePage.Selection, restored.bubblePage)
+    }
+
+    @Test
+    fun `selection dedupes and filters blanks while preserving order`() {
+        val restored = DashboardSession(
+            editMode = true,
+            selectedKeys = listOf("  ", "p1::b", "p1::a", "p1::b"),
+        ).normalized()
+        assertEquals(listOf("p1::b", "p1::a"), restored.selectedKeys)
+    }
+
+    @Test
+    fun `the bubble page normalizes to the selection that can produce it`() {
+        assertEquals(
+            EditBubblePage.GaugeActions,
+            DashboardSession(
+                editMode = true,
+                selectedKeys = listOf("p1::a"),
+                bubblePage = EditBubblePage.Selection,
+            ).normalized().bubblePage,
+        )
+        assertEquals(
+            EditBubblePage.Selection,
+            DashboardSession(
+                editMode = true,
+                selectedKeys = listOf("p1::a", "p1::b"),
+                bubblePage = EditBubblePage.GaugeActions,
+            ).normalized().bubblePage,
+        )
+        assertEquals(
+            EditBubblePage.Root,
+            DashboardSession(
+                editMode = true,
+                bubblePage = EditBubblePage.Transform,
+            ).normalized().bubblePage,
+        )
+        assertEquals(
+            EditBubblePage.Root,
+            DashboardSession(
+                editMode = false,
+                selectedKeys = listOf("p1::a"),
+                bubblePage = EditBubblePage.Transform,
+            ).normalized().bubblePage,
+        )
+    }
+
+    @Test
     fun `a group editor is only restored on top of the gauge editor`() {
         // The group surface is reached from the gauge editor; one without the
         // other is not a state a tap can make.
         val restored = DashboardSession(
             editMode = true,
-            selectedKey = "p1::g1",
+            selectedKeys = listOf("p1::g1"),
             groupEditorOpen = true,
         ).normalized()
-        assertEquals(DashboardSession(editMode = true, selectedKey = "p1::g1"), restored)
+        assertEquals(DashboardSession(editMode = true, selectedKeys = listOf("p1::g1")), restored)
     }
 
     @Test
@@ -45,11 +108,12 @@ class DashboardSessionTest {
         // Settings hangs off the dashboard chrome, so it lives outside edit.
         val restored = DashboardSession(
             editMode = false,
-            selectedKey = "p1::g1",
+            selectedKeys = listOf("p1::g1"),
             editorOpen = true,
             pickerOpen = true,
             backgroundPageId = "p1",
             settingsOpen = true,
+            bubblePage = EditBubblePage.Transform,
         ).normalized()
         assertEquals(DashboardSession(settingsOpen = true), restored)
     }
@@ -70,13 +134,13 @@ class DashboardSessionTest {
         // it: one without the other is not a state a tap can make.
         val restored = DashboardSession(
             editMode = true,
-            selectedKey = "p1::g1",
+            selectedKeys = listOf("p1::g1"),
             pickerOpen = true,
         ).normalized()
         assertEquals(
             DashboardSession(
                 editMode = true,
-                selectedKey = "p1::g1",
+                selectedKeys = listOf("p1::g1"),
                 editorOpen = true,
                 pickerOpen = true,
             ),
@@ -88,11 +152,11 @@ class DashboardSessionTest {
     fun `settings cannot survive on top of the edit surface`() {
         val restored = DashboardSession(
             editMode = true,
-            selectedKey = "p1::g1",
+            selectedKeys = listOf("p1::g1"),
             settingsOpen = true,
         ).normalized()
         assertEquals(
-            DashboardSession(editMode = true, selectedKey = "p1::g1"),
+            DashboardSession(editMode = true, selectedKeys = listOf("p1::g1")),
             restored,
         )
     }
@@ -101,7 +165,7 @@ class DashboardSessionTest {
     fun `a blank selection is no selection`() {
         val restored = DashboardSession(
             editMode = true,
-            selectedKey = "   ",
+            selectedKeys = listOf("   "),
             editorOpen = true,
             backgroundPageId = " ",
         ).normalized()
@@ -134,7 +198,7 @@ class DashboardSessionTest {
     fun `a saved session round-trips through the saver`() {
         val live = DashboardSession(
             editMode = true,
-            selectedKey = "p1::g1",
+            selectedKeys = listOf("p1::g1"),
             editorOpen = true,
             groupEditorOpen = true,
             pickerOpen = true,
@@ -142,6 +206,20 @@ class DashboardSessionTest {
         )
         val saved = with(DashboardSession.Saver) { with(bundle) { save(live) } }
         assertEquals(live, DashboardSession.Saver.restore(saved!!))
+    }
+
+    @Test
+    fun `an ordered selection and bubble page round-trip through the saver`() {
+        val live = DashboardSession(
+            editMode = true,
+            selectedKeys = listOf("p2::b", "p1::a"),
+            bubblePage = EditBubblePage.PasteSpecial,
+        )
+        val saved = with(DashboardSession.Saver) { with(bundle) { save(live) } }
+        val restored = checkNotNull(DashboardSession.Saver.restore(saved!!))
+        assertEquals(live, restored)
+        assertEquals(listOf("p2::b", "p1::a"), restored.selectedKeys)
+        assertEquals(EditBubblePage.PasteSpecial, restored.bubblePage)
     }
 
     @Test
@@ -179,5 +257,15 @@ class DashboardSessionTest {
             ),
         )
         assertEquals(DashboardSession.EMPTY, DashboardSession.fromSaved(emptyMap()))
+    }
+
+    @Test
+    fun `a legacy single-key saved map still restores its selection`() {
+        assertEquals(
+            DashboardSession(editMode = true, selectedKeys = listOf("p1::g1")),
+            DashboardSession.fromSaved(
+                mapOf("editMode" to true, "selectedKey" to "p1::g1"),
+            ),
+        )
     }
 }
