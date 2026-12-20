@@ -49,7 +49,11 @@ internal fun denseFieldColumns(availableWidthDp: Float, fontScale: Float): Int =
 /** Preferred expanded-panel width; narrow/split windows shrink it to the room beside the handle. */
 internal const val BUBBLE_PANEL_PREFERRED_WIDTH_DP = 240f
 
-/** Nominal floor before the available-room clamp shrinks the panel on a tiny surface. */
+/**
+ * Nominal panel-width floor: lifts a sub-floor preferred width while the
+ * available-room clamp may still shrink a tinier surface below 180 dp
+ * (production preferred 240 dp makes the floor nominal).
+ */
 internal const val BUBBLE_PANEL_MIN_WIDTH_DP = 180f
 
 /** Outer padding on each side of the panel's content column. */
@@ -58,7 +62,10 @@ internal const val BUBBLE_PANEL_PADDING_DP = 8f
 /** Vertical gap between panel rows, section headers and expanded section bodies. */
 internal const val BUBBLE_PANEL_GAP_DP = 4f
 
-/** Gap between paired actions side by side and between stacked actions. */
+/**
+ * 4 dp gap between paired/stacked actions and in the compact Transform field
+ * rows / Aspect-mode chip FlowRow.
+ */
 internal const val BUBBLE_ACTION_GAP_DP = 4f
 
 /** Minimum touch target for every bubble action tile and section header. */
@@ -72,9 +79,10 @@ internal const val BUBBLE_ACTION_VERTICAL_PADDING_DP = 4f
 
 /**
  * The expanded panel's width for the room available beside the handle: the
- * ~240 dp preferred width, never wider than the room, with the 180 dp nominal
- * floor yielding to a smaller room so a tiny or split-screen surface shrinks
- * the panel instead of clipping it off-edge (E-11).
+ * ~240 dp preferred width, never wider than the room. [minDp] lifts a
+ * sub-floor [preferredDp], while the available-room clamp may still shrink a
+ * tinier surface below 180 dp so the panel never clips off-edge (E-11); the
+ * production 240 dp preferred width makes the floor nominal.
  */
 internal fun editBubblePanelWidthDp(
     availableDp: Float,

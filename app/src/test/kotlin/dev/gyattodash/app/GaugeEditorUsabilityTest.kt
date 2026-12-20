@@ -194,6 +194,8 @@ class GaugeEditorUsabilityTest {
         assertEquals(8f, BUBBLE_PANEL_PADDING_DP)
         assertEquals(4f, BUBBLE_PANEL_GAP_DP)
         assertEquals(4f, BUBBLE_ACTION_GAP_DP)
+        assertEquals(6f, BUBBLE_ACTION_HORIZONTAL_PADDING_DP)
+        assertEquals(4f, BUBBLE_ACTION_VERTICAL_PADDING_DP)
 
         // Roomy windows stop at the ~240 dp preferred width.
         assertEquals(240f, editBubblePanelWidthDp(availableDp = 500f), 0f)

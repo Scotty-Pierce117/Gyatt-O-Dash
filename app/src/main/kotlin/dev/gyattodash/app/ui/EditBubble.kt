@@ -329,11 +329,19 @@ internal fun EditBubble(
     // The handle appears with its saved spot, not for the frame before the
     // surface has measured itself.
     var placed by remember { mutableStateOf(false) }
-    // Section expansion lives above the open panel (not inside it): it is
-    // remembered per page for this edit session, surviving collapse/reopen,
-    // page changes and in-place rotation, and deliberately resets for a new
-    // session or recovery draft instead of persisting across process death.
-    var sectionState by remember { mutableStateOf(BubbleSectionState()) }
+    // Section expansion lives above the open panel (not inside it) and is
+    // keyed by the edit-layout target: it survives panel collapse/reopen, page
+    // changes and same-target recompositions, and resets when the target
+    // switches (explicit Portrait | Landscape or sensor rotation opens a fresh
+    // per-orientation edit session), when leaving/re-entering edit mode, for a
+    // recovery draft or process death, and on any Activity-recreating config
+    // change such as font scale (plain remember, not rememberSaveable, by
+    // design since it is never saved).
+    val sectionTarget = orientationTargetOf(ui.layoutTarget)
+    var sectionSession by remember(sectionTarget) {
+        mutableStateOf(BubbleSectionSession(target = sectionTarget))
+    }
+    val sectionState = sectionSession.stateFor(sectionTarget)
 
     // A recreation, a rotation, or the first layout re-reads the saved spot;
     // the size and the cutout insets are what change how a fraction maps to
@@ -389,17 +397,17 @@ internal fun EditBubble(
             val availableForPanel = (
                 width - panelLeft - panelRight - 2f * radiusPx - gapPx
                 ).coerceAtLeast(1f)
-            val panelWidth = if (measured) {
-                minOf(panelSize.width.toFloat(), availableForPanel)
-            } else {
-                val availableDp = with(density) { availableForPanel.toDp() }.value
-                val preferredDp = editBubblePanelWidthDp(
-                    availableDp = availableDp,
-                    preferredDp = BUBBLE_PANEL_WIDTH.value,
-                    minDp = BUBBLE_PANEL_MIN_WIDTH.value,
-                )
-                with(density) { preferredDp.dp.toPx() }
-            }
+            // Recompute from the live room every frame rather than reusing the
+            // first measured width, so a panel that first measured narrow in
+            // split-screen returns to the 240 dp preferred width when the
+            // window widens. Only the height waits for its first measurement.
+            val availableDp = with(density) { availableForPanel.toDp() }.value
+            val panelWidthDp = editBubblePanelWidthDp(
+                availableDp = availableDp,
+                preferredDp = BUBBLE_PANEL_WIDTH.value,
+                minDp = BUBBLE_PANEL_MIN_WIDTH.value,
+            )
+            val panelWidth = with(density) { panelWidthDp.dp.toPx() }
             val panelBounds = editBubblePanelBoundsPx(
                 windowHeightPx = height,
                 marginPx = marginPx,
@@ -482,7 +490,7 @@ internal fun EditBubble(
                     actions = actions,
                     sectionState = sectionState,
                     onToggleSection = { page, section ->
-                        sectionState = sectionState.toggled(page, section)
+                        sectionSession = sectionSession.toggled(sectionTarget, page, section)
                     },
                 )
             }
@@ -667,18 +675,15 @@ private fun RootBubblePage(ui: EditBubbleUi, actions: EditBubbleActions) {
         alignOpen = false
     }
 
-    Row(
+    Text(
+        editBubbleRootTitle(ui.anchorName),
+        style = MaterialTheme.typography.titleSmall,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 2.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            editBubbleRootTitle(ui.anchorName),
-            style = MaterialTheme.typography.titleSmall,
-            modifier = Modifier.weight(1f),
-        )
-    }
+    )
     ui.note?.let { message -> BubbleCaption(message) }
 
     // Layout target (Spec #112): which orientation layout is edited.

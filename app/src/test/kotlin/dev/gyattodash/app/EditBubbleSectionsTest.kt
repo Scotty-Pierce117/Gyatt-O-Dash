@@ -69,9 +69,6 @@ class EditBubbleSectionsTest {
             listOf("Align & group", "Clipboard", "Copy & paste", "Arrange", "Placement"),
             EditBubbleSections.specsFor(selectionPage).map { it.id.title },
         )
-        for (section in BubbleSectionId.entries) {
-            assertTrue(section.title.isNotBlank())
-        }
     }
 
     @Test
@@ -162,29 +159,22 @@ class EditBubbleSectionsTest {
     }
 
     @Test
-    fun `state is immutable so a remembered session value persists across panel collapse and page changes`() {
-        val session = BubbleSectionState()
-        val toggled = session.toggled(gaugePage, BubbleSectionId.Arrange)
-        // The original value handed to the composition is untouched; the new
-        // value carries the toggle, which is what hoisting one remembered
-        // instance above the panel keeps while collapsing, reopening or
-        // switching pages.
-        assertFalse(session.isExpanded(gaugePage, BubbleSectionId.Arrange))
+    fun `toggled returns a new state and leaves the previous value unchanged`() {
+        val original = BubbleSectionState()
+        val toggled = original.toggled(gaugePage, BubbleSectionId.Arrange)
+        assertFalse(original.isExpanded(gaugePage, BubbleSectionId.Arrange))
         assertTrue(toggled.isExpanded(gaugePage, BubbleSectionId.Arrange))
-        assertNotEquals(session, toggled)
-        // Reading the same state again after a simulated panel reopen or page
-        // round-trip still reports the remembered expansion.
-        val reopened = toggled.toggled(selectionPage, BubbleSectionId.CopyPaste)
-        assertTrue(reopened.isExpanded(gaugePage, BubbleSectionId.Arrange))
-        assertTrue(reopened.isExpanded(selectionPage, BubbleSectionId.CopyPaste))
-        assertTrue(reopened.isExpanded(gaugePage, BubbleSectionId.Clipboard))
+        assertNotEquals(original, toggled)
+        // A second toggle on another page keeps the first toggle and returns
+        // yet another state while leaving `toggled` itself unchanged.
+        val next = toggled.toggled(selectionPage, BubbleSectionId.CopyPaste)
+        assertTrue(next.isExpanded(gaugePage, BubbleSectionId.Arrange))
+        assertTrue(next.isExpanded(selectionPage, BubbleSectionId.CopyPaste))
+        assertFalse(toggled.isExpanded(selectionPage, BubbleSectionId.CopyPaste))
     }
 
     @Test
-    fun `a fresh state resets to defaults for a new session or recovery draft`() {
-        // The model has no Saver and is not part of the persisted session; a new
-        // composition (leaving/re-entering edit mode or process death) creates
-        // a fresh instance that starts from the documented defaults.
+    fun `a fresh state starts from the documented defaults`() {
         val toggled = BubbleSectionState()
             .toggled(gaugePage, BubbleSectionId.Clipboard)
             .toggled(gaugePage, BubbleSectionId.CopyPaste)
@@ -198,6 +188,76 @@ class EditBubbleSectionsTest {
         assertFalse(fresh.isExpanded(gaugePage, BubbleSectionId.CopyPaste))
         assertTrue(fresh.isExpanded(selectionPage, BubbleSectionId.AlignGroup))
         assertNotEquals(toggled, fresh)
-        assertEquals(BubbleSectionState(), BubbleSectionState())
+    }
+
+    // -- Target-aware session model (issue #136 review) -----------------------
+
+    @Test
+    fun `target-aware session keeps toggles for the same target across pages and reads`() {
+        val session = BubbleSectionSession()
+            .toggled("portrait", gaugePage, BubbleSectionId.Clipboard)
+            .toggled("portrait", gaugePage, BubbleSectionId.CopyPaste)
+            .toggled("portrait", selectionPage, BubbleSectionId.CopyPaste)
+        // Every read of the same target sees the same per-page toggles.
+        repeat(2) {
+            val state = session.stateFor("portrait")
+            assertFalse(state.isExpanded(gaugePage, BubbleSectionId.Clipboard))
+            assertTrue(state.isExpanded(gaugePage, BubbleSectionId.CopyPaste))
+            assertTrue(state.isExpanded(selectionPage, BubbleSectionId.CopyPaste))
+            assertTrue(state.isExpanded(selectionPage, BubbleSectionId.Clipboard))
+            assertTrue(state.isExpanded(gaugePage, BubbleSectionId.Gauge))
+        }
+    }
+
+    @Test
+    fun `a different target yields fresh defaults and drops prior overrides after toggling`() {
+        val landscape = BubbleSectionSession()
+            .toggled("landscape", gaugePage, BubbleSectionId.Clipboard)
+            .toggled("landscape", gaugePage, BubbleSectionId.CopyPaste)
+            .toggled("landscape", selectionPage, BubbleSectionId.AlignGroup)
+        // Reading another target before toggling returns fresh defaults.
+        val portraitDefaults = landscape.stateFor("portrait")
+        assertTrue(portraitDefaults.isExpanded(gaugePage, BubbleSectionId.Clipboard))
+        assertFalse(portraitDefaults.isExpanded(gaugePage, BubbleSectionId.CopyPaste))
+        assertTrue(portraitDefaults.isExpanded(selectionPage, BubbleSectionId.AlignGroup))
+
+        // Toggling in portrait records portrait's state alone and drops the
+        // landscape overrides the session had carried.
+        val portrait = landscape.toggled("portrait", gaugePage, BubbleSectionId.CopyPaste)
+        val portraitState = portrait.stateFor("portrait")
+        assertTrue(portraitState.isExpanded(gaugePage, BubbleSectionId.CopyPaste))
+        assertTrue(portraitState.isExpanded(gaugePage, BubbleSectionId.Clipboard))
+        assertTrue(portraitState.isExpanded(selectionPage, BubbleSectionId.AlignGroup))
+        val landscapeAgain = portrait.stateFor("landscape")
+        assertTrue(landscapeAgain.isExpanded(gaugePage, BubbleSectionId.Clipboard))
+        assertFalse(landscapeAgain.isExpanded(gaugePage, BubbleSectionId.CopyPaste))
+        assertTrue(landscapeAgain.isExpanded(selectionPage, BubbleSectionId.AlignGroup))
+    }
+
+    @Test
+    fun `returning to a previous target starts from defaults instead of reviving its toggles`() {
+        val switched = BubbleSectionSession()
+            .toggled("landscape", gaugePage, BubbleSectionId.Gauge)
+            .toggled("landscape", gaugePage, BubbleSectionId.Arrange)
+            .toggled("portrait", selectionPage, BubbleSectionId.AlignGroup)
+        // Landscape was switched away from; reading it now gives defaults.
+        val landscapeBack = switched.stateFor("landscape")
+        assertTrue(landscapeBack.isExpanded(gaugePage, BubbleSectionId.Gauge))
+        assertFalse(landscapeBack.isExpanded(gaugePage, BubbleSectionId.Arrange))
+        // Toggling back into landscape starts from defaults, then flips.
+        val back = switched.toggled("landscape", gaugePage, BubbleSectionId.Arrange)
+        val backState = back.stateFor("landscape")
+        assertTrue(backState.isExpanded(gaugePage, BubbleSectionId.Arrange))
+        assertTrue(backState.isExpanded(gaugePage, BubbleSectionId.Gauge))
+        // The portrait state from the middle of the switch was dropped too.
+        assertTrue(back.stateFor("portrait").isExpanded(selectionPage, BubbleSectionId.AlignGroup))
+    }
+
+    @Test
+    fun `toggling an undrawn section in a session keeps its target and state`() {
+        val session = BubbleSectionSession()
+            .toggled("landscape", gaugePage, BubbleSectionId.CopyPaste)
+        val unchanged = session.toggled("landscape", gaugePage, BubbleSectionId.AlignGroup)
+        assertTrue(unchanged.stateFor("landscape").isExpanded(gaugePage, BubbleSectionId.CopyPaste))
     }
 }

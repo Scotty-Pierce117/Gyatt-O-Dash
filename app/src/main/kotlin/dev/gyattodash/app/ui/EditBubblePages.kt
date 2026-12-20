@@ -52,6 +52,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import dev.gyattodash.decoder.AttributeSubset
@@ -165,6 +166,8 @@ private fun BubblePageHeader(
             Text(
                 title,
                 style = MaterialTheme.typography.titleSmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier
                     .weight(1f)
                     .padding(end = 4.dp),
@@ -444,6 +447,7 @@ private fun AlignGroupSectionContent(
     ui: EditBubbleUi,
     actions: EditBubbleActions,
     alignOpen: Boolean,
+    alignExpanded: Boolean,
     onAlignOpenChange: (Boolean) -> Unit,
 ) {
     Box(modifier = Modifier.fillMaxWidth()) {
@@ -456,7 +460,7 @@ private fun AlignGroupSectionContent(
             modifier = Modifier.fillMaxWidth(),
         ) { BubbleIcon(painterResource(R.drawable.ic_align)) }
         DropdownMenu(
-            expanded = alignOpen && ui.canAlignToAnchor,
+            expanded = alignOpen && ui.canAlignToAnchor && alignExpanded,
             onDismissRequest = { onAlignOpenChange(false) },
         ) {
             AnchorAlignCommand.entries.forEach { command ->
@@ -607,9 +611,16 @@ internal fun SelectionBubblePage(
         onBack = actions.onBack,
         note = ui.note,
     )
+    val alignExpanded = sectionState.isExpanded(
+        EditBubblePage.Selection,
+        BubbleSectionId.AlignGroup,
+    )
     var alignOpen by remember { mutableStateOf(false) }
     LaunchedEffect(ui.selectionCount, ui.canAlignToAnchor) {
         if (!ui.canAlignToAnchor) alignOpen = false
+    }
+    LaunchedEffect(alignExpanded) {
+        if (!alignExpanded) alignOpen = false
     }
 
     CollapsibleBubbleSection(
@@ -622,6 +633,7 @@ internal fun SelectionBubblePage(
             ui = ui,
             actions = actions,
             alignOpen = alignOpen,
+            alignExpanded = alignExpanded,
             onAlignOpenChange = { alignOpen = it },
         )
     }
