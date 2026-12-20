@@ -197,10 +197,10 @@ internal object AuthoringReturn {
      */
     fun previewPromptNotice(gaugeName: String, returnToEditor: Boolean): String =
         if (returnToEditor) {
-            "Validated \"$gaugeName\". Opening the preview - " +
+            "Validated \"$gaugeName\". Opening the preview — " +
                 "confirm \"$USE_IN_EDITOR_LABEL\" to return it to the gauge editor, or Back to cancel."
         } else {
-            "Validated \"$gaugeName\". Opening the preview - " +
+            "Validated \"$gaugeName\". Opening the preview — " +
                 "confirm \"${AuthoringChat.PREVIEW_CONFIRM_LABEL}\" to add it, or Back to cancel."
         }
 

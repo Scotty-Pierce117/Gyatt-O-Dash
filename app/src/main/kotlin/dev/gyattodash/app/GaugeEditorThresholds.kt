@@ -73,10 +73,7 @@ internal object GaugeEditorThresholds {
     /** Validates and parses a group member's inline Thresholds fields. */
     fun parseGroup(inputs: GroupThresholdInputs): GroupThresholdsOutcome {
         val boundaryTexts = Thresholds.BOUNDARIES.map { inputs.boundaries[it].orEmpty() }
-        if (
-            boundaryTexts.any { it.isNotBlank() } &&
-            boundaryTexts.any { it.isNotBlank() && EditTransform.parse(it) == null }
-        ) {
+        if (boundaryTexts.any { it.isNotBlank() && EditTransform.parse(it) == null }) {
             return GroupThresholdsOutcome.Invalid(NON_NUMERIC_THRESHOLD)
         }
         val thresholds = Thresholds.Values(

@@ -77,7 +77,10 @@ class GaugeEditorLivePreviewTest {
         assertFalse(layout.compactPreview)
         assertFalse(layout.compactChrome)
         assertFalse(layout.sectionNavInPreview)
-        assertFalse(layout.previewStripHorizontal)
+        assertTrue(layout.previewControlsFit)
+        assertEquals(1, layout.previewControlsRows)
+        assertEquals(48f, layout.previewControlsHeightDp, 0f)
+        assertTrue(layout.previewBoxHeightDp >= GAUGE_EDITOR_PREVIEW_MIN_VISIBLE_DP)
         assertEquals(GAUGE_EDITOR_NORMAL_PREVIEW_MAX_DP, layout.previewHeightDp, 0f)
         assertEquals(GAUGE_EDITOR_SPLIT_PREVIEW_WEIGHT, layout.previewWeight, 0f)
         assertEquals(456f, layout.sectionsAreaHeightDp, 0f)
@@ -103,6 +106,7 @@ class GaugeEditorLivePreviewTest {
 
         val short = gaugeEditorLayoutFor(411f, GAUGE_EDITOR_SHORT_HEIGHT_DP - 0.1f, false, 1f)
         assertTrue(short.compactPreview)
+        assertTrue(short.previewControlsFit)
         assertTrue(short.sectionsAreaHeightDp >= GAUGE_EDITOR_SECTIONS_MIN_USABLE_HEIGHT_DP)
     }
 
@@ -119,6 +123,9 @@ class GaugeEditorLivePreviewTest {
         assertFalse(layout.compactChrome)
         assertFalse(layout.sectionNavInPreview)
         assertEquals(GAUGE_EDITOR_SPLIT_PREVIEW_WEIGHT, layout.previewWeight, 0f)
+        assertTrue(layout.previewControlsFit)
+        assertEquals(1, layout.previewControlsRows)
+        assertTrue(layout.previewBoxHeightDp >= GAUGE_EDITOR_PREVIEW_MIN_VISIBLE_DP)
         assertEquals(307f, layout.sectionsAreaHeightDp, 0f)
         assertFalse(layout.editWithAiInOverflow)
     }
@@ -148,7 +155,8 @@ class GaugeEditorLivePreviewTest {
         assertTrue(narrow.compactPreview)
         assertTrue(narrow.compactChrome)
         assertTrue(narrow.sectionNavInPreview)
-        assertTrue(narrow.previewStripHorizontal)
+        assertTrue(narrow.previewControlsFit)
+        assertTrue(narrow.previewBoxHeightDp >= GAUGE_EDITOR_PREVIEW_MIN_VISIBLE_DP)
         assertTrue(narrow.sectionsAreaHeightDp >= GAUGE_EDITOR_SECTIONS_MIN_USABLE_HEIGHT_DP)
     }
 
@@ -160,7 +168,7 @@ class GaugeEditorLivePreviewTest {
         assertTrue(portrait.compactPreview)
         assertFalse(portrait.compactChrome)
         assertFalse(portrait.sectionNavInPreview)
-        assertTrue(portrait.previewStripHorizontal)
+        assertTrue(portrait.previewControlsFit)
         assertEquals(GAUGE_EDITOR_COMPACT_PREVIEW_MAX_DP, portrait.previewHeightDp, 0.01f)
         assertEquals(280f, portrait.sectionsAreaHeightDp, 0.01f)
         assertTrue(portrait.sectionsAreaHeightDp >= GAUGE_EDITOR_SECTIONS_MIN_USABLE_HEIGHT_DP)
@@ -170,6 +178,8 @@ class GaugeEditorLivePreviewTest {
         assertTrue(landscape.compactPreview)
         assertTrue(landscape.compactChrome)
         assertTrue(landscape.sectionNavInPreview)
+        assertTrue(landscape.previewControlsFit)
+        assertTrue(landscape.previewBoxHeightDp >= GAUGE_EDITOR_PREVIEW_MIN_VISIBLE_DP)
         assertEquals(GAUGE_EDITOR_SPLIT_COMPACT_PREVIEW_WEIGHT, landscape.previewWeight, 0f)
         assertEquals(355f, landscape.sectionsAreaHeightDp, 0f)
         assertTrue(landscape.sectionsAreaHeightDp >= GAUGE_EDITOR_SECTIONS_MIN_USABLE_HEIGHT_DP)
@@ -182,16 +192,18 @@ class GaugeEditorLivePreviewTest {
         assertTrue(short.compactPreview)
         assertTrue(short.compactChrome)
         assertTrue(short.sectionNavInPreview)
-        assertTrue(short.previewStripHorizontal)
+        assertTrue(short.previewControlsFit)
         assertEquals(GAUGE_EDITOR_COMPACT_PREVIEW_MAX_DP, short.previewHeightDp, 0.01f)
         assertEquals(108f, short.sectionsAreaHeightDp, 0.01f)
         assertTrue(short.sectionsAreaHeightDp >= GAUGE_EDITOR_SECTIONS_MIN_USABLE_HEIGHT_DP)
 
         // Even shorter post-IME heights shrink the preview instead of starving sections.
         val shorter = gaugeEditorLayoutFor(411f, 240f, imeVisible = true, fontScale = 1f)
+        assertTrue(shorter.previewControlsFit)
         assertTrue(shorter.previewHeightDp < short.previewHeightDp)
         assertEquals(88f, shorter.previewHeightDp, 0.01f)
         assertEquals(96f, shorter.sectionsAreaHeightDp, 0.01f)
+        assertTrue(shorter.previewBoxHeightDp >= GAUGE_EDITOR_PREVIEW_MIN_VISIBLE_DP)
         assertTrue(shorter.sectionsAreaHeightDp >= GAUGE_EDITOR_SECTIONS_MIN_USABLE_HEIGHT_DP)
 
         val mid = gaugeEditorLayoutFor(411f, 260f, imeVisible = true, fontScale = 1f)
@@ -205,6 +217,7 @@ class GaugeEditorLivePreviewTest {
         assertTrue(landscapeShort.compactPreview)
         assertTrue(landscapeShort.compactChrome)
         assertTrue(landscapeShort.sectionNavInPreview)
+        assertTrue(landscapeShort.previewControlsFit)
         assertEquals(244f, landscapeShort.sectionsAreaHeightDp, 0f)
     }
 
@@ -213,11 +226,169 @@ class GaugeEditorLivePreviewTest {
         val largeCompact = gaugeEditorLayoutFor(411f, 520f, imeVisible = true, fontScale = 1.5f)
         assertTrue(largeCompact.compactPreview)
         assertFalse(largeCompact.compactChrome)
-        assertTrue("large font stacks controls below the preview", !largeCompact.previewStripHorizontal)
+        assertTrue(largeCompact.previewControlsFit)
         assertTrue(largeCompact.editWithAiInOverflow)
         assertEquals(176f, largeCompact.previewHeightDp, 0.01f)
         assertEquals(240f, largeCompact.sectionsAreaHeightDp, 0.01f)
         assertTrue(largeCompact.sectionsAreaHeightDp >= GAUGE_EDITOR_SECTIONS_MIN_USABLE_HEIGHT_DP)
+
+        // Compact large font + long title wraps to two rows and reserves their
+        // full height instead of clipping the menu row.
+        val wrapped = gaugeEditorLayoutFor(
+            widthDp = 411f,
+            heightDp = 300f,
+            imeVisible = true,
+            fontScale = 1.6f,
+            sectionTitle = "Label typography",
+        )
+        assertTrue(wrapped.compactChrome)
+        assertTrue(wrapped.previewControlsFit)
+        assertEquals(2, wrapped.previewControlsRows)
+        assertEquals(104f, wrapped.previewControlsHeightDp, 0.01f)
+        assertEquals(148f, wrapped.previewHeightDp, 0.01f)
+        assertEquals(96f, wrapped.sectionsAreaHeightDp, 0.01f)
+        assertTrue(wrapped.previewBoxHeightDp >= GAUGE_EDITOR_PREVIEW_MIN_VISIBLE_DP)
+    }
+
+    @Test
+    fun `compact preview controls fit at tiny heights narrow widths and long titles`() {
+        // 411x240: previously the horizontal strip gave controls ~58% width and
+        // clipped the wrapped rows. Full-width controls fit one row and sections
+        // keep the 96 dp usable minimum.
+        for (title in listOf("Binding", "Label typography")) {
+            val short = gaugeEditorLayoutFor(
+                widthDp = 411f,
+                heightDp = 240f,
+                imeVisible = true,
+                fontScale = 1f,
+                sectionTitle = title,
+            )
+            assertEquals(GaugeEditorArrangement.Stacked, short.arrangement)
+            assertTrue("$title fit", short.previewControlsFit)
+            assertEquals(1, short.previewControlsRows)
+            assertEquals(48f, short.previewControlsHeightDp, 0f)
+            assertEquals(88f, short.previewHeightDp, 0.01f)
+            assertTrue(short.previewBoxHeightDp >= GAUGE_EDITOR_PREVIEW_MIN_VISIBLE_DP)
+            assertEquals(96f, short.sectionsAreaHeightDp, 0.01f)
+            assertTrue(short.sectionsAreaHeightDp >= GAUGE_EDITOR_SECTIONS_MIN_USABLE_HEIGHT_DP)
+            assertTrue(short.previewControlsWidthDp >= 360f)
+        }
+
+        // 411x300 with a long section title keeps full-width controls and
+        // reserves height for the wrapped rows; sections stay above 96 dp.
+        val longTitle = gaugeEditorLayoutFor(
+            widthDp = 411f,
+            heightDp = 300f,
+            imeVisible = false,
+            fontScale = 1f,
+            sectionTitle = "Label typography",
+        )
+        assertTrue(longTitle.compactChrome)
+        assertTrue(longTitle.previewControlsFit)
+        assertEquals(1, longTitle.previewControlsRows)
+        assertEquals(136f, longTitle.previewHeightDp, 0.01f)
+        assertTrue(longTitle.previewBoxHeightDp >= GAUGE_EDITOR_PREVIEW_MIN_VISIBLE_DP)
+        assertTrue(longTitle.sectionsAreaHeightDp >= GAUGE_EDITOR_SECTIONS_MIN_USABLE_HEIGHT_DP)
+
+        // 320-360 dp widths wrap the Section menu onto a second full-width row;
+        // the pane reserves both rows and still leaves 96 dp+ for sections.
+        for (width in listOf(320f, 340f, 360f)) {
+            val narrow = gaugeEditorLayoutFor(
+                widthDp = width,
+                heightDp = 300f,
+                imeVisible = false,
+                fontScale = 1f,
+                sectionTitle = "Label typography",
+            )
+            assertEquals(GaugeEditorArrangement.Stacked, narrow.arrangement)
+            assertTrue("width $width controls fit", narrow.previewControlsFit)
+            assertEquals(2, narrow.previewControlsRows)
+            assertEquals(100f, narrow.previewControlsHeightDp, 0.01f)
+            assertEquals(140f, narrow.previewHeightDp, 0.01f)
+            assertEquals(104f, narrow.sectionsAreaHeightDp, 0.01f)
+            assertTrue(narrow.previewBoxHeightDp >= GAUGE_EDITOR_PREVIEW_MIN_VISIBLE_DP)
+            assertTrue(narrow.previewControlsWidthDp <= width - 32f)
+        }
+
+        // Even at 320x240 (physically too short for 96 dp sections plus two
+        // control rows) controls still fit and sections keep a scrollable area.
+        val veryShort = gaugeEditorLayoutFor(
+            widthDp = 320f,
+            heightDp = 240f,
+            imeVisible = true,
+            fontScale = 1f,
+            sectionTitle = "Label typography",
+        )
+        assertTrue(veryShort.previewControlsFit)
+        assertEquals(2, veryShort.previewControlsRows)
+        assertEquals(140f, veryShort.previewHeightDp, 0.01f)
+        assertTrue(veryShort.previewBoxHeightDp >= GAUGE_EDITOR_PREVIEW_MIN_VISIBLE_DP)
+        assertTrue(veryShort.sectionsAreaHeightDp > 0f)
+        assertEquals(44f, veryShort.sectionsAreaHeightDp, 0.01f)
+    }
+
+    @Test
+    fun `short landscape and IME splits grow the preview weight only when needed for controls`() {
+        // 891x411 landscape + IME keeps the base compact split weight; its pane
+        // is wide enough for two wrapped control rows.
+        val landscapeIme = gaugeEditorLayoutFor(
+            widthDp = 891f,
+            heightDp = 411f,
+            imeVisible = true,
+            fontScale = 1f,
+            sectionTitle = "Label typography",
+        )
+        assertEquals(GaugeEditorArrangement.Split, landscapeIme.arrangement)
+        assertEquals(GAUGE_EDITOR_SPLIT_COMPACT_PREVIEW_WEIGHT, landscapeIme.previewWeight, 0f)
+        assertTrue(landscapeIme.previewControlsFit)
+        assertTrue(landscapeIme.previewBoxHeightDp >= GAUGE_EDITOR_PREVIEW_MIN_VISIBLE_DP)
+        assertTrue(landscapeIme.sectionsAreaHeightDp >= GAUGE_EDITOR_SECTIONS_MIN_USABLE_HEIGHT_DP)
+
+        // 600x240 is too narrow at the base weight for a usable wrapped pane;
+        // the layout grows the preview weight until the controls fit.
+        val tightSplit = gaugeEditorLayoutFor(
+            widthDp = 600f,
+            heightDp = 240f,
+            imeVisible = true,
+            fontScale = 1f,
+            sectionTitle = "Label typography",
+        )
+        assertEquals(GaugeEditorArrangement.Split, tightSplit.arrangement)
+        assertTrue(tightSplit.previewWeight > GAUGE_EDITOR_SPLIT_COMPACT_PREVIEW_WEIGHT)
+        assertTrue(tightSplit.previewWeight <= GAUGE_EDITOR_SPLIT_MAX_PREVIEW_WEIGHT)
+        assertTrue(tightSplit.previewControlsFit)
+        assertTrue(tightSplit.previewBoxHeightDp >= GAUGE_EDITOR_PREVIEW_MIN_VISIBLE_DP)
+        assertTrue(tightSplit.sectionsAreaHeightDp >= GAUGE_EDITOR_SECTIONS_MIN_USABLE_HEIGHT_DP)
+    }
+
+    @Test
+    fun `wrapped control rows use conservative 48 dp targets and cap the menu width`() {
+        val compactOne = gaugeEditorControlWidthsDp(
+            compact = true,
+            includeSectionMenu = true,
+            sectionTitle = "Label typography",
+            fontScale = 1f,
+        )
+        assertEquals(4, compactOne.size)
+        assertTrue(compactOne.take(3).all { it >= 48f })
+        assertEquals(GAUGE_EDITOR_SECTION_MENU_MAX_WIDTH_DP, compactOne.last(), 0f)
+        assertEquals(
+            1,
+            gaugeEditorWrappedRowCount(379f, compactOne, GAUGE_EDITOR_CONTROL_COMPACT_SPACING_DP),
+        )
+        assertEquals(
+            2,
+            gaugeEditorWrappedRowCount(288f, compactOne, GAUGE_EDITOR_CONTROL_COMPACT_SPACING_DP),
+        )
+        assertTrue(gaugeEditorControlRowHeightDp(1f) >= GAUGE_EDITOR_CONTROL_HEIGHT_DP)
+        assertTrue(
+            gaugeEditorControlRowHeightDp(2f) > GAUGE_EDITOR_CONTROL_HEIGHT_DP,
+        )
+        assertEquals(
+            100f,
+            gaugeEditorControlsHeightDp(2, 1f),
+            0f,
+        )
     }
 
     @Test
@@ -282,14 +453,31 @@ class GaugeEditorLivePreviewTest {
     }
 
     @Test
-    fun `a recreated or reloaded preview resets the control UI to its playing state`() {
-        // A fresh WebView starts playing; the Compose controls must agree even
-        // if the old UI was paused or in a stepped state.
+    fun `a recreated or reloaded preview waits for controls ready then resets to playing`() {
+        // Mount/reload starts with the Compose controls disabled so a tap can
+        // never race a still-loading or reloading WebView page.
+        val waiting = previewControlsAwaitingReady()
+        assertFalse(waiting.ready)
+        assertTrue(waiting.playing)
+        assertEquals("Pause", waiting.playPauseLabel)
+        assertNull(previewControlTap(waiting, PreviewControlAction.Pause))
+        assertNull(previewControlTap(waiting, PreviewControlAction.Restart))
+        assertNull(previewControlTap(waiting, PreviewControlAction.Step))
+
+        // The page's controls-ready handshake resets the UI to its playing
+        // state even if the old UI had been paused before the reload.
         val paused = previewPlayPauseTransition(PreviewControlUi()).ui
         assertFalse(paused.playing)
-        val recreated = previewControlsOnMount()
-        assertTrue(recreated.playing)
-        assertEquals("Pause", recreated.playPauseLabel)
+        val ready = previewControlsOnReady()
+        assertTrue(ready.ready)
+        assertTrue(ready.playing)
+        assertEquals("Pause", ready.playPauseLabel)
+        val tap = previewControlTap(ready, PreviewControlAction.Pause)
+        assertNotNull(tap)
+        assertEquals(PreviewControlAction.Pause, tap!!.action)
+        assertFalse(tap.ui.playing)
+        assertTrue(previewControlTap(ready, PreviewControlAction.Restart)!!.ui.playing)
+        assertFalse(previewControlTap(ready, PreviewControlAction.Step)!!.ui.playing)
     }
 
     @Test
@@ -298,6 +486,7 @@ class GaugeEditorLivePreviewTest {
         assertEquals("pause", PreviewControlAction.Pause.wire)
         assertEquals("restart", PreviewControlAction.Restart.wire)
         assertEquals("step", PreviewControlAction.Step.wire)
+        assertEquals("controls: ready", PREVIEW_CONTROLS_READY_REPORT)
         assertEquals(PREVIEW_URL, previewMountUrl(controls = false))
         assertFalse(previewMountUrl(controls = false).contains("controls=1"))
         assertEquals("$PREVIEW_URL?controls=1", previewMountUrl(controls = true))

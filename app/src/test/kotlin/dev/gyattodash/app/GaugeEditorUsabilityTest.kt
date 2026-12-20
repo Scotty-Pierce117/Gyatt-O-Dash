@@ -105,7 +105,7 @@ class GaugeEditorUsabilityTest {
     }
 
     @Test
-    fun `compact mode swaps the chip strip for the section menu`() {
+    fun `compact mode uses the section menu instead of the chip strip`() {
         assertEquals(SectionNavMode.CompactMenu, sectionNavModeFor(compact = true))
         assertEquals(SectionNavMode.Chips, sectionNavModeFor(compact = false))
     }
@@ -113,7 +113,6 @@ class GaugeEditorUsabilityTest {
     @Test
     fun `chip titles are concise, non blank, unique and never longer than titles`() {
         val chips = GaugeEditorSection.entries.map { it.chipTitle }
-        assertTrue(GaugeEditorSection.entries.all { it.title.isNotBlank() })
         assertTrue(chips.all { it.isNotBlank() })
         assertEquals(chips.size, chips.distinct().size)
         for (section in GaugeEditorSection.entries) {

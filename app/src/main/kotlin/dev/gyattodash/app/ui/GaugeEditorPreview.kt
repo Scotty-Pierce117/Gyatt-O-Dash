@@ -24,6 +24,13 @@ import kotlinx.serialization.json.jsonObject
  * model (thresholds, per-boundary jitter, range and channel, bound to the
  * preview page/gauge identity) to the preview mount so the engine applies the
  * per-boundary hysteresis too; it is null when the gauge is not a group member.
+ *
+ * **Per-boundary jitter limitation:** the `.ltgauge` gauge schema has only a
+ * single zone-wide `motion.elements.zone.jitter`, so a group's per-boundary
+ * jitter map cannot be represented in [documentJson] or in the Edit with AI
+ * `currentDesignJson` prefill. It travels only through [previewGroupJson] for
+ * the live preview; the folded document keeps group thresholds, fade and
+ * placement state colours and never invents a zone-wide jitter value.
  */
 internal data class GaugeEditorEffectiveDocument(
     val documentJson: String,

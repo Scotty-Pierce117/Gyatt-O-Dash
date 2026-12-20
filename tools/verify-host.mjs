@@ -860,6 +860,9 @@ async function verifyPreviewControls() {
   if (plain.controls !== undefined) {
     throw new Error('opaque default preview mount unexpectedly exposed window.PreviewControls');
   }
+  if (plain.reports.includes('controls: ready')) {
+    throw new Error('default preview mount unexpectedly reported controls ready');
+  }
   if (plain.fetches.some((url) => url.includes('preview-group.json'))) {
     throw new Error('default preview mount requested /preview-group.json without ?group=1');
   }
@@ -883,6 +886,19 @@ async function verifyPreviewControls() {
   if (!close(read(), min)) throw new Error(`controls start was ${read()}, expected ${min}`);
   if (snapshot().playing !== true || snapshot().stepped !== false) {
     throw new Error(`controls did not start playing: ${JSON.stringify(snapshot())}`);
+  }
+  // Controls-ready handshake: reported exactly once after the page built its
+  // host/installed PreviewControls and before the first painted frame; the
+  // opaque default mount never reports it.
+  const readyReports = harness.reports.filter((message) => message === 'controls: ready');
+  if (readyReports.length !== 1) {
+    throw new Error(`preview did not report controls: ready exactly once: ${JSON.stringify(harness.reports)}`);
+  }
+  const fetchOkIndex = harness.reports.findIndex((message) => message.includes('gauge fetch: ok'));
+  const readyIndex = harness.reports.indexOf('controls: ready');
+  const firstPaintIndex = harness.reports.findIndex((message) => message.endsWith('first-painted'));
+  if (!(fetchOkIndex >= 0 && readyIndex > fetchOkIndex && firstPaintIndex > readyIndex)) {
+    throw new Error(`controls: ready order was wrong: ${JSON.stringify(harness.reports)}`);
   }
 
   // Pause freezes the sweep signal while frames keep rendering so motion can settle.

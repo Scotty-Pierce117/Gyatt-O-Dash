@@ -8,9 +8,9 @@ import org.junit.Test
 
 /**
  * The gauge editor's section model (issue #87): which authored surfaces exist,
- * in what order, for each renderer family, factory copy, transient copy and
- * group member. The Compose surface renders from this list; the styling itself
- * is device-verified.
+ * in what order, for each renderer family, read-only factory copy and transient
+ * copy. The Compose surface renders from this list; the styling itself is
+ * device-verified.
  */
 class GaugeEditorSectionsTest {
 
@@ -77,18 +77,22 @@ class GaugeEditorSectionsTest {
     }
 
     @Test
-    fun `a group member keeps editable thresholds and the group membership section`() {
+    fun `thresholds stay editable beside the group membership section for every non-label renderer`() {
         // Issue #146 removed the nested group editor: the section model has no
-        // read-only threshold switch and always keeps Thresholds editable
-        // alongside Group (membership create/join/leave).
-        val layout = GaugeEditorSections.forGauge(analog)
-        assertTrue(GaugeEditorSection.Thresholds in layout.sections)
-        assertTrue(GaugeEditorSection.Group in layout.sections)
-        assertTrue(
-            layout.sections.indexOf(GaugeEditorSection.Thresholds) <
-                layout.sections.indexOf(GaugeEditorSection.Group),
-        )
-        assertFalse(layout.showFactoryNotice)
+        // read-only threshold switch and always keeps editable Thresholds
+        // before Group (membership create/join/leave). A label has neither.
+        for (gauge in listOf(analog, readout, pictogram)) {
+            val sections = GaugeEditorSections.forGauge(gauge).sections
+            assertTrue(GaugeEditorSection.Thresholds in sections)
+            assertTrue(GaugeEditorSection.Group in sections)
+            assertTrue(
+                sections.indexOf(GaugeEditorSection.Thresholds) <
+                    sections.indexOf(GaugeEditorSection.Group),
+            )
+        }
+        val labelSections = GaugeEditorSections.forGauge(label).sections
+        assertFalse(GaugeEditorSection.Thresholds in labelSections)
+        assertFalse(GaugeEditorSection.Group in labelSections)
     }
 
     @Test

@@ -53,8 +53,6 @@ internal sealed interface PendingGaugeApplyResult {
     data class Refused(val message: String) : PendingGaugeApplyResult
 }
 
-
-
 /**
  * Applies [pending] to the open dashboard edit session as one buffered,
  * undoable action: a factory-placed gauge is forked into its Your-gauges copy

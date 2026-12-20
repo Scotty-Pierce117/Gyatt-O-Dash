@@ -37,6 +37,14 @@ import androidx.webkit.WebViewAssetLoader
 import java.io.ByteArrayInputStream
 
 /**
+ * The bridge report `preview.js` sends once the page has built its host and
+ * installed `window.PreviewControls` (the opt-in `?controls=1` protocol). The
+ * Compose controls stay disabled until this handshake arrives after each mount
+ * or reload, then reset to the page's playing state.
+ */
+internal const val PREVIEW_CONTROLS_READY_REPORT = "controls: ready"
+
+/**
  * Sends the opt-in test-signal control commands to the preview page's
  * `window.PreviewControls` protocol. The parent keeps one link per preview
  * pane; [PreviewGaugeSurface] attaches/detaches the WebView with it.
@@ -226,12 +234,15 @@ internal fun PreviewGaugeSurface(
     previewGroupJson: String? = null,
     /** Commands Play/Pause, Restart and Step to the opt-in control protocol. */
     controlLink: PreviewControlLink? = null,
-    /** Called when the preview WebView mounts/recreates or reloads so the control UI re-syncs. */
+    /** Called when the preview WebView mounts/recreates or reloads starts: await controls readiness. */
     onControlsReset: (() -> Unit)? = null,
+    /** Called when the latest page reports [PREVIEW_CONTROLS_READY_REPORT]. */
+    onControlsReady: (() -> Unit)? = null,
 ) {
     val latestGauge = rememberUpdatedState(gaugeJson)
     val latestGroup = rememberUpdatedState(previewGroupJson)
     val latestOnControlsReset = rememberUpdatedState(onControlsReset)
+    val latestOnControlsReady = rememberUpdatedState(onControlsReady)
     val webViewRef = remember { mutableStateOf<WebView?>(null) }
     val loaderRef = remember { mutableStateOf<PreviewPageLoader?>(null) }
     var loadedGauge by remember { mutableStateOf(gaugeJson) }
@@ -243,8 +254,8 @@ internal fun PreviewGaugeSurface(
         previewMountUrl(testSignalControls, groupOverrides)
     }
 
-    // A recreated WebView starts a fresh playing sweep; reset the Compose
-    // control state to match it even when the gauge document did not change.
+    // A recreated WebView starts a fresh loading cycle; wait for its
+    // controls-ready handshake before accepting taps.
     LaunchedEffect(webViewRef.value) {
         if (webViewRef.value != null) latestOnControlsReset.value?.invoke()
     }
@@ -278,6 +289,9 @@ internal fun PreviewGaugeSurface(
                                 paintState.value,
                                 message,
                             )
+                            if (message.trim() == PREVIEW_CONTROLS_READY_REPORT) {
+                                latestOnControlsReady.value?.invoke()
+                            }
                         },
                         "PreviewBridge",
                     )
@@ -333,8 +347,8 @@ internal fun PreviewGaugeSurface(
         // A changed working document or group override payload reloads the
         // same mount so preview.js fetches the new documents and restarts its
         // sweep; the deferred gate already serves the latest values before the
-        // first load. A fresh WebView also starts playing, so the control UI is
-        // reset in step with it.
+        // first load. Taps wait for the reloaded page's controls-ready
+        // handshake, which resets the Compose UI to its playing state.
         LaunchedEffect(gaugeJson, previewGroupJson) {
             if (gaugeJson == loadedGauge && previewGroupJson == loadedGroup) return@LaunchedEffect
             loadedGauge = gaugeJson

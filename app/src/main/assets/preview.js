@@ -490,6 +490,13 @@
     });
 
     state.ready = true;
+    if (state.controls) {
+      // Install the opt-in controls and report the controls-ready handshake
+      // only once the host is built; Compose enables/resets its control UI on
+      // this line after every mount/reload.
+      installControls();
+      report('controls', 'ready');
+    }
     if (!resize()) {
       state.stagePollStartedAt = null;
       window.requestAnimationFrame(pollStageSize);
@@ -581,7 +588,6 @@
   }
 
   window.addEventListener('resize', resize);
-  installControls();
 
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', boot);

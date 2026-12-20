@@ -19,8 +19,7 @@ internal enum class GaugeEditorSection(val title: String, val chipTitle: String 
 
 /**
  * The ordered sections and view-only flags for one gauge-editor opening.
- * Pure so the renderer/factory/transient/group-member rule set is testable off
- * the device.
+ * Pure so the renderer/factory/transient rule set is testable off the device.
  */
 internal data class GaugeEditorLayout(
     val sections: List<GaugeEditorSection>,

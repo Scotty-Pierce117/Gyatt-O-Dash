@@ -128,7 +128,12 @@ exits; Back discards pending then exits without applying. Edit with AI never
 automatically creates or overwrites a palette entry; the palette window's
 **Revise with AI…** keeps its new-entry behavior, and on a **factory gauge**
 committing follows the fork-on-first-edit rule for a placed gauge (the palette
-transient editor edits the pre-place copy only).
+transient editor edits the pre-place copy only). The current-design prefill
+folds placement channel/preset overrides, group thresholds/fade and placement
+state colours onto a display copy; because the `.ltgauge` schema carries only a
+single zone-wide jitter, group per-boundary **jitter** is not representable in
+that prefill and is carried only by the gauge editor's live-preview group
+payload.
 _Avoid_: ask AI, magic edit, regenerate button
 
 **Instance**:

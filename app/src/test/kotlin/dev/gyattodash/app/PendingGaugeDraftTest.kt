@@ -192,9 +192,11 @@ class PendingGaugeDraftTest {
         assertTrue(returnPrompt.contains("gauge editor"))
         assertFalse(returnPrompt.contains("Add to library"))
         val libraryPrompt = AuthoringReturn.previewPromptNotice("Oil Dial", returnToEditor = false)
+        assertTrue(libraryPrompt.contains("Opening the preview —"))
         assertTrue(libraryPrompt.contains("Add to library"))
         assertTrue(libraryPrompt.contains("add it"))
         assertFalse(libraryPrompt.contains("Use in editor"))
+        assertFalse(libraryPrompt.contains("Opening the preview -"))
     }
 
     @Test

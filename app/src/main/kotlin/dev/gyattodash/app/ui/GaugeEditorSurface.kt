@@ -30,6 +30,8 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
@@ -97,16 +99,19 @@ import kotlinx.serialization.json.jsonObject
  * The top bar carries Back, the gauge title, **Edit with AI** (kept inline
  * when it fits, otherwise an overflow menu item with the same label) and Done.
  * A persistent live preview pane renders the one effective working gauge
- * document — placement channel override, placement Gauge response preset
+ * document - placement channel override, placement Gauge response preset
  * override, group thresholds/fade and per-placement state colours folded in
  * for display/prefill, with the member's group payload carrying per-boundary
- * jitter to the engine — on the test signal with compact 48 dp Play/Pause,
+ * jitter to the engine - on the test signal with compact 48 dp Play/Pause,
  * Restart and Step controls: portrait pins the preview above the scrolling
  * chips/sections, wide landscape splits sections and preview, and IME-open/
- * short heights shrink the preview to a compact strip scaled so fields and
- * Apply keep a usable scrollable area. The preview reloads after each accepted
- * Apply/write and immediately when a Gauge response preset is applied; invalid
- * in-progress field text leaves the last valid preview.
+ * short heights shrink the preview pane while keeping the controls full-width
+ * and reserving its wrapped 48 dp rows plus a visible preview box so controls
+ * never clip and fields/Apply keep a usable scrollable area. The preview
+ * controls stay disabled until the page's controls-ready handshake and reset
+ * to the playing state on each mount/reload. The preview reloads after each
+ * accepted Apply/write and immediately when a Gauge response preset is applied;
+ * invalid in-progress field text leaves the last valid preview.
  *
  * A validated Edit with AI reply returns here as a pending draft normalized to
  * the edited gauge's identity and name. It shows in the preview and fields
@@ -413,6 +418,9 @@ internal fun GaugeEditorSurface(
                 heightDp = maxHeight.value,
                 imeVisible = rememberImeVisible(),
                 fontScale = LocalDensity.current.fontScale,
+                sectionTitle = activeSection?.title
+                    ?: layout.sections.firstOrNull()?.title
+                    ?: "Sections",
             )
             val compactChrome = editorLayout.compactChrome
             val navMode = sectionNavModeFor(compactChrome)
@@ -420,11 +428,12 @@ internal fun GaugeEditorSurface(
             val writesPaused = pending != null
             val fillerHeight = maxHeight * 0.75f
             val previewControlLink = remember { PreviewControlLink() }
-            var previewControlUi by remember { mutableStateOf(previewControlsOnMount()) }
+            var previewControlUi by remember { mutableStateOf(previewControlsAwaitingReady()) }
             LaunchedEffect(effectiveDocument, previewGroupJson) {
-                previewControlUi = previewControlsOnMount()
+                previewControlUi = previewControlsAwaitingReady()
             }
-            fun sendPreviewControl(transition: PreviewControlTransition) {
+            fun sendPreviewControl(transition: PreviewControlTransition?) {
+                if (transition == null) return
                 previewControlUi = transition.ui
                 previewControlLink.send(transition.action)
             }
@@ -454,7 +463,11 @@ internal fun GaugeEditorSurface(
                             onClick = { sectionMenuOpen = true },
                             modifier = Modifier
                                 .heightIn(min = 48.dp)
-                                .widthIn(max = 168.dp),
+                                .widthIn(max = GAUGE_EDITOR_SECTION_MENU_MAX_WIDTH_DP.dp),
+                            contentPadding = PaddingValues(
+                                horizontal = GAUGE_EDITOR_CONTROL_COMPACT_HORIZONTAL_PADDING_DP.dp,
+                                vertical = 8.dp,
+                            ),
                         ) {
                             Text(
                                 activeSection?.title ?: "Sections",
@@ -494,12 +507,28 @@ internal fun GaugeEditorSurface(
                     previewGroupJson = previewGroupJson,
                     modifier = paneModifier,
                     compact = editorLayout.compactPreview,
-                    horizontal = editorLayout.previewStripHorizontal,
+                    controlsMaxHeightDp = editorLayout.previewControlsHeightDp,
                     controlUi = previewControlUi,
-                    onPlayPause = { sendPreviewControl(previewPlayPauseTransition(previewControlUi)) },
-                    onRestart = { sendPreviewControl(previewRestartTransition()) },
-                    onStep = { sendPreviewControl(previewStepTransition(previewControlUi)) },
-                    onControlsReset = { previewControlUi = previewControlsOnMount() },
+                    onPlayPause = {
+                        sendPreviewControl(
+                            previewControlTap(
+                                previewControlUi,
+                                if (previewControlUi.playing) {
+                                    PreviewControlAction.Pause
+                                } else {
+                                    PreviewControlAction.Play
+                                },
+                            ),
+                        )
+                    },
+                    onRestart = {
+                        sendPreviewControl(previewControlTap(previewControlUi, PreviewControlAction.Restart))
+                    },
+                    onStep = {
+                        sendPreviewControl(previewControlTap(previewControlUi, PreviewControlAction.Step))
+                    },
+                    onControlsReset = { previewControlUi = previewControlsAwaitingReady() },
+                    onControlsReady = { previewControlUi = previewControlsOnReady() },
                     sectionMenu = if (sectionNavInPreview) sectionMenuButton else null,
                     controlLink = previewControlLink,
                 )
@@ -1238,34 +1267,47 @@ private fun GaugeEditorPreviewPane(
     previewGroupJson: String?,
     modifier: Modifier,
     compact: Boolean,
-    horizontal: Boolean,
+    controlsMaxHeightDp: Float,
     controlUi: PreviewControlUi,
     onPlayPause: () -> Unit,
     onRestart: () -> Unit,
     onStep: () -> Unit,
     onControlsReset: () -> Unit,
+    onControlsReady: () -> Unit,
     sectionMenu: (@Composable () -> Unit)?,
     controlLink: PreviewControlLink,
 ) {
     val controls: @Composable () -> Unit = {
         FlowRow(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 8.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(
+                if (compact) {
+                    GAUGE_EDITOR_CONTROL_COMPACT_SPACING_DP.dp
+                } else {
+                    GAUGE_EDITOR_CONTROL_SPACING_DP.dp
+                },
+            ),
+            verticalArrangement = Arrangement.spacedBy(GAUGE_EDITOR_CONTROL_ROW_GAP_DP.dp),
         ) {
             PreviewControlButton(
                 label = controlUi.playPauseLabel,
                 iconRes = if (controlUi.playing) R.drawable.ic_pause else R.drawable.ic_play,
+                enabled = controlUi.ready,
+                compact = compact,
                 onClick = onPlayPause,
             )
             PreviewControlButton(
                 label = "Restart",
                 iconRes = R.drawable.ic_refresh,
+                enabled = controlUi.ready,
+                compact = compact,
                 onClick = onRestart,
             )
             PreviewControlButton(
                 label = "Step",
                 iconRes = R.drawable.ic_step,
+                enabled = controlUi.ready,
+                compact = compact,
                 onClick = onStep,
             )
             sectionMenu?.invoke()
@@ -1298,6 +1340,7 @@ private fun GaugeEditorPreviewPane(
                     previewGroupJson = previewGroupJson,
                     controlLink = controlLink,
                     onControlsReset = onControlsReset,
+                    onControlsReady = onControlsReady,
                 )
             }
         }
@@ -1308,36 +1351,25 @@ private fun GaugeEditorPreviewPane(
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
     ) {
-        if (horizontal) {
-            Row(
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(if (compact) 4.dp else 8.dp),
+        ) {
+            previewBox(
+                Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+            )
+            Spacer(Modifier.height(if (compact) 2.dp else 6.dp))
+            // The model reserves the wrapped rows; the scroll is a safety net
+            // so a measured row that grows at extreme font scales never clips.
+            Box(
                 modifier = Modifier
-                    .fillMaxSize()
-                    .padding(4.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                    .fillMaxWidth()
+                    .heightIn(max = controlsMaxHeightDp.dp)
+                    .verticalScroll(rememberScrollState()),
             ) {
-                previewBox(Modifier.weight(0.42f).fillMaxHeight())
-                Box(
-                    modifier = Modifier
-                        .weight(0.58f)
-                        .fillMaxHeight(),
-                    contentAlignment = Alignment.CenterStart,
-                ) {
-                    controls()
-                }
-            }
-        } else {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(if (compact) 4.dp else 8.dp),
-            ) {
-                previewBox(
-                    Modifier
-                        .weight(1f)
-                        .fillMaxWidth(),
-                )
-                Spacer(Modifier.height(if (compact) 2.dp else 6.dp))
                 controls()
             }
         }
@@ -1348,12 +1380,22 @@ private fun GaugeEditorPreviewPane(
 private fun PreviewControlButton(
     label: String,
     iconRes: Int,
+    enabled: Boolean,
+    compact: Boolean,
     onClick: () -> Unit,
 ) {
     FilledTonalButton(
         onClick = onClick,
+        enabled = enabled,
         modifier = Modifier.heightIn(min = 48.dp),
-        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+        contentPadding = PaddingValues(
+            horizontal = if (compact) {
+                GAUGE_EDITOR_CONTROL_COMPACT_HORIZONTAL_PADDING_DP.dp
+            } else {
+                GAUGE_EDITOR_CONTROL_HORIZONTAL_PADDING_DP.dp
+            },
+            vertical = 8.dp,
+        ),
     ) {
         Icon(
             painterResource(iconRes),
@@ -1361,6 +1403,6 @@ private fun PreviewControlButton(
             modifier = Modifier.size(18.dp),
         )
         Spacer(Modifier.width(4.dp))
-        Text(label)
+        Text(label, maxLines = 1)
     }
 }

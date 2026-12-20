@@ -154,27 +154,38 @@ internal enum class GaugeEditorArrangement {
  *   [GAUGE_EDITOR_SPLIT_MIN_WIDTH_DP]) splits sections and preview;
  * - portrait and narrow split-screen windows stack the preview pane + controls
  *   above the scrolling section chips/sections;
- * - an open keyboard or a very short height shrinks the preview to a compact
- *   strip/pane scaled to the available post-IME height, leaving
+ * - an open keyboard or a very short height shrinks the preview pane to the
+ *   available post-IME height while reserving its wrapped full-width 48 dp
+ *   control rows plus a visible preview box, leaving
  *   [GAUGE_EDITOR_SECTIONS_MIN_USABLE_HEIGHT_DP] of scrollable sections where
  *   the window allows so fields and Apply stay reachable;
  * - compact section navigation lives in the preview controls (sharing the
- *   wrapping FlowRow instead of adding a separate starving row);
+ *   wrapping FlowRow instead of adding a separate starving row); the wrap
+ *   width/height is computed from the controls and section title so controls
+ *   never clip, and split previews grow their weight only when needed to fit;
  * - narrow widths or large font scales move Edit with AI into the top-bar
  *   overflow menu with the same label.
  */
 internal data class GaugeEditorResponsiveLayout(
     val arrangement: GaugeEditorArrangement,
-    /** Compact preview strip (stacked) or narrow preview pane (split). */
+    /** Compact preview pane (stacked) or narrow/preview pane (split). */
     val compactPreview: Boolean,
     /** Compact header/section navigation for short heights or landscape IME. */
     val compactChrome: Boolean,
     /** Preview weight in the split Row (sections get the remainder). */
     val previewWeight: Float,
-    /** Height of the stacked preview pane (preview + controls). */
+    /** Height of the stacked preview pane (preview + controls); split panes fill the height. */
     val previewHeightDp: Float,
-    /** Compact stacked strip lays the preview beside its wrapping controls. */
-    val previewStripHorizontal: Boolean,
+    /** Width available to the wrapped preview controls at the chosen layout. */
+    val previewControlsWidthDp: Float,
+    /** Height of the wrapped 48 dp control rows (including the Section menu when shown). */
+    val previewControlsHeightDp: Float,
+    /** Number of wrapped control rows at [previewControlsWidthDp]. */
+    val previewControlsRows: Int,
+    /** True when the full wrapped controls fit inside the preview pane. */
+    val previewControlsFit: Boolean,
+    /** Visible preview box height left after the wrapped control rows (clamped at zero). */
+    val previewBoxHeightDp: Float,
     /** The compact Section menu sits in the preview controls, not a separate nav row. */
     val sectionNavInPreview: Boolean,
     /** Estimated scrollable sections height left after the top chrome and preview. */
@@ -187,6 +198,8 @@ internal const val GAUGE_EDITOR_SPLIT_MIN_WIDTH_DP = 600f
 internal const val GAUGE_EDITOR_SHORT_HEIGHT_DP = 360f
 internal const val GAUGE_EDITOR_SPLIT_PREVIEW_WEIGHT = 0.42f
 internal const val GAUGE_EDITOR_SPLIT_COMPACT_PREVIEW_WEIGHT = 0.32f
+internal const val GAUGE_EDITOR_SPLIT_MAX_PREVIEW_WEIGHT = 0.55f
+internal const val GAUGE_EDITOR_SPLIT_PREVIEW_WEIGHT_STEP = 0.04f
 internal const val GAUGE_EDITOR_TOP_BAR_HEIGHT_DP = 56f
 internal const val GAUGE_EDITOR_SECTION_NAV_HEIGHT_DP = 48f
 internal const val GAUGE_EDITOR_SECTIONS_MIN_USABLE_HEIGHT_DP = 96f
@@ -195,7 +208,34 @@ internal const val GAUGE_EDITOR_COMPACT_PREVIEW_MAX_DP = 136f
 internal const val GAUGE_EDITOR_NORMAL_PREVIEW_MIN_DP = 140f
 internal const val GAUGE_EDITOR_NORMAL_PREVIEW_MAX_DP = 240f
 internal const val GAUGE_EDITOR_FONT_BOOST_DP = 80f
-internal const val GAUGE_EDITOR_COMPACT_STRIP_MAX_FONT_SCALE = 1.3f
+
+/** Minimum touch target height for every preview control (Play/Pause, Restart, Step, Section menu). */
+internal const val GAUGE_EDITOR_CONTROL_HEIGHT_DP = 48f
+
+/** Vertical gap between wrapped control rows. */
+internal const val GAUGE_EDITOR_CONTROL_ROW_GAP_DP = 4f
+
+/** Horizontal spacing between control items (compact vs normal). */
+internal const val GAUGE_EDITOR_CONTROL_COMPACT_SPACING_DP = 4f
+internal const val GAUGE_EDITOR_CONTROL_SPACING_DP = 8f
+
+/** Horizontal content padding inside control buttons (compact vs normal). */
+internal const val GAUGE_EDITOR_CONTROL_COMPACT_HORIZONTAL_PADDING_DP = 8f
+internal const val GAUGE_EDITOR_CONTROL_HORIZONTAL_PADDING_DP = 12f
+
+/** Maximum width of the compact Section menu button before its title ellipsizes. */
+internal const val GAUGE_EDITOR_SECTION_MENU_MAX_WIDTH_DP = 120f
+
+/** Minimum visible preview box height kept below the wrapped control rows when height allows. */
+internal const val GAUGE_EDITOR_PREVIEW_MIN_VISIBLE_DP = 22f
+
+/** Stacked preview pane outer/inner padding (outer horizontal 12 dp each side; vertical 4 dp each). */
+internal const val GAUGE_EDITOR_PREVIEW_OUTER_HORIZONTAL_DP = 24f
+internal const val GAUGE_EDITOR_PREVIEW_OUTER_VERTICAL_DP = 8f
+
+/** Split preview pane outer padding (start 8 + end 12 horizontal; 8 dp top/bottom). */
+internal const val GAUGE_EDITOR_SPLIT_OUTER_HORIZONTAL_DP = 20f
+internal const val GAUGE_EDITOR_SPLIT_OUTER_VERTICAL_DP = 16f
 
 /** Inline Edit with AI needs this much window width and no larger font scale. */
 internal const val GAUGE_EDITOR_AI_INLINE_MIN_WIDTH_DP = 360f
@@ -206,30 +246,198 @@ internal fun gaugeEditorEditWithAiOverflowFor(widthDp: Float, fontScale: Float):
     widthDp < GAUGE_EDITOR_AI_INLINE_MIN_WIDTH_DP ||
         fontScale > GAUGE_EDITOR_AI_INLINE_MAX_FONT_SCALE
 
+/** Height of one wrapped control row, preserving the 48 dp target and growing with large fonts. */
+internal fun gaugeEditorControlRowHeightDp(fontScale: Float): Float {
+    val scale = fontScale.coerceAtLeast(1f)
+    return maxOf(GAUGE_EDITOR_CONTROL_HEIGHT_DP, 20f * scale + 18f)
+}
+
+private fun gaugeEditorControlTextWidthDp(label: String, fontScale: Float): Float =
+    label.length * 8f * fontScale.coerceAtLeast(1f)
+
+/**
+ * Conservative widths of the preview controls in FlowRow order: Play/Pause,
+ * Restart, Step and (when [includeSectionMenu]) the compact Section menu.
+ * Buttons keep a 48 dp touch target; widths account for icon, spacing,
+ * horizontal padding and scaled label text.
+ */
+internal fun gaugeEditorControlWidthsDp(
+    compact: Boolean,
+    includeSectionMenu: Boolean,
+    sectionTitle: String,
+    fontScale: Float,
+): List<Float> {
+    val padding = if (compact) {
+        GAUGE_EDITOR_CONTROL_COMPACT_HORIZONTAL_PADDING_DP
+    } else {
+        GAUGE_EDITOR_CONTROL_HORIZONTAL_PADDING_DP
+    }
+    val buttonChrome = 18f + 4f + 2f * padding
+    val items = mutableListOf(
+        buttonChrome + gaugeEditorControlTextWidthDp("Pause", fontScale),
+        buttonChrome + gaugeEditorControlTextWidthDp("Restart", fontScale),
+        buttonChrome + gaugeEditorControlTextWidthDp("Step", fontScale),
+    )
+    if (includeSectionMenu) {
+        val title = sectionTitle.ifBlank { "Sections" }
+        val menuChrome = 18f + 2f * padding
+        items += minOf(
+            GAUGE_EDITOR_SECTION_MENU_MAX_WIDTH_DP,
+            menuChrome + gaugeEditorControlTextWidthDp(title, fontScale),
+        )
+    }
+    return items
+}
+
+/**
+ * Greedy wrapped-row count for [itemWidthsDp] in [availableWidthDp] with
+ * [horizontalSpacingDp] between adjacent items (the same packing FlowRow uses).
+ */
+internal fun gaugeEditorWrappedRowCount(
+    availableWidthDp: Float,
+    itemWidthsDp: List<Float>,
+    horizontalSpacingDp: Float,
+): Int {
+    if (itemWidthsDp.isEmpty()) return 0
+    var rows = 1
+    var rowWidth = 0f
+    for (item in itemWidthsDp) {
+        val needed = if (rowWidth <= 0f) item else rowWidth + horizontalSpacingDp + item
+        if (rowWidth > 0f && needed > availableWidthDp + 0.01f) {
+            rows += 1
+            rowWidth = item
+        } else {
+            rowWidth = needed
+        }
+    }
+    return rows
+}
+
+/** Total height of [rows] wrapped control rows including the 4 dp row gaps. */
+internal fun gaugeEditorControlsHeightDp(rows: Int, fontScale: Float): Float {
+    if (rows <= 0) return 0f
+    val rowHeight = gaugeEditorControlRowHeightDp(fontScale)
+    return rows * rowHeight + (rows - 1) * GAUGE_EDITOR_CONTROL_ROW_GAP_DP
+}
+
 internal fun gaugeEditorLayoutFor(
     widthDp: Float,
     heightDp: Float,
     imeVisible: Boolean,
     fontScale: Float,
+    sectionTitle: String = "Sections",
 ): GaugeEditorResponsiveLayout {
-    val arrangement = if (
-        widthDp > heightDp && widthDp >= GAUGE_EDITOR_SPLIT_MIN_WIDTH_DP
-    ) {
-        GaugeEditorArrangement.Split
-    } else {
-        GaugeEditorArrangement.Stacked
-    }
     val compactPreview = imeVisible || heightDp < GAUGE_EDITOR_SHORT_HEIGHT_DP
     val compactChrome = compactSurfaceFor(widthDp, heightDp, imeVisible)
     val sectionNavInPreview = compactChrome
     val navRow = if (sectionNavInPreview) 0f else GAUGE_EDITOR_SECTION_NAV_HEIGHT_DP
+    val fontScaleSafe = fontScale.coerceAtLeast(1f)
     val fontBoost = (fontScale.coerceIn(1f, 1.6f) - 1f) * GAUGE_EDITOR_FONT_BOOST_DP
-    val available = heightDp -
+    val innerPadding = if (compactPreview) 4f else 8f
+    val contentSpacer = if (compactPreview) 2f else 6f
+    val previewChromeV = GAUGE_EDITOR_PREVIEW_OUTER_VERTICAL_DP + 2f * innerPadding
+    val previewChromeH = GAUGE_EDITOR_PREVIEW_OUTER_HORIZONTAL_DP + 2f * innerPadding
+    val controlSpacing = if (compactPreview) {
+        GAUGE_EDITOR_CONTROL_COMPACT_SPACING_DP
+    } else {
+        GAUGE_EDITOR_CONTROL_SPACING_DP
+    }
+    val controlWidths = gaugeEditorControlWidthsDp(
+        compact = compactPreview,
+        includeSectionMenu = sectionNavInPreview,
+        sectionTitle = sectionTitle,
+        fontScale = fontScaleSafe,
+    )
+    fun rowsFor(availableWidthDp: Float): Int =
+        gaugeEditorWrappedRowCount(availableWidthDp, controlWidths, controlSpacing)
+
+    val mainAreaHeight =
+        (heightDp - GAUGE_EDITOR_TOP_BAR_HEIGHT_DP - navRow).coerceAtLeast(0f)
+    val baseSplitWeight = if (compactPreview) {
+        GAUGE_EDITOR_SPLIT_COMPACT_PREVIEW_WEIGHT
+    } else {
+        GAUGE_EDITOR_SPLIT_PREVIEW_WEIGHT
+    }
+    val splitCandidate = widthDp > heightDp && widthDp >= GAUGE_EDITOR_SPLIT_MIN_WIDTH_DP
+    val splitPaneContentHeight =
+        (mainAreaHeight - GAUGE_EDITOR_SPLIT_OUTER_VERTICAL_DP - 2f * innerPadding).coerceAtLeast(0f)
+
+    data class SplitChoice(
+        val weight: Float,
+        val width: Float,
+        val rows: Int,
+        val height: Float,
+    )
+
+    fun splitChoice(weight: Float): SplitChoice {
+        val width = (widthDp * weight - GAUGE_EDITOR_SPLIT_OUTER_HORIZONTAL_DP - 2f * innerPadding)
+            .coerceAtLeast(0f)
+        val rows = rowsFor(width)
+        return SplitChoice(
+            weight = weight,
+            width = width,
+            rows = rows,
+            height = gaugeEditorControlsHeightDp(rows, fontScaleSafe),
+        )
+    }
+
+    var chosenSplit: SplitChoice? = null
+    if (splitCandidate) {
+        val weights = buildList {
+            var weight = baseSplitWeight
+            while (weight < GAUGE_EDITOR_SPLIT_MAX_PREVIEW_WEIGHT - 0.0001f) {
+                add(weight)
+                weight += GAUGE_EDITOR_SPLIT_PREVIEW_WEIGHT_STEP
+            }
+            add(GAUGE_EDITOR_SPLIT_MAX_PREVIEW_WEIGHT)
+        }
+        // Prefer a weight whose wrapping controls fit while still leaving the
+        // minimum visible preview box; fall back to one that at least fits the
+        // controls; if no weight does, stack full-width below.
+        chosenSplit = weights
+            .map(::splitChoice)
+            .firstOrNull { choice ->
+                choice.height + contentSpacer + GAUGE_EDITOR_PREVIEW_MIN_VISIBLE_DP <=
+                    splitPaneContentHeight + 0.01f
+            }
+            ?: weights
+                .map(::splitChoice)
+                .firstOrNull { it.height + contentSpacer <= splitPaneContentHeight + 0.01f }
+    }
+
+    if (chosenSplit != null) {
+        val controlsFit = chosenSplit.height + contentSpacer <= splitPaneContentHeight + 0.01f
+        val boxHeight =
+            (splitPaneContentHeight - chosenSplit.height - contentSpacer).coerceAtLeast(0f)
+        return GaugeEditorResponsiveLayout(
+            arrangement = GaugeEditorArrangement.Split,
+            compactPreview = compactPreview,
+            compactChrome = compactChrome,
+            previewWeight = chosenSplit.weight,
+            previewHeightDp = splitPaneContentHeight,
+            previewControlsWidthDp = chosenSplit.width,
+            previewControlsHeightDp = chosenSplit.height,
+            previewControlsRows = chosenSplit.rows,
+            previewControlsFit = controlsFit,
+            previewBoxHeightDp = boxHeight,
+            sectionNavInPreview = sectionNavInPreview,
+            sectionsAreaHeightDp = mainAreaHeight,
+            editWithAiInOverflow = gaugeEditorEditWithAiOverflowFor(widthDp, fontScale),
+        )
+    }
+
+    // Stacked: controls are always full-width below the preview box so the
+    // wrapped 48 dp rows get the most room; the pane height reserves the
+    // measured rows plus a minimum preview box, clamped to the window.
+    val controlsWidth = (widthDp - previewChromeH).coerceAtLeast(0f)
+    val rows = rowsFor(controlsWidth)
+    val controlsHeight = gaugeEditorControlsHeightDp(rows, fontScaleSafe)
+    val availableAfterSections = heightDp -
         GAUGE_EDITOR_TOP_BAR_HEIGHT_DP -
         navRow -
         GAUGE_EDITOR_SECTIONS_MIN_USABLE_HEIGHT_DP
-    val previewHeight = if (compactPreview) {
-        available.coerceIn(
+    val adaptivePreviewHeight = if (compactPreview) {
+        availableAfterSections.coerceIn(
             GAUGE_EDITOR_COMPACT_PREVIEW_MIN_DP + fontBoost,
             GAUGE_EDITOR_COMPACT_PREVIEW_MAX_DP + fontBoost,
         )
@@ -239,29 +447,30 @@ internal fun gaugeEditorLayoutFor(
             GAUGE_EDITOR_NORMAL_PREVIEW_MAX_DP,
         )
         desired.coerceAtMost(
-            available.coerceAtLeast(GAUGE_EDITOR_NORMAL_PREVIEW_MIN_DP),
+            availableAfterSections.coerceAtLeast(GAUGE_EDITOR_NORMAL_PREVIEW_MIN_DP),
         )
     }
-    val previewWeight = if (compactPreview) {
-        GAUGE_EDITOR_SPLIT_COMPACT_PREVIEW_WEIGHT
-    } else {
-        GAUGE_EDITOR_SPLIT_PREVIEW_WEIGHT
-    }
-    val sectionsArea = when (arrangement) {
-        GaugeEditorArrangement.Split ->
-            heightDp - GAUGE_EDITOR_TOP_BAR_HEIGHT_DP - navRow
-        GaugeEditorArrangement.Stacked ->
-            heightDp - GAUGE_EDITOR_TOP_BAR_HEIGHT_DP - previewHeight - navRow
-    }.coerceAtLeast(0f)
+    val minimumForControls =
+        previewChromeV + contentSpacer + controlsHeight + GAUGE_EDITOR_PREVIEW_MIN_VISIBLE_DP
+    val paneAvailable = (heightDp - GAUGE_EDITOR_TOP_BAR_HEIGHT_DP - navRow).coerceAtLeast(0f)
+    val previewHeight = maxOf(adaptivePreviewHeight, minimumForControls)
+        .coerceAtMost(paneAvailable)
+    val controlsFit = previewChromeV + contentSpacer + controlsHeight <= previewHeight + 0.01f
+    val previewBoxHeight =
+        (previewHeight - previewChromeV - contentSpacer - controlsHeight).coerceAtLeast(0f)
+    val sectionsArea =
+        (heightDp - GAUGE_EDITOR_TOP_BAR_HEIGHT_DP - previewHeight - navRow).coerceAtLeast(0f)
     return GaugeEditorResponsiveLayout(
-        arrangement = arrangement,
+        arrangement = GaugeEditorArrangement.Stacked,
         compactPreview = compactPreview,
         compactChrome = compactChrome,
-        previewWeight = previewWeight,
+        previewWeight = baseSplitWeight,
         previewHeightDp = previewHeight,
-        previewStripHorizontal = compactPreview &&
-            arrangement == GaugeEditorArrangement.Stacked &&
-            fontScale <= GAUGE_EDITOR_COMPACT_STRIP_MAX_FONT_SCALE,
+        previewControlsWidthDp = controlsWidth,
+        previewControlsHeightDp = controlsHeight,
+        previewControlsRows = rows,
+        previewControlsFit = controlsFit,
+        previewBoxHeightDp = previewBoxHeight,
         sectionNavInPreview = sectionNavInPreview,
         sectionsAreaHeightDp = sectionsArea,
         editWithAiInOverflow = gaugeEditorEditWithAiOverflowFor(widthDp, fontScale),
