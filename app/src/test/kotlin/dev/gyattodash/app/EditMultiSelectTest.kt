@@ -8,8 +8,9 @@ import org.junit.Test
 
 /**
  * Pure transitions for gauge selection, the transient multi-select mode and
- * the Edit bubble's expansion/page rules (Spec #140, issue #141). Compose
- * gesture wiring and canvases are phone-checked.
+ * the Edit bubble's expansion/page rules (Spec #140, issue #141). Production
+ * `DashboardState` routes through these same `EditMultiSelect.surface*`
+ * helpers; Compose gesture wiring and canvases are phone-checked.
  */
 class EditMultiSelectTest {
 
@@ -134,6 +135,40 @@ class EditMultiSelectTest {
     }
 
     @Test
+    fun `dragging selects the dragged gauge singly and keeps an active mode on`() {
+        // Outside the mode, dragging one gauge of a restored multi selection
+        // replaces it with that single gauge and keeps the mode off.
+        val outside = EditMultiSelect.surfaceDragStart(
+            EditSurfaceState(
+                selectedKeys = listOf("p1::a", "p1::b"),
+                bubbleExpanded = true,
+                bubblePage = EditBubblePage.Selection,
+            ),
+            "p1::b",
+        )
+        assertEquals(listOf("p1::b"), outside.selectedKeys)
+        assertFalse(outside.multiSelectMode)
+        assertTrue(outside.bubbleExpanded)
+        assertEquals(EditBubblePage.GaugeActions, outside.bubblePage)
+
+        // While the mode is active, dragging makes the dragged gauge the single
+        // selection for the gesture and leaves the mode active.
+        val inside = EditMultiSelect.surfaceDragStart(
+            EditSurfaceState(
+                selectedKeys = listOf("p1::a", "p1::b"),
+                multiSelectMode = true,
+                bubbleExpanded = true,
+                bubblePage = EditBubblePage.Selection,
+            ),
+            "p1::b",
+        )
+        assertEquals(listOf("p1::b"), inside.selectedKeys)
+        assertTrue("dragging leaves an active multi-select mode on", inside.multiSelectMode)
+        assertTrue(inside.bubbleExpanded)
+        assertEquals(EditBubblePage.GaugeActions, inside.bubblePage)
+    }
+
+    @Test
     fun `empty tap clears selection exits mode returns page to Root and keeps bubble expansion`() {
         val open = EditSurfaceState(
             selectedKeys = listOf("p1::a", "p1::b"),
@@ -221,7 +256,7 @@ class EditMultiSelectTest {
         assertTrue(single.bubbleExpanded)
         assertEquals(EditBubblePage.GaugeActions, single.bubblePage)
 
-        // An already active mode is not a reset boundary for Paste/Duplicate.
+        // An already active mode is left as it was.
         val alreadyActive = EditMultiSelect.surfaceAfterCopies(
             EditSurfaceState(multiSelectMode = true, selectedKeys = listOf("p1::a")),
             pageId = "p1",
@@ -233,31 +268,54 @@ class EditMultiSelectTest {
     }
 
     @Test
-    fun `multi-select mode survives in-edit changes and resets on exit target and restore boundaries`() {
-        for (boundary in listOf(
-            MultiSelectBoundary.PanelChange,
-            MultiSelectBoundary.PageChange,
-            MultiSelectBoundary.InPlaceRotation,
+    fun `blank keys never leave multi-select mode active over an empty selection`() {
+        // Retained mode is false for an empty or blank selection, and keeps an
+        // active non-empty selection active while inactive stays off.
+        assertFalse(EditMultiSelect.modeRetained(emptyList(), multiSelectMode = true))
+        assertFalse(EditMultiSelect.modeRetained(listOf(" ", ""), multiSelectMode = true))
+        assertFalse(EditMultiSelect.modeRetained(listOf("p1::a"), multiSelectMode = false))
+        assertTrue(EditMultiSelect.modeRetained(listOf("p1::a"), multiSelectMode = true))
+
+        // Tap, hold and drag with a blank key from an active empty-ish state
+        // all clear the selection and exit the mode.
+        val activeBlank = EditSurfaceState(
+            selectedKeys = listOf(" ", ""),
+            multiSelectMode = true,
+        )
+        val tap = EditMultiSelect.surfaceTap(activeBlank, " ")
+        assertTrue(tap.selectedKeys.isEmpty())
+        assertFalse(tap.multiSelectMode)
+        val hold = EditMultiSelect.surfaceHold(activeBlank, "")
+        assertTrue(hold.selectedKeys.isEmpty())
+        assertFalse(hold.multiSelectMode)
+        val drag = EditMultiSelect.surfaceDragStart(activeBlank, " ")
+        assertTrue(drag.selectedKeys.isEmpty())
+        assertFalse(drag.multiSelectMode)
+
+        // Outside the mode a blank key selects nothing and stays off.
+        for (result in listOf(
+            EditMultiSelect.surfaceTap(EditSurfaceState(selectedKeys = listOf("p1::a")), " "),
+            EditMultiSelect.surfaceHold(EditSurfaceState(selectedKeys = listOf("p1::a")), ""),
+            EditMultiSelect.surfaceDragStart(EditSurfaceState(selectedKeys = listOf("p1::a")), " "),
         )) {
-            assertTrue(
-                "$boundary keeps an active mode",
-                multiSelectModeAfter(boundary, current = true),
-            )
-            assertFalse(
-                "$boundary keeps an inactive mode off",
-                multiSelectModeAfter(boundary, current = false),
-            )
+            assertTrue(result.selectedKeys.isEmpty())
+            assertFalse(result.multiSelectMode)
         }
-        for (boundary in listOf(
-            MultiSelectBoundary.LeaveEdit,
-            MultiSelectBoundary.ReenterEdit,
-            MultiSelectBoundary.TargetSwitch,
-            MultiSelectBoundary.ProcessDeath,
-            MultiSelectBoundary.RecoveryDraft,
-            MultiSelectBoundary.ActivityRecreation,
-        )) {
+    }
+
+    @Test
+    fun `multi-select mode resets on leave re-enter edit and target switch boundaries`() {
+        assertEquals(
+            setOf(
+                MultiSelectBoundary.LeaveEdit,
+                MultiSelectBoundary.ReenterEdit,
+                MultiSelectBoundary.TargetSwitch,
+            ),
+            MultiSelectBoundary.entries.toSet(),
+        )
+        for (boundary in MultiSelectBoundary.entries) {
             assertFalse(
-                "$boundary resets the mode",
+                "$boundary resets an active mode",
                 multiSelectModeAfter(boundary, current = true),
             )
             assertFalse(
@@ -268,9 +326,9 @@ class EditMultiSelectTest {
     }
 
     @Test
-    fun `a restored multi-selection starts with mode off so the next tap single-selects`() {
+    fun `a restored multi-selection keeps only selection and page and starts with mode off`() {
         // Process death / recovery draft / Activity recreation restore only the
-        // saved DashboardSession selection and page; the transient mode starts off.
+        // saved DashboardSession selection and page: no multi-select mode key.
         val saved = DashboardSession(
             editMode = true,
             selectedKeys = listOf("p1::a", "p1::b"),
@@ -279,13 +337,12 @@ class EditMultiSelectTest {
         assertFalse(saved.keys.any { it.contains("multi", ignoreCase = true) })
         val restored = DashboardSession.fromSaved(saved)
         assertEquals(listOf("p1::a", "p1::b"), restored.selectedKeys)
+        assertEquals(EditBubblePage.Selection, restored.bubblePage)
 
+        // A fresh transient surface built from the restored selection/page
+        // starts with the mode off, so the next tap single-selects.
         val surface = EditSurfaceState(
             selectedKeys = restored.selectedKeys,
-            multiSelectMode = multiSelectModeAfter(
-                MultiSelectBoundary.ProcessDeath,
-                current = true,
-            ),
             bubbleExpanded = false,
             bubblePage = restored.bubblePage,
         )
@@ -304,19 +361,19 @@ class EditMultiSelectTest {
         assertFalse(EditMultiSelect.surfaceDragStart(closed, "p1::a").bubbleExpanded)
         assertFalse(EditMultiSelect.surfaceEmptyTap(closed).bubbleExpanded)
 
-        // Open Root stays Root for tap, hold, drag, toggle and press.
+        // Open Root stays open and Root for tap, hold and drag (no Root auto-collapse).
         val root = EditSurfaceState(bubbleExpanded = true, bubblePage = EditBubblePage.Root)
-        assertEquals(EditBubblePage.Root, EditMultiSelect.surfaceTap(root, "p1::a").bubblePage)
-        assertEquals(EditBubblePage.Root, EditMultiSelect.surfaceHold(root, "p1::a").bubblePage)
-        assertEquals(EditBubblePage.Root, EditMultiSelect.surfaceDragStart(root, "p1::a").bubblePage)
-        assertTrue(EditMultiSelect.surfaceTap(root, "p1::a").bubbleExpanded)
-        // Pressing a gauge no longer collapses an open Root panel.
-        val touched = EditMultiSelect.surfaceGaugeTouch(root)
-        assertTrue("gauge press must not collapse Root", touched.bubbleExpanded)
-        assertEquals(EditBubblePage.Root, touched.bubblePage)
+        for (result in listOf(
+            EditMultiSelect.surfaceTap(root, "p1::a"),
+            EditMultiSelect.surfaceHold(root, "p1::a"),
+            EditMultiSelect.surfaceDragStart(root, "p1::a"),
+        )) {
+            assertTrue("gauge selection must not collapse an open Root panel", result.bubbleExpanded)
+            assertEquals(EditBubblePage.Root, result.bubblePage)
+        }
 
-        // An open selection-driven page follows pageForSelection(count) on all
-        // gauge selections: Gauge actions for one, Selection for 2+, Root for none.
+        // An open selection-driven page follows the selection page for the
+        // count: Gauge actions for one, Selection for 2+, Root for none.
         for (page in listOf(
             EditBubblePage.GaugeActions,
             EditBubblePage.Selection,
@@ -331,6 +388,10 @@ class EditMultiSelectTest {
             val afterTap = EditMultiSelect.surfaceTap(openSingle, "p1::b")
             assertTrue(afterTap.bubbleExpanded)
             assertEquals(EditBubblePage.GaugeActions, afterTap.bubblePage)
+
+            val afterHold = EditMultiSelect.surfaceHold(openSingle, "p1::b")
+            assertTrue(afterHold.bubbleExpanded)
+            assertEquals(EditBubblePage.GaugeActions, afterHold.bubblePage)
 
             val drag = EditMultiSelect.surfaceDragStart(
                 EditSurfaceState(
@@ -355,37 +416,10 @@ class EditMultiSelectTest {
         val two = EditMultiSelect.surfaceTap(inMode, "p1::b")
         assertTrue(two.bubbleExpanded)
         assertEquals(EditBubblePage.Selection, two.bubblePage)
-        val none = EditMultiSelect.surfaceTap(
-            EditSurfaceState(
-                selectedKeys = listOf("p1::a"),
-                multiSelectMode = true,
-                bubbleExpanded = true,
-                bubblePage = EditBubblePage.GaugeActions,
-            ),
-            "p1::a",
-        )
+        val none = EditMultiSelect.surfaceTap(inMode, "p1::a")
         assertFalse(none.multiSelectMode)
         assertTrue(none.bubbleExpanded)
         assertEquals(EditBubblePage.Root, none.bubblePage)
-
-        // Pure bubble rules pin the expansion and page mapping directly.
-        assertEquals(
-            EditBubbleViewState(expanded = false, page = EditBubblePage.Root),
-            EditMultiSelect.bubbleForSelection(false, EditBubblePage.Root, 1),
-        )
-        assertEquals(
-            EditBubbleViewState(expanded = true, page = EditBubblePage.Root),
-            EditMultiSelect.bubbleForSelection(true, EditBubblePage.Root, 2),
-        )
-        assertEquals(
-            EditBubbleViewState(expanded = true, page = EditBubblePage.Selection),
-            EditMultiSelect.bubbleForSelection(true, EditBubblePage.PasteSpecial, 3),
-        )
-        assertEquals(
-            EditBubblePage.Root,
-            EditMultiSelect.bubbleAfterEmptyTap(expanded = true).page,
-        )
-        assertTrue(EditMultiSelect.bubbleAfterEmptyTap(expanded = true).expanded)
     }
 
     @Test
@@ -401,7 +435,5 @@ class EditMultiSelectTest {
         assertFalse(exited.multiSelectMode)
         assertFalse(exited.bubbleExpanded)
         assertEquals(EditBubblePage.Root, exited.bubblePage)
-        assertFalse(EditMultiSelect.emptyTap().multiSelectMode)
-        assertTrue(EditMultiSelect.exitMultiSelect().selectedKeys.isEmpty())
     }
 }

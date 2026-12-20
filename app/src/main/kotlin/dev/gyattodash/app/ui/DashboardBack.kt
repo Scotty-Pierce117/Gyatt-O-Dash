@@ -3,9 +3,11 @@ package dev.gyattodash.app
 /**
  * What system Back does while a dashboard is on screen.
  *
- * One route at a time, in this order: settings, an edit sheet, the edit
- * surface itself, a visible chrome bar, then the dashboard — which closes to
- * the library. Only the library screen lets Back finish the activity.
+ * One route at a time, in this order: settings, the unsaved-changes warning,
+ * an edit sheet, the expanded Edit bubble's selection-page pop, the expanded
+ * bubble's collapse, multi-select mode exit, LeaveEdit, the More sheet, the
+ * visible chrome bar, then the dashboard — which closes to the library. Only
+ * the library screen lets Back finish the activity.
  */
 internal enum class DashboardBack {
     /** Close settings and show what was under it. */

@@ -27,9 +27,10 @@ import dev.gyattodash.decoder.OrientationLayouts
  *   buffered geometry stands.
  * - the page the host was showing. The WebView is rebuilt from the document
  *   and opens on page one, so the session follows it rather than disagreeing.
- * - the edit-session clipboard, the snap toggle, the aspect mode and the
- *   multi-select mode: those are transient edit-surface memory, cleared on
- *   leave and never restored.
+ * - the edit-session clipboard, the aspect mode and the multi-select mode:
+ *   transient edit-surface memory, never part of this saved session and
+ *   cleared on leave. The Snap toggle also clears on leave, but keeps its own
+ *   `rememberSaveable` state across an Activity recreation.
  */
 internal data class DashboardSession(
     /** The edit surface is up, as if Edit had just been tapped. */

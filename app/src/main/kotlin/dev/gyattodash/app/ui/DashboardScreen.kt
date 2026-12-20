@@ -922,8 +922,10 @@ fun DashboardScreen(
                     val prematureEmpty = placed.isEmpty() && !surfaceReady
                     if (valid != session.selectedKeys && !prematureEmpty) {
                         session = session.copy(selectedKeys = valid).normalized()
-                        multiSelectMode = EditMultiSelect
-                            .retained(session.selectedKeys, multiSelectMode).multiSelectMode
+                        multiSelectMode = EditMultiSelect.modeRetained(
+                            session.selectedKeys,
+                            multiSelectMode,
+                        )
                         syncAspect()
                     }
                 }
@@ -962,7 +964,6 @@ fun DashboardScreen(
                 onDragStart = { dragStartGauge(it) },
                 onEmptyTap = { onEmptyTap() },
                 onManipulating = { manipulating = it },
-                onGaugeInteraction = { gaugeInteraction() },
                 onLayout = { instance, rect, commit, mode ->
                     patch(
                         instance.pageId,
@@ -2439,7 +2440,6 @@ private fun DashboardEditOverlayLayer(
     onDragStart: (PlacedInstance) -> Unit,
     onEmptyTap: () -> Unit,
     onManipulating: (Boolean) -> Unit,
-    onGaugeInteraction: () -> Unit,
     onLayout: (PlacedInstance, LayoutRect, Boolean, AspectMode) -> Unit,
 ) {
     EditOverlay(
@@ -2460,7 +2460,6 @@ private fun DashboardEditOverlayLayer(
         onDragStart = onDragStart,
         onEmptyTap = onEmptyTap,
         onManipulating = onManipulating,
-        onGaugeInteraction = onGaugeInteraction,
         onLayout = onLayout,
     )
 }

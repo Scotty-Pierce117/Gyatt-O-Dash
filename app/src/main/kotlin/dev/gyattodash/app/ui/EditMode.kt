@@ -205,12 +205,6 @@ internal fun EditOverlay(
     onEmptyTap: () -> Unit,
     onManipulating: (Boolean) -> Unit,
     /**
-     * A press that starts on a gauge or one of its corners. Gauge touches
-     * never expand or collapse the Edit bubble (Spec #140); a press that
-     * misses every gauge is not one.
-     */
-    onGaugeInteraction: () -> Unit = {},
-    /**
      * One rect for the host. [mode] is the aspect mode the rect was made
      * under, so a commit can store a locked rect as measured.
      */
@@ -227,7 +221,6 @@ internal fun EditOverlay(
     val latestDragStart = rememberUpdatedState(onDragStart)
     val latestEmptyTap = rememberUpdatedState(onEmptyTap)
     val latestManipulating = rememberUpdatedState(onManipulating)
-    val latestGaugeTouch = rememberUpdatedState(onGaugeInteraction)
     val latestLayout = rememberUpdatedState(onLayout)
     val latestCycleAspect = rememberUpdatedState(onCycleAspect)
     val density = LocalDensity.current
@@ -299,10 +292,6 @@ internal fun EditOverlay(
                         } ?: false
                         val startCorner = if (inFrame) corner else null
                         val startHit = if (inFrame) hit else null
-                        // A press on a gauge or its corner is a gauge
-                        // interaction; it never expands or collapses the Edit
-                        // bubble (Spec #140).
-                        if (startCorner != null || startHit != null) latestGaugeTouch.value()
                         val hitLocked = startHit != null && startHit.key in lockedNow
 
                         var gesture = EditGesture.None
