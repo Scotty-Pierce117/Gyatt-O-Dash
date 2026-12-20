@@ -607,6 +607,7 @@ private fun EditBubblePanel(
     ) >= 2
     val header = editBubbleHeaderModel(ui)
     val headerLayout = editBubbleHeaderLayout(panelWidth.value, header.showsBack)
+    val actionsPerRow = editBubbleHeaderActionsPerRow(panelWidth.value)
     val scrollState = remember(ui.page) { ScrollState(0) }
     Surface(
         modifier = modifier
@@ -619,7 +620,7 @@ private fun EditBubblePanel(
     ) {
         CompositionLocalProvider(LocalBubbleTwoColumn provides twoColumn) {
             Column(modifier = Modifier.fillMaxWidth()) {
-                BubblePanelHeader(header, headerLayout, actions)
+                BubblePanelHeader(header, headerLayout, actionsPerRow, actions)
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -657,14 +658,16 @@ private fun EditBubblePanel(
  * visible on every page with their enabled states read from the header model.
  * One 48 dp row is used when the panel width fits Back/title/Undo/Redo; on
  * very narrow split-screen panes a stacked pinned fallback puts Back + title
- * on the first row and a wrapping FlowRow of 48 dp Undo/Redo actions below so
- * no button is ever squeezed or clipped.
+ * on the first row and a wrapping FlowRow of 48 dp Undo/Redo actions below,
+ * capped by [editBubbleHeaderActionsPerRow], so no button is ever squeezed or
+ * clipped.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun BubblePanelHeader(
     header: EditBubbleHeaderModel,
     layout: BubbleHeaderLayout,
+    actionsPerRow: Int,
     actions: EditBubbleActions,
 ) {
     when (layout) {
@@ -708,6 +711,7 @@ private fun BubblePanelHeader(
             FlowRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.End,
+                maxItemsInEachRow = actionsPerRow,
             ) {
                 if (header.showsUndo) BubbleHeaderUndoButton(header, actions)
                 if (header.showsRedo) BubbleHeaderRedoButton(header, actions)
