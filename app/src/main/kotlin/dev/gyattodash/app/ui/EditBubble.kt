@@ -17,12 +17,15 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
@@ -43,7 +46,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -310,6 +315,9 @@ internal fun EditBubble(
         bottom = radiusPx + marginPx,
     )
     val gapPx = with(density) { BUBBLE_GAP.toPx() }
+    val imeBottomPx = WindowInsets.ime.getBottom(density).toFloat()
+    val safeTopPx = WindowInsets.safeDrawing.getTop(density).toFloat()
+    val safeBottomPx = WindowInsets.safeDrawing.getBottom(density).toFloat()
     val latestSpot = rememberUpdatedState(spot)
 
     var size by remember { mutableStateOf(IntSize.Zero) }
@@ -369,20 +377,30 @@ internal fun EditBubble(
             val measured = panelSize.width > 0 && panelSize.height > 0
             val panelLeft = marginPx + safeLeftPx.coerceAtLeast(0f)
             val panelRight = marginPx + safeRightPx.coerceAtLeast(0f)
+            // Never inflate the available width past the room actually left on
+            // a narrow/split-screen window (E-11): the panel shrinks and its
+            // single-column content scrolls instead of clipping off-edge.
             val availableForPanel = (
                 width - panelLeft - panelRight - 2f * radiusPx - gapPx
-                ).coerceAtLeast(with(density) { BUBBLE_PANEL_MIN_WIDTH.toPx() })
+                ).coerceAtLeast(1f)
             val panelWidth = if (measured) {
-                panelSize.width.toFloat()
+                minOf(panelSize.width.toFloat(), availableForPanel)
             } else {
                 minOf(
                     with(density) { BUBBLE_PANEL_WIDTH.toPx() },
                     availableForPanel,
                 )
             }
-            val panelMaxHeight = editBubblePanelMaxHeightPx(height, marginPx)
+            val panelBounds = editBubblePanelBoundsPx(
+                windowHeightPx = height,
+                marginPx = marginPx,
+                topInsetPx = safeTopPx,
+                bottomInsetPx = safeBottomPx,
+                imePx = imeBottomPx,
+            )
+            val panelMaxHeight = panelBounds.maxHeightPx
             val panelHeight = if (measured) {
-                panelSize.height.toFloat()
+                minOf(panelSize.height.toFloat(), panelMaxHeight)
             } else {
                 minOf(
                     with(density) { BUBBLE_PANEL_ESTIMATE.toPx() },
@@ -400,7 +418,7 @@ internal fun EditBubble(
             }
             val rawY = centre.y - panelHeight / 2f
             val panelX = clampTo(rawX, panelLeft, width - panelWidth - panelRight)
-            val panelY = clampTo(rawY, marginPx, height - panelHeight - marginPx)
+            val panelY = editBubblePanelTopPx(rawY, panelHeight, panelBounds)
             val panelOrigin = TransformOrigin(if (opensLeft) 1f else 0f, 0.5f)
             val handleContainer by animateColorAsState(
                 targetValue = if (expanded) colour.secondaryContainer else colour.primary,
@@ -546,6 +564,10 @@ private fun EditBubblePanel(
     ui: EditBubbleUi,
     actions: EditBubbleActions,
 ) {
+    val twoColumn = bubbleActionColumns(
+        contentWidthDp = (panelWidth - 20.dp).value,
+        fontScale = LocalDensity.current.fontScale,
+    ) >= 2
     Surface(
         modifier = modifier
             .width(panelWidth)
@@ -555,20 +577,54 @@ private fun EditBubblePanel(
         tonalElevation = 6.dp,
         shadowElevation = 8.dp,
     ) {
+        CompositionLocalProvider(LocalBubbleTwoColumn provides twoColumn) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                when (ui.page) {
+                    EditBubblePage.Root -> RootBubblePage(ui, actions)
+                    EditBubblePage.GaugeActions -> GaugeActionsBubblePage(ui, actions)
+                    EditBubblePage.Selection -> SelectionBubblePage(ui, actions)
+                    EditBubblePage.Transform -> TransformBubblePage(ui, actions)
+                    EditBubblePage.PasteSpecial -> PasteSpecialBubblePage(ui, actions)
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Whether paired bubble actions sit side by side (roomy panel, normal font) or
+ * stack full-width (narrow panel / large font), so essential labels wrap
+ * instead of truncating (E-02).
+ */
+internal val LocalBubbleTwoColumn = compositionLocalOf { true }
+
+/** A pair of bubble actions that stacks into one full-width column when the panel is compact. */
+@Composable
+internal fun BubbleActionPair(
+    first: @Composable (Modifier) -> Unit,
+    second: @Composable (Modifier) -> Unit,
+) {
+    if (LocalBubbleTwoColumn.current) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            first(Modifier.weight(1f))
+            second(Modifier.weight(1f))
+        }
+    } else {
         Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(10.dp),
+            modifier = Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(5.dp),
         ) {
-            when (ui.page) {
-                EditBubblePage.Root -> RootBubblePage(ui, actions)
-                EditBubblePage.GaugeActions -> GaugeActionsBubblePage(ui, actions)
-                EditBubblePage.Selection -> SelectionBubblePage(ui, actions)
-                EditBubblePage.Transform -> TransformBubblePage(ui, actions)
-                EditBubblePage.PasteSpecial -> PasteSpecialBubblePage(ui, actions)
-            }
+            first(Modifier.fillMaxWidth())
+            second(Modifier.fillMaxWidth())
         }
     }
 }
@@ -594,131 +650,148 @@ private fun RootBubblePage(ui: EditBubbleUi, actions: EditBubbleActions) {
         Text(
             editBubbleRootTitle(ui.anchorName),
             style = MaterialTheme.typography.titleMedium,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
         )
         ui.note?.let { message ->
             Text(
                 message,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
             )
         }
     }
 
     // Layout target (Spec #112): which orientation layout is edited.
-    // Tapping the other target turns the window to that orientation.
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
-    ) {
-        val target = orientationTargetOf(ui.layoutTarget)
-        BubbleAction(
-            label = "Portrait",
-            active = target == "portrait",
-            onClick = { if (target != "portrait") actions.onLayoutTarget("portrait") },
-            modifier = Modifier.weight(1f),
-        ) { BubbleIcon(painterResource(R.drawable.ic_rotate_screen)) }
-        BubbleAction(
-            label = "Landscape",
-            active = target == "landscape",
-            onClick = { if (target != "landscape") actions.onLayoutTarget("landscape") },
-            modifier = Modifier.weight(1f),
-        ) { BubbleIcon(painterResource(R.drawable.ic_rotate_screen)) }
-    }
+    // Tapping the other target turns the window to that orientation. The
+    // active target swaps its icon to a check mark so the state is not carried
+    // by colour fill alone (E-14).
+    val target = orientationTargetOf(ui.layoutTarget)
+    BubbleActionPair(
+        first = { modifier ->
+            BubbleAction(
+                label = "Portrait",
+                active = target == "portrait",
+                onClick = { if (target != "portrait") actions.onLayoutTarget("portrait") },
+                modifier = modifier,
+            ) {
+                if (target == "portrait") {
+                    BubbleIcon(Icons.Filled.Check)
+                } else {
+                    BubbleIcon(painterResource(R.drawable.ic_rotate_screen))
+                }
+            }
+        },
+        second = { modifier ->
+            BubbleAction(
+                label = "Landscape",
+                active = target == "landscape",
+                onClick = { if (target != "landscape") actions.onLayoutTarget("landscape") },
+                modifier = modifier,
+            ) {
+                if (target == "landscape") {
+                    BubbleIcon(Icons.Filled.Check)
+                } else {
+                    BubbleIcon(painterResource(R.drawable.ic_rotate_screen))
+                }
+            }
+        },
+    )
 
     // Primary edit actions: finish or commit the session.
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
-    ) {
-        BubbleAction(
-            label = "Done",
-            onClick = actions.onDone,
-            tone = BubbleTone.Primary,
-            modifier = Modifier.weight(1f),
-        ) { BubbleIcon(Icons.Filled.Check) }
-        BubbleAction(
-            label = if (ui.savedFlash) "Saved" else "Save",
-            enabled = ui.dirty && !ui.savedFlash,
-            onClick = actions.onSave,
-            tone = BubbleTone.Tonal,
-            modifier = Modifier.weight(1f),
-        ) { BubbleIcon(painterResource(R.drawable.ic_save)) }
-    }
+    BubbleActionPair(
+        first = { modifier ->
+            BubbleAction(
+                label = "Done",
+                onClick = actions.onDone,
+                tone = BubbleTone.Primary,
+                modifier = modifier,
+            ) { BubbleIcon(Icons.Filled.Check) }
+        },
+        second = { modifier ->
+            BubbleAction(
+                label = if (ui.savedFlash) "Saved" else "Save",
+                enabled = ui.dirty && !ui.savedFlash,
+                onClick = actions.onSave,
+                tone = BubbleTone.Tonal,
+                modifier = modifier,
+            ) { BubbleIcon(painterResource(R.drawable.ic_save)) }
+        },
+    )
 
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
-    ) {
-        BubbleAction(
-            label = "Undo",
-            enabled = ui.canUndo,
-            onClick = actions.onUndo,
-            modifier = Modifier.weight(1f),
-        ) { BubbleIcon(painterResource(R.drawable.ic_undo)) }
-        BubbleAction(
-            label = "Redo",
-            enabled = ui.canRedo,
-            onClick = actions.onRedo,
-            modifier = Modifier.weight(1f),
-        ) { BubbleIcon(painterResource(R.drawable.ic_redo)) }
-    }
+    BubbleActionPair(
+        first = { modifier ->
+            BubbleAction(
+                label = "Undo",
+                enabled = ui.canUndo,
+                onClick = actions.onUndo,
+                modifier = modifier,
+            ) { BubbleIcon(painterResource(R.drawable.ic_undo)) }
+        },
+        second = { modifier ->
+            BubbleAction(
+                label = "Redo",
+                enabled = ui.canRedo,
+                onClick = actions.onRedo,
+                modifier = modifier,
+            ) { BubbleIcon(painterResource(R.drawable.ic_redo)) }
+        },
+    )
 
     // View and placement tools.
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
-    ) {
-        BubbleAction(
-            label = "Grid",
-            active = ui.gridOn,
-            onClick = actions.onToggleGrid,
-            modifier = Modifier.weight(1f),
-        ) { BubbleIcon(painterResource(R.drawable.ic_grid)) }
-        Box(modifier = Modifier.weight(1f)) {
+    BubbleActionPair(
+        first = { modifier ->
             BubbleAction(
-                label = "Align",
-                enabled = ui.canAlign,
-                active = alignOpen,
-                onClick = { alignOpen = true },
-                modifier = Modifier.fillMaxWidth(),
-            ) { BubbleIcon(painterResource(R.drawable.ic_align)) }
-            DropdownMenu(
-                expanded = alignOpen && ui.canAlign,
-                onDismissRequest = { alignOpen = false },
-            ) {
-                AlignCommand.entries.filter { it.horizontal }
-                    .forEach { command ->
-                        BubbleAlignItem(command, pick)
-                    }
-                HorizontalDivider()
-                AlignCommand.entries.filterNot { it.horizontal }
-                    .forEach { command ->
-                        BubbleAlignItem(command, pick)
-                    }
+                label = "Grid",
+                active = ui.gridOn,
+                onClick = actions.onToggleGrid,
+                modifier = modifier,
+            ) { BubbleIcon(painterResource(R.drawable.ic_grid)) }
+        },
+        second = { modifier ->
+            Box(modifier = modifier) {
+                BubbleAction(
+                    label = "Align",
+                    enabled = ui.canAlign,
+                    active = alignOpen,
+                    onClick = { alignOpen = true },
+                    modifier = Modifier.fillMaxWidth(),
+                ) { BubbleIcon(painterResource(R.drawable.ic_align)) }
+                DropdownMenu(
+                    expanded = alignOpen && ui.canAlign,
+                    onDismissRequest = { alignOpen = false },
+                ) {
+                    AlignCommand.entries.filter { it.horizontal }
+                        .forEach { command ->
+                            BubbleAlignItem(command, pick)
+                        }
+                    HorizontalDivider()
+                    AlignCommand.entries.filterNot { it.horizontal }
+                        .forEach { command ->
+                            BubbleAlignItem(command, pick)
+                        }
+                }
             }
-        }
-    }
+        },
+    )
+    rootAlignHint(ui)?.let { BubbleCaption(it) }
 
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
-    ) {
-        BubbleAction(
-            label = "Background",
-            onClick = actions.onBackground,
-            modifier = Modifier.weight(1f),
-        ) { BubbleIcon(painterResource(R.drawable.ic_background)) }
-        BubbleAction(
-            label = "Reset to baseline",
-            enabled = ui.canReset,
-            onClick = actions.onResetAll,
-            modifier = Modifier.weight(1f),
-        ) { BubbleIcon(painterResource(R.drawable.ic_reset)) }
-    }
+    BubbleActionPair(
+        first = { modifier ->
+            BubbleAction(
+                label = "Background",
+                onClick = actions.onBackground,
+                modifier = modifier,
+            ) { BubbleIcon(painterResource(R.drawable.ic_background)) }
+        },
+        second = { modifier ->
+            BubbleAction(
+                label = "Reset to baseline",
+                enabled = ui.canReset,
+                onClick = actions.onResetAll,
+                modifier = modifier,
+            ) { BubbleIcon(painterResource(R.drawable.ic_reset)) }
+        },
+    )
+    rootResetHint(ui)?.let { BubbleCaption(it) }
 
     // Adding is the one command that grows the dash rather than
     // changing it, so it gets its own full-width row (issue #65).
@@ -836,8 +909,6 @@ internal fun BubbleAction(
             Text(
                 label,
                 style = MaterialTheme.typography.labelMedium,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
         }

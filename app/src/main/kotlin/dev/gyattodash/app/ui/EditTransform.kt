@@ -28,6 +28,19 @@ internal object EditTransform {
             .toPlainString()
     }
 
+    /**
+     * Compact field display for the narrow Transform panel: up to two decimal
+     * places, no trailing zeros (E-06). The stored value is untouched unless
+     * the field is edited, so applying an untouched field keeps full precision.
+     */
+    fun formatDisplay(value: Double): String {
+        if (!value.isFinite() || value == 0.0) return "0"
+        return BigDecimal.valueOf(value)
+            .setScale(2, RoundingMode.HALF_UP)
+            .stripTrailingZeros()
+            .toPlainString()
+    }
+
     /** Parses a typed percent; blank and invalid/non-finite both return null. */
     fun parse(text: String): Double? {
         val cleaned = text.trim().replace(',', '.')

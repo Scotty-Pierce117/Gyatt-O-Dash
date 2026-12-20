@@ -13,9 +13,12 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -23,6 +26,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
@@ -68,6 +72,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -633,6 +638,8 @@ internal fun EditOverlay(
                         .padding(horizontal = 10.dp, vertical = 4.dp),
                     style = MaterialTheme.typography.labelMedium,
                     fontFamily = FontFamily.Monospace,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }
@@ -809,6 +816,7 @@ private fun handleAt(
  * surface without one of these three answers. Dismissing the dialog — Back or
  * a tap outside — is Stay, never a silent discard.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun UnsavedChangesDialog(
     onSave: () -> Unit,
@@ -830,7 +838,7 @@ internal fun UnsavedChangesDialog(
             TextButton(onClick = onSave) { Text("Save") }
         },
         dismissButton = {
-            Row {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 TextButton(onClick = onDiscard) { Text("Discard") }
                 TextButton(onClick = onStay) { Text("Stay") }
             }
@@ -878,6 +886,28 @@ internal fun RemapWarningDialog(
     )
 }
 
+/** Shared explanation for a caller whose channel catalogue is empty. */
+internal const val NO_CHANNEL_CATALOGUE_NOTE =
+    "No channel catalogue is available for the active ECU definition."
+
+/** Fuller context behind [NO_CHANNEL_CATALOGUE_NOTE]'s InfoHint. */
+internal const val CHANNEL_CATALOGUE_EMPTY_DETAIL =
+    "Pick or import an ECU definition in Settings → Definitions so channels can be chosen here."
+
+/**
+ * What the picker's list says when nothing is shown (E-09): an empty
+ * catalogue or a query with no matches; null when there is nothing to explain.
+ */
+internal fun channelPickerEmptyMessage(channelCount: Int, query: String): String? {
+    val needle = query.trim()
+    return when {
+        channelCount <= 0 && needle.isEmpty() -> "No channels in this catalogue."
+        channelCount <= 0 -> "No channels match \"$needle\"."
+        needle.isEmpty() -> null
+        else -> "No channels match \"$needle\"."
+    }
+}
+
 /**
  * The full-screen channel picker: a Material 3 top app bar, a SearchBar-style
  * field, the units-grouped catalogue and the current binding marked. The
@@ -909,7 +939,8 @@ internal fun ChannelPicker(
             BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxSize()
-                    .windowInsetsPadding(WindowInsets.safeDrawing),
+                    .windowInsetsPadding(WindowInsets.safeDrawing)
+                    .imePadding(),
             ) {
                 val compact = compactSurfaceFor(
                     widthDp = maxWidth.value,
@@ -921,12 +952,17 @@ internal fun ChannelPicker(
                         // Landscape with the keyboard: one compact row in
                         // place of the top app bar + search field so the
                         // filtered channel list keeps most of the height above
-                        // the IME.
+                        // the IME. The gauge name stays in the placeholder so
+                        // the rebind context is not lost (E-10).
                         CompactSearchHeader(
                             onBack = onDismiss,
                             query = query,
                             onQueryChange = { query = it },
-                            placeholder = "Search channels",
+                            placeholder = if (gaugeName.isNotBlank()) {
+                                "Search channels · $gaugeName"
+                            } else {
+                                "Search channels"
+                            },
                         )
                     } else {
                         TopAppBar(
@@ -1034,7 +1070,22 @@ internal fun ChannelPicker(
                             .weight(1f)
                             .fillMaxWidth()
                             .padding(top = 4.dp),
+                        contentPadding = PaddingValues(bottom = 24.dp),
                     ) {
+                        val emptyMessage = channelPickerEmptyMessage(channels.size, query)
+                        if (groups.isEmpty() && emptyMessage != null) {
+                            item(key = "channel-empty") {
+                                Text(
+                                    emptyMessage,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 24.dp, vertical = 24.dp),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    textAlign = TextAlign.Center,
+                                )
+                            }
+                        }
                         groups.forEach { (units, entries) ->
                             item(key = "units:$units") {
                                 Text(

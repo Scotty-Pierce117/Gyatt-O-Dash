@@ -33,7 +33,9 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -41,9 +43,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -55,6 +62,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -65,11 +73,22 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import dev.gyattodash.app.ui.InfoHint
 import dev.gyattodash.decoder.Backgrounds
@@ -252,14 +271,18 @@ internal fun GaugeEditorSheet(
         )
     }
     val listState = rememberLazyListState()
+    val chipListState = rememberLazyListState()
     val scope = rememberCoroutineScope()
     val sectionState = rememberSaveableStateHolder()
-    val leadingItems = if (layout.showFactoryNotice) 1 else 0
+    val leadingItems = (if (layout.showFactoryNotice) 1 else 0) + (if (facts == null) 1 else 0)
     val activeSection by remember(layout.sections, listState) {
         derivedStateOf {
-            val key = listState.layoutInfo.visibleItemsInfo.firstOrNull()?.key
-            GaugeEditorSections.sectionForKey(layout.sections, key)
-                ?: layout.sections.firstOrNull()
+            GaugeEditorSections.activeSection(
+                sections = layout.sections,
+                visibleItems = listState.layoutInfo.visibleItemsInfo.map { it.key to it.offset },
+                viewportStartOffset = listState.layoutInfo.viewportStartOffset,
+                atEnd = !listState.canScrollForward,
+            ) ?: layout.sections.firstOrNull()
         }
     }
     // The drafts are seeded from the document and re-seeded whenever it moves:
@@ -269,15 +292,34 @@ internal fun GaugeEditorSheet(
     var maxText by rememberSaveable(facts) { mutableStateOf(numberText(facts?.max)) }
     var unitsText by rememberSaveable(facts) { mutableStateOf(facts?.units.orEmpty()) }
     var localError by rememberSaveable(facts) { mutableStateOf<String?>(null) }
+    // The host's refusal message is scoped to the section whose action caused
+    // it (G-07): one refused write appears once, next to the control that
+    // triggered it, instead of duplicated across every section.
+    var messageSectionName by rememberSaveable { mutableStateOf<String?>(null) }
+    fun markMessageSection(section: GaugeEditorSection) {
+        messageSectionName = section.name
+    }
+    fun messageFor(section: GaugeEditorSection): String? =
+        GaugeEditorSections.messageForSection(
+            message = message,
+            origin = messageSectionName?.let { name ->
+                GaugeEditorSection.entries.firstOrNull { it.name == name }
+            },
+            section = section,
+        )
+    LaunchedEffect(message) {
+        if (message == null) messageSectionName = null
+    }
     // Save to palette: choose Replace / Save as new / Cancel when the gauge
     // came from an entry (issue #65); otherwise the name dialog is the whole
     // flow.
     var paletteChoice by rememberSaveable { mutableStateOf(false) }
     var paletteNameOpen by rememberSaveable { mutableStateOf(false) }
+    var resetConfirm by rememberSaveable { mutableStateOf(false) }
 
     fun apply() {
-        val min = minText.trim().toDoubleOrNull()
-        val max = maxText.trim().toDoubleOrNull()
+        val min = parseNumber(minText)
+        val max = parseNumber(maxText)
         if (min == null || max == null) {
             localError = "A range needs both a minimum and a maximum."
             return
@@ -297,15 +339,30 @@ internal fun GaugeEditorSheet(
                 .fillMaxWidth()
                 .fillMaxHeight(),
         ) {
-            // With the keyboard in landscape the sheet is only ~160-200 dp
-            // tall; collapse the header to one line and drop the jump chips so
-            // the focused section keeps a usable scroll body (sections remain
-            // reachable through the sticky headers).
+            // With the keyboard in landscape the sheet is compact (AppBottomSheet
+            // consumes the IME inset before this box is measured): collapse the
+            // header to one row and swap the jump-chip strip for a Section
+            // dropdown so every section stays reachable and the focused section
+            // keeps a usable scroll body.
             val compactSheet = compactSurfaceFor(
                 widthDp = maxWidth.value,
                 heightDp = maxHeight.value,
                 imeVisible = rememberImeVisible(),
             )
+            val navMode = sectionNavModeFor(compactSheet)
+            val fillerHeight = maxHeight * 0.75f
+            var sectionMenuOpen by remember { mutableStateOf(false) }
+            val moreChips by remember(chipListState) {
+                derivedStateOf { chipListState.canScrollForward }
+            }
+            LaunchedEffect(activeSection, layout.sections, navMode) {
+                if (navMode == SectionNavMode.Chips && layout.sections.isNotEmpty()) {
+                    val index = layout.sections.indexOf(activeSection)
+                    if (index >= 0 && index < layout.sections.size) {
+                        chipListState.animateScrollToItem(index)
+                    }
+                }
+            }
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -328,23 +385,62 @@ internal fun GaugeEditorSheet(
                             maxLines = if (compactSheet) 1 else 2,
                             overflow = TextOverflow.Ellipsis,
                         )
-                        if (!compactSheet) Spacer(Modifier.height(2.dp))
-                        Text(
-                            when {
-                                transient -> "Copy only — applies when placed."
-                                readOnly -> "Factory gauge"
-                                canReset -> "Saves to the dashboard · Baseline unchanged."
-                                else -> "Saves to the dashboard."
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = if (layout.showFactoryNotice) {
-                                MaterialTheme.colorScheme.tertiary
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            },
-                            maxLines = if (compactSheet) 1 else Int.MAX_VALUE,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                        if (!compactSheet) {
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                when {
+                                    transient -> "Copy only — applies when placed."
+                                    readOnly -> "Factory gauge"
+                                    canReset -> "Saves to the dashboard · Baseline unchanged."
+                                    else -> "Saves to the dashboard."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (layout.showFactoryNotice) {
+                                    MaterialTheme.colorScheme.tertiary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    if (navMode == SectionNavMode.CompactMenu && layout.sections.isNotEmpty()) {
+                        Box {
+                            TextButton(
+                                onClick = { sectionMenuOpen = true },
+                                modifier = Modifier.widthIn(max = 160.dp),
+                            ) {
+                                Text(
+                                    activeSection?.title ?: "Sections",
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Icon(
+                                    Icons.Filled.KeyboardArrowDown,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                            DropdownMenu(
+                                expanded = sectionMenuOpen,
+                                onDismissRequest = { sectionMenuOpen = false },
+                            ) {
+                                layout.sections.forEachIndexed { index, section ->
+                                    DropdownMenuItem(
+                                        text = { Text(section.title) },
+                                        onClick = {
+                                            sectionMenuOpen = false
+                                            val headerIndex = leadingItems + index * 2
+                                            scope.launch {
+                                                listState.animateScrollToItem(headerIndex)
+                                            }
+                                        },
+                                        modifier = Modifier.heightIn(min = 48.dp),
+                                    )
+                                }
+                            }
+                        }
                     }
                     TextButton(onClick = dismiss) {
                         Icon(
@@ -357,66 +453,92 @@ internal fun GaugeEditorSheet(
                     }
                 }
 
-                if (!compactSheet && layout.sections.isNotEmpty()) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState())
-                            .padding(horizontal = 16.dp, vertical = 6.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                    layout.sections.forEachIndexed { index, section ->
-                        FilterChip(
-                            selected = activeSection == section,
-                            onClick = {
-                                val headerIndex = leadingItems + index * 2
-                                scope.launch {
-                                    listState.animateScrollToItem(headerIndex)
+                if (navMode == SectionNavMode.Chips && layout.sections.isNotEmpty()) {
+                    Box(modifier = Modifier.fillMaxWidth()) {
+                        LazyRow(
+                            state = chipListState,
+                            modifier = Modifier.fillMaxWidth(),
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            layout.sections.forEachIndexed { index, section ->
+                                item(key = "chip:${section.name}") {
+                                    FilterChip(
+                                        selected = activeSection == section,
+                                        onClick = {
+                                            val headerIndex = leadingItems + index * 2
+                                            scope.launch {
+                                                listState.animateScrollToItem(headerIndex)
+                                            }
+                                        },
+                                        label = { Text(section.chipTitle) },
+                                    )
                                 }
-                            },
-                            label = { Text(section.title) },
-                        )
-                    }
-                }
-            }
-            HorizontalDivider()
-
-            LazyColumn(
-                state = listState,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f),
-                contentPadding = PaddingValues(bottom = 28.dp),
-            ) {
-                if (layout.showFactoryNotice) {
-                    // A factory-placed gauge opens read-only (issue #68
-                    // re-scope): the seed file stays pristine, and the first
-                    // edit attempt forks the gauge into the user's library and
-                    // switches this editor to the copy.
-                    item(key = "factory-notice") {
-                        FactoryGaugeNotice()
-                    }
-                }
-
-                layout.sections.forEach { section ->
-                    stickyHeader(key = "header:${section.name}") {
-                        GaugeEditorSectionHeader(
-                            title = section.title,
-                            active = activeSection == section,
-                        )
-                    }
-                    item(key = "content:${section.name}") {
-                        sectionState.SaveableStateProvider(section.name) {
+                            }
+                        }
+                        if (moreChips) {
                             Box(
                                 modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 20.dp)
-                                    .padding(top = 12.dp, bottom = 20.dp),
+                                    .align(Alignment.CenterEnd)
+                                    .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                                    .padding(horizontal = 2.dp),
                             ) {
-                                when (section) {
+                                Icon(
+                                    Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                    contentDescription = "More sections",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+                HorizontalDivider()
+
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                    contentPadding = PaddingValues(bottom = 28.dp),
+                ) {
+                    if (facts == null) {
+                        item(key = "missing-document") {
+                            MissingDocumentNotice()
+                        }
+                    }
+                    if (layout.showFactoryNotice) {
+                        // A factory-placed gauge opens read-only (issue #68
+                        // re-scope): the seed file stays pristine, and the first
+                        // edit attempt forks the gauge into the user's library and
+                        // switches this editor to the copy.
+                        item(key = "factory-notice") {
+                            FactoryGaugeNotice()
+                        }
+                    }
+
+                    layout.sections.forEach { section ->
+                        stickyHeader(key = "header:${section.name}") {
+                            GaugeEditorSectionHeader(
+                                title = section.title,
+                                active = activeSection == section,
+                            )
+                        }
+                        item(key = "content:${section.name}") {
+                            sectionState.SaveableStateProvider(section.name) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 20.dp)
+                                        .padding(top = 12.dp, bottom = 20.dp),
+                                ) {
+                                    when (section) {
                                     GaugeEditorSection.Binding -> {
                                         Surface(
-                                            onClick = onPickChannel,
+                                            onClick = {
+                                                markMessageSection(GaugeEditorSection.Binding)
+                                                onPickChannel()
+                                            },
                                             modifier = Modifier.fillMaxWidth(),
                                             shape = MaterialTheme.shapes.medium,
                                             color = MaterialTheme.colorScheme.surfaceContainerHighest,
@@ -447,64 +569,56 @@ internal fun GaugeEditorSheet(
                                             }
                                         }
 
-                                        Spacer(Modifier.height(12.dp))
-                                        LabelWithInfo(
-                                            label = "Display range",
-                                            detail = "The scale every placement of this " +
-                                                "gauge is drawn against.",
-                                        )
-                                        Spacer(Modifier.height(4.dp))
-                                        if (facts == null) {
-                                            // A gauge whose document is missing
-                                            // or torn: the store would refuse
-                                            // the write anyway, so the sheet
-                                            // says it once, here.
-                                            Text(
-                                                "This gauge has no document in this dashboard, so its range " +
-                                                    "and units cannot be edited. Re-import the dash to repair it.",
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.error,
+                                        if (facts != null) {
+                                            Spacer(Modifier.height(12.dp))
+                                            LabelWithInfo(
+                                                label = "Display range",
+                                                detail = "The scale every placement of this " +
+                                                    "gauge is drawn against.",
                                             )
-                                        } else {
-                                            Row(
-                                                modifier = Modifier.fillMaxWidth(),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                            ) {
-                                                OutlinedTextField(
-                                                    value = minText,
-                                                    onValueChange = {
-                                                        minText = it
-                                                        localError = null
-                                                    },
-                                                    modifier = Modifier.weight(1f),
-                                                    singleLine = true,
-                                                    isError = localError != null,
-                                                    label = { Text("Min") },
-                                                    keyboardOptions = KeyboardOptions(
-                                                        keyboardType = KeyboardType.Decimal,
-                                                    ),
-                                                )
-                                                Spacer(Modifier.width(12.dp))
-                                                OutlinedTextField(
-                                                    value = maxText,
-                                                    onValueChange = {
-                                                        maxText = it
-                                                        localError = null
-                                                    },
-                                                    modifier = Modifier.weight(1f),
-                                                    singleLine = true,
-                                                    isError = localError != null,
-                                                    label = { Text("Max") },
-                                                    keyboardOptions = KeyboardOptions(
-                                                        keyboardType = KeyboardType.Decimal,
-                                                    ),
-                                                )
-                                            }
+                                            Spacer(Modifier.height(4.dp))
+                                            AdaptiveFieldPair(
+                                                first = { fieldModifier ->
+                                                    OutlinedTextField(
+                                                        value = minText,
+                                                        onValueChange = {
+                                                            minText = it
+                                                            localError = null
+                                                        },
+                                                        modifier = fieldModifier,
+                                                        singleLine = true,
+                                                        isError = localError != null,
+                                                        label = { Text("Min") },
+                                                        keyboardOptions = KeyboardOptions(
+                                                            keyboardType = KeyboardType.Decimal,
+                                                        ),
+                                                    )
+                                                },
+                                                second = { fieldModifier ->
+                                                    OutlinedTextField(
+                                                        value = maxText,
+                                                        onValueChange = {
+                                                            maxText = it
+                                                            localError = null
+                                                        },
+                                                        modifier = fieldModifier,
+                                                        singleLine = true,
+                                                        isError = localError != null,
+                                                        label = { Text("Max") },
+                                                        keyboardOptions = KeyboardOptions(
+                                                            keyboardType = KeyboardType.Decimal,
+                                                        ),
+                                                    )
+                                                },
+                                            )
 
                                             Spacer(Modifier.height(8.dp))
                                             OutlinedTextField(
                                                 value = unitsText,
-                                                onValueChange = { unitsText = it },
+                                                onValueChange = {
+                                                    unitsText = it
+                                                    localError = null
+                                                },
                                                 modifier = Modifier.fillMaxWidth(),
                                                 singleLine = true,
                                                 label = { Text("Units") },
@@ -514,14 +628,21 @@ internal fun GaugeEditorSheet(
                                                 },
                                             )
 
-                                            EditorMessage(text = localError ?: message)
+                                            EditorMessage(
+                                                text = localError ?: messageFor(GaugeEditorSection.Binding),
+                                            )
 
                                             Spacer(Modifier.height(8.dp))
                                             Row(
                                                 modifier = Modifier.fillMaxWidth(),
                                                 horizontalArrangement = Arrangement.End,
                                             ) {
-                                                Button(onClick = { apply() }) {
+                                                Button(
+                                                    onClick = {
+                                                        markMessageSection(GaugeEditorSection.Binding)
+                                                        apply()
+                                                    },
+                                                ) {
                                                     Text("Apply range and units")
                                                 }
                                             }
@@ -536,14 +657,24 @@ internal fun GaugeEditorSheet(
                                             MOTION_PRESETS.forEach { choice ->
                                                 FilterChip(
                                                     selected = choice.id == preset,
-                                                    onClick = { onPreset(choice.id) },
+                                                    onClick = {
+                                                        markMessageSection(GaugeEditorSection.GaugeResponse)
+                                                        onPreset(choice.id)
+                                                    },
                                                     label = { Text(choice.label) },
                                                 )
                                             }
                                         }
                                         val detail = MOTION_PRESETS
                                             .firstOrNull { it.id == preset }?.detail
-                                        if (detail != null) {
+                                        if (preset != null && detail == null) {
+                                            Spacer(Modifier.height(8.dp))
+                                            Text(
+                                                "Custom preset: $preset",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        } else if (detail != null) {
                                             Spacer(Modifier.height(8.dp))
                                             Text(
                                                 detail,
@@ -551,14 +682,20 @@ internal fun GaugeEditorSheet(
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             )
                                         }
+                                        EditorMessage(
+                                            text = messageFor(GaugeEditorSection.GaugeResponse),
+                                        )
                                     }
 
                                     GaugeEditorSection.Thresholds -> ThresholdsSection(
                                         facts = facts,
                                         group = group?.group,
                                         readOnly = layout.thresholdsReadOnly,
-                                        message = message,
-                                        onApplyThresholds = onApplyThresholds,
+                                        message = messageFor(GaugeEditorSection.Thresholds),
+                                        onApplyThresholds = { thresholds, jitter, fade ->
+                                            markMessageSection(GaugeEditorSection.Thresholds)
+                                            onApplyThresholds(thresholds, jitter, fade)
+                                        },
                                     )
 
                                     GaugeEditorSection.Group -> GroupSection(
@@ -567,35 +704,61 @@ internal fun GaugeEditorSheet(
                                         facts = facts,
                                         group = group,
                                         channels = channels,
-                                        message = message,
-                                        onCreateGroup = onCreateGroup,
-                                        onJoinGroup = onJoinGroup,
-                                        onLeaveGroup = onLeaveGroup,
-                                        onEditGroup = onEditGroup,
+                                        message = messageFor(GaugeEditorSection.Group),
+                                        onCreateGroup = { name, channel, thresholds, jitter, fade ->
+                                            markMessageSection(GaugeEditorSection.Group)
+                                            onCreateGroup(name, channel, thresholds, jitter, fade)
+                                        },
+                                        onJoinGroup = { groupId ->
+                                            markMessageSection(GaugeEditorSection.Group)
+                                            onJoinGroup(groupId)
+                                        },
+                                        onLeaveGroup = {
+                                            markMessageSection(GaugeEditorSection.Group)
+                                            onLeaveGroup()
+                                        },
+                                        onEditGroup = {
+                                            markMessageSection(GaugeEditorSection.Group)
+                                            onEditGroup()
+                                        },
                                     )
 
                                     GaugeEditorSection.StateColours -> StateColoursSection(
                                         group = group,
+                                        facts = facts,
                                         palette = facts?.palette.orEmpty(),
-                                        onStateColour = onStateColour,
+                                        message = messageFor(GaugeEditorSection.StateColours),
+                                        onStateColour = { token, colour ->
+                                            markMessageSection(GaugeEditorSection.StateColours)
+                                            onStateColour(token, colour)
+                                        },
                                     )
 
                                     GaugeEditorSection.Typography -> TypographySection(
                                         facts = facts,
-                                        message = message,
-                                        onApply = onApplyTypography,
+                                        message = messageFor(GaugeEditorSection.Typography),
+                                        onApply = { typography ->
+                                            markMessageSection(GaugeEditorSection.Typography)
+                                            onApplyTypography(typography)
+                                        },
                                     )
 
                                     GaugeEditorSection.LabelTypography -> LabelTypographySection(
                                         facts = facts,
-                                        message = message,
-                                        onApply = onApplyLabelTypography,
+                                        message = messageFor(GaugeEditorSection.LabelTypography),
+                                        onApply = { label ->
+                                            markMessageSection(GaugeEditorSection.LabelTypography)
+                                            onApplyLabelTypography(label)
+                                        },
                                     )
 
                                     GaugeEditorSection.PictogramArt -> PictogramArtSection(
                                         facts = facts,
-                                        message = message,
-                                        onSetImage = onSetPictogramImage,
+                                        message = messageFor(GaugeEditorSection.PictogramArt),
+                                        onSetImage = { state, image ->
+                                            markMessageSection(GaugeEditorSection.PictogramArt)
+                                            onSetPictogramImage(state, image)
+                                        },
                                     )
 
                                     GaugeEditorSection.Palette -> {
@@ -615,6 +778,7 @@ internal fun GaugeEditorSheet(
                                                     paletteNameOpen = true
                                                 }
                                             },
+                                            enabled = facts != null,
                                         ) { Text("Save to palette") }
                                         paletteMessage?.let {
                                             Spacer(Modifier.height(4.dp))
@@ -626,7 +790,7 @@ internal fun GaugeEditorSheet(
                                         }
                                         if (canReset) {
                                             Spacer(Modifier.height(12.dp))
-                                            TextButton(onClick = onReset) {
+                                            TextButton(onClick = { resetConfirm = true }) {
                                                 Text("Reset this placement to the Baseline")
                                             }
                                         }
@@ -634,6 +798,16 @@ internal fun GaugeEditorSheet(
                                 }
                             }
                         }
+                    }
+                    // Bottom filler so even a short trailing section (Palette)
+                    // can align its sticky header with the top of the viewport
+                    // when its jump chip is tapped (G-05).
+                    item(key = "bottom-filler") {
+                        Spacer(
+                            Modifier
+                                .fillMaxWidth()
+                                .height(fillerHeight),
+                        )
                     }
                 }
             }
@@ -693,6 +867,52 @@ internal fun GaugeEditorSheet(
             },
         )
     }
+    if (resetConfirm) {
+        AlertDialog(
+            onDismissRequest = { resetConfirm = false },
+            title = { Text("Reset to Baseline?") },
+            text = {
+                DialogTextColumn {
+                    Text(
+                        "This placement returns to the Baseline's layout, channel binding " +
+                            "and appearance. Other placements keep their edits.",
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        resetConfirm = false
+                        onReset()
+                    },
+                ) { Text("Reset") }
+            },
+            dismissButton = {
+                TextButton(onClick = { resetConfirm = false }) { Text("Cancel") }
+            },
+        )
+    }
+}
+
+/** The single sheet-level notice when the gauge document is missing or unreadable (G-20). */
+@Composable
+private fun MissingDocumentNotice() {
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp)
+            .padding(top = 12.dp, bottom = 4.dp),
+        shape = MaterialTheme.shapes.large,
+        color = MaterialTheme.colorScheme.errorContainer,
+        contentColor = MaterialTheme.colorScheme.onErrorContainer,
+    ) {
+        Text(
+            "This gauge has no readable document in this dashboard, so its editable " +
+                "settings are unavailable. Re-import the dash to repair it.",
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            style = MaterialTheme.typography.bodySmall,
+        )
+    }
 }
 
 /** A read-only factory gauge's banner: concise rule plus the fork consequence behind InfoHint. */
@@ -702,7 +922,7 @@ private fun FactoryGaugeNotice() {
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 20.dp)
-            .padding(top = 12.dp),
+            .padding(top = 12.dp, bottom = 12.dp),
         shape = MaterialTheme.shapes.large,
         color = MaterialTheme.colorScheme.tertiaryContainer,
         contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
@@ -765,6 +985,91 @@ private fun CaptionWithInfo(
             color = color,
         )
         InfoHint(detail = detail, title = title)
+    }
+}
+
+/**
+ * Two fields side by side in equal weighted columns when the row is wide and
+ * the font scale is moderate; stacked full-width otherwise (G-09/G-14). A
+ * narrow window therefore keeps full-width fields instead of a half-empty row.
+ */
+@Composable
+private fun AdaptiveFieldPair(
+    modifier: Modifier = Modifier,
+    spacing: Dp = 8.dp,
+    first: @Composable (Modifier) -> Unit,
+    second: @Composable (Modifier) -> Unit,
+) {
+    BoxWithConstraints(modifier.fillMaxWidth()) {
+        val twoColumns = denseFieldColumns(
+            availableWidthDp = maxWidth.value,
+            fontScale = LocalDensity.current.fontScale,
+        ) >= 2
+        if (twoColumns) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(spacing),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                first(Modifier.weight(1f))
+                second(Modifier.weight(1f))
+            }
+        } else {
+            Column(verticalArrangement = Arrangement.spacedBy(spacing)) {
+                first(Modifier.fillMaxWidth())
+                second(Modifier.fillMaxWidth())
+            }
+        }
+    }
+}
+
+@Composable
+private fun BoundaryField(
+    label: String,
+    value: String,
+    onChange: (String) -> Unit,
+    modifier: Modifier,
+) {
+    OutlinedTextField(
+        value = value,
+        onValueChange = onChange,
+        modifier = modifier,
+        singleLine = true,
+        label = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+    )
+}
+
+/** Four boundary fields as an adaptive two-column grid (weighted) or one full-width column. */
+@Composable
+private fun BoundaryFieldGrid(
+    fields: List<Triple<String, String, (String) -> Unit>>,
+    modifier: Modifier = Modifier,
+) {
+    BoxWithConstraints(modifier.fillMaxWidth()) {
+        val twoColumns = denseFieldColumns(
+            availableWidthDp = maxWidth.value,
+            fontScale = LocalDensity.current.fontScale,
+        ) >= 2
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (twoColumns) {
+                fields.chunked(2).forEach { pair ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        pair.forEach { (label, value, onChange) ->
+                            BoundaryField(label, value, onChange, Modifier.weight(1f))
+                        }
+                        if (pair.size == 1) Spacer(Modifier.weight(1f))
+                    }
+                }
+            } else {
+                fields.forEach { (label, value, onChange) ->
+                    BoundaryField(label, value, onChange, Modifier.fillMaxWidth())
+                }
+            }
+        }
     }
 }
 
@@ -857,45 +1162,45 @@ internal fun GroupEditorSheet(
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val dismiss = rememberAnimatedSheetDismiss(sheetState, onDismiss)
-    var lowCritText by remember(group) { mutableStateOf(numberText(group.thresholds.lowCrit)) }
-    var lowWarnText by remember(group) { mutableStateOf(numberText(group.thresholds.lowWarn)) }
-    var warnText by remember(group) { mutableStateOf(numberText(group.thresholds.warn)) }
-    var critText by remember(group) { mutableStateOf(numberText(group.thresholds.crit)) }
-    var jitterLowCrit by remember(group) { mutableStateOf(numberText(group.jitter["low_crit"])) }
-    var jitterLowWarn by remember(group) { mutableStateOf(numberText(group.jitter["low_warn"])) }
-    var jitterWarn by remember(group) { mutableStateOf(numberText(group.jitter["warn"])) }
-    var jitterCrit by remember(group) { mutableStateOf(numberText(group.jitter["crit"])) }
-    var fadeText by remember(group) { mutableStateOf(numberText(group.fadeMs)) }
-    var localError by remember(group) { mutableStateOf<String?>(null) }
+    var lowCritText by rememberSaveable(group) { mutableStateOf(numberText(group.thresholds.lowCrit)) }
+    var lowWarnText by rememberSaveable(group) { mutableStateOf(numberText(group.thresholds.lowWarn)) }
+    var warnText by rememberSaveable(group) { mutableStateOf(numberText(group.thresholds.warn)) }
+    var critText by rememberSaveable(group) { mutableStateOf(numberText(group.thresholds.crit)) }
+    var jitterLowCrit by rememberSaveable(group) { mutableStateOf(numberText(group.jitter["low_crit"])) }
+    var jitterLowWarn by rememberSaveable(group) { mutableStateOf(numberText(group.jitter["low_warn"])) }
+    var jitterWarn by rememberSaveable(group) { mutableStateOf(numberText(group.jitter["warn"])) }
+    var jitterCrit by rememberSaveable(group) { mutableStateOf(numberText(group.jitter["crit"])) }
+    var fadeText by rememberSaveable(group) { mutableStateOf(numberText(group.fadeMs)) }
+    var localError by rememberSaveable(group) { mutableStateOf<String?>(null) }
 
     fun apply() {
         val thresholds = Thresholds.Values(
-            lowCrit = lowCritText.trim().toDoubleOrNull(),
-            lowWarn = lowWarnText.trim().toDoubleOrNull(),
-            warn = warnText.trim().toDoubleOrNull(),
-            crit = critText.trim().toDoubleOrNull(),
+            lowCrit = parseNumber(lowCritText),
+            lowWarn = parseNumber(lowWarnText),
+            warn = parseNumber(warnText),
+            crit = parseNumber(critText),
         )
         if (listOf(lowCritText, lowWarnText, warnText, critText).any { it.isNotBlank() } &&
             listOf(lowCritText, lowWarnText, warnText, critText).any {
-                it.isNotBlank() && it.trim().toDoubleOrNull() == null
+                it.isNotBlank() && parseNumber(it) == null
             }
         ) {
             localError = "Every non-blank threshold must be a number."
             return
         }
         val jitter = mapOf(
-            "low_crit" to jitterLowCrit.trim().toDoubleOrNull(),
-            "low_warn" to jitterLowWarn.trim().toDoubleOrNull(),
-            "warn" to jitterWarn.trim().toDoubleOrNull(),
-            "crit" to jitterCrit.trim().toDoubleOrNull(),
+            "low_crit" to parseNumber(jitterLowCrit),
+            "low_warn" to parseNumber(jitterLowWarn),
+            "warn" to parseNumber(jitterWarn),
+            "crit" to parseNumber(jitterCrit),
         )
         if (listOf(jitterLowCrit, jitterLowWarn, jitterWarn, jitterCrit)
-                .any { it.isNotBlank() && it.trim().toDoubleOrNull() == null }
+                .any { it.isNotBlank() && parseNumber(it) == null }
         ) {
             localError = "Every non-blank jitter must be a number."
             return
         }
-        val fade = fadeText.trim().toDoubleOrNull()
+        val fade = parseNumber(fadeText)
         if (fadeText.isNotBlank() && fade == null) {
             localError = "The fade must be a number of milliseconds."
             return
@@ -903,7 +1208,7 @@ internal fun GroupEditorSheet(
         var problem = Thresholds.problem(thresholds) ?: Thresholds.fadeProblem(fade)
         if (problem == null) {
             for (boundary in Thresholds.BOUNDARIES) {
-                problem = Thresholds.marginProblem(jitter[boundary], "$boundary jitter")
+                problem = Thresholds.marginProblem(jitter[boundary], "${stateLabel(boundary)} jitter")
                 if (problem != null) break
             }
         }
@@ -923,9 +1228,9 @@ internal fun GroupEditorSheet(
                 .fillMaxHeight(),
         ) {
             // Same compact-header treatment as GaugeEditorSheet (issue #116 M2):
-            // a short landscape sheet with the keyboard open collapses the
-            // group title to one line so the scroll body and Done/Apply row keep
-            // usable height.
+            // a short landscape sheet with the keyboard open hides the subtitle
+            // and moves the actions to the end of the scroll body, so the fields
+            // keep usable height above the IME (G-03).
             val compactSheet = compactSurfaceFor(
                 widthDp = maxWidth.value,
                 heightDp = maxHeight.value,
@@ -936,151 +1241,164 @@ internal fun GroupEditorSheet(
                     .fillMaxWidth()
                     .fillMaxHeight(),
             ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 20.dp, end = 8.dp, top = if (compactSheet) 0.dp else 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            "Group · ${group.id}",
-                            modifier = Modifier.weight(1f),
-                            style = if (compactSheet) {
-                                MaterialTheme.typography.titleLarge
-                            } else {
-                                MaterialTheme.typography.headlineSmall
-                            },
-                            maxLines = if (compactSheet) 1 else 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        InfoHint(
-                            title = "Group",
-                            detail = "The group owns thresholds and jitter for its " +
-                                "members. Members keep their own state colours; the fade " +
-                                "applies to every member's zone motion.",
-                        )
-                    }
-                    if (!compactSheet) Spacer(Modifier.height(2.dp))
-                    Text(
-                        "Channel ${group.channel} · ${group.memberCount} " +
-                            if (group.memberCount == 1) "member" else "members",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = if (compactSheet) 1 else Int.MAX_VALUE,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                TextButton(onClick = dismiss) {
-                    Icon(
-                        Icons.Filled.Close,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Spacer(Modifier.width(4.dp))
-                    Text("Close")
-                }
-            }
-            HorizontalDivider()
-
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f)
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 20.dp)
-                    .padding(top = 16.dp, bottom = 16.dp),
-            ) {
-                Text("Thresholds", style = MaterialTheme.typography.titleMedium)
-                Spacer(Modifier.height(8.dp))
-                ThresholdFields(
-                    lowCrit = lowCritText,
-                    lowWarn = lowWarnText,
-                    warn = warnText,
-                    crit = critText,
-                    onChange = { boundary, text ->
-                        when (boundary) {
-                            "low_crit" -> lowCritText = text
-                            "low_warn" -> lowWarnText = text
-                            "warn" -> warnText = text
-                            "crit" -> critText = text
-                        }
-                        localError = null
-                    },
-                    onError = { localError = it },
-                )
-
-                Spacer(Modifier.height(20.dp))
-                HorizontalDivider()
-                Spacer(Modifier.height(16.dp))
-                Text(
-                    "Jitter (hysteresis, channel units)",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Spacer(Modifier.height(6.dp))
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 20.dp, end = 8.dp, top = if (compactSheet) 0.dp else 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    listOf(
-                        "Low crit" to jitterLowCrit,
-                        "Low warn" to jitterLowWarn,
-                        "Warn" to jitterWarn,
-                        "Crit" to jitterCrit,
-                    ).forEachIndexed { index, (label, value) ->
-                        OutlinedTextField(
-                            value = value,
-                            onValueChange = {
-                                when (index) {
-                                    0 -> jitterLowCrit = it
-                                    1 -> jitterLowWarn = it
-                                    2 -> jitterWarn = it
-                                    3 -> jitterCrit = it
-                                }
-                                localError = null
-                            },
-                            modifier = Modifier.width(150.dp),
-                            singleLine = true,
-                            label = { Text(label) },
-                            keyboardOptions = KeyboardOptions(
-                                keyboardType = KeyboardType.Decimal,
-                            ),
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                "Group · ${group.id}",
+                                modifier = Modifier.weight(1f),
+                                style = if (compactSheet) {
+                                    MaterialTheme.typography.titleLarge
+                                } else {
+                                    MaterialTheme.typography.headlineSmall
+                                },
+                                maxLines = if (compactSheet) 1 else 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            InfoHint(
+                                title = "Group",
+                                detail = "Full group id: ${group.id}. The group owns " +
+                                    "thresholds and jitter for its members. Members keep " +
+                                    "their own state colours; the fade applies to every " +
+                                    "member's zone motion.",
+                            )
+                        }
+                        if (!compactSheet) {
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                "Channel ${group.channel} · ${group.memberCount} " +
+                                    if (group.memberCount == 1) "member" else "members",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    TextButton(onClick = dismiss) {
+                        Icon(
+                            Icons.Filled.Close,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
                         )
+                        Spacer(Modifier.width(4.dp))
+                        Text("Close")
                     }
                 }
+                HorizontalDivider()
 
-                Spacer(Modifier.height(16.dp))
-                OutlinedTextField(
-                    value = fadeText,
-                    onValueChange = {
-                        fadeText = it
-                        localError = null
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true,
-                    label = { Text("Fade (ms)") },
-                    supportingText = { Text("0 = instant; blank clears the override.") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                )
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 20.dp)
+                        .padding(
+                            top = if (compactSheet) 8.dp else 16.dp,
+                            bottom = if (compactSheet) 12.dp else 16.dp,
+                        ),
+                ) {
+                    Text("Thresholds", style = MaterialTheme.typography.titleMedium)
+                    Spacer(Modifier.height(8.dp))
+                    ThresholdFields(
+                        lowCrit = lowCritText,
+                        lowWarn = lowWarnText,
+                        warn = warnText,
+                        crit = critText,
+                        onChange = { boundary, text ->
+                            when (boundary) {
+                                "low_crit" -> lowCritText = text
+                                "low_warn" -> lowWarnText = text
+                                "warn" -> warnText = text
+                                "crit" -> critText = text
+                            }
+                            localError = null
+                        },
+                        onError = { localError = it },
+                    )
 
-                EditorMessage(text = localError ?: message)
-            }
-            HorizontalDivider()
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
-                horizontalArrangement = Arrangement.End,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                TextButton(onClick = onDismiss) { Text("Back to gauge") }
-                Spacer(Modifier.width(8.dp))
-                Button(onClick = { apply() }) { Text("Apply group") }
-            }
+                    Spacer(Modifier.height(if (compactSheet) 8.dp else 20.dp))
+                    HorizontalDivider()
+                    Spacer(Modifier.height(if (compactSheet) 8.dp else 16.dp))
+                    LabelWithInfo(
+                        label = "Jitter (per boundary, channel units)",
+                        detail = "Each boundary has its own hysteresis margin in the group; " +
+                            "a standalone gauge has one zone-wide jitter instead.",
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    BoundaryFieldGrid(
+                        fields = listOf(
+                            Triple("Low critical", jitterLowCrit, { text: String ->
+                                jitterLowCrit = text
+                                localError = null
+                            }),
+                            Triple("Low warning", jitterLowWarn, { text: String ->
+                                jitterLowWarn = text
+                                localError = null
+                            }),
+                            Triple("Warning", jitterWarn, { text: String ->
+                                jitterWarn = text
+                                localError = null
+                            }),
+                            Triple("Critical", jitterCrit, { text: String ->
+                                jitterCrit = text
+                                localError = null
+                            }),
+                        ),
+                    )
+
+                    Spacer(Modifier.height(if (compactSheet) 8.dp else 16.dp))
+                    OutlinedTextField(
+                        value = fadeText,
+                        onValueChange = {
+                            fadeText = it
+                            localError = null
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        label = { Text("Fade (ms)") },
+                        supportingText = { Text("0 = instant; blank clears the override.") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    )
+
+                    EditorMessage(text = localError ?: message)
+                    if (compactSheet) {
+                        Spacer(Modifier.height(12.dp))
+                        GroupEditorActionRow(onBack = dismiss, onApply = { apply() })
+                    }
+                }
+                if (!compactSheet) {
+                    HorizontalDivider()
+                    GroupEditorActionRow(
+                        onBack = dismiss,
+                        onApply = { apply() },
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                    )
+                }
             }
         }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun GroupEditorActionRow(
+    onBack: () -> Unit,
+    onApply: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    FlowRow(
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        TextButton(onClick = onBack) { Text("Back to gauge") }
+        Button(onClick = onApply) { Text("Apply group") }
     }
 }
 
@@ -1119,14 +1437,7 @@ private fun ThresholdsSection(
         ValeRow("Fade", group.fadeMs?.let { "${numberText(it)} ms" } ?: "Instant")
         return
     }
-    if (facts == null) {
-        Text(
-            "This gauge has no document to hold thresholds.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.error,
-        )
-        return
-    }
+    if (facts == null) return
 
     Text(
         "Low to high; blanks allowed.",
@@ -1144,22 +1455,22 @@ private fun ThresholdsSection(
 
     fun apply() {
         val texts = listOf(lowCrit, lowWarn, warn, crit)
-        if (texts.any { it.isNotBlank() && it.trim().toDoubleOrNull() == null }) {
+        if (texts.any { it.isNotBlank() && parseNumber(it) == null }) {
             localError = "Every non-blank threshold must be a number."
             return
         }
         val values = Thresholds.Values(
-            lowCrit = lowCrit.trim().toDoubleOrNull(),
-            lowWarn = lowWarn.trim().toDoubleOrNull(),
-            warn = warn.trim().toDoubleOrNull(),
-            crit = crit.trim().toDoubleOrNull(),
+            lowCrit = parseNumber(lowCrit),
+            lowWarn = parseNumber(lowWarn),
+            warn = parseNumber(warn),
+            crit = parseNumber(crit),
         )
-        val jitterValue = jitter.trim().toDoubleOrNull()
+        val jitterValue = parseNumber(jitter)
         if (jitter.isNotBlank() && jitterValue == null) {
             localError = "Jitter must be a number of channel units."
             return
         }
-        val fadeValue = fade.trim().toDoubleOrNull()
+        val fadeValue = parseNumber(fade)
         if (fade.isNotBlank() && fadeValue == null) {
             localError = "The fade must be a number of milliseconds."
             return
@@ -1185,36 +1496,39 @@ private fun ThresholdsSection(
             }
             localError = null
         },
-        onError = { localError = it },
+        onError = { localError = null },
     )
     Spacer(Modifier.height(8.dp))
-    Row(modifier = Modifier.fillMaxWidth()) {
-        OutlinedTextField(
-            value = jitter,
-            onValueChange = {
-                jitter = it
-                localError = null
-            },
-            modifier = Modifier.weight(1f),
-            singleLine = true,
-            label = { Text("Jitter") },
-            supportingText = { Text("Hysteresis, channel units") },
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-        )
-        Spacer(Modifier.width(12.dp))
-        OutlinedTextField(
-            value = fade,
-            onValueChange = {
-                fade = it
-                localError = null
-            },
-            modifier = Modifier.weight(1f),
-            singleLine = true,
-            label = { Text("Fade (ms)") },
-            supportingText = { Text("0 = instant") },
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-        )
-    }
+    AdaptiveFieldPair(
+        first = { fieldModifier ->
+            OutlinedTextField(
+                value = jitter,
+                onValueChange = {
+                    jitter = it
+                    localError = null
+                },
+                modifier = fieldModifier,
+                singleLine = true,
+                label = { Text("Jitter") },
+                supportingText = { Text("Zone-wide") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+            )
+        },
+        second = { fieldModifier ->
+            OutlinedTextField(
+                value = fade,
+                onValueChange = {
+                    fade = it
+                    localError = null
+                },
+                modifier = fieldModifier,
+                singleLine = true,
+                label = { Text("Fade (ms)") },
+                supportingText = { Text("0 = instant") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+            )
+        },
+    )
     EditorMessage(text = localError ?: message)
     Spacer(Modifier.height(8.dp))
     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
@@ -1232,31 +1546,26 @@ private fun ThresholdFields(
     onChange: (boundary: String, text: String) -> Unit,
     onError: (String?) -> Unit,
 ) {
-    val fields = listOf(
-        "low_crit" to ("Low critical" to lowCrit),
-        "low_warn" to ("Low warning" to lowWarn),
-        "warn" to ("Warning" to warn),
-        "crit" to ("Critical" to crit),
+    BoundaryFieldGrid(
+        fields = listOf(
+            Triple("Low critical", lowCrit, { text: String ->
+                onChange("low_crit", text)
+                onError(null)
+            }),
+            Triple("Low warning", lowWarn, { text: String ->
+                onChange("low_warn", text)
+                onError(null)
+            }),
+            Triple("Warning", warn, { text: String ->
+                onChange("warn", text)
+                onError(null)
+            }),
+            Triple("Critical", crit, { text: String ->
+                onChange("crit", text)
+                onError(null)
+            }),
+        ),
     )
-    FlowRow(
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        fields.forEach { (boundary, labelAndValue) ->
-            val (label, value) = labelAndValue
-            OutlinedTextField(
-                value = value,
-                onValueChange = {
-                    onChange(boundary, it)
-                    onError(null)
-                },
-                modifier = Modifier.width(150.dp),
-                singleLine = true,
-                label = { Text(label) },
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-            )
-        }
-    }
 }
 
 // -- groups --------------------------------------------------------------------
@@ -1303,7 +1612,11 @@ private fun GroupSection(
         ValeRow("Members", member.memberCount.toString())
         EditorMessage(text = message)
         Spacer(Modifier.height(8.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
             Button(onClick = onEditGroup) { Text("Edit group") }
             TextButton(onClick = onLeaveGroup) { Text("Leave group") }
         }
@@ -1321,10 +1634,13 @@ private fun GroupSection(
     }
 
     var creating by rememberSaveable { mutableStateOf(false) }
+    val nameFocus = remember { FocusRequester() }
+    val focusManager = LocalFocusManager.current
     if (!creating) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(onClick = { creating = true }) { Text("Create a group around this gauge") }
-        }
+        Button(
+            onClick = { creating = true },
+            modifier = Modifier.fillMaxWidth(),
+        ) { Text("Create a group around this gauge") }
         Spacer(Modifier.height(12.dp))
         Text(
             "Or join an existing group",
@@ -1380,31 +1696,35 @@ private fun GroupSection(
     var fade by rememberSaveable(facts) { mutableStateOf(numberText(facts?.zoneFadeMs)) }
     var localError by rememberSaveable(facts) { mutableStateOf<String?>(null) }
 
+    LaunchedEffect(creating) {
+        if (creating) runCatching { nameFocus.requestFocus() }
+    }
+
     fun create() {
         val texts = listOf(lowCrit, lowWarn, warn, crit)
-        if (texts.any { it.isNotBlank() && it.trim().toDoubleOrNull() == null }) {
+        if (texts.any { it.isNotBlank() && parseNumber(it) == null }) {
             localError = "Every non-blank threshold must be a number."
             return
         }
         val values = Thresholds.Values(
-            lowCrit = lowCrit.trim().toDoubleOrNull(),
-            lowWarn = lowWarn.trim().toDoubleOrNull(),
-            warn = warn.trim().toDoubleOrNull(),
-            crit = crit.trim().toDoubleOrNull(),
+            lowCrit = parseNumber(lowCrit),
+            lowWarn = parseNumber(lowWarn),
+            warn = parseNumber(warn),
+            crit = parseNumber(crit),
         )
         val jitter = mapOf(
-            "low_crit" to jitterLowCrit.trim().toDoubleOrNull(),
-            "low_warn" to jitterLowWarn.trim().toDoubleOrNull(),
-            "warn" to jitterWarn.trim().toDoubleOrNull(),
-            "crit" to jitterCrit.trim().toDoubleOrNull(),
+            "low_crit" to parseNumber(jitterLowCrit),
+            "low_warn" to parseNumber(jitterLowWarn),
+            "warn" to parseNumber(jitterWarn),
+            "crit" to parseNumber(jitterCrit),
         )
         if (listOf(jitterLowCrit, jitterLowWarn, jitterWarn, jitterCrit)
-                .any { it.isNotBlank() && it.trim().toDoubleOrNull() == null }
+                .any { it.isNotBlank() && parseNumber(it) == null }
         ) {
             localError = "Every non-blank jitter must be a number."
             return
         }
-        val fadeValue = fade.trim().toDoubleOrNull()
+        val fadeValue = parseNumber(fade)
         if (fade.isNotBlank() && fadeValue == null) {
             localError = "The fade must be a number of milliseconds."
             return
@@ -1414,18 +1734,32 @@ private fun GroupSection(
         onCreateGroup(name, channel, values, jitter, fadeValue)
     }
 
-    Text(
-        "Create a group around $gaugeName",
-        style = MaterialTheme.typography.bodyLarge,
-    )
-    Spacer(Modifier.height(8.dp))
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            "Create a group around $gaugeName",
+            modifier = Modifier.weight(1f),
+            style = MaterialTheme.typography.bodyLarge,
+        )
+        TextButton(
+            onClick = {
+                creating = false
+                focusManager.clearFocus()
+            },
+        ) { Text("Cancel") }
+    }
+    Spacer(Modifier.height(4.dp))
     OutlinedTextField(
         value = name,
         onValueChange = {
             name = it
             localError = null
         },
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .focusRequester(nameFocus),
         singleLine = true,
         label = { Text("Name") },
         placeholder = { Text("e.g. Coolant alarm") },
@@ -1435,8 +1769,9 @@ private fun GroupSection(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .heightIn(min = 48.dp)
             .clickable { picking = true }
-            .padding(vertical = 12.dp),
+            .padding(vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(modifier = Modifier.weight(1f)) {
@@ -1447,14 +1782,19 @@ private fun GroupSection(
             )
             Text(channel.ifBlank { "Unbound" }, style = MaterialTheme.typography.bodyLarge)
         }
-        Text("Choose", color = MaterialTheme.colorScheme.primary)
+        Text(
+            "Choose",
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.primary,
+        )
     }
     if (picking) {
         ChannelPicker(
             gaugeName = "Group channel",
             channels = channels,
             current = channel,
-            deviceNote = null,
+            deviceNote = if (channels.isEmpty()) NO_CHANNEL_CATALOGUE_NOTE else null,
+            deviceNoteDetail = if (channels.isEmpty()) CHANNEL_CATALOGUE_EMPTY_DETAIL else null,
             onDismiss = { picking = false },
             onPick = {
                 channel = it.name
@@ -1462,6 +1802,7 @@ private fun GroupSection(
             },
         )
     }
+    Spacer(Modifier.height(8.dp))
     ThresholdFields(
         lowCrit = lowCrit,
         lowWarn = lowWarn,
@@ -1476,37 +1817,35 @@ private fun GroupSection(
             }
             localError = null
         },
-        onError = { localError = it },
+        onError = { localError = null },
     )
     Spacer(Modifier.height(8.dp))
-    FlowRow(
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        listOf(
-            "Low crit jitter" to jitterLowCrit,
-            "Low warn jitter" to jitterLowWarn,
-            "Warn jitter" to jitterWarn,
-            "Crit jitter" to jitterCrit,
-        ).forEachIndexed { index, (label, value) ->
-            OutlinedTextField(
-                value = value,
-                onValueChange = {
-                    when (index) {
-                        0 -> jitterLowCrit = it
-                        1 -> jitterLowWarn = it
-                        2 -> jitterWarn = it
-                        3 -> jitterCrit = it
-                    }
-                    localError = null
-                },
-                modifier = Modifier.width(160.dp),
-                singleLine = true,
-                label = { Text(label) },
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-            )
-        }
-    }
+    LabelWithInfo(
+        label = "Jitter (per boundary, channel units)",
+        detail = "Each boundary has its own hysteresis margin in the group; " +
+            "a standalone gauge has one zone-wide jitter instead.",
+    )
+    Spacer(Modifier.height(4.dp))
+    BoundaryFieldGrid(
+        fields = listOf(
+            Triple("Low critical", jitterLowCrit, { text: String ->
+                jitterLowCrit = text
+                localError = null
+            }),
+            Triple("Low warning", jitterLowWarn, { text: String ->
+                jitterLowWarn = text
+                localError = null
+            }),
+            Triple("Warning", jitterWarn, { text: String ->
+                jitterWarn = text
+                localError = null
+            }),
+            Triple("Critical", jitterCrit, { text: String ->
+                jitterCrit = text
+                localError = null
+            }),
+        ),
+    )
     Spacer(Modifier.height(8.dp))
     OutlinedTextField(
         value = fade,
@@ -1522,12 +1861,17 @@ private fun GroupSection(
     )
     EditorMessage(text = localError ?: message)
     Spacer(Modifier.height(8.dp))
-    Row(
+    FlowRow(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.End,
+        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        TextButton(onClick = { creating = false }) { Text("Cancel") }
-        Spacer(Modifier.width(8.dp))
+        TextButton(
+            onClick = {
+                creating = false
+                focusManager.clearFocus()
+            },
+        ) { Text("Cancel") }
         Button(onClick = { create() }) { Text("Create group") }
     }
 }
@@ -1537,7 +1881,9 @@ private fun GroupSection(
 @Composable
 private fun StateColoursSection(
     group: GroupEdits.Section?,
+    facts: GaugeEdits.Facts?,
     palette: Map<String, String>,
+    message: String?,
     onStateColour: (String, String?) -> Unit,
 ) {
     if (group == null) {
@@ -1548,6 +1894,10 @@ private fun StateColoursSection(
         )
         return
     }
+    // A standalone gauge's base palette lives in its gauge document; a group
+    // member's colours live on the placement. Without a document only the
+    // member overrides remain editable (the sheet-level notice explains why).
+    if (facts == null && group.group == null) return
     if (group.group != null) {
         CaptionWithInfo(
             text = "Per-placement colours.",
@@ -1572,6 +1922,7 @@ private fun StateColoursSection(
             onClick = { picking = token },
         )
     }
+    EditorMessage(text = message)
     val token = picking
     if (token != null) {
         val current = group?.stateColours?.get(token) ?: palette[token]
@@ -1613,6 +1964,7 @@ private fun StateColourRow(token: String, colour: String?, onClick: () -> Unit) 
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .heightIn(min = 48.dp)
             .clickable(onClick = onClick)
             .padding(vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -1626,14 +1978,20 @@ private fun StateColourRow(token: String, colour: String?, onClick: () -> Unit) 
         Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(stateLabel(token), style = MaterialTheme.typography.bodyLarge)
+            Text(
+                colour ?: "Default",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
-        Text(
-            colour ?: "Default",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
         Spacer(Modifier.width(8.dp))
-        Text("Change", color = MaterialTheme.colorScheme.primary)
+        Text(
+            "Change",
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.primary,
+        )
     }
 }
 
@@ -1653,8 +2011,8 @@ private fun ColourPickerDialog(
         text = {
             DialogTextColumn {
                 FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(0.dp),
+                    verticalArrangement = Arrangement.spacedBy(0.dp),
                 ) {
                     COLOUR_SWATCHES.forEach { swatch ->
                         val selected = swatch.equals(hex.trim(), ignoreCase = true)
@@ -1677,27 +2035,50 @@ private fun ColourPickerDialog(
                             animationSpec = tween(durationMillis = 180),
                             label = "colourSwatchBorderWidth",
                         )
+                        val swatchColour = parseColour(swatch) ?: Color.Gray
+                        val checkTint = if (swatchColour.luminance() > 0.5f) {
+                            Color.Black
+                        } else {
+                            Color.White
+                        }
                         Box(
                             modifier = Modifier
-                                .size(34.dp)
-                                .graphicsLayer {
-                                    scaleX = scale
-                                    scaleY = scale
-                                }
-                                .background(
-                                    parseColour(swatch) ?: Color.Gray,
-                                    RoundedCornerShape(6.dp),
-                                )
-                                .border(
-                                    borderWidth,
-                                    borderColour,
-                                    RoundedCornerShape(6.dp),
-                                )
+                                .size(48.dp)
                                 .clickable {
                                     hex = swatch
                                     error = null
+                                }
+                                .semantics {
+                                    this.selected = selected
+                                    contentDescription = "Colour $swatch"
                                 },
-                        )
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .graphicsLayer {
+                                        scaleX = scale
+                                        scaleY = scale
+                                    }
+                                    .background(swatchColour, RoundedCornerShape(6.dp))
+                                    .border(
+                                        borderWidth,
+                                        borderColour,
+                                        RoundedCornerShape(6.dp),
+                                    ),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                if (selected) {
+                                    Icon(
+                                        Icons.Filled.Check,
+                                        contentDescription = null,
+                                        tint = checkTint,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
                 Spacer(Modifier.height(12.dp))
@@ -1753,7 +2134,7 @@ private fun parseColour(value: String?): Color? {
     }
 }
 
-private fun stateLabel(token: String): String = when (token) {
+internal fun stateLabel(token: String): String = when (token) {
     "low_crit" -> "Low critical"
     "low_warn" -> "Low warning"
     "normal" -> "Normal"
@@ -1782,19 +2163,15 @@ private fun TypographySection(
     message: String?,
     onApply: (GaugeEdits.Typography) -> Unit,
 ) {
-    if (facts == null) {
-        Text(
-            "This gauge has no document to hold its typography.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.error,
-        )
-        return
-    }
+    if (facts == null) return
     CaptionWithInfo(
         text = "Blank or Default clears an override.",
         title = "Typography overrides",
-        detail = "Each field overrides the readout family's value. Clearing a field " +
-            "restores the family's value through the cascade.",
+        detail = "Each field overrides the readout family's value; clearing restores " +
+            "the family's value through the cascade. Weight is 100–900, size is a " +
+            "fraction of the short edge, tracking is in ems and digits are 0–6 " +
+            "(blank reads as 0). Font family is a system font or one embedded in " +
+            "this gauge's assets.",
     )
 
     val typography = facts.typography
@@ -1814,12 +2191,12 @@ private fun TypographySection(
             localError = "The weight is a whole CSS weight from 100 to 900."
             return
         }
-        val trackingValue = tracking.trim().takeIf { it.isNotEmpty() }?.toDoubleOrNull()
+        val trackingValue = tracking.trim().takeIf { it.isNotEmpty() }?.let { parseNumber(it) }
         if (tracking.isNotBlank() && trackingValue == null) {
             localError = "Tracking must be a number of ems."
             return
         }
-        val sizeValue = size.trim().takeIf { it.isNotEmpty() }?.toDoubleOrNull()
+        val sizeValue = size.trim().takeIf { it.isNotEmpty() }?.let { parseNumber(it) }
         if (size.isNotBlank() && sizeValue == null) {
             localError = "The size must be a decimal fraction of the short edge."
             return
@@ -1855,68 +2232,76 @@ private fun TypographySection(
         singleLine = true,
         label = { Text("Font family") },
         placeholder = { Text("IBM Plex Mono") },
-        supportingText = { Text("A system font, or one embedded in this gauge's assets.") },
+        supportingText = { Text("System or embedded font") },
     )
     Spacer(Modifier.height(8.dp))
-    Row(modifier = Modifier.fillMaxWidth()) {
-        OutlinedTextField(
-            value = weight,
-            onValueChange = {
-                weight = it
-                localError = null
-            },
-            modifier = Modifier.weight(1f),
-            singleLine = true,
-            label = { Text("Weight") },
-            placeholder = { Text("600") },
-            supportingText = { Text("100–900") },
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-        )
-        Spacer(Modifier.width(12.dp))
-        OutlinedTextField(
-            value = size,
-            onValueChange = {
-                size = it
-                localError = null
-            },
-            modifier = Modifier.weight(1f),
-            singleLine = true,
-            label = { Text("Size") },
-            placeholder = { Text("0.42") },
-            supportingText = { Text("Fraction of the short edge") },
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-        )
-    }
+    AdaptiveFieldPair(
+        spacing = 12.dp,
+        first = { fieldModifier ->
+            OutlinedTextField(
+                value = weight,
+                onValueChange = {
+                    weight = it
+                    localError = null
+                },
+                modifier = fieldModifier,
+                singleLine = true,
+                label = { Text("Weight") },
+                placeholder = { Text("600") },
+                supportingText = { Text("100–900") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+            )
+        },
+        second = { fieldModifier ->
+            OutlinedTextField(
+                value = size,
+                onValueChange = {
+                    size = it
+                    localError = null
+                },
+                modifier = fieldModifier,
+                singleLine = true,
+                label = { Text("Size") },
+                placeholder = { Text("0.42") },
+                supportingText = { Text("Share of short edge") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+            )
+        },
+    )
     Spacer(Modifier.height(8.dp))
-    Row(modifier = Modifier.fillMaxWidth()) {
-        OutlinedTextField(
-            value = tracking,
-            onValueChange = {
-                tracking = it
-                localError = null
-            },
-            modifier = Modifier.weight(1f),
-            singleLine = true,
-            label = { Text("Tracking") },
-            placeholder = { Text("0") },
-            supportingText = { Text("Letter spacing, ems") },
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-        )
-        Spacer(Modifier.width(12.dp))
-        OutlinedTextField(
-            value = digits,
-            onValueChange = {
-                digits = it
-                localError = null
-            },
-            modifier = Modifier.weight(1f),
-            singleLine = true,
-            label = { Text("Digits") },
-            placeholder = { Text("1") },
-            supportingText = { Text("0–6 decimals; blank reads as 0") },
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-        )
-    }
+    AdaptiveFieldPair(
+        spacing = 12.dp,
+        first = { fieldModifier ->
+            OutlinedTextField(
+                value = tracking,
+                onValueChange = {
+                    tracking = it
+                    localError = null
+                },
+                modifier = fieldModifier,
+                singleLine = true,
+                label = { Text("Tracking") },
+                placeholder = { Text("0") },
+                supportingText = { Text("Ems") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+            )
+        },
+        second = { fieldModifier ->
+            OutlinedTextField(
+                value = digits,
+                onValueChange = {
+                    digits = it
+                    localError = null
+                },
+                modifier = fieldModifier,
+                singleLine = true,
+                label = { Text("Digits") },
+                placeholder = { Text("1") },
+                supportingText = { Text("0–6 decimals") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+            )
+        },
+    )
 
     Spacer(Modifier.height(12.dp))
     TypographyChoice(
@@ -1984,19 +2369,14 @@ private fun LabelTypographySection(
     message: String?,
     onApply: (GaugeEdits.LabelTypography) -> Unit,
 ) {
-    if (facts == null) {
-        Text(
-            "This gauge has no document to hold its label.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.error,
-        )
-        return
-    }
+    if (facts == null) return
     CaptionWithInfo(
         text = "Authored caption drawn on the page.",
         title = "Label typography",
-        detail = "Distinct from the gauge's name, and it cannot be blank. Blanking a " +
-            "type field or choosing Default removes that override.",
+        detail = "Distinct from the gauge's name, and it cannot be blank. Weight is " +
+            "100–900, size is a fraction of the short edge and tracking is in ems. " +
+            "Blanking a type field or choosing Default removes that override; font " +
+            "family is a system font or one embedded in this gauge's assets.",
     )
 
     val label = facts.label
@@ -2015,12 +2395,12 @@ private fun LabelTypographySection(
             localError = "The weight is a whole CSS weight from 100 to 900."
             return
         }
-        val trackingValue = tracking.trim().takeIf { it.isNotEmpty() }?.toDoubleOrNull()
+        val trackingValue = tracking.trim().takeIf { it.isNotEmpty() }?.let { parseNumber(it) }
         if (tracking.isNotBlank() && trackingValue == null) {
             localError = "Tracking must be a number of ems."
             return
         }
-        val sizeValue = size.trim().takeIf { it.isNotEmpty() }?.toDoubleOrNull()
+        val sizeValue = size.trim().takeIf { it.isNotEmpty() }?.let { parseNumber(it) }
         if (size.isNotBlank() && sizeValue == null) {
             localError = "The size must be a decimal fraction of the short edge."
             return
@@ -2063,38 +2443,42 @@ private fun LabelTypographySection(
         singleLine = true,
         label = { Text("Font family") },
         placeholder = { Text("IBM Plex Sans") },
-        supportingText = { Text("A system font, or one embedded in this gauge's assets.") },
+        supportingText = { Text("System or embedded font") },
     )
     Spacer(Modifier.height(8.dp))
-    Row(modifier = Modifier.fillMaxWidth()) {
-        OutlinedTextField(
-            value = weight,
-            onValueChange = {
-                weight = it
-                localError = null
-            },
-            modifier = Modifier.weight(1f),
-            singleLine = true,
-            label = { Text("Weight") },
-            placeholder = { Text("600") },
-            supportingText = { Text("100–900") },
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-        )
-        Spacer(Modifier.width(12.dp))
-        OutlinedTextField(
-            value = size,
-            onValueChange = {
-                size = it
-                localError = null
-            },
-            modifier = Modifier.weight(1f),
-            singleLine = true,
-            label = { Text("Size") },
-            placeholder = { Text("0.42") },
-            supportingText = { Text("Fraction of the short edge") },
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-        )
-    }
+    AdaptiveFieldPair(
+        spacing = 12.dp,
+        first = { fieldModifier ->
+            OutlinedTextField(
+                value = weight,
+                onValueChange = {
+                    weight = it
+                    localError = null
+                },
+                modifier = fieldModifier,
+                singleLine = true,
+                label = { Text("Weight") },
+                placeholder = { Text("600") },
+                supportingText = { Text("100–900") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+            )
+        },
+        second = { fieldModifier ->
+            OutlinedTextField(
+                value = size,
+                onValueChange = {
+                    size = it
+                    localError = null
+                },
+                modifier = fieldModifier,
+                singleLine = true,
+                label = { Text("Size") },
+                placeholder = { Text("0.42") },
+                supportingText = { Text("Share of short edge") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+            )
+        },
+    )
     Spacer(Modifier.height(8.dp))
     OutlinedTextField(
         value = tracking,
@@ -2167,11 +2551,6 @@ private fun PictogramArtSection(
     onSetImage: (state: String, image: Backgrounds.PreparedImage?) -> Unit,
 ) {
     if (facts == null) {
-        Text(
-            "This gauge has no document to hold its pictogram artwork.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.error,
-        )
         return
     }
     CaptionWithInfo(
@@ -2220,14 +2599,17 @@ private fun PictogramArtSection(
                         style = MaterialTheme.typography.bodyLarge,
                     )
                     InfoHint(
-                        title = "${stateLabel(state)} fallback",
-                        detail = pictogramFallbackHint(state),
+                        title = "${stateLabel(state)} art",
+                        detail = pictogramFallbackHint(state) +
+                            (imageId?.let { "\nArt set: $it" } ?: ""),
                     )
                 }
                 Text(
-                    if (imageId != null) "Art set: $imageId" else "No art set",
+                    if (imageId != null) "Art set" else "No art set",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
             Column(horizontalAlignment = Alignment.End) {
@@ -2300,22 +2682,40 @@ private fun ValeRow(label: String, value: String) {
     ) {
         Text(
             label,
-            modifier = Modifier.weight(1f),
+            modifier = Modifier.weight(0.4f),
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        Text(value.ifBlank { "—" }, style = MaterialTheme.typography.bodyMedium)
+        Spacer(Modifier.width(8.dp))
+        Text(
+            value.ifBlank { "—" },
+            modifier = Modifier.weight(1f),
+            style = MaterialTheme.typography.bodyMedium,
+            textAlign = TextAlign.End,
+        )
     }
 }
 
-private fun jitterText(jitter: Map<String, Double?>): String =
+/** Read-only group jitter with human boundary names, never the raw JSON tokens. */
+internal fun jitterText(jitter: Map<String, Double?>): String =
     Thresholds.BOUNDARIES
-        .mapNotNull { boundary -> jitter[boundary]?.let { "$boundary ${numberText(it)}" } }
+        .mapNotNull { boundary -> jitter[boundary]?.let { "${stateLabel(boundary)} ${numberText(it)}" } }
         .joinToString(", ")
         .ifBlank { "1% of range" }
 
+/**
+ * Parses numeric field text, accepting both decimal marks (G-21).
+ *
+ * Keyboard strategy: numeric fields keep `KeyboardType.Decimal` (the closest
+ * standard numeric keypad and the only one with a decimal separator); most
+ * device IMEs also expose `-` there, and where an IME omits it a negative
+ * value can still be pasted. Normalising `,` to `.` here means a locale IME
+ * that types a comma works too, and finite values only are accepted.
+ */
+internal fun parseNumber(text: String): Double? = EditTransform.parse(text)
+
 /** A stored number as the field shows it: 0.0 reads as "0", not "0.0". */
-private fun numberText(value: Double?): String = when {
+internal fun numberText(value: Double?): String = when {
     value == null -> ""
     value == value.toLong().toDouble() -> value.toLong().toString()
     else -> value.toString()

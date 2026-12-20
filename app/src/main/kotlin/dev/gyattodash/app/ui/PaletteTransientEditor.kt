@@ -4,6 +4,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import dev.gyattodash.decoder.ChannelEntry
 import dev.gyattodash.decoder.GaugeEdits
@@ -37,7 +38,7 @@ internal fun TransientGaugeEditor(
     onDismiss: () -> Unit,
 ) {
     var message by remember { mutableStateOf<String?>(null) }
-    var pickerOpen by remember { mutableStateOf(false) }
+    var pickerOpen by rememberSaveable { mutableStateOf(false) }
 
     val facts = remember(draft.document) { GaugeEdits.facts(draft.document) }
     val gauge = remember(draft.document) {
@@ -96,11 +97,8 @@ internal fun TransientGaugeEditor(
             gaugeName = gauge.name,
             channels = channels,
             current = gauge.channel,
-            deviceNote = if (channels.isEmpty()) {
-                "No channel catalogue is available for the active ECU definition."
-            } else {
-                null
-            },
+            deviceNote = if (channels.isEmpty()) NO_CHANNEL_CATALOGUE_NOTE else null,
+            deviceNoteDetail = if (channels.isEmpty()) CHANNEL_CATALOGUE_EMPTY_DETAIL else null,
             onDismiss = { pickerOpen = false },
             onPick = { target ->
                 pickerOpen = false

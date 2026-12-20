@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
@@ -287,10 +288,16 @@ internal fun rememberAnimatedSheetDismiss(
  * and never pads the top, so full-height/tall sheets put their X or title
  * under the status bar/cutout and a drag starting in the bottom inset strip
  * could still move the sheet. This wrapper clears `contentWindowInsets` and
- * applies bottom safe-drawing padding inside the blocked wrapper (covering the
- * inset strip) plus top safe-drawing padding when content fills the height
- * (short sheets stay compact; full-height/tall sheets clear the status bar).
- * The dialog's own `imePadding()` is untouched, so keyboard avoidance holds.
+ * applies bottom and horizontal (side-cutout) safe-drawing padding inside the
+ * blocked wrapper (covering the inset strip) plus top safe-drawing padding
+ * when content fills the height (short sheets stay compact; full-height/tall
+ * sheets clear the status bar).
+ *
+ * Keyboard avoidance (L-01/G-02/G-03): the wrapper also consumes the IME inset
+ * with `imePadding()`, so every sheet's content is measured above the soft
+ * keyboard. A full-height sheet therefore hands its `BoxWithConstraints` the
+ * keyboard-shrunk height, letting compact-header decisions observe the real
+ * usable height and keeping fields and actions scrollable above the IME.
  *
  * [sheetState] must be created with `skipPartiallyExpanded = true` (the
  * default), which [SheetScrollDragBlocker] relies on; see its comment.
@@ -330,7 +337,12 @@ internal fun AppBottomSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .blockSheetDrag()
-                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom))
+                .windowInsetsPadding(
+                    WindowInsets.safeDrawing.only(
+                        WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal,
+                    ),
+                )
+                .imePadding()
                 .sheetSafeDrawingInsets(),
         ) {
             if (showCloseButton) {

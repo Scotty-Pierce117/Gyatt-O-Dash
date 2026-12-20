@@ -58,6 +58,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -2908,6 +2909,10 @@ private fun DashboardEditorHost(
     val sheetInstanceValue = sheetInstance
     val sheetGaugeValue = sheetGauge
     if (sheetInstanceValue == null || sheetGaugeValue == null) return
+    // Keeps the gauge editor's rememberSaveable drafts (range, units, palette
+    // dialogs, per-section fields) while the group editor swaps into its place
+    // and returns (G-08).
+    val editorStateHolder = rememberSaveableStateHolder()
     if (editorOpen) {
         val memberGroup = groupSection?.group
         if (groupEditorOpen && memberGroup != null) {
@@ -2934,6 +2939,7 @@ private fun DashboardEditorHost(
             ) {
                 runCatching { store.isFactoryGauge(sheetGaugeValue.id) }.getOrDefault(false)
             }
+            editorStateHolder.SaveableStateProvider("gauge-editor") {
             GaugeEditorSheet(
                 gauge = sheetGaugeValue,
                 readOnly = sheetFactory,
@@ -3050,6 +3056,7 @@ private fun DashboardEditorHost(
                     )
                 },
             )
+            }
         }
     }
 
@@ -3058,8 +3065,12 @@ private fun DashboardEditorHost(
             gaugeName = sheetGaugeValue.name,
             channels = catalogue,
             current = selectedBinding,
-            deviceNote = deviceNote,
-            deviceNoteDetail = if (deviceNote != null) CHANNEL_REBIND_DETAIL else null,
+            deviceNote = deviceNote ?: if (catalogue.isEmpty()) NO_CHANNEL_CATALOGUE_NOTE else null,
+            deviceNoteDetail = when {
+                deviceNote != null -> CHANNEL_REBIND_DETAIL
+                catalogue.isEmpty() -> CHANNEL_CATALOGUE_EMPTY_DETAIL
+                else -> null
+            },
             onDismiss = {
                 onSessionChange(session.copy(pickerOpen = false))
             },

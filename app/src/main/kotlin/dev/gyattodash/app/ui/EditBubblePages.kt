@@ -3,6 +3,8 @@ package dev.gyattodash.app
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -33,9 +35,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import dev.gyattodash.decoder.AttributeSubset
 import dev.gyattodash.decoder.GroupEdits
@@ -146,16 +150,12 @@ private fun BubblePageHeader(
             Text(
                 title,
                 style = MaterialTheme.typography.titleMedium,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
             )
             note?.let { message ->
                 Text(
                     message,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }
@@ -173,7 +173,7 @@ private fun BubbleSection(title: String) {
 }
 
 @Composable
-private fun BubbleCaption(text: String) {
+internal fun BubbleCaption(text: String) {
     Text(
         text,
         modifier = Modifier
@@ -181,8 +181,6 @@ private fun BubbleCaption(text: String) {
             .padding(start = 4.dp, end = 4.dp),
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
-        maxLines = 2,
-        overflow = TextOverflow.Ellipsis,
     )
 }
 
@@ -226,40 +224,42 @@ private fun ZOrderActions(
     actions: EditBubbleActions,
     modifier: Modifier = Modifier,
 ) {
-    Row(
-        modifier = modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
-    ) {
-        BubbleAction(
-            label = "Bring forward",
-            enabled = ui.zOrder.bringForward,
-            onClick = actions.onBringForward,
-            modifier = Modifier.weight(1f),
-        ) { BubbleIcon(Icons.Filled.KeyboardArrowUp) }
-        BubbleAction(
-            label = "Send backward",
-            enabled = ui.zOrder.sendBackward,
-            onClick = actions.onSendBackward,
-            modifier = Modifier.weight(1f),
-        ) { BubbleIcon(Icons.Filled.KeyboardArrowDown) }
-    }
-    Row(
-        modifier = modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
-    ) {
-        BubbleAction(
-            label = "Bring to front",
-            enabled = ui.zOrder.bringToFront,
-            onClick = actions.onBringToFront,
-            modifier = Modifier.weight(1f),
-        ) { BubbleIcon(painterResource(R.drawable.ic_upload)) }
-        BubbleAction(
-            label = "Send to back",
-            enabled = ui.zOrder.sendToBack,
-            onClick = actions.onSendToBack,
-            modifier = Modifier.weight(1f),
-        ) { BubbleIcon(painterResource(R.drawable.ic_download)) }
-    }
+    BubbleActionPair(
+        first = { actionModifier ->
+            BubbleAction(
+                label = "Bring forward",
+                enabled = ui.zOrder.bringForward,
+                onClick = actions.onBringForward,
+                modifier = actionModifier,
+            ) { BubbleIcon(Icons.Filled.KeyboardArrowUp) }
+        },
+        second = { actionModifier ->
+            BubbleAction(
+                label = "Send backward",
+                enabled = ui.zOrder.sendBackward,
+                onClick = actions.onSendBackward,
+                modifier = actionModifier,
+            ) { BubbleIcon(Icons.Filled.KeyboardArrowDown) }
+        },
+    )
+    BubbleActionPair(
+        first = { actionModifier ->
+            BubbleAction(
+                label = "Bring to front",
+                enabled = ui.zOrder.bringToFront,
+                onClick = actions.onBringToFront,
+                modifier = actionModifier,
+            ) { BubbleIcon(painterResource(R.drawable.ic_upload)) }
+        },
+        second = { actionModifier ->
+            BubbleAction(
+                label = "Send to back",
+                enabled = ui.zOrder.sendToBack,
+                onClick = actions.onSendToBack,
+                modifier = actionModifier,
+            ) { BubbleIcon(painterResource(R.drawable.ic_download)) }
+        },
+    )
 }
 
 @Composable
@@ -267,23 +267,26 @@ private fun AttributesSection(
     ui: EditBubbleUi,
     actions: EditBubbleActions,
 ) {
-    BubbleSection("Attributes")
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
-    ) {
-        BubbleAction(
-            label = "Copy attributes",
-            onClick = actions.onCopyAttributes,
-            modifier = Modifier.weight(1f),
-        ) { BubbleIcon(painterResource(R.drawable.ic_content_copy)) }
-        BubbleAction(
-            label = "Paste attributes",
-            enabled = ui.canPasteAttributes,
-            onClick = actions.onPasteAttributes,
-            modifier = Modifier.weight(1f),
-        ) { BubbleIcon(painterResource(R.drawable.ic_content_copy)) }
-    }
+    // The section is "Copy & paste"; the separate Attributes button on the
+    // Gauge actions page still opens the gauge editor (E-05, GLOSSARY term).
+    BubbleSection("Copy & paste")
+    BubbleActionPair(
+        first = { actionModifier ->
+            BubbleAction(
+                label = "Copy attributes",
+                onClick = actions.onCopyAttributes,
+                modifier = actionModifier,
+            ) { BubbleIcon(painterResource(R.drawable.ic_content_copy)) }
+        },
+        second = { actionModifier ->
+            BubbleAction(
+                label = "Paste attributes",
+                enabled = ui.canPasteAttributes,
+                onClick = actions.onPasteAttributes,
+                modifier = actionModifier,
+            ) { BubbleIcon(painterResource(R.drawable.ic_content_copy)) }
+        },
+    )
     BubbleAction(
         label = "Paste special…",
         enabled = ui.canPasteAttributes,
@@ -295,38 +298,40 @@ private fun AttributesSection(
 @Composable
 private fun ClipboardSection(ui: EditBubbleUi, actions: EditBubbleActions) {
     BubbleSection("Clipboard")
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
-    ) {
-        BubbleAction(
-            label = "Copy",
-            onClick = actions.onCopy,
-            modifier = Modifier.weight(1f),
-        ) { BubbleIcon(painterResource(R.drawable.ic_content_copy)) }
-        BubbleAction(
-            label = "Paste",
-            enabled = ui.canPastePlacement,
-            onClick = actions.onPaste,
-            modifier = Modifier.weight(1f),
-        ) { BubbleIcon(painterResource(R.drawable.ic_content_copy)) }
-    }
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
-    ) {
-        BubbleAction(
-            label = "Duplicate",
-            onClick = actions.onDuplicate,
-            modifier = Modifier.weight(1f),
-        ) { BubbleIcon(painterResource(R.drawable.ic_add)) }
-        BubbleAction(
-            label = "Delete",
-            tone = BubbleTone.Destructive,
-            onClick = actions.onDelete,
-            modifier = Modifier.weight(1f),
-        ) { BubbleIcon(painterResource(R.drawable.ic_delete)) }
-    }
+    BubbleActionPair(
+        first = { actionModifier ->
+            BubbleAction(
+                label = "Copy",
+                onClick = actions.onCopy,
+                modifier = actionModifier,
+            ) { BubbleIcon(painterResource(R.drawable.ic_content_copy)) }
+        },
+        second = { actionModifier ->
+            BubbleAction(
+                label = "Paste",
+                enabled = ui.canPastePlacement,
+                onClick = actions.onPaste,
+                modifier = actionModifier,
+            ) { BubbleIcon(painterResource(R.drawable.ic_content_copy)) }
+        },
+    )
+    BubbleActionPair(
+        first = { actionModifier ->
+            BubbleAction(
+                label = "Duplicate",
+                onClick = actions.onDuplicate,
+                modifier = actionModifier,
+            ) { BubbleIcon(painterResource(R.drawable.ic_add)) }
+        },
+        second = { actionModifier ->
+            BubbleAction(
+                label = "Delete",
+                tone = BubbleTone.Destructive,
+                onClick = actions.onDelete,
+                modifier = actionModifier,
+            ) { BubbleIcon(painterResource(R.drawable.ic_delete)) }
+        },
+    )
 }
 
 @Composable
@@ -342,13 +347,10 @@ private fun PlacementSection(
     showResetOverrides: Boolean,
 ) {
     BubbleSection("Placement")
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
-    ) {
-        LockAction(ui, actions, Modifier.weight(1f))
-        SnapAction(ui, actions, Modifier.weight(1f))
-    }
+    BubbleActionPair(
+        first = { actionModifier -> LockAction(ui, actions, actionModifier) },
+        second = { actionModifier -> SnapAction(ui, actions, actionModifier) },
+    )
     if (showResetOverrides) {
         BubbleAction(
             label = "Reset overrides",
@@ -368,21 +370,22 @@ internal fun GaugeActionsBubblePage(ui: EditBubbleUi, actions: EditBubbleActions
     )
 
     BubbleSection("Gauge")
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
-    ) {
-        BubbleAction(
-            label = "Attributes",
-            onClick = actions.onAttributes,
-            modifier = Modifier.weight(1f),
-        ) { BubbleIcon(painterResource(R.drawable.ic_tune)) }
-        BubbleAction(
-            label = "Transform",
-            onClick = actions.onTransform,
-            modifier = Modifier.weight(1f),
-        ) { BubbleIcon(painterResource(R.drawable.ic_aspect)) }
-    }
+    BubbleActionPair(
+        first = { actionModifier ->
+            BubbleAction(
+                label = "Attributes",
+                onClick = actions.onAttributes,
+                modifier = actionModifier,
+            ) { BubbleIcon(painterResource(R.drawable.ic_tune)) }
+        },
+        second = { actionModifier ->
+            BubbleAction(
+                label = "Transform",
+                onClick = actions.onTransform,
+                modifier = actionModifier,
+            ) { BubbleIcon(painterResource(R.drawable.ic_aspect)) }
+        },
+    )
 
     AttributesSection(ui, actions)
     ClipboardSection(ui, actions)
@@ -456,23 +459,24 @@ internal fun SelectionBubblePage(ui: EditBubbleUi, actions: EditBubbleActions) {
             }
         }
     }
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
-    ) {
-        BubbleAction(
-            label = "Group",
-            enabled = ui.groupState?.canGroup == true,
-            onClick = actions.onGroup,
-            modifier = Modifier.weight(1f),
-        ) { BubbleIcon(painterResource(R.drawable.ic_dashboard)) }
-        BubbleAction(
-            label = "Ungroup",
-            enabled = ui.groupState?.canUngroup == true,
-            onClick = actions.onUngroup,
-            modifier = Modifier.weight(1f),
-        ) { BubbleIcon(Icons.Filled.Clear) }
-    }
+    BubbleActionPair(
+        first = { actionModifier ->
+            BubbleAction(
+                label = "Group",
+                enabled = ui.groupState?.canGroup == true,
+                onClick = actions.onGroup,
+                modifier = actionModifier,
+            ) { BubbleIcon(painterResource(R.drawable.ic_dashboard)) }
+        },
+        second = { actionModifier ->
+            BubbleAction(
+                label = "Ungroup",
+                enabled = ui.groupState?.canUngroup == true,
+                onClick = actions.onUngroup,
+                modifier = actionModifier,
+            ) { BubbleIcon(Icons.Filled.Clear) }
+        },
+    )
     if (ui.selectionLocked) BubbleCaption(LOCKED_SELECTION_CAPTION)
     groupCaption(ui.groupState)?.let { BubbleCaption(it) }
 
@@ -507,6 +511,7 @@ internal fun PasteSpecialBubblePage(ui: EditBubbleUi, actions: EditBubbleActions
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun TransformBubblePage(ui: EditBubbleUi, actions: EditBubbleActions) {
     BubblePageHeader(
@@ -520,74 +525,105 @@ internal fun TransformBubblePage(ui: EditBubbleUi, actions: EditBubbleActions) {
     var yText by remember { mutableStateOf("") }
     var wText by remember { mutableStateOf("") }
     var hText by remember { mutableStateOf("") }
-    var message by remember { mutableStateOf<String?>(null) }
+    var xDirty by remember { mutableStateOf(false) }
+    var yDirty by remember { mutableStateOf(false) }
+    var wDirty by remember { mutableStateOf(false) }
+    var hDirty by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var applied by remember { mutableStateOf(false) }
 
+    LaunchedEffect(ui.anchorKey) {
+        applied = false
+        error = null
+    }
     LaunchedEffect(ui.anchorKey, current) {
         if (current != null) {
             val percent = EditGeometry.toPercent(current)
-            xText = EditTransform.format(percent.x)
-            yText = EditTransform.format(percent.y)
-            wText = EditTransform.format(percent.w)
-            hText = EditTransform.format(percent.h)
-            message = null
+            xText = EditTransform.formatDisplay(percent.x)
+            yText = EditTransform.formatDisplay(percent.y)
+            wText = EditTransform.formatDisplay(percent.w)
+            hText = EditTransform.formatDisplay(percent.h)
         } else {
             xText = ""
             yText = ""
             wText = ""
             hText = ""
-            message = null
         }
+        xDirty = false
+        yDirty = false
+        wDirty = false
+        hDirty = false
+        error = null
     }
 
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
-    ) {
-        PercentField("X %", xText, editable, Modifier.weight(1f)) {
-            xText = it
-            message = null
+    val twoColumn = LocalBubbleTwoColumn.current
+    val onEditX: (String) -> Unit = { xText = it; xDirty = true; error = null; applied = false }
+    val onEditY: (String) -> Unit = { yText = it; yDirty = true; error = null; applied = false }
+    val onEditW: (String) -> Unit = { wText = it; wDirty = true; error = null; applied = false }
+    val onEditH: (String) -> Unit = { hText = it; hDirty = true; error = null; applied = false }
+    if (twoColumn) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            PercentField("X %", xText, editable, Modifier.weight(1f), onEditX)
+            PercentField("Y %", yText, editable, Modifier.weight(1f), onEditY)
         }
-        PercentField("Y %", yText, editable, Modifier.weight(1f)) {
-            yText = it
-            message = null
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            PercentField("W %", wText, editable, Modifier.weight(1f), onEditW)
+            PercentField("H %", hText, editable, Modifier.weight(1f), onEditH)
+        }
+    } else {
+        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            PercentField("X %", xText, editable, Modifier.fillMaxWidth(), onEditX)
+            PercentField("Y %", yText, editable, Modifier.fillMaxWidth(), onEditY)
+            PercentField("W %", wText, editable, Modifier.fillMaxWidth(), onEditW)
+            PercentField("H %", hText, editable, Modifier.fillMaxWidth(), onEditH)
         }
     }
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
-    ) {
-        PercentField("W %", wText, editable, Modifier.weight(1f)) {
-            wText = it
-            message = null
-        }
-        PercentField("H %", hText, editable, Modifier.weight(1f)) {
-            hText = it
-            message = null
-        }
-    }
-    message?.let { error ->
+    error?.let { message ->
         Text(
-            error,
+            message,
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.error,
+            modifier = Modifier.padding(horizontal = 4.dp),
+        )
+    }
+    if (error == null && applied) {
+        Text(
+            "Applied",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(horizontal = 4.dp),
         )
     }
     Button(
         onClick = {
             val rect = current ?: return@Button
+            // Untouched fields pass blank so the exact stored value survives
+            // even though the display text is compact (E-06).
             when (
                 val outcome = EditTransform.apply(
                     current = rect,
-                    xText = xText,
-                    yText = yText,
-                    wText = wText,
-                    hText = hText,
+                    xText = if (xDirty) xText else "",
+                    yText = if (yDirty) yText else "",
+                    wText = if (wDirty) wText else "",
+                    hText = if (hDirty) hText else "",
                     snap = ui.snapOn,
                 )
             ) {
-                is TransformOutcome.Refused -> message = outcome.message
-                is TransformOutcome.Rect -> message = actions.onApplyTransform(outcome.rect)
+                is TransformOutcome.Refused -> {
+                    error = outcome.message
+                    applied = false
+                }
+                is TransformOutcome.Rect -> {
+                    val refusal = actions.onApplyTransform(outcome.rect)
+                    error = refusal
+                    applied = refusal == null
+                }
             }
         },
         enabled = editable,
@@ -610,29 +646,16 @@ internal fun TransformBubblePage(ui: EditBubbleUi, actions: EditBubbleActions) {
         style = MaterialTheme.typography.labelLarge,
         color = MaterialTheme.colorScheme.primary,
     )
-    Row(
+    FlowRow(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(5.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp),
     ) {
-        AspectMode.entries.take(2).forEach { mode ->
+        AspectMode.entries.forEach { mode ->
             FilterChip(
                 selected = ui.aspectMode == mode,
                 onClick = { actions.onAspectMode(mode) },
                 label = { Text(aspectModeTitle(mode)) },
-                modifier = Modifier.weight(1f),
-            )
-        }
-    }
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
-    ) {
-        AspectMode.entries.drop(2).forEach { mode ->
-            FilterChip(
-                selected = ui.aspectMode == mode,
-                onClick = { actions.onAspectMode(mode) },
-                label = { Text(aspectModeTitle(mode)) },
-                modifier = Modifier.weight(1f),
             )
         }
     }
@@ -648,10 +671,27 @@ private fun PercentField(
     modifier: Modifier,
     onChange: (String) -> Unit,
 ) {
+    var fieldValue by remember { mutableStateOf(TextFieldValue(value)) }
+    var hadFocus by remember { mutableStateOf(false) }
+    LaunchedEffect(value) {
+        if (fieldValue.text != value) fieldValue = TextFieldValue(value)
+    }
     OutlinedTextField(
-        value = value,
-        onValueChange = onChange,
-        modifier = modifier,
+        value = fieldValue,
+        onValueChange = {
+            fieldValue = it
+            onChange(it.text)
+        },
+        modifier = modifier.onFocusChanged { state ->
+            if (state.isFocused && !hadFocus) {
+                // Select the whole value on focus so typing replaces the
+                // prefilled number instead of appending to it (E-06).
+                fieldValue = fieldValue.copy(
+                    selection = TextRange(0, fieldValue.text.length),
+                )
+            }
+            hadFocus = state.isFocused
+        },
         enabled = enabled,
         singleLine = true,
         label = { Text(label) },
@@ -687,3 +727,15 @@ internal fun groupCaption(state: GroupEdits.SelectionState?): String? = when {
     state.anchorGroupId != null -> "Joins “${state.anchorGroupId}”"
     else -> null
 }
+
+/** Why Root's frame Align control is disabled, or null when it is enabled (E-04). */
+internal fun rootAlignHint(ui: EditBubbleUi): String? = when {
+    ui.canAlign -> null
+    ui.anchorLocked -> LOCKED_TRANSFORM_CAPTION
+    ui.selectionCount == 0 -> "Select a gauge to align."
+    else -> null
+}
+
+/** Why Root's Reset to baseline control is disabled, or null when it is enabled (E-04). */
+internal fun rootResetHint(ui: EditBubbleUi): String? =
+    if (ui.canReset) null else "Nothing to reset."

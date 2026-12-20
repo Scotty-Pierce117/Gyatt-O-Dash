@@ -5,15 +5,15 @@ package dev.gyattodash.app
  * The enum also carries the jump-chip / section-heading wording so the sheet
  * and its navigation cannot drift apart.
  */
-internal enum class GaugeEditorSection(val title: String) {
+internal enum class GaugeEditorSection(val title: String, val chipTitle: String = title) {
     Binding("Binding"),
-    GaugeResponse("Gauge response"),
+    GaugeResponse("Gauge response", "Response"),
     Thresholds("Thresholds"),
     Group("Group"),
-    StateColours("State colours"),
+    StateColours("State colours", "Colours"),
     Typography("Typography"),
-    LabelTypography("Label typography"),
-    PictogramArt("Pictogram art"),
+    LabelTypography("Label typography", "Label"),
+    PictogramArt("Pictogram art", "Pictogram"),
     Palette("Palette"),
 }
 
@@ -83,4 +83,37 @@ internal object GaugeEditorSections {
         if (name.isEmpty()) return null
         return sections.firstOrNull { it.name == name }
     }
+
+    /**
+     * The section the jump chips and sticky headers highlight, derived from the
+     * LazyColumn's visible items (key to offset) rather than the first visible
+     * item alone: the last section header at/above the viewport top wins, and
+     * at the list's end the last visible section wins even if the final header
+     * cannot reach the top. Pure so the chip/header sync is pinned off-device.
+     */
+    fun activeSection(
+        sections: List<GaugeEditorSection>,
+        visibleItems: List<Pair<Any?, Int>>,
+        viewportStartOffset: Int = 0,
+        atEnd: Boolean = false,
+    ): GaugeEditorSection? {
+        if (sections.isEmpty()) return null
+        val visibleSections = visibleItems.mapNotNull { (key, offset) ->
+            sectionForKey(sections, key)?.let { it to offset }
+        }
+        val atOrAbove = visibleSections.lastOrNull { it.second <= viewportStartOffset }
+        if (atOrAbove != null) return atOrAbove.first
+        if (atEnd) return visibleSections.lastOrNull()?.first ?: sections.last()
+        return visibleSections.firstOrNull()?.first ?: sections.first()
+    }
+
+    /**
+     * The single section a refusal message is shown in (G-07): only the
+     * section whose action caused it, never duplicated across the sheet.
+     */
+    fun messageForSection(
+        message: String?,
+        origin: GaugeEditorSection?,
+        section: GaugeEditorSection,
+    ): String? = message?.takeIf { origin == section }
 }
