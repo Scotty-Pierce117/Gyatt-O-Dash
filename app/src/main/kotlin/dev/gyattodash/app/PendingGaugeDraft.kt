@@ -68,6 +68,14 @@ internal fun applyPendingGaugeDraftToDashboard(
     originalGaugeId: String,
     pending: PendingGaugeDraft,
 ): PendingGaugeApplyResult {
+    // A pending AI revision commits only to an open edit session's buffer (Save
+    // writes the documents). Without a session this must refuse cleanly rather
+    // than fall through to a direct disk write.
+    if (store.editSessionState(entryId) == null) {
+        return PendingGaugeApplyResult.Refused(
+            "Open this dashboard's edit surface before applying a gauge revision.",
+        )
+    }
     val base = runCatching {
         Json.parseToJsonElement(pending.documentJson) as? JsonObject
     }.getOrNull() ?: return PendingGaugeApplyResult.Refused(

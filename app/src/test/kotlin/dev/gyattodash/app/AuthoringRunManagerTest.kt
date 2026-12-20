@@ -97,6 +97,7 @@ class AuthoringRunManagerTest {
         text: String = "Make an oil pressure dial",
         target: ConversationTarget = ConversationTarget(),
         photos: List<PreparedPhoto> = emptyList(),
+        returnToEditor: Boolean = false,
     ) = AuthoringRunRequest(
         host = host,
         conversationId = conversationId,
@@ -105,6 +106,7 @@ class AuthoringRunManagerTest {
         existingTitle = null,
         userText = text,
         photos = photos,
+        returnToEditor = returnToEditor,
     )
 
     private fun ids(): () -> String {
@@ -187,6 +189,8 @@ class AuthoringRunManagerTest {
         assertTrue(conv.messages[1].candidateChecked)
         assertEquals(ConversationRole.NOTICE, conv.messages[2].role)
         assertTrue(conv.messages[2].content.contains("Validated \"Oil Pressure Dial\""))
+        assertTrue(conv.messages[2].content.contains("Add to library"))
+        assertFalse(conv.messages[2].content.contains("Use in editor"))
         // The completed reply maps to exactly one design card in the
         // transcript; there is no separate legacy pending card/item.
         val cards = conv.messages.mapNotNull(DesignCardMapper::forMessage)
@@ -218,6 +222,33 @@ class AuthoringRunManagerTest {
         manager.cancel("run-1")
         assertEquals(1, host.finished.size)
         assertEquals(3, store.load(conversationId)!!.messages.size)
+    }
+
+    @Test
+    fun `return-to-editor candidate notice uses Use in editor wording`() {
+        val store = conversations()
+        val host = RecordingHost()
+        val manager = AuthoringRunManager(store, host, newId = ids())
+        manager.start(
+            request(returnToEditor = true),
+            AuthoringTurnSender { _, _, _, _ ->
+                AuthoringChat.SendResult.Candidate(
+                    reply = "Here is your gauge.",
+                    gaugeJson = """{"name":"Oil Pressure Dial"}""",
+                    gaugeName = "Oil Pressure Dial",
+                )
+            },
+        )
+        val done = completed(manager)
+        assertTrue(done.returnToEditor)
+        val conv = done.completion!!.conversation!!
+        val notice = conv.messages.first { it.role == ConversationRole.NOTICE }.content
+        assertTrue(notice.contains("Validated \"Oil Pressure Dial\""))
+        assertTrue(notice.contains("Use in editor"))
+        assertTrue(notice.contains("gauge editor"))
+        assertFalse(notice.contains("Add to library"))
+        assertNotNull(done.completion?.candidateGauge)
+        assertEquals(1, host.finished.size)
     }
 
     @Test

@@ -79,6 +79,7 @@ internal fun TransientGaugeEditor(
         binding = gauge.channel,
         channelOverride = null,
         preset = gauge.motionPreset,
+        presetOverride = null,
         facts = facts,
         group = NO_GROUPS,
         channels = channels,

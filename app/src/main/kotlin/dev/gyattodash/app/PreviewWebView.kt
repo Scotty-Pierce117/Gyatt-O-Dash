@@ -220,17 +220,34 @@ internal fun PreviewGaugeSurface(
     reloadOnChange: Boolean = false,
     /** Opt-in `?controls=1` protocol for the gauge editor's live preview. */
     testSignalControls: Boolean = false,
+    /** Opt-in `?group=1` group-override payload protocol for the live preview. */
+    groupOverrides: Boolean = false,
+    /** Optional engine-shaped group JSON served at `/preview-group.json`; null serves `null`. */
+    previewGroupJson: String? = null,
     /** Commands Play/Pause, Restart and Step to the opt-in control protocol. */
     controlLink: PreviewControlLink? = null,
+    /** Called when the preview WebView mounts/recreates or reloads so the control UI re-syncs. */
+    onControlsReset: (() -> Unit)? = null,
 ) {
     val latestGauge = rememberUpdatedState(gaugeJson)
+    val latestGroup = rememberUpdatedState(previewGroupJson)
+    val latestOnControlsReset = rememberUpdatedState(onControlsReset)
     val webViewRef = remember { mutableStateOf<WebView?>(null) }
     val loaderRef = remember { mutableStateOf<PreviewPageLoader?>(null) }
     var loadedGauge by remember { mutableStateOf(gaugeJson) }
+    var loadedGroup by remember { mutableStateOf(previewGroupJson) }
     val paintState = remember { mutableStateOf(FirstPaintGate.initial()) }
     val background = MaterialTheme.colorScheme.surfaceContainerLowest
     val backgroundArgb = background.toArgb()
-    val mountUrl = remember(testSignalControls) { previewMountUrl(testSignalControls) }
+    val mountUrl = remember(testSignalControls, groupOverrides) {
+        previewMountUrl(testSignalControls, groupOverrides)
+    }
+
+    // A recreated WebView starts a fresh playing sweep; reset the Compose
+    // control state to match it even when the gauge document did not change.
+    LaunchedEffect(webViewRef.value) {
+        if (webViewRef.value != null) latestOnControlsReset.value?.invoke()
+    }
 
     LaunchedEffect(backgroundArgb) {
         webViewRef.value?.setBackgroundColor(backgroundArgb)
@@ -279,6 +296,15 @@ internal fun PreviewGaugeSurface(
                                     ),
                                 )
                             }
+                            if (request.url.path?.endsWith("/preview-group.json") == true) {
+                                return WebResourceResponse(
+                                    "application/json",
+                                    "utf-8",
+                                    ByteArrayInputStream(
+                                        (latestGroup.value ?: "null").toByteArray(Charsets.UTF_8),
+                                    ),
+                                )
+                            }
                             return assetLoader.shouldInterceptRequest(request.url)
                         }
                     }
@@ -304,15 +330,18 @@ internal fun PreviewGaugeSurface(
     }
 
     if (reloadOnChange) {
-        // A different row tapped while the pane stays open: reload the same
-        // mount so preview.js fetches the newly selected document. Before the
-        // first load the deferred gate already serves the latest document; the
-        // placeholder returns until the reloaded gauge paints its first frame.
-        LaunchedEffect(gaugeJson) {
-            if (gaugeJson == loadedGauge) return@LaunchedEffect
+        // A changed working document or group override payload reloads the
+        // same mount so preview.js fetches the new documents and restarts its
+        // sweep; the deferred gate already serves the latest values before the
+        // first load. A fresh WebView also starts playing, so the control UI is
+        // reset in step with it.
+        LaunchedEffect(gaugeJson, previewGroupJson) {
+            if (gaugeJson == loadedGauge && previewGroupJson == loadedGroup) return@LaunchedEffect
             loadedGauge = gaugeJson
+            loadedGroup = previewGroupJson
             paintState.value = FirstPaintGate.initial()
             loaderRef.value?.reload()
+            latestOnControlsReset.value?.invoke()
         }
     }
 

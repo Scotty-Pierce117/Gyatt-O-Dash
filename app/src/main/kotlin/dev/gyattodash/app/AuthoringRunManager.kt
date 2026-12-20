@@ -118,6 +118,8 @@ internal data class AuthoringRun(
     val userText: String,
     val userPhotos: List<PreparedPhoto>,
     val targetKind: ConversationTargetKind = ConversationTargetKind.UNSET,
+    /** True when launched from the gauge editor's Edit with AI (Use in editor confirm). */
+    val returnToEditor: Boolean = false,
     val streamingText: String = "",
     val streamingThinking: String = "",
     val startedAtMillis: Long = 0L,
@@ -132,6 +134,8 @@ internal data class AuthoringRunRequest(
     val existingTitle: String?,
     val userText: String,
     val photos: List<PreparedPhoto>,
+    /** True when launched from the gauge editor's Edit with AI (Use in editor confirm). */
+    val returnToEditor: Boolean = false,
 )
 
 internal sealed interface AuthoringRunStart {
@@ -206,6 +210,7 @@ internal class AuthoringRunManager(
                 userText = request.userText,
                 userPhotos = request.photos,
                 targetKind = request.target.kind,
+                returnToEditor = request.returnToEditor,
                 startedAtMillis = now(),
             )
             _run.value = created
@@ -378,8 +383,10 @@ internal class AuthoringRunManager(
                     fallback = fallbackName,
                     default = "Gauge",
                 )
-                notices += "Validated \"${finalResult.gaugeName}\". Opening the preview — " +
-                    "confirm \"${AuthoringChat.PREVIEW_CONFIRM_LABEL}\" to add it, or Back to cancel."
+                notices += AuthoringReturn.previewPromptNotice(
+                    gaugeName = finalResult.gaugeName,
+                    returnToEditor = request.returnToEditor,
+                )
                 candidateGauge = PendingGauge(finalResult.gaugeJson, suggested)
                 candidateMeta = ConversationCandidate(ConversationTargetKind.GAUGE, suggested)
             }

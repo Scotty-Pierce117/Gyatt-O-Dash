@@ -101,7 +101,7 @@ internal object GaugeEditorSections {
      * The complete ordered LazyColumn item plan for one gauge-editor opening.
      * Pure so every variant's item keys can be pinned unique off-device: the
      * bottom filler is a single trailing entry, never emitted inside the
-     * per-section loop (duplicate Compose keys crash the sheet on scroll).
+     * per-section loop (duplicate Compose keys crash the editor on scroll).
      */
     fun listItems(
         sections: List<GaugeEditorSection>,
@@ -160,7 +160,7 @@ internal object GaugeEditorSections {
 
     /**
      * The single section a refusal message is shown in (G-07): only the
-     * section whose action caused it, never duplicated across the sheet.
+     * section whose action caused it, never duplicated across the editor.
      */
     fun messageForSection(
         message: String?,

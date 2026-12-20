@@ -461,8 +461,9 @@ fun DashboardScreen(
                 .getOrNull()
         }
     }
-    // The working gauge document the full-screen editor's live preview renders;
-    // re-read after every accepted write (gaugeVersion) so it tracks the buffer.
+    // The buffer's gauge document the full-screen editor folds placement/group
+    // overrides onto for its live preview and Edit with AI prefill; re-read
+    // after every accepted gauge write (gaugeVersion) so it tracks the buffer.
     val editorPreviewDocument = remember(
         entry.id,
         session.selectedKey,
@@ -481,12 +482,12 @@ fun DashboardScreen(
         dashDoc?.let { DocumentStore.instanceOf(it, instance.pageId, instance.gaugeRef) }
     }
     val selectedPatch = selected?.let { pending.patch(it.pageId, it.gaugeRef) }
-    val selectedBinding = selectedPatch?.channel
+    val selectedChannelOverride = selectedPatch?.channel?.trim()?.takeIf { it.isNotEmpty() }
         ?: documentInstance?.channelOverride()
-        ?: selectedGauge?.channel
-    val selectedPreset = selectedPatch?.motion?.preset
+    val selectedMotionOverride = selectedPatch?.motion?.preset?.trim()?.takeIf { it.isNotEmpty() }
         ?: documentInstance?.motionPresetId()
-        ?: selectedGauge?.motionPreset
+    val selectedBinding = selectedChannelOverride ?: selectedGauge?.channel
+    val selectedPreset = selectedMotionOverride ?: selectedGauge?.motionPreset
     val authoredChannel = selectedGauge?.channel
     val authoredEntry = authoredChannel?.let { name ->
         catalogue.firstOrNull { it.name.equals(name, ignoreCase = true) }
@@ -1215,8 +1216,9 @@ fun DashboardScreen(
             editorMessage = editorMessage,
             paletteSaveMessage = paletteSaveMessage,
             selectedBinding = selectedBinding,
-            channelOverride = documentInstance?.channelOverride(),
+            channelOverride = selectedChannelOverride,
             selectedPreset = selectedPreset,
+            presetOverride = selectedMotionOverride,
             editorFacts = editorFacts,
             editorPreviewDocument = editorPreviewDocument,
             catalogue = catalogue,
@@ -2941,6 +2943,7 @@ private fun DashboardEditorHost(
     selectedBinding: String?,
     channelOverride: String?,
     selectedPreset: String?,
+    presetOverride: String?,
     editorFacts: GaugeEdits.Facts?,
     editorPreviewDocument: String?,
     catalogue: List<ChannelEntry>,
@@ -3033,6 +3036,7 @@ private fun DashboardEditorHost(
                 binding = selectedBinding,
                 channelOverride = channelOverride,
                 preset = selectedPreset,
+                presetOverride = presetOverride,
                 facts = editorFacts,
                 group = groupSection,
                 channels = catalogue,

@@ -237,7 +237,10 @@ internal fun AuthoringChatScreen(
     var ephemeralNotice by remember { mutableStateOf<String?>(null) }
     var thinkingSeconds by remember { mutableStateOf(0) }
 
-    var pendingGauge by remember { mutableStateOf<PendingGauge?>(null) }
+    // The preview window's pending gauge survives an Activity recreation so its
+    // result is still handled if the preview returns to the recreated host.
+    var pendingGaugeJson by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingGaugeName by rememberSaveable { mutableStateOf<String?>(null) }
     var definitionPrompt by remember { mutableStateOf<String?>(null) }
     var activeDefinition by remember { mutableStateOf<EcuDefinition?>(null) }
     LaunchedEffect(settings.activeDefinitionId) {
@@ -405,9 +408,12 @@ internal fun AuthoringChatScreen(
     val previewLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult(),
     ) { result ->
-        val pending = pendingGauge
-        pendingGauge = null
-        if (pending == null) return@rememberLauncherForActivityResult
+        val pendingJson = pendingGaugeJson
+        val pendingName = pendingGaugeName
+        pendingGaugeJson = null
+        pendingGaugeName = null
+        if (pendingJson == null) return@rememberLauncherForActivityResult
+        val pending = PendingGauge(pendingJson, pendingName.orEmpty())
         val returned = result.data?.getStringExtra(PreviewActivity.EXTRA_ACTION)
         val outcome = AuthoringReturn.outcomeFor(
             resultOk = result.resultCode == Activity.RESULT_OK,
@@ -519,7 +525,8 @@ internal fun AuthoringChatScreen(
     }
 
     fun launchGaugePreview(pending: PendingGauge) {
-        pendingGauge = pending
+        pendingGaugeJson = pending.gaugeJson
+        pendingGaugeName = pending.prefillName
         val contract = AuthoringReturn.previewContract(returnToEditor)
         runCatching {
             previewLauncher.launch(
@@ -532,7 +539,8 @@ internal fun AuthoringChatScreen(
                 ),
             )
         }.onFailure { error ->
-            pendingGauge = null
+            pendingGaugeJson = null
+            pendingGaugeName = null
             appendNotice("There is no preview window to open: ${error.message}")
         }
     }
@@ -871,6 +879,7 @@ internal fun AuthoringChatScreen(
                 existingTitle = existingTitle,
                 userText = text,
                 photos = sentPhotos,
+                returnToEditor = returnToEditor,
             ),
             AuthoringChatTurnSender(
                 configStore = configStore,

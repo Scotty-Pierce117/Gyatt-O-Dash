@@ -285,5 +285,13 @@ class PaletteDraft private constructor(
     companion object {
         /** Start a transient copy of [document]; the source is not modified. */
         fun of(document: JsonObject): PaletteDraft = PaletteDraft(document, document)
+
+        /**
+         * Restores a transient draft across Activity recreation (issue #146):
+         * [source] is the selected row's document and [document] the working
+         * copy; neither is written anywhere by restoring.
+         */
+        fun restore(source: JsonObject, document: JsonObject): PaletteDraft =
+            PaletteDraft(source, document)
     }
 }

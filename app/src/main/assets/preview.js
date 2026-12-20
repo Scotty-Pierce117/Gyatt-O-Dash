@@ -36,10 +36,28 @@
     }
   }
 
+  /**
+   * Opt-in group-override payload for the gauge editor's live preview: with
+   * `?group=1` the mount also fetches `/preview-group.json` and mounts that
+   * group for the single preview member, so per-boundary jitter and group
+   * thresholds reach the engine. The default palette/preview mount never
+   * requests it and keeps `groups: null`.
+   */
+  function groupEnabled() {
+    try {
+      var search = (window.location && window.location.search) || '';
+      return /(?:^|[?&])group=1(?:&|$)/.test(search);
+    } catch (e) {
+      return false;
+    }
+  }
+
   var controlsOn = controlsEnabled();
+  var groupsOn = groupEnabled();
 
   var state = {
     gauge: null,
+    group: null,
     host: null,
     plan: null,
     clock: 0,
@@ -435,9 +453,17 @@
     });
 
     var primaryName = normalizeChannel(gauge.data && gauge.data.channel);
+    var channelNames = [primaryName];
+    if (state.group) {
+      channelNames.push(normalizeChannel(state.group.channel));
+      (state.group.fallbacks || []).forEach(function (name) {
+        channelNames.push(normalizeChannel(name));
+      });
+    }
     var channelSource = {
       getValue: function (name) {
-        return normalizeChannel(name) === primaryName ? sampleCurrent(plan) : undefined;
+        var normalized = normalizeChannel(name);
+        return channelNames.indexOf(normalized) >= 0 ? sampleCurrent(plan) : undefined;
       },
     };
 
@@ -446,7 +472,7 @@
       gauge: gauge,
       dashboardDefaults: null,
       instance: { gauge_ref: gauge.id, layout: { x: 0, y: 0, w: 1, h: 1 }, z: 0 },
-      groups: null,
+      groups: state.group ? [state.group] : null,
       pageId: 'preview',
       valueProvider: function () { return sampleCurrent(plan); },
       inputValueProvider: function (name) {
@@ -515,6 +541,19 @@
     };
   }
 
+  function fetchPreviewGroup() {
+    if (!groupsOn) return Promise.resolve(null);
+    return fetch('/preview-group.json', { cache: 'no-store' })
+      .then(function (r) {
+        if (!r.ok) return null;
+        return r.json();
+      })
+      .then(function (group) {
+        return group && typeof group === 'object' ? group : null;
+      })
+      .catch(function () { return null; });
+  }
+
   function boot() {
     report('info', 'mounted');
     report('info', 'gauge fetch: requesting /preview-gauge.ltgauge');
@@ -525,7 +564,13 @@
         return r.json();
       })
       .then(function (gauge) {
-        state.gauge = gauge;
+        return fetchPreviewGroup().then(function (group) {
+          state.gauge = gauge;
+          state.group = group;
+          return gauge;
+        });
+      })
+      .then(function (gauge) {
         var fonts = registerGaugeFonts(gauge);
         if (!fonts) { build(gauge); return; }
         return withTimeout(fonts, FONT_TIMEOUT_MS).then(function () { build(gauge); });

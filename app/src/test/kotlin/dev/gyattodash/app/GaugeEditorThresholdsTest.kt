@@ -154,7 +154,7 @@ class GaugeEditorThresholdsTest {
     }
 
     @Test
-    fun `group form rejects non-numeric threshold jitter and fade with the group editor messages`() {
+    fun `group form rejects non-numeric threshold jitter and fade with the shared group threshold messages`() {
         fun base(
             boundaries: Map<String, String> = mapOf("warn" to "50"),
             jitter: Map<String, String> = emptyMap(),

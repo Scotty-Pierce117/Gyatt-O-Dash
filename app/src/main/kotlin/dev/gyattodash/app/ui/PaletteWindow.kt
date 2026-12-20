@@ -84,6 +84,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -113,6 +116,8 @@ import dev.gyattodash.decoder.PaletteSelection
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
 import java.io.ByteArrayInputStream
 
 /**
@@ -195,8 +200,12 @@ internal fun PaletteWindowScreen(
     var placing by remember { mutableStateOf(false) }
     var pendingExport by remember { mutableStateOf<PaletteExport?>(null) }
     // The pre-place editor's transient draft (issue #72): edits land here only,
-    // and are committed to the preview selection when the sheet returns.
-    var editing by remember { mutableStateOf<PaletteEditSession?>(null) }
+    // and are committed to the preview selection when the editor returns. The
+    // open session and draft survive an Activity recreation without writing
+    // anything early.
+    var editing by rememberSaveable(stateSaver = PaletteEditSessionSaver) {
+        mutableStateOf<PaletteEditSession?>(null)
+    }
     var activeDefinition by remember { mutableStateOf<EcuDefinition?>(null) }
 
     LaunchedEffect(activeDefinitionId) {
@@ -338,9 +347,25 @@ internal fun PaletteWindowScreen(
         }
     }
 
+    // A recreated Activity restores the open transient editor session; rebuild
+    // the preview selection behind it from the session's source document so
+    // closing the editor still lands the edited draft in the palette preview.
+    LaunchedEffect(Unit) {
+        val session = editing ?: return@LaunchedEffect
+        if (selection.preview == null) {
+            selection = PaletteSelection(
+                PalettePreview(session.key, session.title, session.draft.source),
+            )
+        }
+    }
+
     fun openTransientEditor() {
         val preview = selection.preview ?: return
-        val session = PaletteEditSession(preview.key, PaletteDraft.of(preview.document))
+        val session = PaletteEditSession(
+            key = preview.key,
+            title = preview.title,
+            draft = PaletteDraft.of(preview.document),
+        )
         editing = session
     }
 
@@ -1591,4 +1616,40 @@ internal fun GaugeNameDialog(
 private data class PaletteExport(val name: String, val text: String)
 
 /** An open transient editor: the previewed row and its edited copy. */
-private data class PaletteEditSession(val key: String, val draft: PaletteDraft)
+internal data class PaletteEditSession(
+    val key: String,
+    val title: String,
+    val draft: PaletteDraft,
+)
+
+/**
+ * Saves/recreates the palette transient editor session (row identity, title,
+ * source and working document JSON) across an Activity recreation; restoring
+ * never writes the library or dashboard.
+ */
+internal val PaletteEditSessionSaver: Saver<PaletteEditSession?, Any> = listSaver(
+    save = { session ->
+        if (session == null) {
+            emptyList()
+        } else {
+            listOf(
+                session.key,
+                session.title,
+                session.draft.source.toString(),
+                session.draft.document.toString(),
+            )
+        }
+    },
+    restore = { saved ->
+        if (saved.size != 4) return@listSaver null
+        val key = saved[0] as? String ?: return@listSaver null
+        val title = saved[1] as? String ?: return@listSaver null
+        val sourceText = saved[2] as? String ?: return@listSaver null
+        val documentText = saved[3] as? String ?: return@listSaver null
+        val source = runCatching { Json.parseToJsonElement(sourceText).jsonObject }.getOrNull()
+            ?: return@listSaver null
+        val document = runCatching { Json.parseToJsonElement(documentText).jsonObject }.getOrNull()
+            ?: return@listSaver null
+        PaletteEditSession(key, title, PaletteDraft.restore(source, document))
+    },
+)

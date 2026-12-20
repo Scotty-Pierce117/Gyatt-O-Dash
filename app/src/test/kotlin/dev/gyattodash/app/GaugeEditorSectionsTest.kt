@@ -9,7 +9,7 @@ import org.junit.Test
 /**
  * The gauge editor's section model (issue #87): which authored surfaces exist,
  * in what order, for each renderer family, factory copy, transient copy and
- * group member. The Compose sheet renders from this list; the styling itself
+ * group member. The Compose surface renders from this list; the styling itself
  * is device-verified.
  */
 class GaugeEditorSectionsTest {

@@ -396,18 +396,6 @@ class GaugeEditorUsabilityTest {
     }
 
     @Test
-    fun `read-only group jitter uses human boundary names not raw tokens`() {
-        assertEquals(
-            "Low critical 0.5, Low warning 0, Critical 2",
-            jitterText(mapOf("crit" to 2.0, "warn" to null, "low_warn" to 0.0, "low_crit" to 0.5)),
-        )
-        // Unknown tokens are never printed raw.
-        assertEquals("1% of range", jitterText(mapOf("unknown" to 3.0)))
-        assertEquals("1% of range", jitterText(mapOf("crit" to null)))
-        assertEquals("1% of range", jitterText(emptyMap()))
-    }
-
-    @Test
     fun `transform display rounds half up to two decimals while full format keeps six`() {
         assertEquals("33.33", EditTransform.formatDisplay(33.3333333))
         assertEquals("12.5", EditTransform.formatDisplay(12.5))

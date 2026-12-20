@@ -44,9 +44,26 @@ internal fun previewRestartTransition(): PreviewControlTransition =
 internal fun previewStepTransition(ui: PreviewControlUi): PreviewControlTransition =
     PreviewControlTransition(ui.copy(playing = false), PreviewControlAction.Step)
 
-/** The preview mount's URL with the opt-in control query when [controls] is true. */
-internal fun previewMountUrl(controls: Boolean): String =
-    if (controls) "$PREVIEW_URL?controls=1" else PREVIEW_URL
+/**
+ * The UI state after a preview mount/reload/recreation: the page always starts
+ * its sweep playing, so a recreated WebView and the Compose controls agree.
+ */
+internal fun previewControlsOnMount(): PreviewControlUi = PreviewControlUi(playing = true)
+
+/**
+ * The preview mount's URL with the opt-in control/group query when enabled.
+ * The palette window and preview window keep the plain URL (automatic sweep).
+ */
+internal fun previewMountUrl(
+    controls: Boolean,
+    groupOverrides: Boolean = false,
+): String {
+    val params = buildList {
+        if (controls) add("controls=1")
+        if (groupOverrides) add("group=1")
+    }
+    return if (params.isEmpty()) PREVIEW_URL else "$PREVIEW_URL?${params.joinToString("&")}"
+}
 
 /** The URL of the plain automatic-sweep preview mount. */
 internal const val PREVIEW_URL = "https://appassets.androidplatform.net/assets/preview.html"

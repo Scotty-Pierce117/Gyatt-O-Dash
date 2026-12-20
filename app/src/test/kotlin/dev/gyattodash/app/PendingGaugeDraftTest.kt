@@ -1,5 +1,6 @@
 package dev.gyattodash.app
 
+import androidx.compose.runtime.saveable.SaverScope
 import dev.gyattodash.decoder.DocumentStore
 import dev.gyattodash.decoder.GaugeEdits
 import dev.gyattodash.decoder.GaugeFiles
@@ -103,6 +104,15 @@ class PendingGaugeDraftTest {
         assertEquals("fork-copy-id", GaugeFiles.id(forkedDoc))
         assertEquals("Use This Name", GaugeFiles.name(forkedDoc))
         assertNull(PendingGaugeDrafts.renormalizeFor(pending, " "))
+
+        // An unreadable or invalid returned document never becomes a pending draft.
+        assertNull(PendingGaugeDrafts.fromAuthoringResult(GaugeFiles.id(original)!!, AuthoringEditorReturn("not json")))
+        assertNull(
+            PendingGaugeDrafts.fromAuthoringResult(
+                GaugeFiles.id(original)!!,
+                AuthoringEditorReturn("{\"schema_version\":2,\"id\":\"g\",\"name\":\"Broken\"}", "Name"),
+            ),
+        )
     }
 
     @Test
@@ -121,12 +131,10 @@ class PendingGaugeDraftTest {
         val normal = AuthoringReturn.previewContract(returnToEditor = false)
         assertEquals("Add to library", normal.confirmLabel)
         assertEquals(AuthoringChat.PREVIEW_ACTION_ADD_TO_LIBRARY, normal.action)
-        assertTrue(AuthoringReturn.addsPaletteEntry(returnToEditor = false))
 
         val returned = AuthoringReturn.previewContract(returnToEditor = true)
         assertEquals("Use in editor", returned.confirmLabel)
         assertEquals("use_in_editor", returned.action)
-        assertFalse(AuthoringReturn.addsPaletteEntry(returnToEditor = true))
 
         assertEquals(
             AuthoringPreviewOutcome.AddToLibrary,
@@ -171,6 +179,22 @@ class PendingGaugeDraftTest {
         )
         assertTrue(AuthoringReturn.cancelledNotice(true).contains("unchanged"))
         assertTrue(AuthoringReturn.cancelledNotice(false).contains("nothing was added"))
+        assertEquals(
+            "Returned \"Oil Dial\" to the gauge editor.",
+            AuthoringReturn.acceptedNotice("Oil Dial", returnToEditor = true),
+        )
+        assertEquals(
+            "Added \"Oil Dial\" to Your gauges.",
+            AuthoringReturn.acceptedNotice("Oil Dial", returnToEditor = false),
+        )
+        val returnPrompt = AuthoringReturn.previewPromptNotice("Oil Dial", returnToEditor = true)
+        assertTrue(returnPrompt.contains("Use in editor"))
+        assertTrue(returnPrompt.contains("gauge editor"))
+        assertFalse(returnPrompt.contains("Add to library"))
+        val libraryPrompt = AuthoringReturn.previewPromptNotice("Oil Dial", returnToEditor = false)
+        assertTrue(libraryPrompt.contains("Add to library"))
+        assertTrue(libraryPrompt.contains("add it"))
+        assertFalse(libraryPrompt.contains("Use in editor"))
     }
 
     @Test
@@ -361,6 +385,83 @@ class PendingGaugeDraftTest {
         assertFalse(store.editSessionState(entry.id)!!.canUndo)
         assertEquals(original, store.gaugeDocument(entry.id, "fixture-tach"))
         assertTrue(store.paletteEntries().isEmpty())
+    }
+
+    @Test
+    fun `a pending dashboard apply without an open edit session is refused and writes nothing`() {
+        val store = importedStore()
+        val entry = store.entries().single()
+        val original = store.gaugeDocument(entry.id, "fixture-tach")!!
+        val pending = PendingGaugeDrafts.normalize(
+            GaugeFiles.withName(original, "AI Tach").toString(),
+            "fixture-tach",
+            "AI Tach",
+        )!!
+        assertNull(store.editSessionState(entry.id))
+        val result = applyPendingGaugeDraftToDashboard(store, entry.id, "fixture-tach", pending)
+        assertTrue("got $result", result is PendingGaugeApplyResult.Refused)
+        assertTrue(
+            (result as PendingGaugeApplyResult.Refused).message.contains("edit surface"),
+        )
+        // Nothing was written directly to the disk document and no palette entry appeared.
+        assertEquals(original, store.gaugeDocument(entry.id, "fixture-tach"))
+        assertTrue(store.paletteEntries().isEmpty())
+
+        // The same guard covers a factory placement after its session was closed:
+        // no fork/palette copy is created by a sessionless pending apply.
+        val factoryStore = LibraryStore(tmp.newFolder("factory-no-session"))
+        assertTrue(factoryStore.importText(fixtureText()) is ImportResult.Ok)
+        assertTrue(factoryStore.seedFactoryGauges(factorySources()).refused.isEmpty())
+        val factoryEntry = factoryStore.entries().single()
+        val coolant = factoryStore.factoryPaletteEntries().first { it.name == "Coolant" }
+        assertNotNull(factoryStore.openEditSession(factoryEntry.id))
+        val added = factoryStore.addGaugeToSession(
+            factoryEntry.id,
+            "page-main",
+            coolant.document,
+        ) as DocumentStore.AddGaugeOutcome.Added
+        factoryStore.discardEditSession(factoryEntry.id)
+        val userCopiesBefore = factoryStore.paletteEntries().count { !it.readOnly }
+        val factoryPending = PendingGaugeDrafts.normalize(
+            GaugeFiles.withName(coolant.document, "AI Coolant").toString(),
+            added.gaugeId,
+            "AI Coolant",
+        )!!
+        val factoryResult = applyPendingGaugeDraftToDashboard(
+            factoryStore,
+            factoryEntry.id,
+            added.gaugeId,
+            factoryPending,
+        )
+        assertTrue("got $factoryResult", factoryResult is PendingGaugeApplyResult.Refused)
+        assertEquals(userCopiesBefore, factoryStore.paletteEntries().count { !it.readOnly })
+        assertTrue(factoryStore.isFactoryGauge(added.gaugeId))
+    }
+
+    @Test
+    fun `the palette transient editor session saver round-trips its edited draft without writing a library`() {
+        val source = GaugeFiles.withName(GaugeFiles.starter("tach")!!, "Source")
+        val draft = PaletteDraft.of(source)
+        val edited = (draft.withUnits("rpm") as PaletteDraft.Result.Edited).draft
+        val session = PaletteEditSession(
+            key = "entry:saved-tach",
+            title = "Source",
+            draft = edited,
+        )
+        val scope = object : SaverScope {
+            override fun canBeSaved(value: Any): Boolean = true
+        }
+        val saved = with(PaletteEditSessionSaver) { with(scope) { save(session) } }
+        assertNotNull(saved)
+        val restored = PaletteEditSessionSaver.restore(saved!!)
+        assertNotNull(restored)
+        restored!!
+        assertEquals("entry:saved-tach", restored.key)
+        assertEquals("Source", restored.title)
+        assertEquals(source, restored.draft.source)
+        assertEquals(edited.document, restored.draft.document)
+        assertTrue(restored.draft.edited)
+        assertNull(PaletteEditSessionSaver.restore(emptyList<Any>()))
     }
 
     @Test

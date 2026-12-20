@@ -1,33 +1,68 @@
 package dev.gyattodash.app
 
 import dev.gyattodash.decoder.GaugeEdits
+import dev.gyattodash.decoder.GaugeFiles
 import dev.gyattodash.decoder.GroupEdits
+import dev.gyattodash.decoder.Thresholds
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 
 /**
- * The gauge editor's live-preview document derivation (issue #146).
+ * The one effective working gauge draft the full-screen gauge editor uses for
+ * both its live preview and its **Edit with AI** current-design prefill (issue
+ * #146 follow-up).
  *
- * The preview mounts one gauge document on the test-signal sweep, so a group
- * member's shared thresholds, fade and per-placement state colours — which
- * live on the dash document — are folded onto a display copy of the working
- * gauge document. The working document itself is never mutated, and every
- * other gauge (including a pending Edit with AI draft with no group) previews
- * verbatim.
+ * [documentJson] is a display/working copy of the gauge document with every
+ * placement-level override folded in: the placement's channel override, its
+ * placement Gauge response preset override, the member's group thresholds and
+ * fade, and its per-placement state-colour overrides. The stored gauge
+ * document is never mutated. [previewGroupJson] carries the member's group
+ * model (thresholds, per-boundary jitter, range and channel, bound to the
+ * preview page/gauge identity) to the preview mount so the engine applies the
+ * per-boundary hysteresis too; it is null when the gauge is not a group member.
  */
+internal data class GaugeEditorEffectiveDocument(
+    val documentJson: String,
+    val previewGroupJson: String?,
+)
+
 internal object GaugeEditorPreview {
-    fun documentJson(
+    /** Synthetic page id the preview group's single member is bound to. */
+    const val PREVIEW_PAGE_ID = "preview"
+
+    fun derive(
         workingDocumentJson: String?,
-        group: GroupEdits.Facts?,
-        stateColours: Map<String, String>,
-    ): String? {
+        channelOverride: String? = null,
+        motionPresetOverride: String? = null,
+        group: GroupEdits.Facts? = null,
+        stateColours: Map<String, String> = emptyMap(),
+    ): GaugeEditorEffectiveDocument? {
         if (workingDocumentJson == null) return null
-        if (group == null && stateColours.isEmpty()) return workingDocumentJson
+        val channel = channelOverride?.trim()?.takeIf { it.isNotEmpty() }
+        val preset = motionPresetOverride?.trim()?.takeIf { it.isNotEmpty() }
+        if (channel == null && preset == null && group == null && stateColours.isEmpty()) {
+            return GaugeEditorEffectiveDocument(workingDocumentJson, null)
+        }
         val parsed = runCatching {
             Json.parseToJsonElement(workingDocumentJson).jsonObject
-        }.getOrNull() ?: return workingDocumentJson
+        }.getOrNull() ?: return GaugeEditorEffectiveDocument(workingDocumentJson, null)
         var display: JsonObject = parsed
+        if (channel != null) {
+            val data = (display["data"] as? JsonObject) ?: JsonObject(emptyMap())
+            display = JsonObject(
+                display + ("data" to JsonObject(data + ("channel" to JsonPrimitive(channel)))),
+            )
+        }
+        if (preset != null) {
+            val motion = (display["motion"] as? JsonObject) ?: JsonObject(emptyMap())
+            display = JsonObject(
+                display + ("motion" to JsonObject(motion + ("preset" to JsonPrimitive(preset)))),
+            )
+        }
         if (group != null) {
             display = GaugeEdits.withThresholds(
                 display,
@@ -39,6 +74,58 @@ internal object GaugeEditorPreview {
         for ((token, colour) in stateColours) {
             display = GaugeEdits.withStateColour(display, token, colour)
         }
-        return display.toString()
+        val gaugeId = GaugeFiles.id(display)
+        return GaugeEditorEffectiveDocument(
+            documentJson = display.toString(),
+            previewGroupJson = if (group != null && gaugeId != null) {
+                previewGroupJson(gaugeId, group)
+            } else {
+                null
+            },
+        )
+    }
+
+    /**
+     * The engine-shaped group payload for the preview mount: one member bound
+     * to [PREVIEW_PAGE_ID] + [gaugeId], the group's channel/fallbacks/range,
+     * thresholds and only the authored per-boundary jitter margins (absent
+     * boundaries fall back to the engine's 1% default, matching the dash).
+     */
+    fun previewGroupJson(gaugeId: String, group: GroupEdits.Facts?): String? {
+        if (group == null || gaugeId.isBlank()) return null
+        val fields = LinkedHashMap<String, JsonElement>()
+        fields["id"] = JsonPrimitive(group.id)
+        fields["channel"] = JsonPrimitive(group.channel)
+        if (group.fallbacks.isNotEmpty()) {
+            fields["fallbacks"] = JsonArray(group.fallbacks.map { JsonPrimitive(it) })
+        }
+        group.range?.let { range ->
+            fields["range"] = JsonObject(
+                mapOf(
+                    "min" to JsonPrimitive(range.min),
+                    "max" to JsonPrimitive(range.max),
+                ),
+            )
+        }
+        for (boundary in Thresholds.BOUNDARIES) {
+            group.thresholds.get(boundary)?.let { fields[boundary] = JsonPrimitive(it) }
+        }
+        val jitterEntries = Thresholds.BOUNDARIES.mapNotNull { boundary ->
+            group.jitter[boundary]?.let { boundary to JsonPrimitive(it) }
+        }
+        if (jitterEntries.isNotEmpty()) {
+            fields["jitter"] = JsonObject(jitterEntries.toMap())
+        }
+        fields["members"] = JsonArray(
+            listOf(
+                JsonObject(
+                    mapOf(
+                        "page_id" to JsonPrimitive(PREVIEW_PAGE_ID),
+                        "gauge_ref" to JsonPrimitive(gaugeId),
+                    ),
+                ),
+            ),
+        )
+        return JsonObject(fields).toString()
     }
 }

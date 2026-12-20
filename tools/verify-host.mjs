@@ -442,7 +442,9 @@ async function loadPreview(gauge, options = {}) {
   const hosts = [];
   const events = [];
   const reports = [];
+  const fetches = [];
   const rejectFamilies = new Set(options.rejectFontFamilies ?? []);
+  const groupProtocol = options.group !== undefined || options.groupProtocol === true;
 
   class RecordingHost {
     constructor(options) {
@@ -484,9 +486,12 @@ async function loadPreview(gauge, options = {}) {
   const windowListeners = new Map();
   let rafQueue = [];
   let nextRaf = 1;
+  const query = [];
+  if (options.controls) query.push('controls=1');
+  if (groupProtocol) query.push('group=1');
   const sandbox = {
     console,
-    location: { search: options.controls ? '?controls=1' : '' },
+    location: { search: query.length ? `?${query.join('&')}` : '' },
     PreviewBridge: {
       report(message) {
         reports.push(message);
@@ -519,7 +524,18 @@ async function loadPreview(gauge, options = {}) {
       },
     },
     fetch: (url) => {
-      if (!String(url).includes('preview-gauge.ltgauge')) {
+      const target = String(url);
+      fetches.push(target);
+      if (target.includes('preview-group.json')) {
+        if (!groupProtocol) {
+          return Promise.reject(new Error(`unexpected preview group fetch: ${url}`));
+        }
+        return Promise.resolve({
+          ok: true,
+          json: () => Promise.resolve(options.group ?? null),
+        });
+      }
+      if (!target.includes('preview-gauge.ltgauge')) {
         return Promise.reject(new Error(`unexpected preview fetch: ${url}`));
       }
       return Promise.resolve({ ok: true, json: () => Promise.resolve(gauge) });
@@ -558,6 +574,7 @@ async function loadPreview(gauge, options = {}) {
     gaugeBox,
     errorBox,
     controls: sandbox.PreviewControls,
+    fetches,
     /** Advance the preview's frame clock to `ms` since the first frame. */
     frameAt(ms) {
       const callbacks = rafQueue;
@@ -838,10 +855,16 @@ async function verifyPreviewControls() {
   const max = gauge.data.range.max;
   const close = (a, b) => Math.abs(a - b) < 1e-6;
 
-  // Default mount: no opt-in controls, automatic sweep unchanged.
+  // Default mount: no opt-in controls, no group fetch, automatic sweep unchanged.
   const plain = await loadPreview(gauge);
   if (plain.controls !== undefined) {
     throw new Error('opaque default preview mount unexpectedly exposed window.PreviewControls');
+  }
+  if (plain.fetches.some((url) => url.includes('preview-group.json'))) {
+    throw new Error('default preview mount requested /preview-group.json without ?group=1');
+  }
+  if (plain.host.options.groups !== null || plain.host.options.pageId !== 'preview') {
+    throw new Error('default preview mount changed its engine groups/pageId contract');
   }
 
   const harness = await loadPreview(gauge, { controls: true });
@@ -945,6 +968,70 @@ async function verifyPreviewControls() {
   if (lampRead() !== lampOff) throw new Error('lamp controls step did not toggle back');
 
   return { gauge: gauge.id, range: [min, max], pausedRenders: rendersWhilePaused };
+}
+
+/**
+ * The gauge editor's opt-in group-override payload (issue #146 follow-up):
+ * `?group=1` fetches `/preview-group.json` and mounts it for the single
+ * preview member, proving the member's thresholds and per-boundary jitter
+ * reach the shipped engine (resolved by GaugeCore.groupForInstance /
+ * groupMargins) while the default mount keeps `groups: null`.
+ */
+async function verifyPreviewGroupOverrides() {
+  const fixture = JSON.parse(readFileSync(bundlePath, 'utf8'));
+  const sweepGauge = (fixture.gauges ?? []).find(
+    (gauge) =>
+      gauge.renderer?.id !== 'led' &&
+      gauge.data?.channel &&
+      typeof gauge.data?.range?.min === 'number' &&
+      typeof gauge.data?.range?.max === 'number' &&
+      gauge.data.range.max > gauge.data.range.min,
+  );
+  if (!sweepGauge) throw new Error('fixture has no gauge with a sweepable channel/range');
+  const gauge = JSON.parse(JSON.stringify(sweepGauge));
+  const min = gauge.data.range.min;
+  const max = gauge.data.range.max;
+  const group = {
+    id: 'coolant',
+    channel: gauge.data.channel,
+    fallbacks: ['clt'],
+    range: { min, max },
+    low_crit: min + (max - min) * 0.1,
+    low_warn: min + (max - min) * 0.3,
+    warn: min + (max - min) * 0.7,
+    crit: min + (max - min) * 0.9,
+    jitter: { low_crit: 5, low_warn: 4, warn: 3 },
+    members: [{ page_id: 'preview', gauge_ref: gauge.id }],
+  };
+
+  const harness = await loadPreview(gauge, { controls: true, group });
+  if (!harness.fetches.some((url) => url.includes('preview-group.json'))) {
+    throw new Error('?group=1 did not fetch /preview-group.json');
+  }
+  const options = harness.host.options;
+  if (!Array.isArray(options.groups) || options.groups.length !== 1) {
+    throw new Error(`preview did not pass the group to GaugeHost: ${JSON.stringify(options.groups)}`);
+  }
+  if (options.pageId !== 'preview') {
+    throw new Error(`preview group pageId was ${options.pageId}, expected preview`);
+  }
+  const resolved = GaugeCore.groupForInstance(options.groups, options.pageId, gauge.id);
+  if (!resolved || resolved.id !== 'coolant') {
+    throw new Error('the shipped engine could not resolve the preview group member');
+  }
+  const span = max - min;
+  const margins = GaugeCore.groupMargins(resolved, span);
+  if (margins.low_crit !== 5 || margins.low_warn !== 4 || margins.warn !== 3) {
+    throw new Error(`preview group jitter did not reach the engine: ${JSON.stringify(margins)}`);
+  }
+  if (Math.abs(margins.crit - span * 0.01) > 1e-9) {
+    throw new Error(`absent group jitter did not fall back to 1% of range: ${margins.crit}`);
+  }
+  const thresholds = GaugeCore.groupThresholds(resolved);
+  if (thresholds.low_crit !== group.low_crit || thresholds.warn !== group.warn || thresholds.crit !== group.crit) {
+    throw new Error(`preview group thresholds did not reach the engine: ${JSON.stringify(thresholds)}`);
+  }
+  return { gauge: gauge.id, jitter: margins, thresholds };
 }
 
 function hostFor(hosts, gaugeId) {
@@ -3194,6 +3281,7 @@ const authoredGroup = await verifyStoreAuthoredGroup();
 const labelPictogram = await verifyLabelPictogram();
 const preview = await verifyPreview();
 const previewControls = await verifyPreviewControls();
+const previewGroups = await verifyPreviewGroupOverrides();
 
 console.log(`ok: ${rendered} gauges rendered from ${bundlePath.split(/[\\/]/).pop()}`);
 console.log(`    engine ${(readFileSync(enginePath).length / 1024).toFixed(0)} KB, ` +
@@ -3241,3 +3329,6 @@ console.log(`    preview: ${preview.gauge} sweeps ${preview.sweep.join(' -> ')} 
 console.log(`    preview controls: ${previewControls.gauge} opt-in ?controls=1 pause/play/restart/` +
   `step ${previewControls.range.join('..')} (render continues while paused/stepped), ` +
   `default mount stays automatic`);
+console.log(`    preview group overrides: ${previewGroups.gauge} ?group=1 reaches the engine ` +
+  `(jitter low_crit ${previewGroups.jitter.low_crit} / low_warn ${previewGroups.jitter.low_warn} / ` +
+  `warn ${previewGroups.jitter.warn}, thresholds ${previewGroups.thresholds.warn}), default keeps groups null`);

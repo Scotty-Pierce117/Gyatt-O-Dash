@@ -69,6 +69,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import dev.gyattodash.decoder.Backgrounds
 import dev.gyattodash.decoder.ChannelEntry
 import dev.gyattodash.decoder.GaugeEdits
@@ -80,19 +82,31 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 
 /**
- * The full-screen in-host **Gauge editor** (issues #37, #60, #87, #146): one
- * shared surface for the dashboard edit session's **Attributes** entry and the
+ * The full-screen **Gauge editor** (issues #37, #60, #87, #146): one shared
+ * surface for the dashboard edit session's **Attributes** entry and the
  * palette window's transient pre-place **Edit** copy.
+ *
+ * The surface is rendered in a full-screen modal [Dialog] window
+ * (`usePlatformDefaultWidth = false`, `decorFitsSystemWindows = false`) so
+ * TalkBack and keyboard focus stay inside the editor and never reach the
+ * dashboard/palette controls underneath, while sharing the host's state and
+ * composition. Its own content applies safe-drawing/side-cutout and IME insets,
+ * keeps the pointer-blocking full-screen surface, and owns system Back through
+ * the dialog's dismiss request (discarding any pending AI draft before exit).
  *
  * The top bar carries Back, the gauge title, **Edit with AI** (kept inline
  * when it fits, otherwise an overflow menu item with the same label) and Done.
- * A persistent live preview pane renders the working gauge document on the
- * test signal with compact 48 dp Play/Pause, Restart and Step controls:
- * portrait pins the preview above the scrolling chips/sections, wide landscape
- * splits sections and preview, and IME-open/short heights shrink the preview to
- * a compact strip/pane. The preview reloads after each accepted Apply/write
- * and immediately when a Gauge response preset is applied; invalid in-progress
- * field text leaves the last valid preview.
+ * A persistent live preview pane renders the one effective working gauge
+ * document — placement channel override, placement Gauge response preset
+ * override, group thresholds/fade and per-placement state colours folded in
+ * for display/prefill, with the member's group payload carrying per-boundary
+ * jitter to the engine — on the test signal with compact 48 dp Play/Pause,
+ * Restart and Step controls: portrait pins the preview above the scrolling
+ * chips/sections, wide landscape splits sections and preview, and IME-open/
+ * short heights shrink the preview to a compact strip scaled so fields and
+ * Apply keep a usable scrollable area. The preview reloads after each accepted
+ * Apply/write and immediately when a Gauge response preset is applied; invalid
+ * in-progress field text leaves the last valid preview.
  *
  * A validated Edit with AI reply returns here as a pending draft normalized to
  * the edited gauge's identity and name. It shows in the preview and fields
@@ -114,9 +128,11 @@ internal fun GaugeEditorSurface(
      */
     transient: Boolean = false,
     binding: String?,
-    /** The placement's channel_override, if any, for pending-draft channel display. */
+    /** The placement's channel_override, if any, for effective doc/prefill/pending display. */
     channelOverride: String? = null,
     preset: String?,
+    /** The placement's motion preset override, if any, for effective doc/prefill/pending display. */
+    presetOverride: String? = null,
     /** The gauge document's live facts; null when it has no document. */
     facts: GaugeEdits.Facts?,
     /** The placement's group facts; null when the dash document cannot be read. */
@@ -188,14 +204,24 @@ internal fun GaugeEditorSurface(
         pendingGaugeId = null
         pendingError = null
     }
-    val effectiveDocument = pending?.documentJson ?: previewDocument
-    val previewGaugeJson = remember(effectiveDocument, group?.group, group?.stateColours) {
-        GaugeEditorPreview.documentJson(
-            workingDocumentJson = effectiveDocument,
+    val baseWorkingDocument = pending?.documentJson ?: previewDocument
+    val effectiveWorking = remember(
+        baseWorkingDocument,
+        channelOverride,
+        presetOverride,
+        group?.group,
+        group?.stateColours,
+    ) {
+        GaugeEditorPreview.derive(
+            workingDocumentJson = baseWorkingDocument,
+            channelOverride = channelOverride,
+            motionPresetOverride = presetOverride,
             group = group?.group,
             stateColours = group?.stateColours.orEmpty(),
         )
     }
+    val effectiveDocument = effectiveWorking?.documentJson
+    val previewGroupJson = effectiveWorking?.previewGroupJson
     val workingGauge = remember(pending?.documentJson, gauge) {
         pending?.documentJson?.let { text ->
             listOf(text).gaugeInfo().values.firstOrNull()
@@ -218,7 +244,11 @@ internal fun GaugeEditorSurface(
             channelOverride?.trim()?.takeIf { it.isNotEmpty() } ?: workingGauge.channel
         }
     }
-    val workingPreset = if (pending != null) workingGauge.motionPreset else preset
+    val workingPreset = if (pending != null) {
+        presetOverride?.trim()?.takeIf { it.isNotEmpty() } ?: workingGauge.motionPreset
+    } else {
+        preset
+    }
     val layout = remember(workingGauge, readOnly, transient) {
         GaugeEditorSections.forGauge(
             gauge = workingGauge,
@@ -341,12 +371,27 @@ internal fun GaugeEditorSurface(
         onApply(min, max, unitsText.trim().ifBlank { null })
     }
 
+    // A full-screen modal Dialog gives the surface its own modal window for
+    // TalkBack and keyboard focus traversal while keeping it in this composition
+    // (state sharing). Back is routed through onDismissRequest so it discards a
+    // pending AI draft and exits exactly like the top-bar Back handler.
+    Dialog(
+        onDismissRequest = {
+            if (backHandlerEnabled) discardAndExit()
+        },
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false,
+            dismissOnBackPress = true,
+            dismissOnClickOutside = false,
+        ),
+    ) {
+        Box(modifier = Modifier.fillMaxSize()) {
     Surface(
         modifier = Modifier
             .fillMaxSize()
-            // The editor is an in-host full-screen surface over the dashboard or
-            // palette window: swallow pointer events that miss its own controls
-            // so the surface underneath never receives stray taps/drags.
+            // Swallow pointer events that miss the editor's own controls so no
+            // stray tap/drag leaks past the modal surface.
             .pointerInput(Unit) {
                 awaitPointerEventScope {
                     while (true) {
@@ -371,12 +416,13 @@ internal fun GaugeEditorSurface(
             )
             val compactChrome = editorLayout.compactChrome
             val navMode = sectionNavModeFor(compactChrome)
+            val sectionNavInPreview = editorLayout.sectionNavInPreview
             val writesPaused = pending != null
             val fillerHeight = maxHeight * 0.75f
             val previewControlLink = remember { PreviewControlLink() }
-            var previewControlUi by remember { mutableStateOf(PreviewControlUi()) }
-            LaunchedEffect(previewGaugeJson) {
-                previewControlUi = PreviewControlUi()
+            var previewControlUi by remember { mutableStateOf(previewControlsOnMount()) }
+            LaunchedEffect(effectiveDocument, previewGroupJson) {
+                previewControlUi = previewControlsOnMount()
             }
             fun sendPreviewControl(transition: PreviewControlTransition) {
                 previewControlUi = transition.ui
@@ -390,72 +436,80 @@ internal fun GaugeEditorSurface(
                     )
                 }
             }
-            LaunchedEffect(activeSection, layout.sections, navMode) {
-                if (navMode == SectionNavMode.Chips && layout.sections.isNotEmpty()) {
+            LaunchedEffect(activeSection, layout.sections, navMode, sectionNavInPreview) {
+                if (!sectionNavInPreview &&
+                    navMode == SectionNavMode.Chips &&
+                    layout.sections.isNotEmpty()
+                ) {
                     val index = layout.sections.indexOf(activeSection)
                     if (index >= 0 && index < layout.sections.size) {
                         chipListState.animateScrollToItem(index)
                     }
                 }
             }
+            val sectionMenuButton: @Composable () -> Unit = {
+                if (sectionNavInPreview && layout.sections.isNotEmpty()) {
+                    Box {
+                        TextButton(
+                            onClick = { sectionMenuOpen = true },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .widthIn(max = 168.dp),
+                        ) {
+                            Text(
+                                activeSection?.title ?: "Sections",
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Icon(
+                                Icons.Filled.KeyboardArrowDown,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = sectionMenuOpen,
+                            onDismissRequest = { sectionMenuOpen = false },
+                        ) {
+                            layout.sections.forEachIndexed { index, section ->
+                                DropdownMenuItem(
+                                    text = { Text(section.title) },
+                                    onClick = {
+                                        sectionMenuOpen = false
+                                        val headerIndex = leadingItems + index * 2
+                                        scope.launch {
+                                            listState.animateScrollToItem(headerIndex)
+                                        }
+                                    },
+                                    modifier = Modifier.heightIn(min = 48.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
             val previewPane: @Composable (Modifier) -> Unit = { paneModifier ->
                 GaugeEditorPreviewPane(
-                    documentJson = previewGaugeJson,
+                    documentJson = effectiveDocument,
+                    previewGroupJson = previewGroupJson,
                     modifier = paneModifier,
                     compact = editorLayout.compactPreview,
+                    horizontal = editorLayout.previewStripHorizontal,
                     controlUi = previewControlUi,
                     onPlayPause = { sendPreviewControl(previewPlayPauseTransition(previewControlUi)) },
                     onRestart = { sendPreviewControl(previewRestartTransition()) },
                     onStep = { sendPreviewControl(previewStepTransition(previewControlUi)) },
+                    onControlsReset = { previewControlUi = previewControlsOnMount() },
+                    sectionMenu = if (sectionNavInPreview) sectionMenuButton else null,
                     controlLink = previewControlLink,
                 )
             }
             val chipsAndSections: @Composable (Modifier) -> Unit = { paneModifier ->
                 Column(modifier = paneModifier) {
-                    if (navMode == SectionNavMode.CompactMenu && layout.sections.isNotEmpty()) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 2.dp),
-                        ) {
-                            TextButton(
-                                onClick = { sectionMenuOpen = true },
-                                modifier = Modifier
-                                    .heightIn(min = 48.dp)
-                                    .widthIn(max = 200.dp),
-                            ) {
-                                Text(
-                                    activeSection?.title ?: "Sections",
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Icon(
-                                    Icons.Filled.KeyboardArrowDown,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                            }
-                            DropdownMenu(
-                                expanded = sectionMenuOpen,
-                                onDismissRequest = { sectionMenuOpen = false },
-                            ) {
-                                layout.sections.forEachIndexed { index, section ->
-                                    DropdownMenuItem(
-                                        text = { Text(section.title) },
-                                        onClick = {
-                                            sectionMenuOpen = false
-                                            val headerIndex = leadingItems + index * 2
-                                            scope.launch {
-                                                listState.animateScrollToItem(headerIndex)
-                                            }
-                                        },
-                                        modifier = Modifier.heightIn(min = 48.dp),
-                                    )
-                                }
-                            }
-                        }
-                    }
-                    if (navMode == SectionNavMode.Chips && layout.sections.isNotEmpty()) {
+                    if (!sectionNavInPreview &&
+                        navMode == SectionNavMode.Chips &&
+                        layout.sections.isNotEmpty()
+                    ) {
                         // Non-covering overflow cues (G-06): the chip strip is
                         // weighted between two fixed side slots that only draw a
                         // chevron when the list can scroll in that direction, so a
@@ -997,6 +1051,8 @@ internal fun GaugeEditorSurface(
             },
         )
     }
+        }
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -1179,74 +1235,110 @@ private fun PendingDraftBanner(
 @Composable
 private fun GaugeEditorPreviewPane(
     documentJson: String?,
+    previewGroupJson: String?,
     modifier: Modifier,
     compact: Boolean,
+    horizontal: Boolean,
     controlUi: PreviewControlUi,
     onPlayPause: () -> Unit,
     onRestart: () -> Unit,
     onStep: () -> Unit,
+    onControlsReset: () -> Unit,
+    sectionMenu: (@Composable () -> Unit)?,
     controlLink: PreviewControlLink,
 ) {
+    val controls: @Composable () -> Unit = {
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            PreviewControlButton(
+                label = controlUi.playPauseLabel,
+                iconRes = if (controlUi.playing) R.drawable.ic_pause else R.drawable.ic_play,
+                onClick = onPlayPause,
+            )
+            PreviewControlButton(
+                label = "Restart",
+                iconRes = R.drawable.ic_refresh,
+                onClick = onRestart,
+            )
+            PreviewControlButton(
+                label = "Step",
+                iconRes = R.drawable.ic_step,
+                onClick = onStep,
+            )
+            sectionMenu?.invoke()
+        }
+    }
+    val previewBox: @Composable (Modifier) -> Unit = { boxModifier ->
+        Surface(
+            modifier = boxModifier,
+            shape = MaterialTheme.shapes.medium,
+            color = MaterialTheme.colorScheme.surfaceContainerLowest,
+        ) {
+            if (documentJson == null) {
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        "No readable gauge document.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            } else {
+                PreviewGaugeSurface(
+                    gaugeJson = documentJson,
+                    modifier = Modifier.fillMaxSize(),
+                    reloadOnChange = true,
+                    testSignalControls = true,
+                    groupOverrides = true,
+                    previewGroupJson = previewGroupJson,
+                    controlLink = controlLink,
+                    onControlsReset = onControlsReset,
+                )
+            }
+        }
+    }
     Surface(
         modifier = modifier,
         shape = MaterialTheme.shapes.large,
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(if (compact) 4.dp else 8.dp),
-        ) {
-            Surface(
+        if (horizontal) {
+            Row(
                 modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth(),
-                shape = MaterialTheme.shapes.medium,
-                color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                    .fillMaxSize()
+                    .padding(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                if (documentJson == null) {
-                    Box(
-                        modifier = Modifier.fillMaxSize(),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            "No readable gauge document.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                } else {
-                    PreviewGaugeSurface(
-                        gaugeJson = documentJson,
-                        modifier = Modifier.fillMaxSize(),
-                        reloadOnChange = true,
-                        testSignalControls = true,
-                        controlLink = controlLink,
-                    )
+                previewBox(Modifier.weight(0.42f).fillMaxHeight())
+                Box(
+                    modifier = Modifier
+                        .weight(0.58f)
+                        .fillMaxHeight(),
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    controls()
                 }
             }
-            Spacer(Modifier.height(if (compact) 2.dp else 6.dp))
-            FlowRow(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
+        } else {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(if (compact) 4.dp else 8.dp),
             ) {
-                PreviewControlButton(
-                    label = controlUi.playPauseLabel,
-                    iconRes = if (controlUi.playing) R.drawable.ic_pause else R.drawable.ic_play,
-                    onClick = onPlayPause,
+                previewBox(
+                    Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
                 )
-                PreviewControlButton(
-                    label = "Restart",
-                    iconRes = R.drawable.ic_refresh,
-                    onClick = onRestart,
-                )
-                PreviewControlButton(
-                    label = "Step",
-                    iconRes = R.drawable.ic_step,
-                    onClick = onStep,
-                )
+                Spacer(Modifier.height(if (compact) 2.dp else 6.dp))
+                controls()
             }
         }
     }

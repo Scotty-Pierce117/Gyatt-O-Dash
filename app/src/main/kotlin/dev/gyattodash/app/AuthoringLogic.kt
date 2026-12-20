@@ -176,9 +176,6 @@ internal object AuthoringReturn {
         }
     }
 
-    /** Whether an accepted reply adds a new palette entry (only normal mode does). */
-    fun addsPaletteEntry(returnToEditor: Boolean): Boolean = !returnToEditor
-
     fun cancelledNotice(returnToEditor: Boolean): String =
         if (returnToEditor) {
             "Preview cancelled — the gauge editor is unchanged."
@@ -191,6 +188,20 @@ internal object AuthoringReturn {
             "Returned \"$name\" to the gauge editor."
         } else {
             "Added \"$name\" to Your gauges."
+        }
+
+    /**
+     * The run's validated-candidate notice: the confirm label and consequence
+     * match the launch mode (Use in editor returns to the gauge editor; Add to
+     * library adds a palette entry).
+     */
+    fun previewPromptNotice(gaugeName: String, returnToEditor: Boolean): String =
+        if (returnToEditor) {
+            "Validated \"$gaugeName\". Opening the preview - " +
+                "confirm \"$USE_IN_EDITOR_LABEL\" to return it to the gauge editor, or Back to cancel."
+        } else {
+            "Validated \"$gaugeName\". Opening the preview - " +
+                "confirm \"${AuthoringChat.PREVIEW_CONFIRM_LABEL}\" to add it, or Back to cancel."
         }
 
     /** Reads a return-to-editor Activity result, null for cancel/blank. */
