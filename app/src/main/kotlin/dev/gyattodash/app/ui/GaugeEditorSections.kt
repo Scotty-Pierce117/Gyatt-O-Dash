@@ -31,6 +31,35 @@ internal data class GaugeEditorLayout(
 )
 
 /**
+ * One LazyColumn entry in the gauge editor sheet. The sheet emits its items
+ * from [GaugeEditorSections.listItems] so every item has a unique Compose key
+ * and the trailing filler is emitted once, never per section.
+ */
+internal sealed interface GaugeEditorListItem {
+    val key: String
+
+    object MissingDocument : GaugeEditorListItem {
+        override val key = "missing-document"
+    }
+
+    object FactoryNotice : GaugeEditorListItem {
+        override val key = "factory-notice"
+    }
+
+    data class Header(val section: GaugeEditorSection) : GaugeEditorListItem {
+        override val key get() = "header:${section.name}"
+    }
+
+    data class Content(val section: GaugeEditorSection) : GaugeEditorListItem {
+        override val key get() = "content:${section.name}"
+    }
+
+    object BottomFiller : GaugeEditorListItem {
+        override val key = "bottom-filler"
+    }
+}
+
+/**
  * Which sections the gauge editor shows for a gauge variant, preserving the
  * existing renderer-family rules:
  *
@@ -68,6 +97,26 @@ internal object GaugeEditorSections {
             thresholdsReadOnly = groupMember,
             showFactoryNotice = readOnly && !transient,
         )
+    }
+
+    /**
+     * The complete ordered LazyColumn item plan for one gauge-editor opening.
+     * Pure so every variant's item keys can be pinned unique off-device: the
+     * bottom filler is a single trailing entry, never emitted inside the
+     * per-section loop (duplicate Compose keys crash the sheet on scroll).
+     */
+    fun listItems(
+        sections: List<GaugeEditorSection>,
+        hasMissingDocument: Boolean,
+        showFactoryNotice: Boolean,
+    ): List<GaugeEditorListItem> = buildList {
+        if (hasMissingDocument) add(GaugeEditorListItem.MissingDocument)
+        if (showFactoryNotice) add(GaugeEditorListItem.FactoryNotice)
+        sections.forEach { section ->
+            add(GaugeEditorListItem.Header(section))
+            add(GaugeEditorListItem.Content(section))
+        }
+        add(GaugeEditorListItem.BottomFiller)
     }
 
     /**

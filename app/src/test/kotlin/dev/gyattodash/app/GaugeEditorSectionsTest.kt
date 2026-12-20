@@ -161,4 +161,47 @@ class GaugeEditorSectionsTest {
             GaugeEditorSections.sectionForKey(transient, "header:Thresholds"),
         )
     }
+
+    @Test
+    fun `the lazy list plan emits every key once with a single trailing bottom filler`() {
+        val variants = listOf(
+            Triple(GaugeEditorSections.forGauge(analog).sections, true, false),
+            Triple(GaugeEditorSections.forGauge(analog).sections, false, false),
+            Triple(GaugeEditorSections.forGauge(readout, readOnly = true).sections, false, true),
+            Triple(GaugeEditorSections.forGauge(label, transient = true).sections, true, false),
+        )
+        for ((sections, missing, factory) in variants) {
+            val items = GaugeEditorSections.listItems(
+                sections = sections,
+                hasMissingDocument = missing,
+                showFactoryNotice = factory,
+            )
+            val keys = items.map { it.key }
+            assertEquals("duplicate Compose key", keys.size, keys.distinct().size)
+            assertEquals(1, keys.count { it == "bottom-filler" })
+            assertEquals(GaugeEditorListItem.BottomFiller, items.last())
+            assertEquals(
+                (if (missing) 1 else 0) + (if (factory) 1 else 0) + sections.size * 2 + 1,
+                items.size,
+            )
+        }
+
+        val ordered = GaugeEditorSections.listItems(
+            sections = listOf(GaugeEditorSection.Binding, GaugeEditorSection.Palette),
+            hasMissingDocument = true,
+            showFactoryNotice = true,
+        )
+        assertEquals(
+            listOf(
+                "missing-document",
+                "factory-notice",
+                "header:Binding",
+                "content:Binding",
+                "header:Palette",
+                "content:Palette",
+                "bottom-filler",
+            ),
+            ordered.map { it.key },
+        )
+    }
 }
