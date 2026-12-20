@@ -141,27 +141,27 @@ internal class EditBubbleActions(
 
 /**
  * Root's selection-page entry model (Spec #150): hidden with nothing selected;
- * one selected gauge opens Gauge actions labelled "Gauge actions", while two or
- * more open Selection labelled "Selection · N selected".
+ * otherwise visible with its exact label and target page, so no impossible
+ * visible/missing-target state exists.
  */
-internal data class RootSelectionEntryModel(
-    val visible: Boolean,
-    val label: String,
-    val targetPage: EditBubblePage?,
-)
+internal sealed interface RootSelectionEntry {
+    data object Hidden : RootSelectionEntry
+
+    data class Visible(
+        val label: String,
+        val targetPage: EditBubblePage,
+    ) : RootSelectionEntry
+}
 
 /** Pure Root selection-page entry decision for [selectionCount] selected gauges. */
-internal fun rootSelectionEntry(selectionCount: Int): RootSelectionEntryModel {
-    if (selectionCount <= 0) {
-        return RootSelectionEntryModel(visible = false, label = "", targetPage = null)
-    }
+internal fun rootSelectionEntry(selectionCount: Int): RootSelectionEntry {
+    if (selectionCount <= 0) return RootSelectionEntry.Hidden
     val label = if (selectionCount == 1) {
         "Gauge actions"
     } else {
         "Selection · $selectionCount selected"
     }
-    return RootSelectionEntryModel(
-        visible = true,
+    return RootSelectionEntry.Visible(
         label = label,
         targetPage = EditSelection.pageForSelection(selectionCount),
     )
@@ -175,10 +175,10 @@ internal enum class BubbleHeaderAction {
 }
 
 /**
- * The pinned single-row header plan for one [EditBubblePage]: its single-line
- * title, which actions are visible, and the Undo/Redo enabled states. Undo and
- * Redo are pinned on every page; Back is present on every subpage; Root shows
- * the title plus Undo/Redo only. The scrolling body never repeats them.
+ * The pinned header plan for [EditBubbleUi.page]: its single-line title, which
+ * actions are visible, and the Undo/Redo enabled states. Undo and Redo are
+ * pinned on every page; Back is present on every subpage; Root shows the title
+ * plus Undo/Redo only. The scrolling body never repeats them.
  */
 internal data class EditBubbleHeaderModel(
     val title: String,
@@ -191,11 +191,9 @@ internal data class EditBubbleHeaderModel(
     val showsRedo: Boolean get() = BubbleHeaderAction.Redo in actions
 }
 
-/** Pure pinned-header model for [page] and [ui], used by the panel's header row. */
-internal fun editBubbleHeaderModel(
-    page: EditBubblePage,
-    ui: EditBubbleUi,
-): EditBubbleHeaderModel {
+/** Pure pinned-header model derived from [ui]'s current page. */
+internal fun editBubbleHeaderModel(ui: EditBubbleUi): EditBubbleHeaderModel {
+    val page = ui.page
     val title = when (page) {
         EditBubblePage.Root -> editBubbleRootTitle(ui.anchorName)
         EditBubblePage.GaugeActions -> ui.anchorName?.let { "Editing $it" } ?: "Gauge actions"

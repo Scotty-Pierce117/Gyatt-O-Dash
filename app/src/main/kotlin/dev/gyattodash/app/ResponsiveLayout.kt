@@ -97,6 +97,53 @@ internal fun editBubblePanelWidthDp(
 internal fun editBubblePanelContentWidthDp(panelWidthDp: Float): Float =
     (panelWidthDp - 2f * BUBBLE_PANEL_PADDING_DP).coerceAtLeast(0f)
 
+// -- Edit bubble pinned header layout (Spec #150 follow-up) -------------------
+
+/** Minimum single-line title width kept by the pinned header's one-row layout. */
+internal const val BUBBLE_HEADER_TITLE_MIN_WIDTH_DP = 48f
+
+/** How the pinned Edit bubble header arranges its title and 48 dp actions. */
+internal enum class BubbleHeaderLayout {
+    SingleRow,
+    Stacked,
+}
+
+/**
+ * Minimum inner width for the pinned header's one-row layout: Back when the
+ * page shows it, the minimum single-line title width, and both 48 dp Undo/Redo
+ * buttons.
+ */
+internal fun editBubbleHeaderRequiredWidthDp(showsBack: Boolean): Float =
+    (if (showsBack) BUBBLE_TOUCH_TARGET_DP else 0f) +
+        BUBBLE_HEADER_TITLE_MIN_WIDTH_DP +
+        2f * BUBBLE_TOUCH_TARGET_DP
+
+/**
+ * The pinned header layout for a panel of [panelWidthDp]: one 48 dp row when
+ * the inner content width fits Back (subpages), a minimum 48 dp single-line
+ * title and both 48 dp Undo/Redo buttons; otherwise the stacked fallback so
+ * very narrow split-screen panes never squeeze an action below 48 dp.
+ */
+internal fun editBubbleHeaderLayout(
+    panelWidthDp: Float,
+    showsBack: Boolean,
+): BubbleHeaderLayout =
+    if (editBubblePanelContentWidthDp(panelWidthDp) >= editBubbleHeaderRequiredWidthDp(showsBack)) {
+        BubbleHeaderLayout.SingleRow
+    } else {
+        BubbleHeaderLayout.Stacked
+    }
+
+/**
+ * How many 48 dp Undo/Redo buttons fit side by side on one FlowRow line of the
+ * stacked header at [panelWidthDp]: two only from the 96 dp pair threshold,
+ * otherwise one per row so neither is clipped or squeezed.
+ */
+internal fun editBubbleHeaderActionsPerRow(panelWidthDp: Float): Int {
+    val contentWidthDp = editBubblePanelContentWidthDp(panelWidthDp)
+    return if (contentWidthDp >= 2f * BUBBLE_TOUCH_TARGET_DP) 2 else 1
+}
+
 /**
  * Content width inside the compact Edit bubble panel that still fits two
  * wrapped labels side by side. At the preferred 240 dp panel the content is

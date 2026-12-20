@@ -1,17 +1,16 @@
 package dev.gyattodash.app
 
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Pure navigation/header contract for the Edit bubble (Spec #150): the Root
- * selection-page entry's visibility, exact labels and target mapping, and the
- * pinned header's Undo/Redo actions and enabled states on every page. Compose
- * layout and scroll wiring are phone-checked; these pin the decisions they
- * consult.
+ * Pure navigation/header contract for the Edit bubble (Spec #150 and its
+ * follow-up): the Root selection-page entry's exact labels and target mapping,
+ * the pinned header's Undo/Redo actions and enabled states on every page, and
+ * the width-aware single-row/stacked header thresholds that keep every action
+ * at 48 dp. Compose layout and scroll wiring are phone-checked; these pin the
+ * decisions they consult.
  */
 class EditBubbleNavigationTest {
 
@@ -19,17 +18,13 @@ class EditBubbleNavigationTest {
 
     @Test
     fun `root selection entry is hidden with nothing selected`() {
-        val hidden = rootSelectionEntry(0)
-        assertFalse(hidden.visible)
-        assertNull(hidden.targetPage)
-        assertEquals("", hidden.label)
-        assertEquals(hidden, rootSelectionEntry(-1))
+        assertEquals(RootSelectionEntry.Hidden, rootSelectionEntry(0))
+        assertEquals(RootSelectionEntry.Hidden, rootSelectionEntry(-1))
     }
 
     @Test
     fun `root selection entry labels one selection Gauge actions and opens that page`() {
-        val entry = rootSelectionEntry(1)
-        assertTrue(entry.visible)
+        val entry = rootSelectionEntry(1) as RootSelectionEntry.Visible
         assertEquals("Gauge actions", entry.label)
         assertEquals(EditBubblePage.GaugeActions, entry.targetPage)
     }
@@ -37,8 +32,7 @@ class EditBubbleNavigationTest {
     @Test
     fun `root selection entry labels two or more with the dynamic count and opens Selection`() {
         for (count in listOf(2, 3, 5, 12)) {
-            val entry = rootSelectionEntry(count)
-            assertTrue(entry.visible)
+            val entry = rootSelectionEntry(count) as RootSelectionEntry.Visible
             assertEquals("Selection \u00B7 $count selected", entry.label)
             assertEquals(EditBubblePage.Selection, entry.targetPage)
         }
@@ -47,8 +41,8 @@ class EditBubbleNavigationTest {
     @Test
     fun `root selection entry target matches handle expansion mapping and Back returns to Root`() {
         for (count in 1..5) {
-            val entry = rootSelectionEntry(count)
-            val target = checkNotNull(entry.targetPage)
+            val entry = rootSelectionEntry(count) as RootSelectionEntry.Visible
+            val target = entry.targetPage
             // Same mapping as expanding the handle with this selection.
             assertEquals(EditSelection.pageForSelection(count), target)
             assertEquals(
@@ -77,7 +71,7 @@ class EditBubbleNavigationTest {
         )
         for (page in EditBubblePage.entries) {
             for (ui in states) {
-                val header = editBubbleHeaderModel(page, ui)
+                val header = editBubbleHeaderModel(ui.copy(page = page))
                 assertTrue("$page must pin Undo", header.showsUndo)
                 assertTrue("$page must pin Redo", header.showsRedo)
                 assertEquals("$page Undo enabled state", ui.canUndo, header.canUndo)
@@ -104,23 +98,111 @@ class EditBubbleNavigationTest {
     @Test
     fun `pinned header titles preserve the page labels for anchored and empty states`() {
         val anchored = EditBubbleUi(selectionCount = 2, anchorName = "Tach")
-        assertEquals("Editing Tach", editBubbleHeaderModel(EditBubblePage.Root, anchored).title)
-        assertEquals("Editing Tach", editBubbleHeaderModel(EditBubblePage.GaugeActions, anchored).title)
+        assertEquals("Editing Tach", editBubbleHeaderModel(anchored).title)
+        assertEquals(
+            "Editing Tach",
+            editBubbleHeaderModel(anchored.copy(page = EditBubblePage.GaugeActions)).title,
+        )
         assertEquals(
             "2 selected \u00B7 anchor Tach",
-            editBubbleHeaderModel(EditBubblePage.Selection, anchored).title,
+            editBubbleHeaderModel(anchored.copy(page = EditBubblePage.Selection)).title,
         )
-        assertEquals("Transform Tach", editBubbleHeaderModel(EditBubblePage.Transform, anchored).title)
-        assertEquals("Paste special", editBubbleHeaderModel(EditBubblePage.PasteSpecial, anchored).title)
+        assertEquals(
+            "Transform Tach",
+            editBubbleHeaderModel(anchored.copy(page = EditBubblePage.Transform)).title,
+        )
+        assertEquals(
+            "Paste special",
+            editBubbleHeaderModel(anchored.copy(page = EditBubblePage.PasteSpecial)).title,
+        )
 
         val unanchored = EditBubbleUi(selectionCount = 0, anchorName = null)
-        assertEquals("Edit layout", editBubbleHeaderModel(EditBubblePage.Root, unanchored).title)
-        assertEquals("Gauge actions", editBubbleHeaderModel(EditBubblePage.GaugeActions, unanchored).title)
+        assertEquals("Edit layout", editBubbleHeaderModel(unanchored).title)
+        assertEquals(
+            "Gauge actions",
+            editBubbleHeaderModel(unanchored.copy(page = EditBubblePage.GaugeActions)).title,
+        )
         assertEquals(
             "0 selected \u00B7 anchor gauge",
-            editBubbleHeaderModel(EditBubblePage.Selection, unanchored).title,
+            editBubbleHeaderModel(unanchored.copy(page = EditBubblePage.Selection)).title,
         )
-        assertEquals("Transform gauge", editBubbleHeaderModel(EditBubblePage.Transform, unanchored).title)
-        assertEquals("Paste special", editBubbleHeaderModel(EditBubblePage.PasteSpecial, unanchored).title)
+        assertEquals(
+            "Transform gauge",
+            editBubbleHeaderModel(unanchored.copy(page = EditBubblePage.Transform)).title,
+        )
+        assertEquals(
+            "Paste special",
+            editBubbleHeaderModel(unanchored.copy(page = EditBubblePage.PasteSpecial)).title,
+        )
+    }
+
+    // -- Pinned header width-aware layout (Spec #150 follow-up) --------------
+
+    @Test
+    fun `pinned header keeps one 48 dp row at the preferred panel width`() {
+        val preferred = BUBBLE_PANEL_PREFERRED_WIDTH_DP
+        assertEquals(240f, preferred)
+        assertEquals(48f, BUBBLE_HEADER_TITLE_MIN_WIDTH_DP)
+        assertEquals(48f, BUBBLE_TOUCH_TARGET_DP)
+        assertEquals(144f, editBubbleHeaderRequiredWidthDp(showsBack = false))
+        assertEquals(192f, editBubbleHeaderRequiredWidthDp(showsBack = true))
+        assertEquals(224f, editBubblePanelContentWidthDp(preferred))
+        assertEquals(BubbleHeaderLayout.SingleRow, editBubbleHeaderLayout(preferred, showsBack = false))
+        assertEquals(BubbleHeaderLayout.SingleRow, editBubbleHeaderLayout(preferred, showsBack = true))
+        // The preferred panel reserves the title minimum and every 48 dp button.
+        assertTrue(
+            editBubblePanelContentWidthDp(preferred) >= editBubbleHeaderRequiredWidthDp(showsBack = false),
+        )
+        assertTrue(
+            editBubblePanelContentWidthDp(preferred) >= editBubbleHeaderRequiredWidthDp(showsBack = true),
+        )
+    }
+
+    @Test
+    fun `pinned header falls back to stacked below each single-row panel threshold`() {
+        // Root: 48 dp title minimum + two 48 dp buttons = 144 dp inner (160 dp panel).
+        assertEquals(BubbleHeaderLayout.SingleRow, editBubbleHeaderLayout(160f, showsBack = false))
+        assertEquals(BubbleHeaderLayout.Stacked, editBubbleHeaderLayout(159.99f, showsBack = false))
+        // Subpage: 48 dp Back + 48 dp title minimum + two 48 dp buttons = 192 dp inner
+        // (208 dp panel).
+        assertEquals(BubbleHeaderLayout.SingleRow, editBubbleHeaderLayout(208f, showsBack = true))
+        assertEquals(BubbleHeaderLayout.Stacked, editBubbleHeaderLayout(207.99f, showsBack = true))
+    }
+
+    @Test
+    fun `nominal panel floor stacks subpage header and keeps every action 48 dp`() {
+        val floor = BUBBLE_PANEL_MIN_WIDTH_DP
+        val content = editBubblePanelContentWidthDp(floor)
+        assertEquals(180f, floor)
+        assertEquals(164f, content)
+        // Root still fits its title minimum + Undo + Redo in one 48 dp row.
+        assertEquals(BubbleHeaderLayout.SingleRow, editBubbleHeaderLayout(floor, showsBack = false))
+        assertTrue(
+            content >= BUBBLE_HEADER_TITLE_MIN_WIDTH_DP + 2f * BUBBLE_TOUCH_TARGET_DP,
+        )
+        // A subpage stacks Back/title above Undo/Redo, and both 48 dp buttons fit
+        // side by side in the 164 dp stacked FlowRow line.
+        assertEquals(BubbleHeaderLayout.Stacked, editBubbleHeaderLayout(floor, showsBack = true))
+        assertEquals(2, editBubbleHeaderActionsPerRow(floor))
+        assertTrue(content >= 2f * BUBBLE_TOUCH_TARGET_DP)
+    }
+
+    @Test
+    fun `narrow split-screen panel stacks and wraps each 48 dp action below 96 dp`() {
+        val splitPanel = 98f
+        val content = editBubblePanelContentWidthDp(splitPanel)
+        assertEquals(82f, content)
+        assertEquals(BubbleHeaderLayout.Stacked, editBubbleHeaderLayout(splitPanel, showsBack = false))
+        assertEquals(BubbleHeaderLayout.Stacked, editBubbleHeaderLayout(splitPanel, showsBack = true))
+        // 82 dp inner < 96 dp for two 48 dp buttons: FlowRow puts each button on its
+        // own line, and each 48 dp button still fits inside the 82 dp content width.
+        assertEquals(1, editBubbleHeaderActionsPerRow(splitPanel))
+        assertTrue(content >= BUBBLE_TOUCH_TARGET_DP)
+        assertTrue(content < 2f * BUBBLE_TOUCH_TARGET_DP)
+
+        // Inner width 96 dp is the exact two-button threshold (112 dp panel).
+        assertEquals(96f, editBubblePanelContentWidthDp(112f))
+        assertEquals(2, editBubbleHeaderActionsPerRow(112f))
+        assertEquals(1, editBubbleHeaderActionsPerRow(111.99f))
     }
 }
