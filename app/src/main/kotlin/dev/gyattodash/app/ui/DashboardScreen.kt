@@ -2837,6 +2837,9 @@ private fun DashboardFailureHost(
     }
 }
 
+/** Saveable-state slot the gauge editor's drafts/dialog flags survive in across a group-editor swap. */
+private const val GAUGE_EDITOR_STATE_KEY = "gauge-editor"
+
 @Composable
 private fun DashboardEditorHost(
     sheetInstance: PlacedInstance?,
@@ -2911,8 +2914,13 @@ private fun DashboardEditorHost(
     if (sheetInstanceValue == null || sheetGaugeValue == null) return
     // Keeps the gauge editor's rememberSaveable drafts (range, units, palette
     // dialogs, per-section fields) while the group editor swaps into its place
-    // and returns (G-08).
+    // and returns (G-08). Once the editor closes, its saved state is dropped so
+    // a later opening for this or another gauge starts from fresh field/dialog
+    // state instead of restoring an abandoned draft or open dialog flag.
     val editorStateHolder = rememberSaveableStateHolder()
+    LaunchedEffect(editorOpen) {
+        if (!editorOpen) editorStateHolder.removeState(GAUGE_EDITOR_STATE_KEY)
+    }
     if (editorOpen) {
         val memberGroup = groupSection?.group
         if (groupEditorOpen && memberGroup != null) {
@@ -2939,7 +2947,7 @@ private fun DashboardEditorHost(
             ) {
                 runCatching { store.isFactoryGauge(sheetGaugeValue.id) }.getOrDefault(false)
             }
-            editorStateHolder.SaveableStateProvider("gauge-editor") {
+            editorStateHolder.SaveableStateProvider(GAUGE_EDITOR_STATE_KEY) {
             GaugeEditorSheet(
                 gauge = sheetGaugeValue,
                 readOnly = sheetFactory,

@@ -88,8 +88,9 @@ internal object GaugeEditorSections {
      * The section the jump chips and sticky headers highlight, derived from the
      * LazyColumn's visible items (key to offset) rather than the first visible
      * item alone: the last section header at/above the viewport top wins, and
-     * at the list's end the last visible section wins even if the final header
-     * cannot reach the top. Pure so the chip/header sync is pinned off-device.
+     * at the list's end ([atEnd] only when a scrollable list is clamped at its
+     * bottom) the last visible section wins even if the final header cannot
+     * reach the top. Pure so the chip/header sync is pinned off-device.
      */
     fun activeSection(
         sections: List<GaugeEditorSection>,
@@ -101,9 +102,12 @@ internal object GaugeEditorSections {
         val visibleSections = visibleItems.mapNotNull { (key, offset) ->
             sectionForKey(sections, key)?.let { it to offset }
         }
+        // At the list's end the scroll is clamped: a short trailing section's
+        // header may sit below the viewport top while the preceding header is
+        // still partially above it or pinned. The last visible section wins.
+        if (atEnd) return visibleSections.lastOrNull()?.first ?: sections.last()
         val atOrAbove = visibleSections.lastOrNull { it.second <= viewportStartOffset }
         if (atOrAbove != null) return atOrAbove.first
-        if (atEnd) return visibleSections.lastOrNull()?.first ?: sections.last()
         return visibleSections.firstOrNull()?.first ?: sections.first()
     }
 

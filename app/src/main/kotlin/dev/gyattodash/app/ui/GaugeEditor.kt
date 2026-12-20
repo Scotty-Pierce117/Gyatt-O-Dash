@@ -281,7 +281,10 @@ internal fun GaugeEditorSheet(
                 sections = layout.sections,
                 visibleItems = listState.layoutInfo.visibleItemsInfo.map { it.key to it.offset },
                 viewportStartOffset = listState.layoutInfo.viewportStartOffset,
-                atEnd = !listState.canScrollForward,
+                // A clamped scroll at the bottom (not a list that fits the
+                // viewport entirely without scrolling): the trailing section
+                // wins even when its header cannot reach the top (G-05).
+                atEnd = !listState.canScrollForward && listState.canScrollBackward,
             ) ?: layout.sections.firstOrNull()
         }
     }
