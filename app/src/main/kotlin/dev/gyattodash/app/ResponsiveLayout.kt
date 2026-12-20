@@ -44,8 +44,58 @@ internal fun denseFieldColumns(availableWidthDp: Float, fontScale: Float): Int =
         1
     }
 
-/** Content width inside the Edit bubble panel (after its 10 dp side padding) that still fits two labels. */
-internal const val BUBBLE_TWO_COLUMN_MIN_CONTENT_WIDTH_DP = 250f
+// -- Compact Edit bubble panel metrics (issue #136) ---------------------------
+
+/** Preferred expanded-panel width; narrow/split windows shrink it to the room beside the handle. */
+internal const val BUBBLE_PANEL_PREFERRED_WIDTH_DP = 240f
+
+/** Nominal floor before the available-room clamp shrinks the panel on a tiny surface. */
+internal const val BUBBLE_PANEL_MIN_WIDTH_DP = 180f
+
+/** Outer padding on each side of the panel's content column. */
+internal const val BUBBLE_PANEL_PADDING_DP = 8f
+
+/** Vertical gap between panel rows, section headers and expanded section bodies. */
+internal const val BUBBLE_PANEL_GAP_DP = 4f
+
+/** Gap between paired actions side by side and between stacked actions. */
+internal const val BUBBLE_ACTION_GAP_DP = 4f
+
+/** Minimum touch target for every bubble action tile and section header. */
+internal const val BUBBLE_TOUCH_TARGET_DP = 48f
+
+/** Horizontal padding inside one action tile. */
+internal const val BUBBLE_ACTION_HORIZONTAL_PADDING_DP = 6f
+
+/** Vertical padding inside one action tile (the 48 dp minimum height still governs). */
+internal const val BUBBLE_ACTION_VERTICAL_PADDING_DP = 4f
+
+/**
+ * The expanded panel's width for the room available beside the handle: the
+ * ~240 dp preferred width, never wider than the room, with the 180 dp nominal
+ * floor yielding to a smaller room so a tiny or split-screen surface shrinks
+ * the panel instead of clipping it off-edge (E-11).
+ */
+internal fun editBubblePanelWidthDp(
+    availableDp: Float,
+    preferredDp: Float = BUBBLE_PANEL_PREFERRED_WIDTH_DP,
+    minDp: Float = BUBBLE_PANEL_MIN_WIDTH_DP,
+): Float {
+    val cap = preferredDp.coerceAtLeast(minDp)
+    return minOf(cap, availableDp.coerceAtLeast(1f))
+}
+
+/** Content width inside the expanded panel after its compact outer padding. */
+internal fun editBubblePanelContentWidthDp(panelWidthDp: Float): Float =
+    (panelWidthDp - 2f * BUBBLE_PANEL_PADDING_DP).coerceAtLeast(0f)
+
+/**
+ * Content width inside the compact Edit bubble panel that still fits two
+ * wrapped labels side by side. At the preferred 240 dp panel the content is
+ * 224 dp, so pairs sit side by side up to a 1.3 font scale and stack on narrower
+ * panels or larger fonts.
+ */
+internal const val BUBBLE_TWO_COLUMN_MIN_CONTENT_WIDTH_DP = 200f
 
 /** Largest font scale that keeps two compact bubble actions readable side by side. */
 internal const val BUBBLE_TWO_COLUMN_MAX_FONT_SCALE = 1.3f

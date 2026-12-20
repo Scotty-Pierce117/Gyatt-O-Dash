@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -251,14 +252,14 @@ private val BUBBLE_EDGE_MARGIN = 8.dp
 /** The air between the handle and the panel it opens. */
 private val BUBBLE_GAP = 10.dp
 
-/** Preferred panel width; narrow phones shrink it to the room beside the handle. */
-private val BUBBLE_PANEL_WIDTH = 300.dp
+/** Preferred panel width (~240 dp); narrow phones shrink it to the room beside the handle. */
+private val BUBBLE_PANEL_WIDTH = BUBBLE_PANEL_PREFERRED_WIDTH_DP.dp
+
+/** Nominal panel width floor before the available-room clamp shrinks it on a tiny surface. */
+private val BUBBLE_PANEL_MIN_WIDTH = BUBBLE_PANEL_MIN_WIDTH_DP.dp
 
 /** The panel's height before it has ever been measured; used for one hidden frame. */
-private val BUBBLE_PANEL_ESTIMATE = 320.dp
-
-/** The panel never collapses narrower than this while adapting to a tiny surface. */
-private val BUBBLE_PANEL_MIN_WIDTH = 180.dp
+private val BUBBLE_PANEL_ESTIMATE = 260.dp
 
 /** How long the release takes to glide to the nearest edge. */
 private const val BUBBLE_GLIDE_MS = 180
@@ -328,6 +329,11 @@ internal fun EditBubble(
     // The handle appears with its saved spot, not for the frame before the
     // surface has measured itself.
     var placed by remember { mutableStateOf(false) }
+    // Section expansion lives above the open panel (not inside it): it is
+    // remembered per page for this edit session, surviving collapse/reopen,
+    // page changes and in-place rotation, and deliberately resets for a new
+    // session or recovery draft instead of persisting across process death.
+    var sectionState by remember { mutableStateOf(BubbleSectionState()) }
 
     // A recreation, a rotation, or the first layout re-reads the saved spot;
     // the size and the cutout insets are what change how a fraction maps to
@@ -386,10 +392,13 @@ internal fun EditBubble(
             val panelWidth = if (measured) {
                 minOf(panelSize.width.toFloat(), availableForPanel)
             } else {
-                minOf(
-                    with(density) { BUBBLE_PANEL_WIDTH.toPx() },
-                    availableForPanel,
+                val availableDp = with(density) { availableForPanel.toDp() }.value
+                val preferredDp = editBubblePanelWidthDp(
+                    availableDp = availableDp,
+                    preferredDp = BUBBLE_PANEL_WIDTH.value,
+                    minDp = BUBBLE_PANEL_MIN_WIDTH.value,
                 )
+                with(density) { preferredDp.dp.toPx() }
             }
             val panelBounds = editBubblePanelBoundsPx(
                 windowHeightPx = height,
@@ -471,6 +480,10 @@ internal fun EditBubble(
                     maxPanelHeight = with(density) { panelMaxHeight.toDp() },
                     ui = ui,
                     actions = actions,
+                    sectionState = sectionState,
+                    onToggleSection = { page, section ->
+                        sectionState = sectionState.toggled(page, section)
+                    },
                 )
             }
 
@@ -563,9 +576,11 @@ private fun EditBubblePanel(
     maxPanelHeight: Dp,
     ui: EditBubbleUi,
     actions: EditBubbleActions,
+    sectionState: BubbleSectionState,
+    onToggleSection: (EditBubblePage, BubbleSectionId) -> Unit,
 ) {
     val twoColumn = bubbleActionColumns(
-        contentWidthDp = (panelWidth - 20.dp).value,
+        contentWidthDp = editBubblePanelContentWidthDp(panelWidth.value),
         fontScale = LocalDensity.current.fontScale,
     ) >= 2
     Surface(
@@ -582,13 +597,23 @@ private fun EditBubblePanel(
                 modifier = Modifier
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState())
-                    .padding(10.dp),
-                verticalArrangement = Arrangement.spacedBy(5.dp),
+                    .padding(BUBBLE_PANEL_PADDING_DP.dp),
+                verticalArrangement = Arrangement.spacedBy(BUBBLE_PANEL_GAP_DP.dp),
             ) {
                 when (ui.page) {
                     EditBubblePage.Root -> RootBubblePage(ui, actions)
-                    EditBubblePage.GaugeActions -> GaugeActionsBubblePage(ui, actions)
-                    EditBubblePage.Selection -> SelectionBubblePage(ui, actions)
+                    EditBubblePage.GaugeActions -> GaugeActionsBubblePage(
+                        ui = ui,
+                        actions = actions,
+                        sectionState = sectionState,
+                        onToggleSection = onToggleSection,
+                    )
+                    EditBubblePage.Selection -> SelectionBubblePage(
+                        ui = ui,
+                        actions = actions,
+                        sectionState = sectionState,
+                        onToggleSection = onToggleSection,
+                    )
                     EditBubblePage.Transform -> TransformBubblePage(ui, actions)
                     EditBubblePage.PasteSpecial -> PasteSpecialBubblePage(ui, actions)
                 }
@@ -613,7 +638,7 @@ internal fun BubbleActionPair(
     if (LocalBubbleTwoColumn.current) {
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            horizontalArrangement = Arrangement.spacedBy(BUBBLE_ACTION_GAP_DP.dp),
         ) {
             first(Modifier.weight(1f))
             second(Modifier.weight(1f))
@@ -621,7 +646,7 @@ internal fun BubbleActionPair(
     } else {
         Column(
             modifier = Modifier.fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(5.dp),
+            verticalArrangement = Arrangement.spacedBy(BUBBLE_ACTION_GAP_DP.dp),
         ) {
             first(Modifier.fillMaxWidth())
             second(Modifier.fillMaxWidth())
@@ -642,23 +667,19 @@ private fun RootBubblePage(ui: EditBubbleUi, actions: EditBubbleActions) {
         alignOpen = false
     }
 
-    Column(
+    Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 4.dp, vertical = 2.dp),
+            .padding(horizontal = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
             editBubbleRootTitle(ui.anchorName),
-            style = MaterialTheme.typography.titleMedium,
+            style = MaterialTheme.typography.titleSmall,
+            modifier = Modifier.weight(1f),
         )
-        ui.note?.let { message ->
-            Text(
-                message,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
     }
+    ui.note?.let { message -> BubbleCaption(message) }
 
     // Layout target (Spec #112): which orientation layout is edited.
     // Tapping the other target turns the window to that orientation. The
@@ -823,23 +844,23 @@ private fun BubbleAlignItem(command: AlignCommand, pick: (AlignCommand) -> Unit)
     )
 }
 
-/** One 18dp Material icon inside a [BubbleAction]. */
+/** One 16dp Material icon inside a [BubbleAction]. */
 @Composable
 internal fun BubbleIcon(imageVector: androidx.compose.ui.graphics.vector.ImageVector) {
     Icon(
         imageVector,
         contentDescription = null,
-        modifier = Modifier.size(18.dp).clearAndSetSemantics {},
+        modifier = Modifier.size(16.dp).clearAndSetSemantics {},
     )
 }
 
-/** One 18dp curated drawable inside a [BubbleAction]. */
+/** One 16dp curated drawable inside a [BubbleAction]. */
 @Composable
 internal fun BubbleIcon(painter: androidx.compose.ui.graphics.painter.Painter) {
     Icon(
         painter,
         contentDescription = null,
-        modifier = Modifier.size(18.dp).clearAndSetSemantics {},
+        modifier = Modifier.size(16.dp).clearAndSetSemantics {},
     )
 }
 
@@ -847,8 +868,9 @@ internal enum class BubbleTone { Neutral, Primary, Tonal, Destructive }
 
 /**
  * One labelled icon in the panel: an icon beside the word it stands for so a
- * narrow phone gets readable labels instead of four cramped columns. 48 dp
- * minimum height keeps it a thumb target; the label is the accessibility name.
+ * narrow phone gets readable labels instead of four cramped columns. At least
+ * 48 dp in both dimensions keeps it a thumb target; the label wraps rather
+ * than truncating and is the accessibility name.
  */
 @Composable
 internal fun BubbleAction(
@@ -890,7 +912,10 @@ internal fun BubbleAction(
     Surface(
         onClick = onClick,
         modifier = modifier
-            .heightIn(min = 48.dp)
+            .sizeIn(
+                minWidth = BUBBLE_TOUCH_TARGET_DP.dp,
+                minHeight = BUBBLE_TOUCH_TARGET_DP.dp,
+            )
             .semantics { selected = active },
         enabled = enabled,
         shape = MaterialTheme.shapes.large,
@@ -900,12 +925,15 @@ internal fun BubbleAction(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 8.dp),
+                .padding(
+                    horizontal = BUBBLE_ACTION_HORIZONTAL_PADDING_DP.dp,
+                    vertical = BUBBLE_ACTION_VERTICAL_PADDING_DP.dp,
+                ),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             // The icon is decoration; the label beside it names the action.
             icon()
-            Spacer(Modifier.width(6.dp))
+            Spacer(Modifier.width(4.dp))
             Text(
                 label,
                 style = MaterialTheme.typography.labelMedium,

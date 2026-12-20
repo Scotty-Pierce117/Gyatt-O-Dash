@@ -154,16 +154,66 @@ class GaugeEditorUsabilityTest {
 
     @Test
     fun `bubble actions stack to one column on narrow panels or large fonts`() {
-        assertEquals(2, bubbleActionColumns(contentWidthDp = 280f, fontScale = 1f))
-        assertEquals(2, bubbleActionColumns(contentWidthDp = 250f, fontScale = 1.3f))
-        // Panel width minus its 20 dp horizontal padding is the content width.
-        assertEquals(2, bubbleActionColumns(contentWidthDp = 300f - 20f, fontScale = 1f))
-        assertEquals(1, bubbleActionColumns(contentWidthDp = 249f, fontScale = 1f))
-        assertEquals(1, bubbleActionColumns(contentWidthDp = 269f - 20f, fontScale = 1f))
+        // The compact contract: at 240 dp content width, paired actions sit side
+        // by side through the 1.3 font-scale breakpoint and stack beyond it.
+        assertEquals(2, bubbleActionColumns(contentWidthDp = 240f, fontScale = 1f))
+        assertEquals(2, bubbleActionColumns(contentWidthDp = 240f, fontScale = 1.3f))
+        assertEquals(1, bubbleActionColumns(contentWidthDp = 240f, fontScale = 1.3001f))
+        assertEquals(1, bubbleActionColumns(contentWidthDp = 240f, fontScale = 1.5f))
+        assertEquals(1, bubbleActionColumns(contentWidthDp = 240f, fontScale = 2f))
+        // The 240 dp preferred panel leaves 224 dp of content after the 8 dp
+        // outer padding on each side: two columns at normal/1.3 font, one above.
+        assertEquals(
+            2,
+            bubbleActionColumns(contentWidthDp = editBubblePanelContentWidthDp(240f), fontScale = 1f),
+        )
+        assertEquals(
+            2,
+            bubbleActionColumns(contentWidthDp = editBubblePanelContentWidthDp(240f), fontScale = 1.3f),
+        )
+        assertEquals(
+            1,
+            bubbleActionColumns(contentWidthDp = editBubblePanelContentWidthDp(240f), fontScale = 1.3001f),
+        )
+        // Below the 200 dp content threshold (including the 180 dp minimum
+        // panel's 164 dp) pairs stack full-width.
+        assertEquals(2, bubbleActionColumns(contentWidthDp = 200f, fontScale = 1f))
+        assertEquals(1, bubbleActionColumns(contentWidthDp = 199.99f, fontScale = 1f))
         assertEquals(1, bubbleActionColumns(contentWidthDp = 160f, fontScale = 1f))
-        assertEquals(1, bubbleActionColumns(contentWidthDp = 280f, fontScale = 1.5f))
-        assertEquals(1, bubbleActionColumns(contentWidthDp = 280f, fontScale = 2f))
-        assertEquals(1, bubbleActionColumns(contentWidthDp = 250f, fontScale = 1.3001f))
+        assertEquals(
+            1,
+            bubbleActionColumns(contentWidthDp = editBubblePanelContentWidthDp(180f), fontScale = 1f),
+        )
+    }
+
+    @Test
+    fun `compact edit bubble panel metrics keep preferred width min floor and available clamp`() {
+        assertEquals(240f, BUBBLE_PANEL_PREFERRED_WIDTH_DP)
+        assertEquals(180f, BUBBLE_PANEL_MIN_WIDTH_DP)
+        assertEquals(48f, BUBBLE_TOUCH_TARGET_DP)
+        assertEquals(8f, BUBBLE_PANEL_PADDING_DP)
+        assertEquals(4f, BUBBLE_PANEL_GAP_DP)
+        assertEquals(4f, BUBBLE_ACTION_GAP_DP)
+
+        // Roomy windows stop at the ~240 dp preferred width.
+        assertEquals(240f, editBubblePanelWidthDp(availableDp = 500f), 0f)
+        assertEquals(240f, editBubblePanelWidthDp(availableDp = 240f), 0f)
+        // Narrower rooms shrink the panel to the exact available width.
+        assertEquals(220f, editBubblePanelWidthDp(availableDp = 220f), 0f)
+        assertEquals(180f, editBubblePanelWidthDp(availableDp = 180f), 0f)
+        // A tiny/split-screen room below the nominal floor still shrinks the
+        // panel instead of clipping it off-edge (E-11).
+        assertEquals(120f, editBubblePanelWidthDp(availableDp = 120f), 0f)
+        assertEquals(1f, editBubblePanelWidthDp(availableDp = 0f), 0f)
+        assertEquals(1f, editBubblePanelWidthDp(availableDp = -50f), 0f)
+        // A preferred width below the floor is lifted to the floor.
+        assertEquals(180f, editBubblePanelWidthDp(availableDp = 500f, preferredDp = 100f), 0f)
+
+        // Compact outer padding: 240 dp panel -> 224 dp content, 180 dp -> 164 dp.
+        assertEquals(224f, editBubblePanelContentWidthDp(240f), 0f)
+        assertEquals(164f, editBubblePanelContentWidthDp(180f), 0f)
+        assertEquals(0f, editBubblePanelContentWidthDp(8f), 0f)
+        assertEquals(0f, editBubblePanelContentWidthDp(0f), 0f)
     }
 
     // -- E-01/E-11 Edit bubble IME-aware panel bounds -------------------------

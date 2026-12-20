@@ -1,5 +1,12 @@
 package dev.gyattodash.app
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -9,6 +16,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -35,8 +43,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.TextFieldValue
@@ -132,44 +145,113 @@ private fun BubblePageHeader(
     onBack: () -> Unit,
     note: String? = null,
 ) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        IconButton(onClick = onBack) {
-            Icon(
-                Icons.AutoMirrored.Filled.ArrowBack,
-                contentDescription = "Back",
-            )
-        }
-        Column(
-            modifier = Modifier
-                .weight(1f)
-                .padding(end = 4.dp),
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(
-                title,
-                style = MaterialTheme.typography.titleMedium,
-            )
-            note?.let { message ->
-                Text(
-                    message,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+            // A 48 dp touch target carrying a compact back icon; it stays the
+            // only header control so the header reads as one compact line.
+            IconButton(
+                onClick = onBack,
+                modifier = Modifier.size(BUBBLE_TOUCH_TARGET_DP.dp),
+            ) {
+                Icon(
+                    Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = "Back",
+                    modifier = Modifier.size(20.dp),
                 )
             }
+            Text(
+                title,
+                style = MaterialTheme.typography.titleSmall,
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(end = 4.dp),
+            )
         }
+        note?.let { message -> BubbleCaption(message) }
     }
 }
 
 @Composable
-private fun BubbleSection(title: String) {
-    Text(
-        title,
-        modifier = Modifier.padding(start = 4.dp, top = 2.dp),
-        style = MaterialTheme.typography.labelLarge,
-        color = MaterialTheme.colorScheme.primary,
+private fun BubbleSectionHeader(
+    title: String,
+    expanded: Boolean,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = BUBBLE_TOUCH_TARGET_DP.dp)
+            .clip(MaterialTheme.shapes.medium)
+            .clickable(
+                onClickLabel = if (expanded) "Collapse $title" else "Expand $title",
+                role = Role.Button,
+                onClick = onClick,
+            )
+            .semantics {
+                stateDescription = if (expanded) "Expanded" else "Collapsed"
+            }
+            .padding(horizontal = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            title,
+            modifier = Modifier.weight(1f),
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.primary,
+        )
+        Icon(
+            if (expanded) {
+                Icons.Filled.KeyboardArrowUp
+            } else {
+                Icons.Filled.KeyboardArrowDown
+            },
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier
+                .size(20.dp)
+                .clearAndSetSemantics {},
+        )
+    }
+}
+
+/**
+ * One collapsible section on a selection-driven page: a 48 dp header with a
+ * chevron and expanded/collapsed state semantics, and an animated body whose
+ * actions stay grouped with the panel's compact gap.
+ */
+@Composable
+private fun CollapsibleBubbleSection(
+    page: EditBubblePage,
+    section: BubbleSectionId,
+    sectionState: BubbleSectionState,
+    onToggleSection: (EditBubblePage, BubbleSectionId) -> Unit,
+    content: @Composable () -> Unit,
+) {
+    val expanded = sectionState.isExpanded(page, section)
+    BubbleSectionHeader(
+        title = section.title,
+        expanded = expanded,
+        onClick = { onToggleSection(page, section) },
     )
+    AnimatedVisibility(
+        visible = expanded,
+        enter = fadeIn(tween(durationMillis = 160)) + expandVertically(
+            animationSpec = tween(durationMillis = 180),
+        ),
+        exit = fadeOut(tween(durationMillis = 100)) + shrinkVertically(
+            animationSpec = tween(durationMillis = 140),
+        ),
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(BUBBLE_PANEL_GAP_DP.dp),
+        ) {
+            content()
+        }
+    }
 }
 
 @Composable
@@ -263,13 +345,12 @@ private fun ZOrderActions(
 }
 
 @Composable
-private fun AttributesSection(
+private fun CopyPasteSectionContent(
     ui: EditBubbleUi,
     actions: EditBubbleActions,
 ) {
     // The section is "Copy & paste"; the separate Attributes button on the
     // Gauge actions page still opens the gauge editor (E-05, GLOSSARY term).
-    BubbleSection("Copy & paste")
     BubbleActionPair(
         first = { actionModifier ->
             BubbleAction(
@@ -296,8 +377,7 @@ private fun AttributesSection(
 }
 
 @Composable
-private fun ClipboardSection(ui: EditBubbleUi, actions: EditBubbleActions) {
-    BubbleSection("Clipboard")
+private fun ClipboardSectionContent(ui: EditBubbleUi, actions: EditBubbleActions) {
     BubbleActionPair(
         first = { actionModifier ->
             BubbleAction(
@@ -335,18 +415,16 @@ private fun ClipboardSection(ui: EditBubbleUi, actions: EditBubbleActions) {
 }
 
 @Composable
-private fun ArrangeSection(ui: EditBubbleUi, actions: EditBubbleActions) {
-    BubbleSection("Arrange")
+private fun ArrangeSectionContent(ui: EditBubbleUi, actions: EditBubbleActions) {
     ZOrderActions(ui, actions)
 }
 
 @Composable
-private fun PlacementSection(
+private fun PlacementSectionContent(
     ui: EditBubbleUi,
     actions: EditBubbleActions,
     showResetOverrides: Boolean,
 ) {
-    BubbleSection("Placement")
     BubbleActionPair(
         first = { actionModifier -> LockAction(ui, actions, actionModifier) },
         second = { actionModifier -> SnapAction(ui, actions, actionModifier) },
@@ -362,62 +440,24 @@ private fun PlacementSection(
 }
 
 @Composable
-internal fun GaugeActionsBubblePage(ui: EditBubbleUi, actions: EditBubbleActions) {
-    BubblePageHeader(
-        title = ui.anchorName?.let { "Editing $it" } ?: "Gauge actions",
-        onBack = actions.onBack,
-        note = ui.note,
-    )
-
-    BubbleSection("Gauge")
-    BubbleActionPair(
-        first = { actionModifier ->
-            BubbleAction(
-                label = "Attributes",
-                onClick = actions.onAttributes,
-                modifier = actionModifier,
-            ) { BubbleIcon(painterResource(R.drawable.ic_tune)) }
-        },
-        second = { actionModifier ->
-            BubbleAction(
-                label = "Transform",
-                onClick = actions.onTransform,
-                modifier = actionModifier,
-            ) { BubbleIcon(painterResource(R.drawable.ic_aspect)) }
-        },
-    )
-
-    AttributesSection(ui, actions)
-    ClipboardSection(ui, actions)
-    ArrangeSection(ui, actions)
-    PlacementSection(ui, actions, showResetOverrides = true)
-}
-
-@Composable
-internal fun SelectionBubblePage(ui: EditBubbleUi, actions: EditBubbleActions) {
-    BubblePageHeader(
-        title = "${ui.selectionCount} selected · anchor ${ui.anchorName ?: "gauge"}",
-        onBack = actions.onBack,
-        note = ui.note,
-    )
-
-    BubbleSection("Align & group")
-    var alignOpen by remember { mutableStateOf(false) }
-    LaunchedEffect(ui.selectionCount, ui.canAlignToAnchor) {
-        if (!ui.canAlignToAnchor) alignOpen = false
-    }
+private fun AlignGroupSectionContent(
+    ui: EditBubbleUi,
+    actions: EditBubbleActions,
+    alignOpen: Boolean,
+    onAlignOpenChange: (Boolean) -> Unit,
+) {
     Box(modifier = Modifier.fillMaxWidth()) {
         BubbleAction(
             label = "Align",
             enabled = ui.canAlignToAnchor,
             active = alignOpen,
-            onClick = { alignOpen = true },
+            onClick = { onAlignOpenChange(true) },
             tone = BubbleTone.Tonal,
             modifier = Modifier.fillMaxWidth(),
         ) { BubbleIcon(painterResource(R.drawable.ic_align)) }
         DropdownMenu(
             expanded = alignOpen && ui.canAlignToAnchor,
-            onDismissRequest = { alignOpen = false },
+            onDismissRequest = { onAlignOpenChange(false) },
         ) {
             AnchorAlignCommand.entries.forEach { command ->
                 BubbleMenuItem(
@@ -425,7 +465,7 @@ internal fun SelectionBubblePage(ui: EditBubbleUi, actions: EditBubbleActions) {
                     enabled = ui.canAlignToAnchor,
                     onClick = {
                         actions.onAlignToAnchor(command)
-                        alignOpen = false
+                        onAlignOpenChange(false)
                     },
                 )
             }
@@ -435,7 +475,7 @@ internal fun SelectionBubblePage(ui: EditBubbleUi, actions: EditBubbleActions) {
                 enabled = ui.canDistribute,
                 onClick = {
                     actions.onDistribute(true)
-                    alignOpen = false
+                    onAlignOpenChange(false)
                 },
             )
             BubbleMenuItem(
@@ -443,7 +483,7 @@ internal fun SelectionBubblePage(ui: EditBubbleUi, actions: EditBubbleActions) {
                 enabled = ui.canDistribute,
                 onClick = {
                     actions.onDistribute(false)
-                    alignOpen = false
+                    onAlignOpenChange(false)
                 },
             )
             HorizontalDivider()
@@ -453,7 +493,7 @@ internal fun SelectionBubblePage(ui: EditBubbleUi, actions: EditBubbleActions) {
                     enabled = ui.canMatchSize,
                     onClick = {
                         actions.onMatchSize(match)
-                        alignOpen = false
+                        onAlignOpenChange(false)
                     },
                 )
             }
@@ -479,11 +519,148 @@ internal fun SelectionBubblePage(ui: EditBubbleUi, actions: EditBubbleActions) {
     )
     if (ui.selectionLocked) BubbleCaption(LOCKED_SELECTION_CAPTION)
     groupCaption(ui.groupState)?.let { BubbleCaption(it) }
+}
 
-    ClipboardSection(ui, actions)
-    AttributesSection(ui, actions)
-    ArrangeSection(ui, actions)
-    PlacementSection(ui, actions, showResetOverrides = false)
+@Composable
+internal fun GaugeActionsBubblePage(
+    ui: EditBubbleUi,
+    actions: EditBubbleActions,
+    sectionState: BubbleSectionState,
+    onToggleSection: (EditBubblePage, BubbleSectionId) -> Unit,
+) {
+    BubblePageHeader(
+        title = ui.anchorName?.let { "Editing $it" } ?: "Gauge actions",
+        onBack = actions.onBack,
+        note = ui.note,
+    )
+
+    CollapsibleBubbleSection(
+        page = EditBubblePage.GaugeActions,
+        section = BubbleSectionId.Gauge,
+        sectionState = sectionState,
+        onToggleSection = onToggleSection,
+    ) {
+        BubbleActionPair(
+            first = { actionModifier ->
+                BubbleAction(
+                    label = "Attributes",
+                    onClick = actions.onAttributes,
+                    modifier = actionModifier,
+                ) { BubbleIcon(painterResource(R.drawable.ic_tune)) }
+            },
+            second = { actionModifier ->
+                BubbleAction(
+                    label = "Transform",
+                    onClick = actions.onTransform,
+                    modifier = actionModifier,
+                ) { BubbleIcon(painterResource(R.drawable.ic_aspect)) }
+            },
+        )
+    }
+
+    CollapsibleBubbleSection(
+        page = EditBubblePage.GaugeActions,
+        section = BubbleSectionId.CopyPaste,
+        sectionState = sectionState,
+        onToggleSection = onToggleSection,
+    ) {
+        CopyPasteSectionContent(ui, actions)
+    }
+
+    CollapsibleBubbleSection(
+        page = EditBubblePage.GaugeActions,
+        section = BubbleSectionId.Clipboard,
+        sectionState = sectionState,
+        onToggleSection = onToggleSection,
+    ) {
+        ClipboardSectionContent(ui, actions)
+    }
+
+    CollapsibleBubbleSection(
+        page = EditBubblePage.GaugeActions,
+        section = BubbleSectionId.Arrange,
+        sectionState = sectionState,
+        onToggleSection = onToggleSection,
+    ) {
+        ArrangeSectionContent(ui, actions)
+    }
+
+    CollapsibleBubbleSection(
+        page = EditBubblePage.GaugeActions,
+        section = BubbleSectionId.Placement,
+        sectionState = sectionState,
+        onToggleSection = onToggleSection,
+    ) {
+        PlacementSectionContent(ui, actions, showResetOverrides = true)
+    }
+}
+
+@Composable
+internal fun SelectionBubblePage(
+    ui: EditBubbleUi,
+    actions: EditBubbleActions,
+    sectionState: BubbleSectionState,
+    onToggleSection: (EditBubblePage, BubbleSectionId) -> Unit,
+) {
+    BubblePageHeader(
+        title = "${ui.selectionCount} selected · anchor ${ui.anchorName ?: "gauge"}",
+        onBack = actions.onBack,
+        note = ui.note,
+    )
+    var alignOpen by remember { mutableStateOf(false) }
+    LaunchedEffect(ui.selectionCount, ui.canAlignToAnchor) {
+        if (!ui.canAlignToAnchor) alignOpen = false
+    }
+
+    CollapsibleBubbleSection(
+        page = EditBubblePage.Selection,
+        section = BubbleSectionId.AlignGroup,
+        sectionState = sectionState,
+        onToggleSection = onToggleSection,
+    ) {
+        AlignGroupSectionContent(
+            ui = ui,
+            actions = actions,
+            alignOpen = alignOpen,
+            onAlignOpenChange = { alignOpen = it },
+        )
+    }
+
+    CollapsibleBubbleSection(
+        page = EditBubblePage.Selection,
+        section = BubbleSectionId.Clipboard,
+        sectionState = sectionState,
+        onToggleSection = onToggleSection,
+    ) {
+        ClipboardSectionContent(ui, actions)
+    }
+
+    CollapsibleBubbleSection(
+        page = EditBubblePage.Selection,
+        section = BubbleSectionId.CopyPaste,
+        sectionState = sectionState,
+        onToggleSection = onToggleSection,
+    ) {
+        CopyPasteSectionContent(ui, actions)
+    }
+
+    CollapsibleBubbleSection(
+        page = EditBubblePage.Selection,
+        section = BubbleSectionId.Arrange,
+        sectionState = sectionState,
+        onToggleSection = onToggleSection,
+    ) {
+        ArrangeSectionContent(ui, actions)
+    }
+
+    CollapsibleBubbleSection(
+        page = EditBubblePage.Selection,
+        section = BubbleSectionId.Placement,
+        sectionState = sectionState,
+        onToggleSection = onToggleSection,
+    ) {
+        PlacementSectionContent(ui, actions, showResetOverrides = false)
+    }
 }
 
 @Composable
@@ -550,20 +727,20 @@ internal fun TransformBubblePage(ui: EditBubbleUi, actions: EditBubbleActions) {
     if (twoColumn) {
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            horizontalArrangement = Arrangement.spacedBy(BUBBLE_ACTION_GAP_DP.dp),
         ) {
             PercentField("X %", xField.text, editable, Modifier.weight(1f)) { onEdit(xField, it) }
             PercentField("Y %", yField.text, editable, Modifier.weight(1f)) { onEdit(yField, it) }
         }
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            horizontalArrangement = Arrangement.spacedBy(BUBBLE_ACTION_GAP_DP.dp),
         ) {
             PercentField("W %", wField.text, editable, Modifier.weight(1f)) { onEdit(wField, it) }
             PercentField("H %", hField.text, editable, Modifier.weight(1f)) { onEdit(hField, it) }
         }
     } else {
-        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(BUBBLE_ACTION_GAP_DP.dp)) {
             PercentField("X %", xField.text, editable, Modifier.fillMaxWidth()) { onEdit(xField, it) }
             PercentField("Y %", yField.text, editable, Modifier.fillMaxWidth()) { onEdit(yField, it) }
             PercentField("W %", wField.text, editable, Modifier.fillMaxWidth()) { onEdit(wField, it) }
@@ -634,8 +811,8 @@ internal fun TransformBubblePage(ui: EditBubbleUi, actions: EditBubbleActions) {
     )
     FlowRow(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
-        verticalArrangement = Arrangement.spacedBy(5.dp),
+        horizontalArrangement = Arrangement.spacedBy(BUBBLE_ACTION_GAP_DP.dp),
+        verticalArrangement = Arrangement.spacedBy(BUBBLE_ACTION_GAP_DP.dp),
     ) {
         AspectMode.entries.forEach { mode ->
             FilterChip(
