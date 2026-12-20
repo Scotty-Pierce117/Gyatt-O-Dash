@@ -521,14 +521,10 @@ internal fun TransformBubblePage(ui: EditBubbleUi, actions: EditBubbleActions) {
     )
     val current = ui.transformRect
     val editable = current != null && !ui.anchorLocked
-    var xText by remember { mutableStateOf("") }
-    var yText by remember { mutableStateOf("") }
-    var wText by remember { mutableStateOf("") }
-    var hText by remember { mutableStateOf("") }
-    var xDirty by remember { mutableStateOf(false) }
-    var yDirty by remember { mutableStateOf(false) }
-    var wDirty by remember { mutableStateOf(false) }
-    var hDirty by remember { mutableStateOf(false) }
+    val xField = remember { TransformFieldState() }
+    val yField = remember { TransformFieldState() }
+    val wField = remember { TransformFieldState() }
+    val hField = remember { TransformFieldState() }
     var error by remember { mutableStateOf<String?>(null) }
     var applied by remember { mutableStateOf(false) }
 
@@ -537,51 +533,41 @@ internal fun TransformBubblePage(ui: EditBubbleUi, actions: EditBubbleActions) {
         error = null
     }
     LaunchedEffect(ui.anchorKey, current) {
-        if (current != null) {
-            val percent = EditGeometry.toPercent(current)
-            xText = EditTransform.formatDisplay(percent.x)
-            yText = EditTransform.formatDisplay(percent.y)
-            wText = EditTransform.formatDisplay(percent.w)
-            hText = EditTransform.formatDisplay(percent.h)
-        } else {
-            xText = ""
-            yText = ""
-            wText = ""
-            hText = ""
-        }
-        xDirty = false
-        yDirty = false
-        wDirty = false
-        hDirty = false
+        val percent = current?.let { EditGeometry.toPercent(it) }
+        xField.reset(percent?.let { EditTransform.formatDisplay(it.x) } ?: "")
+        yField.reset(percent?.let { EditTransform.formatDisplay(it.y) } ?: "")
+        wField.reset(percent?.let { EditTransform.formatDisplay(it.w) } ?: "")
+        hField.reset(percent?.let { EditTransform.formatDisplay(it.h) } ?: "")
         error = null
     }
 
     val twoColumn = LocalBubbleTwoColumn.current
-    val onEditX: (String) -> Unit = { xText = it; xDirty = true; error = null; applied = false }
-    val onEditY: (String) -> Unit = { yText = it; yDirty = true; error = null; applied = false }
-    val onEditW: (String) -> Unit = { wText = it; wDirty = true; error = null; applied = false }
-    val onEditH: (String) -> Unit = { hText = it; hDirty = true; error = null; applied = false }
+    val onEdit: (TransformFieldState, String) -> Unit = { field, value ->
+        field.edit(value)
+        error = null
+        applied = false
+    }
     if (twoColumn) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(5.dp),
         ) {
-            PercentField("X %", xText, editable, Modifier.weight(1f), onEditX)
-            PercentField("Y %", yText, editable, Modifier.weight(1f), onEditY)
+            PercentField("X %", xField.text, editable, Modifier.weight(1f)) { onEdit(xField, it) }
+            PercentField("Y %", yField.text, editable, Modifier.weight(1f)) { onEdit(yField, it) }
         }
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(5.dp),
         ) {
-            PercentField("W %", wText, editable, Modifier.weight(1f), onEditW)
-            PercentField("H %", hText, editable, Modifier.weight(1f), onEditH)
+            PercentField("W %", wField.text, editable, Modifier.weight(1f)) { onEdit(wField, it) }
+            PercentField("H %", hField.text, editable, Modifier.weight(1f)) { onEdit(hField, it) }
         }
     } else {
         Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-            PercentField("X %", xText, editable, Modifier.fillMaxWidth(), onEditX)
-            PercentField("Y %", yText, editable, Modifier.fillMaxWidth(), onEditY)
-            PercentField("W %", wText, editable, Modifier.fillMaxWidth(), onEditW)
-            PercentField("H %", hText, editable, Modifier.fillMaxWidth(), onEditH)
+            PercentField("X %", xField.text, editable, Modifier.fillMaxWidth()) { onEdit(xField, it) }
+            PercentField("Y %", yField.text, editable, Modifier.fillMaxWidth()) { onEdit(yField, it) }
+            PercentField("W %", wField.text, editable, Modifier.fillMaxWidth()) { onEdit(wField, it) }
+            PercentField("H %", hField.text, editable, Modifier.fillMaxWidth()) { onEdit(hField, it) }
         }
     }
     error?.let { message ->
@@ -608,10 +594,10 @@ internal fun TransformBubblePage(ui: EditBubbleUi, actions: EditBubbleActions) {
             when (
                 val outcome = EditTransform.apply(
                     current = rect,
-                    xText = if (xDirty) xText else "",
-                    yText = if (yDirty) yText else "",
-                    wText = if (wDirty) wText else "",
-                    hText = if (hDirty) hText else "",
+                    xText = xField.submitted(),
+                    yText = yField.submitted(),
+                    wText = wField.submitted(),
+                    hText = hField.submitted(),
                     snap = ui.snapOn,
                 )
             ) {
@@ -661,6 +647,28 @@ internal fun TransformBubblePage(ui: EditBubbleUi, actions: EditBubbleActions) {
     }
 
     SnapAction(ui, actions, Modifier.fillMaxWidth())
+}
+
+/**
+ * One Transform page field's draft: its text and whether the user edited it.
+ * [submitted] blanks an untouched field so Apply keeps the exact stored value
+ * (E-06) while an edited field (even cleared) sends its typed text.
+ */
+private class TransformFieldState {
+    var text by mutableStateOf("")
+    var dirty by mutableStateOf(false)
+
+    fun reset(value: String) {
+        text = value
+        dirty = false
+    }
+
+    fun edit(value: String) {
+        text = value
+        dirty = true
+    }
+
+    fun submitted(): String = if (dirty) text else ""
 }
 
 @Composable

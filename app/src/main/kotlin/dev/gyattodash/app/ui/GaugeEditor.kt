@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -43,6 +44,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
@@ -55,6 +57,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -321,8 +324,8 @@ internal fun GaugeEditorSheet(
     var resetConfirm by rememberSaveable { mutableStateOf(false) }
 
     fun apply() {
-        val min = parseNumber(minText)
-        val max = parseNumber(maxText)
+        val min = EditTransform.parse(minText)
+        val max = EditTransform.parse(maxText)
         if (min == null || max == null) {
             localError = "A range needs both a minimum and a maximum."
             return
@@ -355,8 +358,13 @@ internal fun GaugeEditorSheet(
             val navMode = sectionNavModeFor(compactSheet)
             val fillerHeight = maxHeight * 0.75f
             var sectionMenuOpen by remember { mutableStateOf(false) }
-            val moreChips by remember(chipListState) {
-                derivedStateOf { chipListState.canScrollForward }
+            val chipCues by remember(chipListState) {
+                derivedStateOf {
+                    sectionChipCues(
+                        canScrollBackward = chipListState.canScrollBackward,
+                        canScrollForward = chipListState.canScrollForward,
+                    )
+                }
             }
             LaunchedEffect(activeSection, layout.sections, navMode) {
                 if (navMode == SectionNavMode.Chips && layout.sections.isNotEmpty()) {
@@ -457,11 +465,31 @@ internal fun GaugeEditorSheet(
                 }
 
                 if (navMode == SectionNavMode.Chips && layout.sections.isNotEmpty()) {
-                    Box(modifier = Modifier.fillMaxWidth()) {
+                    // Non-covering overflow cues (G-06): the chip strip is
+                    // weighted between two fixed side slots that only draw a
+                    // chevron when the list can scroll in that direction, so a
+                    // cue never paints over a chip label.
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            modifier = Modifier.width(28.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (chipCues.back) {
+                                Icon(
+                                    Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+                                    contentDescription = "Previous sections",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                        }
                         LazyRow(
                             state = chipListState,
-                            modifier = Modifier.fillMaxWidth(),
-                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+                            modifier = Modifier.weight(1f),
+                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             layout.sections.forEachIndexed { index, section ->
@@ -479,13 +507,11 @@ internal fun GaugeEditorSheet(
                                 }
                             }
                         }
-                        if (moreChips) {
-                            Box(
-                                modifier = Modifier
-                                    .align(Alignment.CenterEnd)
-                                    .background(MaterialTheme.colorScheme.surfaceContainerLow)
-                                    .padding(horizontal = 2.dp),
-                            ) {
+                        Box(
+                            modifier = Modifier.width(28.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (chipCues.forward) {
                                 Icon(
                                     Icons.AutoMirrored.Filled.KeyboardArrowRight,
                                     contentDescription = "More sections",
@@ -582,35 +608,29 @@ internal fun GaugeEditorSheet(
                                             Spacer(Modifier.height(4.dp))
                                             AdaptiveFieldPair(
                                                 first = { fieldModifier ->
-                                                    OutlinedTextField(
+                                                    NumericField(
                                                         value = minText,
                                                         onValueChange = {
                                                             minText = it
                                                             localError = null
                                                         },
+                                                        label = "Min",
                                                         modifier = fieldModifier,
-                                                        singleLine = true,
                                                         isError = localError != null,
-                                                        label = { Text("Min") },
-                                                        keyboardOptions = KeyboardOptions(
-                                                            keyboardType = KeyboardType.Decimal,
-                                                        ),
+                                                        allowNegative = true,
                                                     )
                                                 },
                                                 second = { fieldModifier ->
-                                                    OutlinedTextField(
+                                                    NumericField(
                                                         value = maxText,
                                                         onValueChange = {
                                                             maxText = it
                                                             localError = null
                                                         },
+                                                        label = "Max",
                                                         modifier = fieldModifier,
-                                                        singleLine = true,
                                                         isError = localError != null,
-                                                        label = { Text("Max") },
-                                                        keyboardOptions = KeyboardOptions(
-                                                            keyboardType = KeyboardType.Decimal,
-                                                        ),
+                                                        allowNegative = true,
                                                     )
                                                 },
                                             )
@@ -995,6 +1015,8 @@ private fun CaptionWithInfo(
  * Two fields side by side in equal weighted columns when the row is wide and
  * the font scale is moderate; stacked full-width otherwise (G-09/G-14). A
  * narrow window therefore keeps full-width fields instead of a half-empty row.
+ * Paired fields share the row's intrinsic height so differing supporting copy
+ * never leaves one field visibly shorter than the other (G-14).
  */
 @Composable
 private fun AdaptiveFieldPair(
@@ -1010,12 +1032,14 @@ private fun AdaptiveFieldPair(
         ) >= 2
         if (twoColumns) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(IntrinsicSize.Min),
                 horizontalArrangement = Arrangement.spacedBy(spacing),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                first(Modifier.weight(1f))
-                second(Modifier.weight(1f))
+                first(Modifier.weight(1f).fillMaxHeight())
+                second(Modifier.weight(1f).fillMaxHeight())
             }
         } else {
             Column(verticalArrangement = Arrangement.spacedBy(spacing)) {
@@ -1026,27 +1050,105 @@ private fun AdaptiveFieldPair(
     }
 }
 
+/**
+ * Shared numeric text field (G-21): keeps the numeric keypad and comma/dot
+ * parsing, and for a model field that accepts negatives ([allowNegative]) adds
+ * a compact trailing ± toggle that flips the sign of the current text. Some
+ * IMEs omit `-` from the numeric keypad, so the toggle is the guaranteed signed
+ * affordance. Its 48 dp icon button preserves the field's touch target.
+ */
 @Composable
-private fun BoundaryField(
-    label: String,
+private fun NumericField(
     value: String,
-    onChange: (String) -> Unit,
-    modifier: Modifier,
+    onValueChange: (String) -> Unit,
+    label: String,
+    modifier: Modifier = Modifier,
+    isError: Boolean = false,
+    supportingText: String? = null,
+    placeholder: String? = null,
+    allowNegative: Boolean = false,
+    keyboardType: KeyboardType = KeyboardType.Decimal,
 ) {
     OutlinedTextField(
         value = value,
-        onValueChange = onChange,
+        onValueChange = onValueChange,
         modifier = modifier,
         singleLine = true,
+        isError = isError,
         label = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+        placeholder = placeholder?.let { hint -> { Text(hint) } },
+        supportingText = supportingText?.let { copy -> { Text(copy) } },
+        keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
+        trailingIcon = if (allowNegative) {
+            {
+                IconButton(
+                    onClick = { onValueChange(EditTransform.toggleSign(value)) },
+                    modifier = Modifier
+                        .size(48.dp)
+                        .semantics { contentDescription = "Toggle sign" },
+                ) {
+                    Text(
+                        "±",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = if (isError) {
+                            MaterialTheme.colorScheme.error
+                        } else {
+                            MaterialTheme.colorScheme.primary
+                        },
+                    )
+                }
+            }
+        } else {
+            null
+        },
+    )
+}
+
+/** One boundary field's label, draft text, signedness and change callback (shared data-clump type). */
+internal data class BoundaryFieldInput(
+    val label: String,
+    val value: String,
+    val onChange: (String) -> Unit,
+    val allowNegative: Boolean = false,
+)
+
+/**
+ * Builds the four boundary fields in model order from a boundary-token to
+ * draft-text map, routing each edit back by its token. Shared by the
+ * threshold, group-jitter and group-create forms so their labels and order
+ * cannot drift apart.
+ */
+internal fun boundaryFieldInputs(
+    values: Map<String, String>,
+    allowNegative: Boolean,
+    onChange: (boundary: String, text: String) -> Unit,
+): List<BoundaryFieldInput> = Thresholds.BOUNDARIES.map { boundary ->
+    BoundaryFieldInput(
+        label = stateLabel(boundary),
+        value = values[boundary].orEmpty(),
+        onChange = { text -> onChange(boundary, text) },
+        allowNegative = allowNegative,
+    )
+}
+
+@Composable
+private fun BoundaryField(
+    field: BoundaryFieldInput,
+    modifier: Modifier,
+) {
+    NumericField(
+        value = field.value,
+        onValueChange = field.onChange,
+        label = field.label,
+        modifier = modifier,
+        allowNegative = field.allowNegative,
     )
 }
 
 /** Four boundary fields as an adaptive two-column grid (weighted) or one full-width column. */
 @Composable
 private fun BoundaryFieldGrid(
-    fields: List<Triple<String, String, (String) -> Unit>>,
+    fields: List<BoundaryFieldInput>,
     modifier: Modifier = Modifier,
 ) {
     BoxWithConstraints(modifier.fillMaxWidth()) {
@@ -1058,18 +1160,23 @@ private fun BoundaryFieldGrid(
             if (twoColumns) {
                 fields.chunked(2).forEach { pair ->
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(IntrinsicSize.Min),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        pair.forEach { (label, value, onChange) ->
-                            BoundaryField(label, value, onChange, Modifier.weight(1f))
+                        pair.forEach { field ->
+                            BoundaryField(
+                                field,
+                                Modifier.weight(1f).fillMaxHeight(),
+                            )
                         }
                         if (pair.size == 1) Spacer(Modifier.weight(1f))
                     }
                 }
             } else {
-                fields.forEach { (label, value, onChange) ->
-                    BoundaryField(label, value, onChange, Modifier.fillMaxWidth())
+                fields.forEach { field ->
+                    BoundaryField(field, Modifier.fillMaxWidth())
                 }
             }
         }
@@ -1178,32 +1285,32 @@ internal fun GroupEditorSheet(
 
     fun apply() {
         val thresholds = Thresholds.Values(
-            lowCrit = parseNumber(lowCritText),
-            lowWarn = parseNumber(lowWarnText),
-            warn = parseNumber(warnText),
-            crit = parseNumber(critText),
+            lowCrit = EditTransform.parse(lowCritText),
+            lowWarn = EditTransform.parse(lowWarnText),
+            warn = EditTransform.parse(warnText),
+            crit = EditTransform.parse(critText),
         )
         if (listOf(lowCritText, lowWarnText, warnText, critText).any { it.isNotBlank() } &&
             listOf(lowCritText, lowWarnText, warnText, critText).any {
-                it.isNotBlank() && parseNumber(it) == null
+                it.isNotBlank() && EditTransform.parse(it) == null
             }
         ) {
             localError = "Every non-blank threshold must be a number."
             return
         }
         val jitter = mapOf(
-            "low_crit" to parseNumber(jitterLowCrit),
-            "low_warn" to parseNumber(jitterLowWarn),
-            "warn" to parseNumber(jitterWarn),
-            "crit" to parseNumber(jitterCrit),
+            "low_crit" to EditTransform.parse(jitterLowCrit),
+            "low_warn" to EditTransform.parse(jitterLowWarn),
+            "warn" to EditTransform.parse(jitterWarn),
+            "crit" to EditTransform.parse(jitterCrit),
         )
         if (listOf(jitterLowCrit, jitterLowWarn, jitterWarn, jitterCrit)
-                .any { it.isNotBlank() && parseNumber(it) == null }
+                .any { it.isNotBlank() && EditTransform.parse(it) == null }
         ) {
             localError = "Every non-blank jitter must be a number."
             return
         }
-        val fade = parseNumber(fadeText)
+        val fade = EditTransform.parse(fadeText)
         if (fadeText.isNotBlank() && fade == null) {
             localError = "The fade must be a number of milliseconds."
             return
@@ -1335,38 +1442,37 @@ internal fun GroupEditorSheet(
                     )
                     Spacer(Modifier.height(6.dp))
                     BoundaryFieldGrid(
-                        fields = listOf(
-                            Triple("Low critical", jitterLowCrit, { text: String ->
-                                jitterLowCrit = text
+                        fields = boundaryFieldInputs(
+                            values = mapOf(
+                                "low_crit" to jitterLowCrit,
+                                "low_warn" to jitterLowWarn,
+                                "warn" to jitterWarn,
+                                "crit" to jitterCrit,
+                            ),
+                            allowNegative = false,
+                            onChange = { boundary, text ->
+                                when (boundary) {
+                                    "low_crit" -> jitterLowCrit = text
+                                    "low_warn" -> jitterLowWarn = text
+                                    "warn" -> jitterWarn = text
+                                    "crit" -> jitterCrit = text
+                                }
                                 localError = null
-                            }),
-                            Triple("Low warning", jitterLowWarn, { text: String ->
-                                jitterLowWarn = text
-                                localError = null
-                            }),
-                            Triple("Warning", jitterWarn, { text: String ->
-                                jitterWarn = text
-                                localError = null
-                            }),
-                            Triple("Critical", jitterCrit, { text: String ->
-                                jitterCrit = text
-                                localError = null
-                            }),
+                            },
                         ),
                     )
 
                     Spacer(Modifier.height(if (compactSheet) 8.dp else 16.dp))
-                    OutlinedTextField(
+                    NumericField(
                         value = fadeText,
                         onValueChange = {
                             fadeText = it
                             localError = null
                         },
+                        label = "Fade (ms)",
                         modifier = Modifier.fillMaxWidth(),
-                        singleLine = true,
-                        label = { Text("Fade (ms)") },
-                        supportingText = { Text("0 = instant; blank clears the override.") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        supportingText = "0 = instant; blank clears the override.",
+                        keyboardType = KeyboardType.Number,
                     )
 
                     EditorMessage(text = localError ?: message)
@@ -1458,22 +1564,22 @@ private fun ThresholdsSection(
 
     fun apply() {
         val texts = listOf(lowCrit, lowWarn, warn, crit)
-        if (texts.any { it.isNotBlank() && parseNumber(it) == null }) {
+        if (texts.any { it.isNotBlank() && EditTransform.parse(it) == null }) {
             localError = "Every non-blank threshold must be a number."
             return
         }
         val values = Thresholds.Values(
-            lowCrit = parseNumber(lowCrit),
-            lowWarn = parseNumber(lowWarn),
-            warn = parseNumber(warn),
-            crit = parseNumber(crit),
+            lowCrit = EditTransform.parse(lowCrit),
+            lowWarn = EditTransform.parse(lowWarn),
+            warn = EditTransform.parse(warn),
+            crit = EditTransform.parse(crit),
         )
-        val jitterValue = parseNumber(jitter)
+        val jitterValue = EditTransform.parse(jitter)
         if (jitter.isNotBlank() && jitterValue == null) {
             localError = "Jitter must be a number of channel units."
             return
         }
-        val fadeValue = parseNumber(fade)
+        val fadeValue = EditTransform.parse(fade)
         if (fade.isNotBlank() && fadeValue == null) {
             localError = "The fade must be a number of milliseconds."
             return
@@ -1504,31 +1610,28 @@ private fun ThresholdsSection(
     Spacer(Modifier.height(8.dp))
     AdaptiveFieldPair(
         first = { fieldModifier ->
-            OutlinedTextField(
+            NumericField(
                 value = jitter,
                 onValueChange = {
                     jitter = it
                     localError = null
                 },
+                label = "Jitter",
                 modifier = fieldModifier,
-                singleLine = true,
-                label = { Text("Jitter") },
-                supportingText = { Text("Zone-wide") },
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                supportingText = "Zone-wide",
             )
         },
         second = { fieldModifier ->
-            OutlinedTextField(
+            NumericField(
                 value = fade,
                 onValueChange = {
                     fade = it
                     localError = null
                 },
+                label = "Fade (ms)",
                 modifier = fieldModifier,
-                singleLine = true,
-                label = { Text("Fade (ms)") },
-                supportingText = { Text("0 = instant") },
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                supportingText = "0 = instant",
+                keyboardType = KeyboardType.Number,
             )
         },
     )
@@ -1550,23 +1653,18 @@ private fun ThresholdFields(
     onError: (String?) -> Unit,
 ) {
     BoundaryFieldGrid(
-        fields = listOf(
-            Triple("Low critical", lowCrit, { text: String ->
-                onChange("low_crit", text)
+        fields = boundaryFieldInputs(
+            values = mapOf(
+                "low_crit" to lowCrit,
+                "low_warn" to lowWarn,
+                "warn" to warn,
+                "crit" to crit,
+            ),
+            allowNegative = true,
+            onChange = { boundary, text ->
+                onChange(boundary, text)
                 onError(null)
-            }),
-            Triple("Low warning", lowWarn, { text: String ->
-                onChange("low_warn", text)
-                onError(null)
-            }),
-            Triple("Warning", warn, { text: String ->
-                onChange("warn", text)
-                onError(null)
-            }),
-            Triple("Critical", crit, { text: String ->
-                onChange("crit", text)
-                onError(null)
-            }),
+            },
         ),
     )
 }
@@ -1705,29 +1803,29 @@ private fun GroupSection(
 
     fun create() {
         val texts = listOf(lowCrit, lowWarn, warn, crit)
-        if (texts.any { it.isNotBlank() && parseNumber(it) == null }) {
+        if (texts.any { it.isNotBlank() && EditTransform.parse(it) == null }) {
             localError = "Every non-blank threshold must be a number."
             return
         }
         val values = Thresholds.Values(
-            lowCrit = parseNumber(lowCrit),
-            lowWarn = parseNumber(lowWarn),
-            warn = parseNumber(warn),
-            crit = parseNumber(crit),
+            lowCrit = EditTransform.parse(lowCrit),
+            lowWarn = EditTransform.parse(lowWarn),
+            warn = EditTransform.parse(warn),
+            crit = EditTransform.parse(crit),
         )
         val jitter = mapOf(
-            "low_crit" to parseNumber(jitterLowCrit),
-            "low_warn" to parseNumber(jitterLowWarn),
-            "warn" to parseNumber(jitterWarn),
-            "crit" to parseNumber(jitterCrit),
+            "low_crit" to EditTransform.parse(jitterLowCrit),
+            "low_warn" to EditTransform.parse(jitterLowWarn),
+            "warn" to EditTransform.parse(jitterWarn),
+            "crit" to EditTransform.parse(jitterCrit),
         )
         if (listOf(jitterLowCrit, jitterLowWarn, jitterWarn, jitterCrit)
-                .any { it.isNotBlank() && parseNumber(it) == null }
+                .any { it.isNotBlank() && EditTransform.parse(it) == null }
         ) {
             localError = "Every non-blank jitter must be a number."
             return
         }
-        val fadeValue = parseNumber(fade)
+        val fadeValue = EditTransform.parse(fade)
         if (fade.isNotBlank() && fadeValue == null) {
             localError = "The fade must be a number of milliseconds."
             return
@@ -1830,37 +1928,36 @@ private fun GroupSection(
     )
     Spacer(Modifier.height(4.dp))
     BoundaryFieldGrid(
-        fields = listOf(
-            Triple("Low critical", jitterLowCrit, { text: String ->
-                jitterLowCrit = text
+        fields = boundaryFieldInputs(
+            values = mapOf(
+                "low_crit" to jitterLowCrit,
+                "low_warn" to jitterLowWarn,
+                "warn" to jitterWarn,
+                "crit" to jitterCrit,
+            ),
+            allowNegative = false,
+            onChange = { boundary, text ->
+                when (boundary) {
+                    "low_crit" -> jitterLowCrit = text
+                    "low_warn" -> jitterLowWarn = text
+                    "warn" -> jitterWarn = text
+                    "crit" -> jitterCrit = text
+                }
                 localError = null
-            }),
-            Triple("Low warning", jitterLowWarn, { text: String ->
-                jitterLowWarn = text
-                localError = null
-            }),
-            Triple("Warning", jitterWarn, { text: String ->
-                jitterWarn = text
-                localError = null
-            }),
-            Triple("Critical", jitterCrit, { text: String ->
-                jitterCrit = text
-                localError = null
-            }),
+            },
         ),
     )
     Spacer(Modifier.height(8.dp))
-    OutlinedTextField(
+    NumericField(
         value = fade,
         onValueChange = {
             fade = it
             localError = null
         },
+        label = "Fade (ms)",
         modifier = Modifier.fillMaxWidth(),
-        singleLine = true,
-        label = { Text("Fade (ms)") },
-        supportingText = { Text("Cross-fade shared by every member.") },
-        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+        supportingText = "Cross-fade shared by every member.",
+        keyboardType = KeyboardType.Number,
     )
     EditorMessage(text = localError ?: message)
     Spacer(Modifier.height(8.dp))
@@ -1957,6 +2054,10 @@ private val COLOUR_SWATCHES = listOf(
     "#94a3b8", "#334155", "#10161d", "#000000",
 )
 
+/** The complete state-colour value for accessibility announcements and the full-value hint (G-11). */
+internal fun stateColourDescription(token: String, colour: String?): String =
+    "${stateLabel(token)} colour: ${colour?.takeIf { it.isNotBlank() } ?: "Default"}"
+
 @Composable
 private fun StateColourRow(token: String, colour: String?, onClick: () -> Unit) {
     val swatchColour by animateColorAsState(
@@ -1964,11 +2065,13 @@ private fun StateColourRow(token: String, colour: String?, onClick: () -> Unit) 
         animationSpec = tween(durationMillis = 200),
         label = "stateColourSwatch",
     )
+    val fullValue = stateColourDescription(token, colour)
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 48.dp)
             .clickable(onClick = onClick)
+            .semantics { contentDescription = fullValue }
             .padding(vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -1983,13 +2086,23 @@ private fun StateColourRow(token: String, colour: String?, onClick: () -> Unit) 
             Text(stateLabel(token), style = MaterialTheme.typography.bodyLarge)
             Text(
                 colour ?: "Default",
+                modifier = Modifier.semantics {
+                    contentDescription = colour?.takeIf { it.isNotBlank() } ?: "Default"
+                },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        Spacer(Modifier.width(8.dp))
+        // Long CSS colours ellipsize in the row; this hint announces/states
+        // the complete value without opening the picker (G-11).
+        InfoHint(
+            title = "${stateLabel(token)} colour",
+            detail = "Full CSS colour value: ${colour?.takeIf { it.isNotBlank() } ?: "Default"}",
+            contentDescription = "Full colour value",
+        )
+        Spacer(Modifier.width(4.dp))
         Text(
             "Change",
             style = MaterialTheme.typography.labelLarge,
@@ -2194,12 +2307,12 @@ private fun TypographySection(
             localError = "The weight is a whole CSS weight from 100 to 900."
             return
         }
-        val trackingValue = tracking.trim().takeIf { it.isNotEmpty() }?.let { parseNumber(it) }
+        val trackingValue = tracking.trim().takeIf { it.isNotEmpty() }?.let { EditTransform.parse(it) }
         if (tracking.isNotBlank() && trackingValue == null) {
             localError = "Tracking must be a number of ems."
             return
         }
-        val sizeValue = size.trim().takeIf { it.isNotEmpty() }?.let { parseNumber(it) }
+        val sizeValue = size.trim().takeIf { it.isNotEmpty() }?.let { EditTransform.parse(it) }
         if (size.isNotBlank() && sizeValue == null) {
             localError = "The size must be a decimal fraction of the short edge."
             return
@@ -2241,33 +2354,30 @@ private fun TypographySection(
     AdaptiveFieldPair(
         spacing = 12.dp,
         first = { fieldModifier ->
-            OutlinedTextField(
+            NumericField(
                 value = weight,
                 onValueChange = {
                     weight = it
                     localError = null
                 },
+                label = "Weight",
                 modifier = fieldModifier,
-                singleLine = true,
-                label = { Text("Weight") },
-                placeholder = { Text("600") },
-                supportingText = { Text("100–900") },
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                placeholder = "600",
+                supportingText = "100–900",
+                keyboardType = KeyboardType.Number,
             )
         },
         second = { fieldModifier ->
-            OutlinedTextField(
+            NumericField(
                 value = size,
                 onValueChange = {
                     size = it
                     localError = null
                 },
+                label = "Size",
                 modifier = fieldModifier,
-                singleLine = true,
-                label = { Text("Size") },
-                placeholder = { Text("0.42") },
-                supportingText = { Text("Share of short edge") },
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                placeholder = "0.42",
+                supportingText = "Share of short edge",
             )
         },
     )
@@ -2275,33 +2385,31 @@ private fun TypographySection(
     AdaptiveFieldPair(
         spacing = 12.dp,
         first = { fieldModifier ->
-            OutlinedTextField(
+            NumericField(
                 value = tracking,
                 onValueChange = {
                     tracking = it
                     localError = null
                 },
+                label = "Tracking",
                 modifier = fieldModifier,
-                singleLine = true,
-                label = { Text("Tracking") },
-                placeholder = { Text("0") },
-                supportingText = { Text("Ems") },
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                placeholder = "0",
+                supportingText = "Ems",
+                allowNegative = true,
             )
         },
         second = { fieldModifier ->
-            OutlinedTextField(
+            NumericField(
                 value = digits,
                 onValueChange = {
                     digits = it
                     localError = null
                 },
+                label = "Digits",
                 modifier = fieldModifier,
-                singleLine = true,
-                label = { Text("Digits") },
-                placeholder = { Text("1") },
-                supportingText = { Text("0–6 decimals") },
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                placeholder = "1",
+                supportingText = "0–6 decimals",
+                keyboardType = KeyboardType.Number,
             )
         },
     )
@@ -2398,12 +2506,12 @@ private fun LabelTypographySection(
             localError = "The weight is a whole CSS weight from 100 to 900."
             return
         }
-        val trackingValue = tracking.trim().takeIf { it.isNotEmpty() }?.let { parseNumber(it) }
+        val trackingValue = tracking.trim().takeIf { it.isNotEmpty() }?.let { EditTransform.parse(it) }
         if (tracking.isNotBlank() && trackingValue == null) {
             localError = "Tracking must be a number of ems."
             return
         }
-        val sizeValue = size.trim().takeIf { it.isNotEmpty() }?.let { parseNumber(it) }
+        val sizeValue = size.trim().takeIf { it.isNotEmpty() }?.let { EditTransform.parse(it) }
         if (size.isNotBlank() && sizeValue == null) {
             localError = "The size must be a decimal fraction of the short edge."
             return
@@ -2452,49 +2560,45 @@ private fun LabelTypographySection(
     AdaptiveFieldPair(
         spacing = 12.dp,
         first = { fieldModifier ->
-            OutlinedTextField(
+            NumericField(
                 value = weight,
                 onValueChange = {
                     weight = it
                     localError = null
                 },
+                label = "Weight",
                 modifier = fieldModifier,
-                singleLine = true,
-                label = { Text("Weight") },
-                placeholder = { Text("600") },
-                supportingText = { Text("100–900") },
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                placeholder = "600",
+                supportingText = "100–900",
+                keyboardType = KeyboardType.Number,
             )
         },
         second = { fieldModifier ->
-            OutlinedTextField(
+            NumericField(
                 value = size,
                 onValueChange = {
                     size = it
                     localError = null
                 },
+                label = "Size",
                 modifier = fieldModifier,
-                singleLine = true,
-                label = { Text("Size") },
-                placeholder = { Text("0.42") },
-                supportingText = { Text("Share of short edge") },
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                placeholder = "0.42",
+                supportingText = "Share of short edge",
             )
         },
     )
     Spacer(Modifier.height(8.dp))
-    OutlinedTextField(
+    NumericField(
         value = tracking,
         onValueChange = {
             tracking = it
             localError = null
         },
+        label = "Tracking",
         modifier = Modifier.fillMaxWidth(),
-        singleLine = true,
-        label = { Text("Tracking") },
-        placeholder = { Text("0") },
-        supportingText = { Text("Letter spacing, ems") },
-        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+        placeholder = "0",
+        supportingText = "Letter spacing, ems",
+        allowNegative = true,
     )
     Spacer(Modifier.height(12.dp))
     TypographyChoice(
@@ -2705,17 +2809,6 @@ internal fun jitterText(jitter: Map<String, Double?>): String =
         .mapNotNull { boundary -> jitter[boundary]?.let { "${stateLabel(boundary)} ${numberText(it)}" } }
         .joinToString(", ")
         .ifBlank { "1% of range" }
-
-/**
- * Parses numeric field text, accepting both decimal marks (G-21).
- *
- * Keyboard strategy: numeric fields keep `KeyboardType.Decimal` (the closest
- * standard numeric keypad and the only one with a decimal separator); most
- * device IMEs also expose `-` there, and where an IME omits it a negative
- * value can still be pasted. Normalising `,` to `.` here means a locale IME
- * that types a comma works too, and finite values only are accepted.
- */
-internal fun parseNumber(text: String): Double? = EditTransform.parse(text)
 
 /** A stored number as the field shows it: 0.0 reads as "0", not "0.0". */
 internal fun numberText(value: Double?): String = when {

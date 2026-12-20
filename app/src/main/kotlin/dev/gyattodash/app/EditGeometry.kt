@@ -453,16 +453,19 @@ object EditGeometry {
      * The Transform page's numeric entry (issue #131): converts frame-percent
      * fields to the stored `0..1` rect, validates/clamps it onto the page.
      *
-     * A `null` field keeps [current]'s value; any provided field that is
-     * non-finite returns `null`, and a provided width or height that is `<= 0`
-     * is refused with `null` rather than silently resized. After conversion,
-     * when [snap] is true all four values are rounded to the 1% grid; when it
-     * is false they are only cleaned to six decimals. Width and height are then
-     * clamped to `[MIN_SIDE, 1.0]`, and x/y are clamped to
-     * `0..1 - w` / `0..1 - h`, so a valid entered size is never shrunk merely
-     * because x/w or y/h would cross the frame edge — the origin is pulled
-     * inward instead. A side larger than the full page clamps to 1.0 and the
-     * origin follows to 0.0.
+     * A `null` field keeps [current]'s value exactly: with [snap] true only the
+     * fields the user actually provided are rounded to the 1% grid, so the
+     * Transform page passing blanks for untouched fields (E-06) is a true
+     * no-op and cannot move an untouched side. With [snap] false provided
+     * values are only cleaned to six decimals; untouched sides still keep
+     * their exact stored values. Any provided field that is non-finite returns
+     * `null`, and a provided width or height that is `<= 0` is refused with
+     * `null` rather than silently resized. Width and height are clamped to
+     * `[MIN_SIDE, 1.0]`, and x/y are clamped to `0..1 - w` / `0..1 - h` only
+     * when containment requires it, so a valid entered size is never shrunk
+     * merely because x/w or y/h would cross the frame edge — the origin is
+     * pulled inward instead. A side larger than the full page clamps to 1.0
+     * and the origin follows to 0.0.
      */
     fun transformRect(
         current: LayoutRect,
@@ -477,20 +480,45 @@ object EditGeometry {
         if (wPct != null && (!wPct.isFinite() || wPct <= 0.0)) return null
         if (hPct != null && (!hPct.isFinite() || hPct <= 0.0)) return null
 
-        val rawX = if (xPct != null) xPct / 100.0 else current.x
-        val rawY = if (yPct != null) yPct / 100.0 else current.y
-        val rawW = if (wPct != null) wPct / 100.0 else current.w
-        val rawH = if (hPct != null) hPct / 100.0 else current.h
+        // A true no-op returns the stored rect untouched, even with snap on.
+        if (xPct == null && yPct == null && wPct == null && hPct == null) return current
 
-        val x = if (snap) snapToGrid(rawX) else clean(rawX)
-        val y = if (snap) snapToGrid(rawY) else clean(rawY)
-        val w = (if (snap) snapToGrid(rawW) else clean(rawW)).coerceIn(MIN_SIDE, 1.0)
-        val h = (if (snap) snapToGrid(rawH) else clean(rawH)).coerceIn(MIN_SIDE, 1.0)
+        val xEdited = xPct != null
+        val yEdited = yPct != null
+        val wEdited = wPct != null
+        val hEdited = hPct != null
+
+        fun editedSide(value: Double): Double =
+            if (snap) snapToGrid(value) else clean(value)
+
+        val rawX = if (xEdited) xPct!! / 100.0 else current.x
+        val rawY = if (yEdited) yPct!! / 100.0 else current.y
+        val rawW = if (wEdited) wPct!! / 100.0 else current.w
+        val rawH = if (hEdited) hPct!! / 100.0 else current.h
+
+        val w = if (wEdited) editedSide(rawW).coerceIn(MIN_SIDE, 1.0) else current.w
+        val h = if (hEdited) editedSide(rawH).coerceIn(MIN_SIDE, 1.0) else current.h
+        val candidateX = if (xEdited) editedSide(rawX) else current.x
+        val candidateY = if (yEdited) editedSide(rawY) else current.y
+        // Clamp only when containment requires it; an untouched in-bounds side
+        // keeps its exact stored value.
+        val maxX = (1.0 - w).coerceAtLeast(0.0)
+        val maxY = (1.0 - h).coerceAtLeast(0.0)
+        val x = if (candidateX in 0.0..maxX) {
+            if (xEdited) clean(candidateX) else candidateX
+        } else {
+            clean(candidateX.coerceIn(0.0, maxX))
+        }
+        val y = if (candidateY in 0.0..maxY) {
+            if (yEdited) clean(candidateY) else candidateY
+        } else {
+            clean(candidateY.coerceIn(0.0, maxY))
+        }
         return LayoutRect(
-            clean(x.coerceIn(0.0, 1.0 - w)),
-            clean(y.coerceIn(0.0, 1.0 - h)),
-            clean(w),
-            clean(h),
+            x,
+            y,
+            if (wEdited) clean(w) else w,
+            if (hEdited) clean(h) else h,
         )
     }
 

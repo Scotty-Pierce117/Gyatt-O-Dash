@@ -661,20 +661,63 @@ class EditGeometryMultiTest {
     }
 
     @Test
-    fun `transform with missing fields keeps the current rect and snaps only when asked`() {
+    fun `transform with missing fields keeps the current rect and preserves untouched sides when snapping`() {
         val current = LayoutRect(0.123456, 0.234567, 0.345678, 0.456789)
 
         val untouched = EditGeometry.transformRect(current, snap = false)
         assertRect(current, untouched!!, tolerance = 1e-9)
 
-        val gridded = EditGeometry.transformRect(current, snap = true)
-        assertRect(LayoutRect(0.12, 0.23, 0.35, 0.46), gridded!!)
+        // Snap on with no edits is still a true no-op (E-06).
+        val untouchedSnapOn = EditGeometry.transformRect(current, snap = true)
+        assertRect(current, untouchedSnapOn!!, tolerance = 1e-9)
 
-        // A single field leaves the others derived from current.
+        // A single snap-off edit leaves the others derived from current.
         val movedX = EditGeometry.transformRect(current, xPct = 40.0, snap = false)
         assertRect(
             LayoutRect(0.40, 0.234567, 0.345678, 0.456789),
             movedX!!,
+            tolerance = 1e-9,
+        )
+
+        // A single snap-on edit snaps only the edited side; untouched sides
+        // keep their exact stored values.
+        val snappedX = EditGeometry.transformRect(current, xPct = 12.3456, snap = true)
+        assertRect(
+            LayoutRect(0.12, 0.234567, 0.345678, 0.456789),
+            snappedX!!,
+            tolerance = 1e-9,
+        )
+        val movedY = EditGeometry.transformRect(current, yPct = 33.3333, snap = true)
+        assertRect(
+            LayoutRect(0.123456, 0.33, 0.345678, 0.456789),
+            movedY!!,
+            tolerance = 1e-9,
+        )
+        val movedW = EditGeometry.transformRect(current, wPct = 40.5, snap = true)
+        assertRect(
+            LayoutRect(0.123456, 0.234567, 0.40, 0.456789),
+            movedW!!,
+            tolerance = 1e-9,
+        )
+    }
+
+    @Test
+    fun `transform snap on clamps an untouched origin only when an edited size overflows containment`() {
+        val current = LayoutRect(0.50, 0.20, 0.40, 0.20)
+
+        // 0.50 + 0.40 fits; growing the width to 70% forces the origin to 0.30.
+        val clamped = EditGeometry.transformRect(current, wPct = 70.0, snap = true)
+        assertRect(
+            LayoutRect(0.30, 0.20, 0.70, 0.20),
+            clamped!!,
+            tolerance = 1e-9,
+        )
+
+        // A fitting edit leaves the untouched origin and height exact.
+        val fitting = EditGeometry.transformRect(current, wPct = 45.0, snap = true)
+        assertRect(
+            LayoutRect(0.50, 0.20, 0.45, 0.20),
+            fitting!!,
             tolerance = 1e-9,
         )
     }

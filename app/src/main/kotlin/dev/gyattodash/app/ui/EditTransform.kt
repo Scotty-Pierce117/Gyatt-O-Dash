@@ -19,11 +19,14 @@ internal sealed interface TransformOutcome {
  */
 internal object EditTransform {
 
-    /** Six-decimal frame percent for an OutlinedTextField, no trailing zeros. */
-    fun format(value: Double): String {
+    /**
+     * Frame percent for an OutlinedTextField rounded to [decimals] places
+     * (default six), no trailing zeros.
+     */
+    fun format(value: Double, decimals: Int = 6): String {
         if (!value.isFinite() || value == 0.0) return "0"
         return BigDecimal.valueOf(value)
-            .setScale(6, RoundingMode.HALF_UP)
+            .setScale(decimals, RoundingMode.HALF_UP)
             .stripTrailingZeros()
             .toPlainString()
     }
@@ -33,19 +36,39 @@ internal object EditTransform {
      * places, no trailing zeros (E-06). The stored value is untouched unless
      * the field is edited, so applying an untouched field keeps full precision.
      */
-    fun formatDisplay(value: Double): String {
-        if (!value.isFinite() || value == 0.0) return "0"
-        return BigDecimal.valueOf(value)
-            .setScale(2, RoundingMode.HALF_UP)
-            .stripTrailingZeros()
-            .toPlainString()
-    }
+    fun formatDisplay(value: Double): String = format(value, decimals = 2)
 
-    /** Parses a typed percent; blank and invalid/non-finite both return null. */
+    /**
+     * Parses typed numeric text; blank and invalid/non-finite both return null.
+     *
+     * Both decimal marks are accepted (comma is normalised to dot, G-21), so a
+     * locale IME that types `,` works too. Numeric fields keep a decimal
+     * keypad; fields whose model value may be negative pair it with a compact
+     * ± toggle ([toggleSign]) because some soft keyboards omit `-`.
+     */
     fun parse(text: String): Double? {
         val cleaned = text.trim().replace(',', '.')
         if (cleaned.isEmpty()) return null
         return cleaned.toDoubleOrNull()?.takeIf { it.isFinite() }
+    }
+
+    /**
+     * Flips the sign of the field's current text for the shared ± affordance
+     * (G-21): a typed value or comma decimal becomes negative, an already
+     * negative value becomes positive, and a blank field becomes a lone `-`
+     * so the next digits type a negative value. A lone `-` clears back to
+     * blank. Operates on trimmed text so stray whitespace never blocks the
+     * flip.
+     */
+    fun toggleSign(text: String): String {
+        val trimmed = text.trim()
+        return when {
+            trimmed.isEmpty() -> "-"
+            trimmed == "-" -> ""
+            trimmed.startsWith("-") -> trimmed.substring(1)
+            trimmed.startsWith("+") -> "-" + trimmed.substring(1)
+            else -> "-$trimmed"
+        }
     }
 
     /**

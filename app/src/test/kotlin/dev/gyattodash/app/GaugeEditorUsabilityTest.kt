@@ -53,13 +53,27 @@ class GaugeEditorUsabilityTest {
 
     @Test
     fun `trailing short section highlights at the end even if its header cannot reach the top`() {
-        val visible = listOf(
+        // Palette's header cannot reach the top because the list is clamped at
+        // the bottom; the tapped/last visible Palette section must win.
+        val trailing = listOf(
             "header:Palette" to 140,
             "content:Palette" to 220,
         )
         assertEquals(
             GaugeEditorSection.Palette,
-            GaugeEditorSections.activeSection(analogSections, visible, atEnd = true),
+            GaugeEditorSections.activeSection(analogSections, trailing, atEnd = true),
+        )
+        // The preceding Group header may still sit above the viewport top while
+        // the clamped end keeps Palette active.
+        val precedingAboveTop = listOf(
+            "header:Group" to -24,
+            "content:Group" to 60,
+            "header:Palette" to 140,
+            "content:Palette" to 220,
+        )
+        assertEquals(
+            GaugeEditorSection.Palette,
+            GaugeEditorSections.activeSection(analogSections, precedingAboveTop, atEnd = true),
         )
     }
 
@@ -73,7 +87,18 @@ class GaugeEditorUsabilityTest {
             GaugeEditorSection.Binding,
             GaugeEditorSections.activeSection(
                 transient,
-                listOf("header:Group" to 0, "content:Palette" to 10),
+                listOf(
+                    "factory-notice" to 0,
+                    "header:Group" to 10,
+                    "content:Palette" to 40,
+                ),
+            ),
+        )
+        assertEquals(
+            GaugeEditorSection.Thresholds,
+            GaugeEditorSections.activeSection(
+                transient,
+                listOf("header:Thresholds" to -4, "header:Group" to 20),
             ),
         )
         assertNull(GaugeEditorSections.activeSection(emptyList(), listOf("header:Binding" to 0)))
@@ -86,13 +111,28 @@ class GaugeEditorUsabilityTest {
     }
 
     @Test
-    fun `chip titles are concise and unique`() {
+    fun `chip titles are concise, non blank, unique and never longer than titles`() {
         val chips = GaugeEditorSection.entries.map { it.chipTitle }
+        assertTrue(GaugeEditorSection.entries.all { it.title.isNotBlank() })
         assertTrue(chips.all { it.isNotBlank() })
         assertEquals(chips.size, chips.distinct().size)
+        for (section in GaugeEditorSection.entries) {
+            assertTrue(
+                "${section.name}: chip '${section.chipTitle}' is longer than title '${section.title}'",
+                section.chipTitle.length <= section.title.length,
+            )
+        }
         assertEquals("Response", GaugeEditorSection.GaugeResponse.chipTitle)
         assertEquals("Colours", GaugeEditorSection.StateColours.chipTitle)
         assertEquals("Label", GaugeEditorSection.LabelTypography.chipTitle)
+    }
+
+    @Test
+    fun `section chip overflow cues mirror scroll state on both edges`() {
+        assertEquals(SectionChipCues(back = false, forward = false), sectionChipCues(false, false))
+        assertEquals(SectionChipCues(back = true, forward = false), sectionChipCues(true, false))
+        assertEquals(SectionChipCues(back = false, forward = true), sectionChipCues(false, true))
+        assertEquals(SectionChipCues(back = true, forward = true), sectionChipCues(true, true))
     }
 
     // -- G-09/G-14 responsive field and action columns ------------------------
@@ -101,20 +141,29 @@ class GaugeEditorUsabilityTest {
     fun `paired fields use two columns only on wide rows at normal font scale`() {
         assertEquals(2, denseFieldColumns(availableWidthDp = 371f, fontScale = 1f))
         assertEquals(2, denseFieldColumns(availableWidthDp = 300f, fontScale = 1.3f))
+        assertEquals(2, denseFieldColumns(availableWidthDp = 500f, fontScale = 1f))
+        assertEquals(1, denseFieldColumns(availableWidthDp = 299.99f, fontScale = 1.3f))
+        assertEquals(1, denseFieldColumns(availableWidthDp = 300f, fontScale = 1.3001f))
         assertEquals(1, denseFieldColumns(availableWidthDp = 299f, fontScale = 1f))
         assertEquals(1, denseFieldColumns(availableWidthDp = 280f, fontScale = 1f))
+        assertEquals(1, denseFieldColumns(availableWidthDp = 250f, fontScale = 2f))
         assertEquals(1, denseFieldColumns(availableWidthDp = 371f, fontScale = 1.5f))
         assertEquals(1, denseFieldColumns(availableWidthDp = 371f, fontScale = 2f))
+        assertEquals(1, denseFieldColumns(availableWidthDp = Float.NaN, fontScale = 1f))
     }
 
     @Test
     fun `bubble actions stack to one column on narrow panels or large fonts`() {
         assertEquals(2, bubbleActionColumns(contentWidthDp = 280f, fontScale = 1f))
         assertEquals(2, bubbleActionColumns(contentWidthDp = 250f, fontScale = 1.3f))
+        // Panel width minus its 20 dp horizontal padding is the content width.
+        assertEquals(2, bubbleActionColumns(contentWidthDp = 300f - 20f, fontScale = 1f))
         assertEquals(1, bubbleActionColumns(contentWidthDp = 249f, fontScale = 1f))
+        assertEquals(1, bubbleActionColumns(contentWidthDp = 269f - 20f, fontScale = 1f))
         assertEquals(1, bubbleActionColumns(contentWidthDp = 160f, fontScale = 1f))
         assertEquals(1, bubbleActionColumns(contentWidthDp = 280f, fontScale = 1.5f))
         assertEquals(1, bubbleActionColumns(contentWidthDp = 280f, fontScale = 2f))
+        assertEquals(1, bubbleActionColumns(contentWidthDp = 250f, fontScale = 1.3001f))
     }
 
     // -- E-01/E-11 Edit bubble IME-aware panel bounds -------------------------
@@ -186,53 +235,144 @@ class GaugeEditorUsabilityTest {
 
     @Test
     fun `channel picker empty states explain empty catalogue and no matches`() {
+        assertEquals("No channels in this catalogue.", channelPickerEmptyMessage(0, ""))
+        assertEquals("No channels in this catalogue.", channelPickerEmptyMessage(0, "   "))
+        assertEquals("No channels match \"rpm\".", channelPickerEmptyMessage(0, "rpm"))
+        assertEquals("No channels match \"rpm\".", channelPickerEmptyMessage(0, "  rpm "))
         assertEquals(
-            "No channels in this catalogue.",
-            channelPickerEmptyMessage(channelCount = 0, query = ""),
+            "No channels match \"air temp\".",
+            channelPickerEmptyMessage(4, " air temp "),
         )
-        assertEquals(
-            "No channels match \"rpm\".",
-            channelPickerEmptyMessage(channelCount = 0, query = "rpm"),
-        )
-        assertNull(channelPickerEmptyMessage(channelCount = 4, query = ""))
-        assertNull(channelPickerEmptyMessage(channelCount = 4, query = "   "))
-        assertEquals(
-            "No channels match \"zzz\".",
-            channelPickerEmptyMessage(channelCount = 4, query = " zzz "),
-        )
+        assertEquals("No channels match \"zzz\".", channelPickerEmptyMessage(4, " zzz "))
+        assertNull(channelPickerEmptyMessage(4, ""))
+        assertNull(channelPickerEmptyMessage(4, " \t "))
+        assertNull(channelPickerEmptyMessage(1, ""))
     }
 
-    // -- G-11/G-21/G-23 shared numeric and label helpers ----------------------
+    // -- G-11/G-21/G-23 shared numeric and colour helpers ---------------------
 
     @Test
     fun `numeric parsing accepts decimal point and comma and rejects invalid or non-finite`() {
-        assertEquals(12.5, parseNumber("12.5")!!, 0.0)
-        assertEquals(12.5, parseNumber("12,5")!!, 0.0)
-        assertEquals(-3.0, parseNumber(" -3 ")!!, 0.0)
-        assertNull(parseNumber(""))
-        assertNull(parseNumber("abc"))
-        assertNull(parseNumber("Infinity"))
-        assertNull(parseNumber("NaN"))
+        assertEquals(12.5, EditTransform.parse("12.5")!!, 0.0)
+        assertEquals(12.5, EditTransform.parse("12,5")!!, 0.0)
+        assertEquals(-3.0, EditTransform.parse(" -3 ")!!, 0.0)
+        assertEquals(-12.5, EditTransform.parse(" -12,5 ")!!, 0.0)
+        assertEquals(3.0, EditTransform.parse("+3")!!, 0.0)
+        assertEquals(1500.0, EditTransform.parse("1.5e3")!!, 0.0)
+        assertNull(EditTransform.parse(""))
+        assertNull(EditTransform.parse("   "))
+        assertNull(EditTransform.parse("abc"))
+        assertNull(EditTransform.parse("1.2.3"))
+        assertNull(EditTransform.parse("1,2,3"))
+        assertNull(EditTransform.parse("NaN"))
+        assertNull(EditTransform.parse("Infinity"))
+        assertNull(EditTransform.parse("-Infinity"))
+        assertNull(EditTransform.parse("1e999"))
+        assertNull(EditTransform.parse("12%"))
+    }
+
+    @Test
+    fun `toggle sign flips the current text and keeps comma and dot parsing`() {
+        assertEquals("-12.5", EditTransform.toggleSign("12.5"))
+        assertEquals("12.5", EditTransform.toggleSign("-12.5"))
+        assertEquals("-12,5", EditTransform.toggleSign("12,5"))
+        assertEquals("12,5", EditTransform.toggleSign("-12,5"))
+        assertEquals("-12", EditTransform.toggleSign(" 12 "))
+        assertEquals("-3", EditTransform.toggleSign("+3"))
+        assertEquals("3", EditTransform.toggleSign("-3"))
+        assertEquals("0", EditTransform.toggleSign("-0"))
+        assertEquals("-", EditTransform.toggleSign(""))
+        assertEquals("", EditTransform.toggleSign("-"))
+        assertEquals(-12.5, EditTransform.parse(EditTransform.toggleSign("12,5"))!!, 0.0)
+        assertEquals(
+            12.5,
+            EditTransform.parse(
+                EditTransform.toggleSign(EditTransform.toggleSign("12.5")),
+            )!!,
+            0.0,
+        )
+    }
+
+    @Test
+    fun `state colour description carries the full value for accessibility and hint`() {
+        assertEquals("Low critical colour: #8b5cf6", stateColourDescription("low_crit", "#8b5cf6"))
+        assertEquals(
+            "Critical colour: rgb(255, 0, 0)",
+            stateColourDescription("crit", "rgb(255, 0, 0)"),
+        )
+        assertEquals("Warning colour: Default", stateColourDescription("warn", null))
+        assertEquals("Warning colour: Default", stateColourDescription("warn", "  "))
+    }
+
+    @Test
+    fun `boundary field inputs follow model order labels values and signedness`() {
+        val edits = mutableListOf<Pair<String, String>>()
+        val fields = boundaryFieldInputs(
+            values = mapOf(
+                "low_crit" to "-5",
+                "low_warn" to "0",
+                "warn" to "50",
+                "crit" to "100",
+            ),
+            allowNegative = true,
+            onChange = { boundary, text -> edits += boundary to text },
+        )
+        assertEquals(
+            listOf("Low critical", "Low warning", "Warning", "Critical"),
+            fields.map { it.label },
+        )
+        assertEquals(listOf("-5", "0", "50", "100"), fields.map { it.value })
+        assertTrue(fields.all { it.allowNegative })
+        fields.forEach { it.onChange(it.value + "!") }
+        assertEquals(
+            listOf(
+                "low_crit" to "-5!",
+                "low_warn" to "0!",
+                "warn" to "50!",
+                "crit" to "100!",
+            ),
+            edits,
+        )
+
+        val jitter = boundaryFieldInputs(
+            values = emptyMap(),
+            allowNegative = false,
+            onChange = { _, _ -> },
+        )
+        assertEquals(listOf("", "", "", ""), jitter.map { it.value })
+        assertFalse(jitter.any { it.allowNegative })
     }
 
     @Test
     fun `read-only group jitter uses human boundary names not raw tokens`() {
         assertEquals(
-            "Low critical 0.5, Critical 2",
-            jitterText(mapOf("low_crit" to 0.5, "crit" to 2.0)),
+            "Low critical 0.5, Low warning 0, Critical 2",
+            jitterText(mapOf("crit" to 2.0, "warn" to null, "low_warn" to 0.0, "low_crit" to 0.5)),
         )
+        // Unknown tokens are never printed raw.
+        assertEquals("1% of range", jitterText(mapOf("unknown" to 3.0)))
+        assertEquals("1% of range", jitterText(mapOf("crit" to null)))
         assertEquals("1% of range", jitterText(emptyMap()))
-        assertEquals("Low warning", stateLabel("low_warn"))
-        assertEquals("Warning", stateLabel("warn"))
     }
 
     @Test
-    fun `transform display rounds to two decimals while full format keeps six`() {
+    fun `transform display rounds half up to two decimals while full format keeps six`() {
         assertEquals("33.33", EditTransform.formatDisplay(33.3333333))
         assertEquals("12.5", EditTransform.formatDisplay(12.5))
         assertEquals("0", EditTransform.formatDisplay(0.0))
         assertEquals("100", EditTransform.formatDisplay(100.0))
+        assertEquals("12.35", EditTransform.formatDisplay(12.345))
+        assertEquals("12.34", EditTransform.formatDisplay(12.344))
+        assertEquals("-12.35", EditTransform.formatDisplay(-12.345))
+        assertEquals("0.01", EditTransform.formatDisplay(0.005))
+        assertEquals("0", EditTransform.formatDisplay(0.004))
+        assertEquals("0", EditTransform.formatDisplay(-0.004))
+        assertEquals("0", EditTransform.formatDisplay(-0.0))
+        assertEquals("0", EditTransform.formatDisplay(Double.NaN))
+        assertEquals("0", EditTransform.formatDisplay(Double.POSITIVE_INFINITY))
+        assertEquals("99.9", EditTransform.formatDisplay(99.9))
         assertEquals("33.333333", EditTransform.format(33.3333333))
+        assertEquals("33.333333", EditTransform.format(33.333333))
     }
 
     // -- E-04 Root disabled reasons ------------------------------------------
@@ -247,10 +387,19 @@ class GaugeEditorUsabilityTest {
             selectionCount = 1,
             anchorLocked = true,
             canAlign = false,
-            canReset = true,
+            canReset = false,
         )
         assertEquals(LOCKED_TRANSFORM_CAPTION, rootAlignHint(locked))
-        assertNull(rootResetHint(locked))
+        assertEquals("Nothing to reset.", rootResetHint(locked))
+
+        val lockedResetAllowed = EditBubbleUi(
+            selectionCount = 1,
+            anchorLocked = true,
+            canAlign = false,
+            canReset = true,
+        )
+        assertEquals(LOCKED_TRANSFORM_CAPTION, rootAlignHint(lockedResetAllowed))
+        assertNull(rootResetHint(lockedResetAllowed))
 
         val enabled = EditBubbleUi(selectionCount = 1, canAlign = true, canReset = true)
         assertNull(rootAlignHint(enabled))
@@ -260,16 +409,16 @@ class GaugeEditorUsabilityTest {
     @Test
     fun `refusal message is scoped to its originating section only`() {
         val message = "Every non-blank threshold must be a number."
-        val origin = GaugeEditorSection.Thresholds
-        assertEquals(
-            message,
-            GaugeEditorSections.messageForSection(message, origin, GaugeEditorSection.Thresholds),
-        )
-        for (section in GaugeEditorSection.entries.filter { it != origin }) {
-            assertNull(GaugeEditorSections.messageForSection(message, origin, section))
+        for (origin in GaugeEditorSection.entries) {
+            for (section in GaugeEditorSection.entries) {
+                assertEquals(
+                    if (origin == section) message else null,
+                    GaugeEditorSections.messageForSection(message, origin, section),
+                )
+            }
         }
         assertNull(
-            GaugeEditorSections.messageForSection(null, origin, GaugeEditorSection.Thresholds),
+            GaugeEditorSections.messageForSection(null, GaugeEditorSection.Thresholds, GaugeEditorSection.Thresholds),
         )
         assertNull(
             GaugeEditorSections.messageForSection(message, null, GaugeEditorSection.Thresholds),

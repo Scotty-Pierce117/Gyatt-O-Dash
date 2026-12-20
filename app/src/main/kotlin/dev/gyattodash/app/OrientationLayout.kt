@@ -209,46 +209,4 @@ internal fun editBubblePanelTopPx(
     return rawTopPx.coerceIn(bounds.topPx, maxTop)
 }
 
-// -- Responsive form/menu decisions (gauge editor + edit bubble) -------------
 
-/**
- * Minimum available width for a two-column weighted field row. Below this (or
- * with large font scale) fields stack full-width so labels and values never
- * clip and a narrow window never leaves an empty half-row.
- */
-internal const val DENSE_FIELD_TWO_COLUMN_MIN_WIDTH_DP = 300f
-
-/** Largest font scale that keeps paired fields readable side by side. */
-internal const val DENSE_FIELD_TWO_COLUMN_MAX_FONT_SCALE = 1.3f
-
-internal fun denseFieldColumns(availableWidthDp: Float, fontScale: Float): Int =
-    if (
-        availableWidthDp >= DENSE_FIELD_TWO_COLUMN_MIN_WIDTH_DP &&
-        fontScale <= DENSE_FIELD_TWO_COLUMN_MAX_FONT_SCALE
-    ) {
-        2
-    } else {
-        1
-    }
-
-/** Content width inside the Edit bubble panel (after its 10 dp side padding) that still fits two labels. */
-internal const val BUBBLE_TWO_COLUMN_MIN_CONTENT_WIDTH_DP = 250f
-
-/** Largest font scale that keeps two compact bubble actions readable side by side. */
-internal const val BUBBLE_TWO_COLUMN_MAX_FONT_SCALE = 1.3f
-
-internal fun bubbleActionColumns(contentWidthDp: Float, fontScale: Float): Int =
-    if (
-        contentWidthDp >= BUBBLE_TWO_COLUMN_MIN_CONTENT_WIDTH_DP &&
-        fontScale <= BUBBLE_TWO_COLUMN_MAX_FONT_SCALE
-    ) {
-        2
-    } else {
-        1
-    }
-
-/** The gauge editor's section-navigation affordance: full chip strip or compact Section menu. */
-internal enum class SectionNavMode { Chips, CompactMenu }
-
-internal fun sectionNavModeFor(compact: Boolean): SectionNavMode =
-    if (compact) SectionNavMode.CompactMenu else SectionNavMode.Chips

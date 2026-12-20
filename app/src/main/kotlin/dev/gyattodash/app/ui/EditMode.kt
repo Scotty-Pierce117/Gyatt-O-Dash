@@ -900,12 +900,8 @@ internal const val CHANNEL_CATALOGUE_EMPTY_DETAIL =
  */
 internal fun channelPickerEmptyMessage(channelCount: Int, query: String): String? {
     val needle = query.trim()
-    return when {
-        channelCount <= 0 && needle.isEmpty() -> "No channels in this catalogue."
-        channelCount <= 0 -> "No channels match \"$needle\"."
-        needle.isEmpty() -> null
-        else -> "No channels match \"$needle\"."
-    }
+    if (needle.isNotEmpty()) return "No channels match \"$needle\"."
+    return if (channelCount <= 0) "No channels in this catalogue." else null
 }
 
 /**
