@@ -112,7 +112,6 @@ internal fun DashboardState.dragStartGauge(instance: PlacedInstance) {
 
 internal fun DashboardState.onEmptyTap() {
     applyEditSurface(EditMultiSelect.surfaceEmptyTap(currentEditSurface()))
-    aspect = aspect.select(null)
 }
 
 /**
@@ -121,7 +120,6 @@ internal fun DashboardState.onEmptyTap() {
  */
 internal fun DashboardState.exitMultiSelectMode() {
     applyEditSurface(EditMultiSelect.surfaceBackExit(currentEditSurface()))
-    aspect = aspect.select(null)
 }
 
 internal fun DashboardState.cycleAspect() {

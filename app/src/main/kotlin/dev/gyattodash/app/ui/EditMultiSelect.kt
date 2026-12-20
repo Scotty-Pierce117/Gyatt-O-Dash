@@ -34,13 +34,12 @@ internal enum class MultiSelectBoundary {
     TargetSwitch,
 }
 
-/** The mode's value after [boundary], given whether it was [current]ly active. */
-internal fun multiSelectModeAfter(boundary: MultiSelectBoundary, current: Boolean): Boolean =
-    when (boundary) {
-        MultiSelectBoundary.LeaveEdit,
-        MultiSelectBoundary.ReenterEdit,
-        MultiSelectBoundary.TargetSwitch -> false
-    }
+/**
+ * The mode's value after a wired reset [boundary]: always off. Changes that
+ * keep the mode active are the pure transition helpers in [EditMultiSelect],
+ * never this boundary reset.
+ */
+internal fun multiSelectModeAfter(boundary: MultiSelectBoundary): Boolean = false
 
 internal object EditMultiSelect {
 

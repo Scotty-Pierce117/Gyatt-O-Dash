@@ -315,12 +315,8 @@ class EditMultiSelectTest {
         )
         for (boundary in MultiSelectBoundary.entries) {
             assertFalse(
-                "$boundary resets an active mode",
-                multiSelectModeAfter(boundary, current = true),
-            )
-            assertFalse(
-                "$boundary starts off",
-                multiSelectModeAfter(boundary, current = false),
+                "$boundary resets the mode",
+                multiSelectModeAfter(boundary),
             )
         }
     }

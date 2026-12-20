@@ -245,10 +245,7 @@ fun DashboardScreen(
             if (!editMode) {
                 bubbleExpanded = false
                 snapEnabled = true
-                multiSelectMode = multiSelectModeAfter(
-                    MultiSelectBoundary.LeaveEdit,
-                    multiSelectMode,
-                )
+                multiSelectMode = multiSelectModeAfter(MultiSelectBoundary.LeaveEdit)
             }
         }
         LaunchedEffect(session.selectedKeys.firstOrNull(), session.selectedKeys.size) {
@@ -1899,10 +1896,7 @@ internal class DashboardState(
         clearClipboards()
         snapEnabled = true
         bubbleExpanded = false
-        multiSelectMode = multiSelectModeAfter(
-            MultiSelectBoundary.ReenterEdit,
-            multiSelectMode,
-        )
+        multiSelectMode = multiSelectModeAfter(MultiSelectBoundary.ReenterEdit)
         aspect = AspectModeState()
         applySession(opened, pushGauges = opened.restored)
         pushOrientationLayout(opened.frameAspect, opened.dashJson)
@@ -1967,10 +1961,7 @@ internal class DashboardState(
         selectionHistory.clear()
         snapEnabled = true
         bubbleExpanded = false
-        multiSelectMode = multiSelectModeAfter(
-            MultiSelectBoundary.LeaveEdit,
-            multiSelectMode,
-        )
+        multiSelectMode = multiSelectModeAfter(MultiSelectBoundary.LeaveEdit)
         aspect = AspectModeState()
         lockedKeys = emptySet()
         layoutRevision += 1
@@ -2159,10 +2150,7 @@ internal class DashboardState(
             backgroundPageId = null,
             bubblePage = EditBubblePage.Root,
         ).normalized()
-        multiSelectMode = multiSelectModeAfter(
-            MultiSelectBoundary.TargetSwitch,
-            multiSelectMode,
-        )
+        multiSelectMode = multiSelectModeAfter(MultiSelectBoundary.TargetSwitch)
         layoutRevision += 1
     }
 
