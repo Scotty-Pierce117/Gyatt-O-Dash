@@ -169,7 +169,7 @@ private val frameJson = Json { ignoreUnknownKeys = true }
  * selection with that gauge as the anchor, gives the platform long-press
  * haptic and turns multi-select mode on; inside the mode it toggles like a
  * tap. Gauge taps, holds and presses never expand or collapse the Edit bubble;
- * the handle is its explicit control. The Gauge editor sheet opens from
+ * the handle is its explicit control. The full-screen gauge editor opens from
  * Attributes on the bubble's Gauge actions page. Body and corner are separate
  * hit targets, so a body hold never cycles a resize mode and a corner hold
  * never touches selection or the bubble.

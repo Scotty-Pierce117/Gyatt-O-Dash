@@ -60,6 +60,8 @@ internal class AuthoringHostState(
     val hostKey: String = "main",
     /** False while the off-main skill read is still in flight (issue #107). */
     skillLoaded: Boolean = true,
+    /** True when launched by the gauge editor's Edit with AI (issue #146). */
+    val returnToEditor: Boolean = false,
 ) {
     /** Loaded off the main thread by the in-app shell (issue #107). */
     var skillPrompt: String? by mutableStateOf(skillPrompt)
@@ -177,6 +179,8 @@ internal fun AuthoringHost(
     onOpenDashboard: (String) -> Unit = {},
     /** Opens Settings → Definitions from a no-active-definition prompt. */
     onOpenDefinitions: () -> Unit = {},
+    /** Return-to-editor confirm: hands the validated document back to the gauge editor. */
+    onUseInEditor: (gaugeJson: String, chosenName: String?) -> Unit = { _, _ -> },
 ) {
     if (!libraryReady || !state.skillLoaded) {
         AuthoringSkillLoading()
@@ -272,6 +276,8 @@ internal fun AuthoringHost(
                     onLibraryChanged = onLibraryChanged,
                     onOpenDashboard = onOpenDashboard,
                     onOpenDefinitions = onOpenDefinitions,
+                    returnToEditor = state.returnToEditor,
+                    onUseInEditor = onUseInEditor,
                 )
             }
         }

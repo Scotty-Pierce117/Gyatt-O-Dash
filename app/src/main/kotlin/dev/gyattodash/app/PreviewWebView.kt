@@ -36,7 +36,30 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.webkit.WebViewAssetLoader
 import java.io.ByteArrayInputStream
 
-internal const val PREVIEW_URL = "https://appassets.androidplatform.net/assets/preview.html"
+/**
+ * Sends the opt-in test-signal control commands to the preview page's
+ * `window.PreviewControls` protocol. The parent keeps one link per preview
+ * pane; [PreviewGaugeSurface] attaches/detaches the WebView with it.
+ */
+internal class PreviewControlLink {
+    private var webView: WebView? = null
+
+    fun attach(view: WebView) {
+        webView = view
+    }
+
+    fun detach(view: WebView?) {
+        if (webView === view) webView = null
+    }
+
+    fun send(action: PreviewControlAction) {
+        val view = webView ?: return
+        view.evaluateJavascript(
+            "window.PreviewControls && window.PreviewControls.${action.wire}()",
+            null,
+        )
+    }
+}
 
 /**
  * The JS bridge both preview surfaces install as `PreviewBridge` (issues #68,
@@ -125,7 +148,10 @@ internal fun PreviewErrorPlaceholder(
  * the load until the view is attached to a window and has a non-zero size,
  * and reloads the same mount once it has loaded for a newly selected gauge.
  */
-internal class PreviewPageLoader(private val view: WebView) {
+internal class PreviewPageLoader(
+    private val view: WebView,
+    private val url: String = PREVIEW_URL,
+) {
     private var loaded = false
     private var pending = false
     private var disposed = false
@@ -151,7 +177,7 @@ internal class PreviewPageLoader(private val view: WebView) {
     fun reload() {
         if (disposed) return
         if (loaded) {
-            view.loadUrl(PREVIEW_URL)
+            view.loadUrl(url)
         } else {
             start()
         }
@@ -164,7 +190,7 @@ internal class PreviewPageLoader(private val view: WebView) {
         pending = false
         view.removeOnLayoutChangeListener(layoutListener)
         view.removeOnAttachStateChangeListener(attachListener)
-        view.loadUrl(PREVIEW_URL)
+        view.loadUrl(url)
     }
 
     fun dispose() {
@@ -192,6 +218,10 @@ internal fun PreviewGaugeSurface(
     gaugeJson: String,
     modifier: Modifier,
     reloadOnChange: Boolean = false,
+    /** Opt-in `?controls=1` protocol for the gauge editor's live preview. */
+    testSignalControls: Boolean = false,
+    /** Commands Play/Pause, Restart and Step to the opt-in control protocol. */
+    controlLink: PreviewControlLink? = null,
 ) {
     val latestGauge = rememberUpdatedState(gaugeJson)
     val webViewRef = remember { mutableStateOf<WebView?>(null) }
@@ -200,6 +230,7 @@ internal fun PreviewGaugeSurface(
     val paintState = remember { mutableStateOf(FirstPaintGate.initial()) }
     val background = MaterialTheme.colorScheme.surfaceContainerLowest
     val backgroundArgb = background.toArgb()
+    val mountUrl = remember(testSignalControls) { previewMountUrl(testSignalControls) }
 
     LaunchedEffect(backgroundArgb) {
         webViewRef.value?.setBackgroundColor(backgroundArgb)
@@ -256,7 +287,8 @@ internal fun PreviewGaugeSurface(
                     // (PreviewPageLoader): a WebView created on a row tap can be
                     // laid out at 0x0 if loadUrl runs inside this factory (#71).
                     webViewRef.value = this
-                    loaderRef.value = PreviewPageLoader(this).also { it.start() }
+                    controlLink?.attach(this)
+                    loaderRef.value = PreviewPageLoader(this, mountUrl).also { it.start() }
                 }
             },
         )
@@ -289,6 +321,7 @@ internal fun PreviewGaugeSurface(
             loaderRef.value?.dispose()
             loaderRef.value = null
             webViewRef.value?.let { view ->
+                controlLink?.detach(view)
                 (view.parent as? ViewGroup)?.removeView(view)
                 view.removeAllViews()
                 view.destroy()

@@ -1812,6 +1812,21 @@ class LibraryStore(
                 ?: documents.setGaugePictogramImage(id, gaugeId, state, image),
         )
 
+    /**
+     * Replaces one gauge document's whole content (issue #146 AI pending draft
+     * Apply): buffered as one undoable edit-session action when a session is
+     * open, with the same factory refusal every other gauge write carries.
+     */
+    fun replaceGaugeDocument(
+        id: String,
+        gaugeId: String,
+        document: JsonObject,
+    ): GaugeEdits.Outcome =
+        invalidateOnGaugeWritten(
+            id,
+            factoryGaugeRefusal(gaugeId) ?: documents.replaceGaugeDocument(id, gaugeId, document),
+        )
+
     /** The gauge's standalone thresholds, zone jitter and fade (issue #60). */
     fun setGaugeThresholds(
         id: String,

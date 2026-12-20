@@ -160,6 +160,10 @@ internal fun AuthoringChatScreen(
     onOpenDashboard: (String) -> Unit = {},
     /** Opens Settings → Definitions from a no-active-definition prompt. */
     onOpenDefinitions: () -> Unit = {},
+    /** True when launched by the gauge editor's Edit with AI (issue #146). */
+    returnToEditor: Boolean = false,
+    /** Return-to-editor confirm: hands the validated document back to the editor. */
+    onUseInEditor: (gaugeJson: String, chosenName: String?) -> Unit = { _, _ -> },
 ) {
     var chatMenuOpen by remember { mutableStateOf(false) }
     val context = LocalContext.current
@@ -405,75 +409,125 @@ internal fun AuthoringChatScreen(
         pendingGauge = null
         if (pending == null) return@rememberLauncherForActivityResult
         val returned = result.data?.getStringExtra(PreviewActivity.EXTRA_ACTION)
-        if (
-            result.resultCode != Activity.RESULT_OK ||
-            returned != AuthoringChat.PREVIEW_ACTION_ADD_TO_LIBRARY
-        ) {
-            appendNotice("Preview cancelled — nothing was added.")
+        val outcome = AuthoringReturn.outcomeFor(
+            resultOk = result.resultCode == Activity.RESULT_OK,
+            returnedAction = returned,
+            returnToEditor = returnToEditor,
+        )
+        if (outcome == AuthoringPreviewOutcome.Cancelled) {
+            appendNotice(AuthoringReturn.cancelledNotice(returnToEditor))
             return@rememberLauncherForActivityResult
         }
         val chosenRaw = result.data?.getStringExtra(PreviewActivity.EXTRA_CHOSEN_NAME)
         val chosen = AuthoringAccept.effectiveName(chosenRaw, pending.prefillName, "Gauge")
         val finalJson = AuthoringAccept.renameGaugeJson(pending.gaugeJson, chosen)
         val conversationAtAccept = activeId
-        scope.launch {
-            val outcome = withContext(Dispatchers.IO) {
-                when (val checked = GaugeLibrary.validateText(finalJson)) {
-                    is GaugeLibrary.TextCheck.Refused -> GaugeLibrary.Outcome.Refused(checked.message)
-                    is GaugeLibrary.TextCheck.Ok -> runCatching {
-                        store.importPaletteGaugeText(finalJson)
-                    }.getOrElse {
-                        GaugeLibrary.Outcome.Refused(it.message ?: "The gauge could not be added.")
+        when (outcome) {
+            AuthoringPreviewOutcome.UseInEditor -> {
+                // Return-to-editor mode (issue #146): validate through the same
+                // paste gate, record the revised current design without adding
+                // a palette entry, and hand the document to the gauge editor.
+                scope.launch {
+                    val checked = withContext(Dispatchers.IO) {
+                        GaugeLibrary.validateText(finalJson)
+                    }
+                    when (checked) {
+                        is GaugeLibrary.TextCheck.Refused ->
+                            appendNotice("The gauge was refused: ${checked.message}")
+                        is GaugeLibrary.TextCheck.Ok -> {
+                            val updated = withContext(Dispatchers.IO) {
+                                val id = conversationAtAccept ?: return@withContext null
+                                var conv = conversations.load(id) ?: return@withContext null
+                                conv = conv.copy(
+                                    target = AuthoringLineage.reviseInEditor(
+                                        existing = conv.target,
+                                        kind = ConversationTargetKind.GAUGE,
+                                        designJson = finalJson,
+                                        name = chosen,
+                                    ),
+                                )
+                                conversations.save(conv)
+                                conv = conversations.appendMessage(
+                                    id,
+                                    ConversationRole.NOTICE,
+                                    AuthoringReturn.acceptedNotice(chosen, returnToEditor = true),
+                                ) ?: conv
+                                conv
+                            }
+                            if (updated != null) {
+                                conversation = updated
+                                target = updated.target
+                            } else {
+                                showLocalNotice(AuthoringReturn.acceptedNotice(chosen, returnToEditor = true))
+                            }
+                            onUseInEditor(finalJson, chosen)
+                        }
                     }
                 }
             }
-            when (outcome) {
-                is GaugeLibrary.Outcome.Ok -> {
-                    val entry = outcome.entry
-                    val updated = withContext(Dispatchers.IO) {
-                        val id = conversationAtAccept ?: return@withContext null
-                        var conv = conversations.load(id) ?: return@withContext null
-                        conv = conv.copy(
-                            target = AuthoringLineage.bindAccepted(
-                                existing = conv.target,
-                                kind = ConversationTargetKind.GAUGE,
-                                entryId = entry.id,
-                                entryName = entry.name,
-                                designJson = entry.document.toString(),
-                            ),
-                        )
-                        conversations.save(conv)
-                        conv = conversations.appendMessage(
-                            id,
-                            ConversationRole.NOTICE,
-                            "Added \"${entry.name}\" to Your gauges.",
-                        ) ?: conv
-                        conv
+            AuthoringPreviewOutcome.AddToLibrary -> {
+                scope.launch {
+                    val outcome = withContext(Dispatchers.IO) {
+                        when (val checked = GaugeLibrary.validateText(finalJson)) {
+                            is GaugeLibrary.TextCheck.Refused -> GaugeLibrary.Outcome.Refused(checked.message)
+                            is GaugeLibrary.TextCheck.Ok -> runCatching {
+                                store.importPaletteGaugeText(finalJson)
+                            }.getOrElse {
+                                GaugeLibrary.Outcome.Refused(it.message ?: "The gauge could not be added.")
+                            }
+                        }
                     }
-                    if (updated != null) {
-                        conversation = updated
-                        target = updated.target
-                    } else {
-                        showLocalNotice("Added \"${entry.name}\" to Your gauges.")
+                    when (outcome) {
+                        is GaugeLibrary.Outcome.Ok -> {
+                            val entry = outcome.entry
+                            val updated = withContext(Dispatchers.IO) {
+                                val id = conversationAtAccept ?: return@withContext null
+                                var conv = conversations.load(id) ?: return@withContext null
+                                conv = conv.copy(
+                                    target = AuthoringLineage.bindAccepted(
+                                        existing = conv.target,
+                                        kind = ConversationTargetKind.GAUGE,
+                                        entryId = entry.id,
+                                        entryName = entry.name,
+                                        designJson = entry.document.toString(),
+                                    ),
+                                )
+                                conversations.save(conv)
+                                conv = conversations.appendMessage(
+                                    id,
+                                    ConversationRole.NOTICE,
+                                    AuthoringReturn.acceptedNotice(entry.name, returnToEditor = false),
+                                ) ?: conv
+                                conv
+                            }
+                            if (updated != null) {
+                                conversation = updated
+                                target = updated.target
+                            } else {
+                                showLocalNotice(AuthoringReturn.acceptedNotice(entry.name, returnToEditor = false))
+                            }
+                            onLibraryChanged()
+                        }
+                        is GaugeLibrary.Outcome.Refused -> {
+                            appendNotice("The gauge was refused: ${outcome.message}")
+                        }
                     }
-                    onLibraryChanged()
-                }
-                is GaugeLibrary.Outcome.Refused -> {
-                    appendNotice("The gauge was refused: ${outcome.message}")
                 }
             }
+            AuthoringPreviewOutcome.Cancelled -> Unit
         }
     }
 
     fun launchGaugePreview(pending: PendingGauge) {
         pendingGauge = pending
+        val contract = AuthoringReturn.previewContract(returnToEditor)
         runCatching {
             previewLauncher.launch(
                 PreviewActivity.intent(
                     context = context,
                     gaugeJson = pending.gaugeJson,
-                    confirmLabel = AuthoringChat.PREVIEW_CONFIRM_LABEL,
-                    action = AuthoringChat.PREVIEW_ACTION_ADD_TO_LIBRARY,
+                    confirmLabel = contract.confirmLabel,
+                    action = contract.action,
                     editableName = pending.prefillName,
                 ),
             )

@@ -1951,6 +1951,49 @@ class DocumentStore(private val root: File) {
     }
 
     /**
+     * Replaces one gauge document's whole content while preserving its id
+     * (issue #146 AI pending draft Apply). One buffered edit-session action
+     * when a session is open — nothing touches the file until Save — and one
+     * atomic file write otherwise. A refused/invalid document or a mismatched
+     * id writes nothing.
+     */
+    fun replaceGaugeDocument(
+        id: String,
+        gaugeId: String,
+        document: JsonObject,
+    ): GaugeEdits.Outcome {
+        if (!FILE_ID_PATTERN.matches(gaugeId)) {
+            return GaugeEdits.Outcome.Refused(
+                "That gauge's id is not a safe document name; " +
+                    "re-import the dashboard to repair it.",
+            )
+        }
+        GaugeFiles.problem(document, "That gauge")?.let {
+            return GaugeEdits.Outcome.Refused(it)
+        }
+        if (GaugeFiles.id(document) != gaugeId) {
+            return GaugeEdits.Outcome.Refused(
+                "The revised gauge document does not keep its document id.",
+            )
+        }
+        val gauge = try {
+            gaugeDocument(id, gaugeId)
+        } catch (e: DocumentException) {
+            return GaugeEdits.Outcome.Refused(e.message ?: "That gauge document could not be read.")
+        } ?: return GaugeEdits.Outcome.Refused(
+            "This dashboard has no document for that gauge; re-import it to repair it.",
+        )
+        val session = sessions[id]
+        if (session != null) {
+            val buffered = session.editGauge(gaugeId) { document } ?: gauge
+            return GaugeEdits.Outcome.Written(buffered.toString())
+        }
+        writeAtomically(gaugeFile(id, gaugeId), document.toString())
+        discardSessionDraft(id)
+        return GaugeEdits.Outcome.Written(document.toString())
+    }
+
+    /**
      * The gauge's standalone thresholds (`data.low_crit` … `data.crit`), its
      * zone jitter and zone fade, in one atomic gauge-document write. The order
      * rule is the model's (`Thresholds.problem`); a refusal writes nothing.

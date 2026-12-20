@@ -22,7 +22,6 @@ class DashboardSessionTest {
             editMode = true,
             selectedKeys = listOf("p1::g1"),
             editorOpen = true,
-            groupEditorOpen = true,
             backgroundPageId = "p1",
         )
         assertEquals(live, live.normalized())
@@ -35,7 +34,6 @@ class DashboardSessionTest {
             selectedKeys = listOf("p1::b", "p1::a"),
             editorOpen = true,
             pickerOpen = true,
-            groupEditorOpen = true,
             bubblePage = EditBubblePage.Selection,
         )
         val restored = live.normalized()
@@ -43,7 +41,6 @@ class DashboardSessionTest {
         assertEquals("p1::b", restored.selectedKey)
         assertEquals(false, restored.editorOpen)
         assertEquals(false, restored.pickerOpen)
-        assertEquals(false, restored.groupEditorOpen)
         assertEquals(EditBubblePage.Selection, restored.bubblePage)
     }
 
@@ -92,15 +89,27 @@ class DashboardSessionTest {
     }
 
     @Test
-    fun `a group editor is only restored on top of the gauge editor`() {
-        // The group surface is reached from the gauge editor; one without the
-        // other is not a state a tap can make.
-        val restored = DashboardSession(
-            editMode = true,
-            selectedKeys = listOf("p1::g1"),
-            groupEditorOpen = true,
-        ).normalized()
-        assertEquals(DashboardSession(editMode = true, selectedKeys = listOf("p1::g1")), restored)
+    fun `a legacy saved group editor flag is ignored and never written back`() {
+        // Issue #146 removed the nested group editor; a Bundle from an older
+        // build carrying its flag restores the plain edit session and the
+        // saved map carries no group-editor key.
+        val restored = DashboardSession.fromSaved(
+            mapOf(
+                "editMode" to true,
+                "selectedKeys" to listOf("p1::g1"),
+                "editorOpen" to true,
+                "groupEditorOpen" to true,
+            ),
+        )
+        assertEquals(
+            DashboardSession(
+                editMode = true,
+                selectedKeys = listOf("p1::g1"),
+                editorOpen = true,
+            ),
+            restored,
+        )
+        assertEquals(false, "groupEditorOpen" in restored.saved())
     }
 
     @Test
@@ -200,7 +209,6 @@ class DashboardSessionTest {
             editMode = true,
             selectedKeys = listOf("p1::g1"),
             editorOpen = true,
-            groupEditorOpen = true,
             pickerOpen = true,
             backgroundPageId = "p2",
         )
@@ -243,7 +251,6 @@ class DashboardSessionTest {
                     "editMode" to true,
                     "selectedKey" to 7,
                     "editorOpen" to "yes",
-                    "groupEditorOpen" to "yes",
                     "pickerOpen" to null,
                     "backgroundPageId" to false,
                     "settingsOpen" to true,

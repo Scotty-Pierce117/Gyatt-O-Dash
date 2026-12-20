@@ -42,7 +42,6 @@ class GaugeEditorSectionsTest {
             ),
             layout.sections,
         )
-        assertFalse(layout.thresholdsReadOnly)
         assertFalse(layout.showFactoryNotice)
     }
 
@@ -78,12 +77,18 @@ class GaugeEditorSectionsTest {
     }
 
     @Test
-    fun `a group member keeps the group and thresholds but thresholds are read only`() {
-        val member = GaugeEditorSections.forGauge(analog, groupMember = true)
-        assertTrue(GaugeEditorSection.Thresholds in member.sections)
-        assertTrue(GaugeEditorSection.Group in member.sections)
-        assertTrue(member.thresholdsReadOnly)
-        assertFalse(GaugeEditorSections.forGauge(analog).thresholdsReadOnly)
+    fun `a group member keeps editable thresholds and the group membership section`() {
+        // Issue #146 removed the nested group editor: the section model has no
+        // read-only threshold switch and always keeps Thresholds editable
+        // alongside Group (membership create/join/leave).
+        val layout = GaugeEditorSections.forGauge(analog)
+        assertTrue(GaugeEditorSection.Thresholds in layout.sections)
+        assertTrue(GaugeEditorSection.Group in layout.sections)
+        assertTrue(
+            layout.sections.indexOf(GaugeEditorSection.Thresholds) <
+                layout.sections.indexOf(GaugeEditorSection.Group),
+        )
+        assertFalse(layout.showFactoryNotice)
     }
 
     @Test

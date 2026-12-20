@@ -1,0 +1,1274 @@
+package dev.gyattodash.app
+
+import android.app.Activity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import dev.gyattodash.decoder.Backgrounds
+import dev.gyattodash.decoder.ChannelEntry
+import dev.gyattodash.decoder.GaugeEdits
+import dev.gyattodash.decoder.GaugeLibrary
+import dev.gyattodash.decoder.GroupEdits
+import dev.gyattodash.decoder.Thresholds
+import kotlinx.coroutines.launch
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+
+/**
+ * The full-screen in-host **Gauge editor** (issues #37, #60, #87, #146): one
+ * shared surface for the dashboard edit session's **Attributes** entry and the
+ * palette window's transient pre-place **Edit** copy.
+ *
+ * The top bar carries Back, the gauge title, **Edit with AI** (kept inline
+ * when it fits, otherwise an overflow menu item with the same label) and Done.
+ * A persistent live preview pane renders the working gauge document on the
+ * test signal with compact 48 dp Play/Pause, Restart and Step controls:
+ * portrait pins the preview above the scrolling chips/sections, wide landscape
+ * splits sections and preview, and IME-open/short heights shrink the preview to
+ * a compact strip/pane. The preview reloads after each accepted Apply/write
+ * and immediately when a Gauge response preset is applied; invalid in-progress
+ * field text leaves the last valid preview.
+ *
+ * A validated Edit with AI reply returns here as a pending draft normalized to
+ * the edited gauge's identity and name. It shows in the preview and fields
+ * under an Apply/Discard banner while section Apply/write controls are paused:
+ * Apply commits one buffered undoable edit-session action (or updates the
+ * palette transient draft), Discard drops it, top-bar Done commits then exits,
+ * and Back discards then exits without applying.
+ */
+@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
+@Composable
+internal fun GaugeEditorSurface(
+    gauge: GaugeInfo,
+    /** True when the gauge's document is a factory gauge (issue #68). */
+    readOnly: Boolean = false,
+    /**
+     * True when the surface edits the palette window's transient pre-place copy
+     * (issue #72): the edits land in the caller's copy only, so the factory
+     * note, group membership and Save-to-palette sections do not apply.
+     */
+    transient: Boolean = false,
+    binding: String?,
+    /** The placement's channel_override, if any, for pending-draft channel display. */
+    channelOverride: String? = null,
+    preset: String?,
+    /** The gauge document's live facts; null when it has no document. */
+    facts: GaugeEdits.Facts?,
+    /** The placement's group facts; null when the dash document cannot be read. */
+    group: GroupEdits.Section?,
+    channels: List<ChannelEntry>,
+    /** False on a from-scratch dashboard: it has no Baseline to reset to. */
+    canReset: Boolean,
+    /** A refused gauge edit, in the store's words. */
+    message: String?,
+    /** Save to palette's own result, shown beside its button. */
+    paletteMessage: String?,
+    /** The working gauge document served to the live preview; null when unreadable. */
+    previewDocument: String?,
+    onDismiss: () -> Unit,
+    onPickChannel: () -> Unit,
+    onPreset: (String) -> Unit,
+    onApply: (min: Double, max: Double, units: String?) -> Unit,
+    onApplyThresholds: (Thresholds.Values, jitter: Double?, fadeMs: Double?) -> Unit,
+    onApplyGroupThresholds: (
+        groupId: String,
+        thresholds: Thresholds.Values,
+        jitter: Map<String, Double?>,
+        fadeMs: Double?,
+    ) -> Unit,
+    onCreateGroup: (
+        name: String,
+        channel: String,
+        thresholds: Thresholds.Values,
+        jitter: Map<String, Double?>,
+        fadeMs: Double?,
+    ) -> Unit,
+    onJoinGroup: (String) -> Unit,
+    onLeaveGroup: () -> Unit,
+    /**
+     * One state colour write; `null` removes the override so the default
+     * state look (or the group fallback) applies again.
+     */
+    onStateColour: (token: String, colour: String?) -> Unit,
+    onApplyTypography: (GaugeEdits.Typography) -> Unit,
+    onApplyLabelTypography: (GaugeEdits.LabelTypography) -> Unit,
+    /** One pictogram state's art; null removes the state's image (fallback). */
+    onSetPictogramImage: (state: String, image: Backgrounds.PreparedImage?) -> Unit,
+    /** The single palette entry this gauge document came from, when one does. */
+    paletteOrigin: GaugeLibrary.Entry?,
+    /** Saves the tuned document: [overwrite] is the entry id or null for new. */
+    onSaveToPalette: (name: String, overwrite: String?) -> Unit,
+    onReset: () -> Unit,
+    /** Applies a pending AI draft; null means committed, else the refusal message. */
+    onApplyPendingDocument: (documentJson: String, chosenName: String?) -> String?,
+    /** False while a dialog (the channel picker) above the editor owns Back itself. */
+    backHandlerEnabled: Boolean = true,
+) {
+    var pendingJson by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingName by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingGaugeId by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingError by rememberSaveable { mutableStateOf<String?>(null) }
+    val pending = remember(pendingJson, pendingName, pendingGaugeId) {
+        val json = pendingJson
+        val id = pendingGaugeId
+        if (json != null && id != null) {
+            PendingGaugeDraft(json, id, pendingName.orEmpty())
+        } else {
+            null
+        }
+    }
+    fun clearPending() {
+        pendingJson = null
+        pendingName = null
+        pendingGaugeId = null
+        pendingError = null
+    }
+    val effectiveDocument = pending?.documentJson ?: previewDocument
+    val previewGaugeJson = remember(effectiveDocument, group?.group, group?.stateColours) {
+        GaugeEditorPreview.documentJson(
+            workingDocumentJson = effectiveDocument,
+            group = group?.group,
+            stateColours = group?.stateColours.orEmpty(),
+        )
+    }
+    val workingGauge = remember(pending?.documentJson, gauge) {
+        pending?.documentJson?.let { text ->
+            listOf(text).gaugeInfo().values.firstOrNull()
+        } ?: gauge
+    }
+    val workingFacts = remember(pending?.documentJson, facts) {
+        if (pending == null) {
+            facts
+        } else {
+            val parsed = runCatching {
+                Json.parseToJsonElement(pending.documentJson).jsonObject
+            }.getOrNull()
+            parsed?.let(GaugeEdits::facts) ?: facts
+        }
+    }
+    val workingBinding = remember(pending?.documentJson, binding, channelOverride, workingGauge.channel) {
+        if (pending == null) {
+            binding
+        } else {
+            channelOverride?.trim()?.takeIf { it.isNotEmpty() } ?: workingGauge.channel
+        }
+    }
+    val workingPreset = if (pending != null) workingGauge.motionPreset else preset
+    val layout = remember(workingGauge, readOnly, transient) {
+        GaugeEditorSections.forGauge(
+            gauge = workingGauge,
+            readOnly = readOnly,
+            transient = transient,
+        )
+    }
+    val context = LocalContext.current
+    val authoringLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        val returned = AuthoringReturn.parseResult(
+            ok = result.resultCode == Activity.RESULT_OK,
+            gaugeJson = result.data?.getStringExtra(AuthoringReturn.EXTRA_GAUGE_JSON),
+            chosenName = result.data?.getStringExtra(AuthoringReturn.EXTRA_CHOSEN_NAME),
+        )
+        if (returned != null) {
+            val draft = PendingGaugeDrafts.fromAuthoringResult(gauge.id, returned)
+            if (draft != null) {
+                pendingJson = draft.documentJson
+                pendingName = draft.name
+                pendingGaugeId = draft.gaugeId
+                pendingError = null
+            } else {
+                pendingError = "The revised gauge document could not be read."
+            }
+        }
+    }
+    fun launchEditWithAi() {
+        val document = effectiveDocument ?: return
+        runCatching {
+            authoringLauncher.launch(
+                AuthoringActivity.intent(
+                    context = context,
+                    targetKind = ConversationTargetKind.GAUGE,
+                    entryName = workingGauge.name,
+                    currentDesignJson = document,
+                    returnToEditor = true,
+                ),
+            )
+        }.onFailure {
+            pendingError = "There is no authoring window to open: ${it.message}"
+        }
+    }
+    fun applyPending(): String? {
+        val draft = pending ?: return null
+        val error = onApplyPendingDocument(draft.documentJson, draft.name)
+        if (error == null) clearPending() else pendingError = error
+        return error
+    }
+    fun discardAndExit() {
+        when (pendingExitPlan(pending, done = false)) {
+            is PendingExitPlan.DiscardThenExit -> clearPending()
+            PendingExitPlan.ExitImmediately -> Unit
+            is PendingExitPlan.ApplyThenExit -> Unit
+        }
+        onDismiss()
+    }
+    fun commitAndExit() {
+        when (pendingExitPlan(pending, done = true)) {
+            PendingExitPlan.ExitImmediately -> onDismiss()
+            is PendingExitPlan.DiscardThenExit -> {
+                clearPending()
+                onDismiss()
+            }
+            is PendingExitPlan.ApplyThenExit -> {
+                if (applyPending() == null) onDismiss()
+            }
+        }
+    }
+    BackHandler(enabled = backHandlerEnabled) { discardAndExit() }
+
+    val listState = rememberLazyListState()
+    val chipListState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+    val sectionState = rememberSaveableStateHolder()
+    val leadingItems = (if (layout.showFactoryNotice) 1 else 0) + (if (workingFacts == null) 1 else 0)
+    val activeSection by remember(layout.sections, listState) {
+        derivedStateOf {
+            GaugeEditorSections.activeSection(
+                sections = layout.sections,
+                visibleItems = listState.layoutInfo.visibleItemsInfo.map { it.key to it.offset },
+                viewportStartOffset = listState.layoutInfo.viewportStartOffset,
+                atEnd = !listState.canScrollForward && listState.canScrollBackward,
+            ) ?: layout.sections.firstOrNull()
+        }
+    }
+    var minText by rememberSaveable(workingFacts) { mutableStateOf(numberText(workingFacts?.min)) }
+    var maxText by rememberSaveable(workingFacts) { mutableStateOf(numberText(workingFacts?.max)) }
+    var unitsText by rememberSaveable(workingFacts) { mutableStateOf(workingFacts?.units.orEmpty()) }
+    var localError by rememberSaveable(workingFacts) { mutableStateOf<String?>(null) }
+    var messageSectionName by rememberSaveable { mutableStateOf<String?>(null) }
+    fun markMessageSection(section: GaugeEditorSection) {
+        messageSectionName = section.name
+    }
+    fun messageFor(section: GaugeEditorSection): String? =
+        GaugeEditorSections.messageForSection(
+            message = message,
+            origin = messageSectionName?.let { name ->
+                GaugeEditorSection.entries.firstOrNull { it.name == name }
+            },
+            section = section,
+        )
+    LaunchedEffect(message) {
+        if (message == null) messageSectionName = null
+    }
+    var paletteChoice by rememberSaveable { mutableStateOf(false) }
+    var paletteNameOpen by rememberSaveable { mutableStateOf(false) }
+    var resetConfirm by rememberSaveable { mutableStateOf(false) }
+    var sectionMenuOpen by remember { mutableStateOf(false) }
+
+    fun apply() {
+        val min = EditTransform.parse(minText)
+        val max = EditTransform.parse(maxText)
+        if (min == null || max == null) {
+            localError = "A range needs both a minimum and a maximum."
+            return
+        }
+        localError = null
+        onApply(min, max, unitsText.trim().ifBlank { null })
+    }
+
+    Surface(
+        modifier = Modifier
+            .fillMaxSize()
+            // The editor is an in-host full-screen surface over the dashboard or
+            // palette window: swallow pointer events that miss its own controls
+            // so the surface underneath never receives stray taps/drags.
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        awaitPointerEvent(PointerEventPass.Final).changes.forEach { it.consume() }
+                    }
+                }
+            },
+        color = MaterialTheme.colorScheme.background,
+        contentColor = MaterialTheme.colorScheme.onBackground,
+    ) {
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxSize()
+                .safeDrawingPadding()
+                .imePadding(),
+        ) {
+            val editorLayout = gaugeEditorLayoutFor(
+                widthDp = maxWidth.value,
+                heightDp = maxHeight.value,
+                imeVisible = rememberImeVisible(),
+                fontScale = LocalDensity.current.fontScale,
+            )
+            val compactChrome = editorLayout.compactChrome
+            val navMode = sectionNavModeFor(compactChrome)
+            val writesPaused = pending != null
+            val fillerHeight = maxHeight * 0.75f
+            val previewControlLink = remember { PreviewControlLink() }
+            var previewControlUi by remember { mutableStateOf(PreviewControlUi()) }
+            LaunchedEffect(previewGaugeJson) {
+                previewControlUi = PreviewControlUi()
+            }
+            fun sendPreviewControl(transition: PreviewControlTransition) {
+                previewControlUi = transition.ui
+                previewControlLink.send(transition.action)
+            }
+            val chipCues by remember(chipListState) {
+                derivedStateOf {
+                    sectionChipCues(
+                        canScrollBackward = chipListState.canScrollBackward,
+                        canScrollForward = chipListState.canScrollForward,
+                    )
+                }
+            }
+            LaunchedEffect(activeSection, layout.sections, navMode) {
+                if (navMode == SectionNavMode.Chips && layout.sections.isNotEmpty()) {
+                    val index = layout.sections.indexOf(activeSection)
+                    if (index >= 0 && index < layout.sections.size) {
+                        chipListState.animateScrollToItem(index)
+                    }
+                }
+            }
+            val previewPane: @Composable (Modifier) -> Unit = { paneModifier ->
+                GaugeEditorPreviewPane(
+                    documentJson = previewGaugeJson,
+                    modifier = paneModifier,
+                    compact = editorLayout.compactPreview,
+                    controlUi = previewControlUi,
+                    onPlayPause = { sendPreviewControl(previewPlayPauseTransition(previewControlUi)) },
+                    onRestart = { sendPreviewControl(previewRestartTransition()) },
+                    onStep = { sendPreviewControl(previewStepTransition(previewControlUi)) },
+                    controlLink = previewControlLink,
+                )
+            }
+            val chipsAndSections: @Composable (Modifier) -> Unit = { paneModifier ->
+                Column(modifier = paneModifier) {
+                    if (navMode == SectionNavMode.CompactMenu && layout.sections.isNotEmpty()) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 2.dp),
+                        ) {
+                            TextButton(
+                                onClick = { sectionMenuOpen = true },
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .widthIn(max = 200.dp),
+                            ) {
+                                Text(
+                                    activeSection?.title ?: "Sections",
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Icon(
+                                    Icons.Filled.KeyboardArrowDown,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                            DropdownMenu(
+                                expanded = sectionMenuOpen,
+                                onDismissRequest = { sectionMenuOpen = false },
+                            ) {
+                                layout.sections.forEachIndexed { index, section ->
+                                    DropdownMenuItem(
+                                        text = { Text(section.title) },
+                                        onClick = {
+                                            sectionMenuOpen = false
+                                            val headerIndex = leadingItems + index * 2
+                                            scope.launch {
+                                                listState.animateScrollToItem(headerIndex)
+                                            }
+                                        },
+                                        modifier = Modifier.heightIn(min = 48.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    if (navMode == SectionNavMode.Chips && layout.sections.isNotEmpty()) {
+                        // Non-covering overflow cues (G-06): the chip strip is
+                        // weighted between two fixed side slots that only draw a
+                        // chevron when the list can scroll in that direction, so a
+                        // cue never paints over a chip label.
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(
+                                modifier = Modifier.width(28.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                if (chipCues.back) {
+                                    Icon(
+                                        Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+                                        contentDescription = "Previous sections",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                }
+                            }
+                            LazyRow(
+                                state = chipListState,
+                                modifier = Modifier.weight(1f),
+                                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                layout.sections.forEachIndexed { index, section ->
+                                    item(key = "chip:${section.name}") {
+                                        FilterChip(
+                                            selected = activeSection == section,
+                                            onClick = {
+                                                val headerIndex = leadingItems + index * 2
+                                                scope.launch {
+                                                    listState.animateScrollToItem(headerIndex)
+                                                }
+                                            },
+                                            label = { Text(section.chipTitle) },
+                                        )
+                                    }
+                                }
+                            }
+                            Box(
+                                modifier = Modifier.width(28.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                if (chipCues.forward) {
+                                    Icon(
+                                        Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                        contentDescription = "More sections",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    HorizontalDivider()
+                    val listPlan = GaugeEditorSections.listItems(
+                        sections = layout.sections,
+                        hasMissingDocument = workingFacts == null,
+                        showFactoryNotice = layout.showFactoryNotice,
+                    )
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f),
+                        contentPadding = PaddingValues(bottom = 28.dp),
+                    ) {
+                        listPlan.forEach { entry ->
+                            when (entry) {
+                                GaugeEditorListItem.MissingDocument -> item(key = entry.key) {
+                                    MissingDocumentNotice()
+                                }
+
+                                GaugeEditorListItem.FactoryNotice -> item(key = entry.key) {
+                                    FactoryGaugeNotice()
+                                }
+
+                                is GaugeEditorListItem.Header -> stickyHeader(key = entry.key) {
+                                    GaugeEditorSectionHeader(
+                                        title = entry.section.title,
+                                        active = activeSection == entry.section,
+                                    )
+                                }
+
+                                is GaugeEditorListItem.Content -> item(key = entry.key) {
+                                    val section = entry.section
+                                    sectionState.SaveableStateProvider(section.name) {
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 20.dp)
+                                                .padding(top = 12.dp, bottom = 20.dp),
+                                        ) {
+                                            when (section) {
+                                                GaugeEditorSection.Binding -> {
+                                                    Surface(
+                                                        onClick = {
+                                                            if (!writesPaused) {
+                                                                markMessageSection(GaugeEditorSection.Binding)
+                                                                onPickChannel()
+                                                            }
+                                                        },
+                                                        enabled = !writesPaused,
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                        shape = MaterialTheme.shapes.medium,
+                                                        color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                                    ) {
+                                                        Row(
+                                                            modifier = Modifier
+                                                                .fillMaxWidth()
+                                                                .heightIn(min = 56.dp)
+                                                                .padding(horizontal = 14.dp, vertical = 8.dp),
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                        ) {
+                                                            Column(modifier = Modifier.weight(1f)) {
+                                                                Text(
+                                                                    "Channel",
+                                                                    style = MaterialTheme.typography.labelMedium,
+                                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                                )
+                                                                Text(
+                                                                    workingBinding ?: "Unbound",
+                                                                    style = MaterialTheme.typography.bodyLarge,
+                                                                )
+                                                            }
+                                                            Text(
+                                                                "Choose",
+                                                                style = MaterialTheme.typography.labelLarge,
+                                                                color = MaterialTheme.colorScheme.primary,
+                                                            )
+                                                        }
+                                                    }
+
+                                                    if (workingFacts != null) {
+                                                        Spacer(Modifier.height(12.dp))
+                                                        LabelWithInfo(
+                                                            label = "Display range",
+                                                            detail = "The scale every placement of this " +
+                                                                "gauge is drawn against.",
+                                                        )
+                                                        Spacer(Modifier.height(4.dp))
+                                                        AdaptiveFieldPair(
+                                                            first = { fieldModifier ->
+                                                                NumericField(
+                                                                    value = minText,
+                                                                    onValueChange = {
+                                                                        minText = it
+                                                                        localError = null
+                                                                    },
+                                                                    label = "Min",
+                                                                    modifier = fieldModifier,
+                                                                    isError = localError != null,
+                                                                    allowNegative = true,
+                                                                )
+                                                            },
+                                                            second = { fieldModifier ->
+                                                                NumericField(
+                                                                    value = maxText,
+                                                                    onValueChange = {
+                                                                        maxText = it
+                                                                        localError = null
+                                                                    },
+                                                                    label = "Max",
+                                                                    modifier = fieldModifier,
+                                                                    isError = localError != null,
+                                                                    allowNegative = true,
+                                                                )
+                                                            },
+                                                        )
+
+                                                        Spacer(Modifier.height(8.dp))
+                                                        OutlinedTextField(
+                                                            value = unitsText,
+                                                            onValueChange = {
+                                                                unitsText = it
+                                                                localError = null
+                                                            },
+                                                            modifier = Modifier.fillMaxWidth(),
+                                                            singleLine = true,
+                                                            label = { Text("Units") },
+                                                            placeholder = { Text("e.g. rpm") },
+                                                            supportingText = {
+                                                                Text("Blank leaves the face without a suffix.")
+                                                            },
+                                                        )
+
+                                                        EditorMessage(
+                                                            text = localError ?: messageFor(GaugeEditorSection.Binding),
+                                                        )
+
+                                                        Spacer(Modifier.height(8.dp))
+                                                        Row(
+                                                            modifier = Modifier.fillMaxWidth(),
+                                                            horizontalArrangement = Arrangement.End,
+                                                        ) {
+                                                            Button(
+                                                                onClick = {
+                                                                    markMessageSection(GaugeEditorSection.Binding)
+                                                                    apply()
+                                                                },
+                                                                enabled = !writesPaused,
+                                                                modifier = Modifier.heightIn(min = 48.dp),
+                                                            ) {
+                                                                Text("Apply range and units")
+                                                            }
+                                                        }
+                                                    }
+                                                }
+
+                                                GaugeEditorSection.GaugeResponse -> {
+                                                    FlowRow(
+                                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                                                    ) {
+                                                        MOTION_PRESETS.forEach { choice ->
+                                                            FilterChip(
+                                                                selected = choice.id == workingPreset,
+                                                                onClick = {
+                                                                    markMessageSection(GaugeEditorSection.GaugeResponse)
+                                                                    onPreset(choice.id)
+                                                                },
+                                                                enabled = !writesPaused,
+                                                                label = { Text(choice.label) },
+                                                            )
+                                                        }
+                                                    }
+                                                    val detail = MOTION_PRESETS
+                                                        .firstOrNull { it.id == workingPreset }?.detail
+                                                    if (workingPreset != null && detail == null) {
+                                                        Spacer(Modifier.height(8.dp))
+                                                        Text(
+                                                            "Custom preset: $workingPreset",
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        )
+                                                    } else if (detail != null) {
+                                                        Spacer(Modifier.height(8.dp))
+                                                        Text(
+                                                            detail,
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        )
+                                                    }
+                                                    EditorMessage(
+                                                        text = messageFor(GaugeEditorSection.GaugeResponse),
+                                                    )
+                                                }
+
+                                                GaugeEditorSection.Thresholds -> ThresholdsSection(
+                                                    facts = workingFacts,
+                                                    group = group?.group,
+                                                    message = messageFor(GaugeEditorSection.Thresholds),
+                                                    writesPaused = writesPaused,
+                                                    onApplyThresholds = { thresholds, jitter, fade ->
+                                                        markMessageSection(GaugeEditorSection.Thresholds)
+                                                        onApplyThresholds(thresholds, jitter, fade)
+                                                    },
+                                                    onApplyGroupThresholds = { groupId, thresholds, jitter, fade ->
+                                                        markMessageSection(GaugeEditorSection.Thresholds)
+                                                        onApplyGroupThresholds(groupId, thresholds, jitter, fade)
+                                                    },
+                                                )
+
+                                                GaugeEditorSection.Group -> GroupSection(
+                                                    gaugeName = workingGauge.name,
+                                                    binding = workingBinding,
+                                                    facts = workingFacts,
+                                                    group = group,
+                                                    channels = channels,
+                                                    message = messageFor(GaugeEditorSection.Group),
+                                                    writesPaused = writesPaused,
+                                                    onCreateGroup = { name, channel, thresholds, jitter, fade ->
+                                                        markMessageSection(GaugeEditorSection.Group)
+                                                        onCreateGroup(name, channel, thresholds, jitter, fade)
+                                                    },
+                                                    onJoinGroup = { groupId ->
+                                                        markMessageSection(GaugeEditorSection.Group)
+                                                        onJoinGroup(groupId)
+                                                    },
+                                                    onLeaveGroup = {
+                                                        markMessageSection(GaugeEditorSection.Group)
+                                                        onLeaveGroup()
+                                                    },
+                                                )
+
+                                                GaugeEditorSection.StateColours -> StateColoursSection(
+                                                    group = group,
+                                                    facts = workingFacts,
+                                                    palette = workingFacts?.palette.orEmpty(),
+                                                    message = messageFor(GaugeEditorSection.StateColours),
+                                                    writesPaused = writesPaused,
+                                                    onStateColour = { token, colour ->
+                                                        markMessageSection(GaugeEditorSection.StateColours)
+                                                        onStateColour(token, colour)
+                                                    },
+                                                )
+
+                                                GaugeEditorSection.Typography -> TypographySection(
+                                                    facts = workingFacts,
+                                                    message = messageFor(GaugeEditorSection.Typography),
+                                                    writesPaused = writesPaused,
+                                                    onApply = { typography ->
+                                                        markMessageSection(GaugeEditorSection.Typography)
+                                                        onApplyTypography(typography)
+                                                    },
+                                                )
+
+                                                GaugeEditorSection.LabelTypography -> LabelTypographySection(
+                                                    facts = workingFacts,
+                                                    message = messageFor(GaugeEditorSection.LabelTypography),
+                                                    writesPaused = writesPaused,
+                                                    onApply = { label ->
+                                                        markMessageSection(GaugeEditorSection.LabelTypography)
+                                                        onApplyLabelTypography(label)
+                                                    },
+                                                )
+
+                                                GaugeEditorSection.PictogramArt -> PictogramArtSection(
+                                                    facts = workingFacts,
+                                                    message = messageFor(GaugeEditorSection.PictogramArt),
+                                                    writesPaused = writesPaused,
+                                                    onSetImage = { state, image ->
+                                                        markMessageSection(GaugeEditorSection.PictogramArt)
+                                                        onSetPictogramImage(state, image)
+                                                    },
+                                                )
+
+                                                GaugeEditorSection.Palette -> {
+                                                    CaptionWithInfo(
+                                                        text = "Saves this tuned gauge to Your gauges.",
+                                                        title = "Save to palette",
+                                                        detail = "Stores thresholds, art, typography and " +
+                                                            "colours as a palette entry, ready to add to " +
+                                                            "any dashboard.",
+                                                    )
+                                                    Spacer(Modifier.height(4.dp))
+                                                    Button(
+                                                        onClick = {
+                                                            if (paletteOrigin != null) {
+                                                                paletteChoice = true
+                                                            } else {
+                                                                paletteNameOpen = true
+                                                            }
+                                                        },
+                                                        enabled = !writesPaused && workingFacts != null,
+                                                        modifier = Modifier.heightIn(min = 48.dp),
+                                                    ) { Text("Save to palette") }
+                                                    paletteMessage?.let {
+                                                        Spacer(Modifier.height(4.dp))
+                                                        Text(
+                                                            it,
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        )
+                                                    }
+                                                    if (canReset) {
+                                                        Spacer(Modifier.height(12.dp))
+                                                        TextButton(
+                                                            onClick = { resetConfirm = true },
+                                                            enabled = !writesPaused,
+                                                            modifier = Modifier.heightIn(min = 48.dp),
+                                                        ) {
+                                                            Text("Reset this placement to the Baseline")
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                GaugeEditorListItem.BottomFiller -> item(key = entry.key) {
+                                    Spacer(
+                                        Modifier
+                                            .fillMaxWidth()
+                                            .height(fillerHeight),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Column(modifier = Modifier.fillMaxSize()) {
+                GaugeEditorTopBar(
+                    gaugeName = workingGauge.name,
+                    transient = transient,
+                    readOnly = readOnly,
+                    canReset = canReset,
+                    showFactoryNotice = layout.showFactoryNotice,
+                    compact = compactChrome,
+                    editWithAiInOverflow = editorLayout.editWithAiInOverflow,
+                    editWithAiEnabled = effectiveDocument != null,
+                    onBack = { discardAndExit() },
+                    onEditWithAi = { launchEditWithAi() },
+                    onDone = { commitAndExit() },
+                )
+                pending?.let { draft ->
+                    PendingDraftBanner(
+                        name = draft.name,
+                        message = pendingError,
+                        onApply = { applyPending() },
+                        onDiscard = { clearPending() },
+                    )
+                }
+                if (pending == null && pendingError != null) {
+                    Text(
+                        pendingError.orEmpty(),
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+                when (editorLayout.arrangement) {
+                    GaugeEditorArrangement.Split -> Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f),
+                    ) {
+                        chipsAndSections(
+                            Modifier
+                                .weight(1f - editorLayout.previewWeight)
+                                .fillMaxHeight(),
+                        )
+                        Box(
+                            modifier = Modifier
+                                .width(1.dp)
+                                .fillMaxHeight()
+                                .background(MaterialTheme.colorScheme.outlineVariant),
+                        )
+                        previewPane(
+                            Modifier
+                                .weight(editorLayout.previewWeight)
+                                .fillMaxHeight()
+                                .padding(start = 8.dp, end = 12.dp, top = 8.dp, bottom = 8.dp),
+                        )
+                    }
+
+                    GaugeEditorArrangement.Stacked -> Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f),
+                    ) {
+                        previewPane(
+                            Modifier
+                                .fillMaxWidth()
+                                .height(editorLayout.previewHeightDp.dp)
+                                .padding(horizontal = 12.dp)
+                                .padding(top = 4.dp, bottom = 4.dp),
+                        )
+                        chipsAndSections(
+                            Modifier
+                                .fillMaxWidth()
+                                .weight(1f),
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    // Save to palette: a gauge saved from a library entry offers Replace, Save
+    // as new or Cancel; every other gauge goes straight to the name dialog.
+    if (paletteChoice) {
+        val origin = paletteOrigin
+        AlertDialog(
+            onDismissRequest = { paletteChoice = false },
+            title = { Text("Save to palette") },
+            text = {
+                DialogTextColumn {
+                    Text(
+                        "Replace the palette entry \"${origin?.name.orEmpty()}\", or save " +
+                            "this tuning as a new entry?",
+                    )
+                }
+            },
+            confirmButton = {
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    TextButton(onClick = { paletteChoice = false }) { Text("Cancel") }
+                    TextButton(
+                        onClick = {
+                            paletteChoice = false
+                            paletteNameOpen = true
+                        },
+                    ) { Text("Save as new") }
+                    TextButton(
+                        onClick = {
+                            paletteChoice = false
+                            onSaveToPalette(origin?.name.orEmpty(), origin?.id)
+                        },
+                    ) { Text("Replace") }
+                }
+            },
+        )
+    }
+    if (paletteNameOpen) {
+        GaugeNameDialog(
+            title = "Save to palette",
+            confirmLabel = "Save",
+            current = paletteOrigin?.name ?: workingGauge.name,
+            onDismiss = {
+                paletteNameOpen = false
+            },
+            onConfirm = { name ->
+                paletteNameOpen = false
+                onSaveToPalette(name, null)
+            },
+        )
+    }
+    if (resetConfirm) {
+        AlertDialog(
+            onDismissRequest = { resetConfirm = false },
+            title = { Text("Reset to Baseline?") },
+            text = {
+                DialogTextColumn {
+                    Text(
+                        "This placement returns to the Baseline's layout, channel binding " +
+                            "and appearance. Other placements keep their edits.",
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        resetConfirm = false
+                        onReset()
+                    },
+                ) { Text("Reset") }
+            },
+            dismissButton = {
+                TextButton(onClick = { resetConfirm = false }) { Text("Cancel") }
+            },
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun GaugeEditorTopBar(
+    gaugeName: String,
+    transient: Boolean,
+    readOnly: Boolean,
+    canReset: Boolean,
+    showFactoryNotice: Boolean,
+    compact: Boolean,
+    editWithAiInOverflow: Boolean,
+    editWithAiEnabled: Boolean,
+    onBack: () -> Unit,
+    onEditWithAi: () -> Unit,
+    onDone: () -> Unit,
+) {
+    var overflowOpen by remember { mutableStateOf(false) }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 4.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        IconButton(
+            onClick = onBack,
+            modifier = Modifier.size(48.dp),
+        ) {
+            Icon(
+                Icons.AutoMirrored.Filled.ArrowBack,
+                contentDescription = "Back",
+                modifier = Modifier.size(22.dp),
+            )
+        }
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .padding(horizontal = 4.dp),
+        ) {
+            Text(
+                gaugeName,
+                style = if (compact) {
+                    MaterialTheme.typography.titleLarge
+                } else {
+                    MaterialTheme.typography.headlineSmall
+                },
+                maxLines = if (compact) 1 else 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (!compact) {
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    when {
+                        transient -> "Copy only — applies when placed."
+                        readOnly -> "Factory gauge"
+                        canReset -> "Saves to the dashboard · Baseline unchanged."
+                        else -> "Saves to the dashboard."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (showFactoryNotice) {
+                        MaterialTheme.colorScheme.tertiary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        if (editWithAiInOverflow) {
+            Box {
+                IconButton(
+                    onClick = { overflowOpen = true },
+                    enabled = editWithAiEnabled,
+                    modifier = Modifier.size(48.dp),
+                ) {
+                    Icon(
+                        Icons.Filled.MoreVert,
+                        contentDescription = "Gauge editor actions",
+                    )
+                }
+                DropdownMenu(
+                    expanded = overflowOpen,
+                    onDismissRequest = { overflowOpen = false },
+                ) {
+                    DropdownMenuItem(
+                        text = { Text("Edit with AI") },
+                        leadingIcon = {
+                            Icon(
+                                painterResource(R.drawable.ic_auto_awesome),
+                                contentDescription = null,
+                            )
+                        },
+                        enabled = editWithAiEnabled,
+                        modifier = Modifier.heightIn(min = 48.dp),
+                        onClick = {
+                            overflowOpen = false
+                            onEditWithAi()
+                        },
+                    )
+                }
+            }
+        } else {
+            TextButton(
+                onClick = onEditWithAi,
+                enabled = editWithAiEnabled,
+                modifier = Modifier.heightIn(min = 48.dp),
+            ) {
+                Icon(
+                    painterResource(R.drawable.ic_auto_awesome),
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(Modifier.width(4.dp))
+                Text("Edit with AI")
+            }
+        }
+        TextButton(
+            onClick = onDone,
+            modifier = Modifier.heightIn(min = 48.dp),
+        ) {
+            Text("Done")
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun PendingDraftBanner(
+    name: String,
+    message: String?,
+    onApply: () -> Unit,
+    onDiscard: () -> Unit,
+) {
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 4.dp),
+        shape = MaterialTheme.shapes.large,
+        color = MaterialTheme.colorScheme.secondaryContainer,
+        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+        ) {
+            Text(
+                "AI revision${if (name.isNotBlank()) " \"$name\"" else ""} ready — apply or discard.",
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            message?.let { error ->
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    error,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+            Spacer(Modifier.height(4.dp))
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                TextButton(
+                    onClick = onDiscard,
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) { Text("Discard") }
+                Button(
+                    onClick = onApply,
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) { Text("Apply") }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun GaugeEditorPreviewPane(
+    documentJson: String?,
+    modifier: Modifier,
+    compact: Boolean,
+    controlUi: PreviewControlUi,
+    onPlayPause: () -> Unit,
+    onRestart: () -> Unit,
+    onStep: () -> Unit,
+    controlLink: PreviewControlLink,
+) {
+    Surface(
+        modifier = modifier,
+        shape = MaterialTheme.shapes.large,
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(if (compact) 4.dp else 8.dp),
+        ) {
+            Surface(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+                shape = MaterialTheme.shapes.medium,
+                color = MaterialTheme.colorScheme.surfaceContainerLowest,
+            ) {
+                if (documentJson == null) {
+                    Box(
+                        modifier = Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            "No readable gauge document.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                } else {
+                    PreviewGaugeSurface(
+                        gaugeJson = documentJson,
+                        modifier = Modifier.fillMaxSize(),
+                        reloadOnChange = true,
+                        testSignalControls = true,
+                        controlLink = controlLink,
+                    )
+                }
+            }
+            Spacer(Modifier.height(if (compact) 2.dp else 6.dp))
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                PreviewControlButton(
+                    label = controlUi.playPauseLabel,
+                    iconRes = if (controlUi.playing) R.drawable.ic_pause else R.drawable.ic_play,
+                    onClick = onPlayPause,
+                )
+                PreviewControlButton(
+                    label = "Restart",
+                    iconRes = R.drawable.ic_refresh,
+                    onClick = onRestart,
+                )
+                PreviewControlButton(
+                    label = "Step",
+                    iconRes = R.drawable.ic_step,
+                    onClick = onStep,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PreviewControlButton(
+    label: String,
+    iconRes: Int,
+    onClick: () -> Unit,
+) {
+    FilledTonalButton(
+        onClick = onClick,
+        modifier = Modifier.heightIn(min = 48.dp),
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+    ) {
+        Icon(
+            painterResource(iconRes),
+            contentDescription = null,
+            modifier = Modifier.size(18.dp),
+        )
+        Spacer(Modifier.width(4.dp))
+        Text(label)
+    }
+}

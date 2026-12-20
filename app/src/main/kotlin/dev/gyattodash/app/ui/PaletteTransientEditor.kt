@@ -24,11 +24,12 @@ private val NO_GROUPS = GroupEdits.Section(
 )
 
 /**
- * The palette window's **Edit** flow (issue #72): the existing
- * [GaugeEditorSheet] against a transient [PaletteDraft] instead of a dashboard
- * session. Every write updates the draft held by the palette window only; no
- * library entry, Your-gauges fork, or session document is touched. The preview
- * and Place read the edited document once the sheet returns.
+ * The palette window's **Edit** flow (issue #72, full-screen surface issue
+ * #146): the shared [GaugeEditorSurface] against a transient [PaletteDraft]
+ * instead of a dashboard session. Every write updates the draft held by the
+ * palette window only; no library entry, Your-gauges fork, or session document
+ * is touched. The preview and Place read the edited document once the editor
+ * returns, including a confirmed **Use in editor** AI pending draft.
  */
 @Composable
 internal fun TransientGaugeEditor(
@@ -55,11 +56,28 @@ internal fun TransientGaugeEditor(
         }
     }
 
-    GaugeEditorSheet(
+    fun applyPending(documentJson: String, chosenName: String?): String? {
+        val pending = PendingGaugeDrafts.normalize(documentJson, gauge.id, chosenName)
+            ?: return "The revised gauge document could not be read."
+        return when (val result = PendingGaugeDrafts.applyToPaletteDraft(draft, pending)) {
+            is PaletteDraft.Result.Edited -> {
+                message = null
+                onDraft(result.draft)
+                null
+            }
+            is PaletteDraft.Result.Refused -> {
+                message = result.message
+                result.message
+            }
+        }
+    }
+
+    GaugeEditorSurface(
         gauge = gauge,
         readOnly = false,
         transient = true,
         binding = gauge.channel,
+        channelOverride = null,
         preset = gauge.motionPreset,
         facts = facts,
         group = NO_GROUPS,
@@ -67,6 +85,7 @@ internal fun TransientGaugeEditor(
         canReset = false,
         message = message,
         paletteMessage = null,
+        previewDocument = draft.document.toString(),
         onDismiss = onDismiss,
         onPickChannel = { pickerOpen = true },
         onPreset = { id -> apply(draft.withMotionPreset(id)) },
@@ -76,11 +95,11 @@ internal fun TransientGaugeEditor(
         },
         // Groups and the palette belong to a placed instance; the transient
         // editor's section model omits them, so these callbacks are unreachable
-        // and exist only because GaugeEditorSheet requires explicit writes.
+        // and exist only because GaugeEditorSurface requires explicit writes.
+        onApplyGroupThresholds = { _, _, _, _ -> },
         onCreateGroup = { _, _, _, _, _ -> },
         onJoinGroup = {},
         onLeaveGroup = {},
-        onEditGroup = {},
         onStateColour = { token, colour -> apply(draft.withStateColour(token, colour)) },
         onApplyTypography = { typography -> apply(draft.withTypography(typography)) },
         onApplyLabelTypography = { label -> apply(draft.withLabelTypography(label)) },
@@ -90,6 +109,10 @@ internal fun TransientGaugeEditor(
         paletteOrigin = null,
         onSaveToPalette = { _, _ -> },
         onReset = {},
+        onApplyPendingDocument = { documentJson, chosenName ->
+            applyPending(documentJson, chosenName)
+        },
+        backHandlerEnabled = !pickerOpen,
     )
 
     if (pickerOpen) {

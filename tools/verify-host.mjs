@@ -486,6 +486,7 @@ async function loadPreview(gauge, options = {}) {
   let nextRaf = 1;
   const sandbox = {
     console,
+    location: { search: options.controls ? '?controls=1' : '' },
     PreviewBridge: {
       report(message) {
         reports.push(message);
@@ -556,6 +557,7 @@ async function loadPreview(gauge, options = {}) {
     stage,
     gaugeBox,
     errorBox,
+    controls: sandbox.PreviewControls,
     /** Advance the preview's frame clock to `ms` since the first frame. */
     frameAt(ms) {
       const callbacks = rafQueue;
@@ -812,6 +814,137 @@ async function verifyPreview() {
       layerZeroReported: true,
     },
   };
+}
+
+/**
+ * The gauge editor's opt-in preview controls (issue #146): the mount loads
+ * with `?controls=1` and drives `window.PreviewControls` (play/pause/restart/
+ * step). The default palette/preview mount (no query) stays the untouched
+ * automatic sweep with no controls object installed.
+ */
+async function verifyPreviewControls() {
+  const fixture = JSON.parse(readFileSync(bundlePath, 'utf8'));
+  const sweepGauge = (fixture.gauges ?? []).find(
+    (gauge) =>
+      gauge.renderer?.id !== 'led' &&
+      gauge.data?.channel &&
+      typeof gauge.data?.range?.min === 'number' &&
+      typeof gauge.data?.range?.max === 'number' &&
+      gauge.data.range.max > gauge.data.range.min,
+  );
+  if (!sweepGauge) throw new Error('fixture has no gauge with a sweepable channel/range');
+  const gauge = JSON.parse(JSON.stringify(sweepGauge));
+  const min = gauge.data.range.min;
+  const max = gauge.data.range.max;
+  const close = (a, b) => Math.abs(a - b) < 1e-6;
+
+  // Default mount: no opt-in controls, automatic sweep unchanged.
+  const plain = await loadPreview(gauge);
+  if (plain.controls !== undefined) {
+    throw new Error('opaque default preview mount unexpectedly exposed window.PreviewControls');
+  }
+
+  const harness = await loadPreview(gauge, { controls: true });
+  const controls = harness.controls;
+  if (!controls) throw new Error('?controls=1 did not expose window.PreviewControls');
+  for (const name of ['play', 'pause', 'restart', 'step', 'snapshot']) {
+    if (typeof controls[name] !== 'function') {
+      throw new Error(`PreviewControls.${name} is missing`);
+    }
+  }
+  const read = () => harness.host.options.valueProvider();
+  const snapshot = () => controls.snapshot();
+  const renderCount = () => harness.events.filter((event) => event.type === 'render').length;
+
+  harness.frameAt(0);
+  if (!close(read(), min)) throw new Error(`controls start was ${read()}, expected ${min}`);
+  if (snapshot().playing !== true || snapshot().stepped !== false) {
+    throw new Error(`controls did not start playing: ${JSON.stringify(snapshot())}`);
+  }
+
+  // Pause freezes the sweep signal while frames keep rendering so motion can settle.
+  controls.pause();
+  const rendersAtPause = renderCount();
+  harness.frameAt(4000);
+  if (!close(read(), min)) {
+    throw new Error(`paused preview moved to ${read()} from ${min}`);
+  }
+  const rendersWhilePaused = renderCount();
+  if (rendersWhilePaused <= rendersAtPause) {
+    throw new Error('paused preview stopped rendering frames');
+  }
+  if (snapshot().playing !== false) throw new Error('pause did not clear playing');
+  if (!(snapshot().renderClock > 0)) {
+    throw new Error(`render clock did not advance while paused: ${JSON.stringify(snapshot())}`);
+  }
+
+  // Play resumes the sweep from the frozen signal position.
+  controls.play();
+  harness.frameAt(8000);
+  if (!close(read(), max)) {
+    throw new Error(`resumed preview was ${read()}, expected ${max}`);
+  }
+  if (snapshot().playing !== true) throw new Error('play did not set playing');
+
+  // Restart resets the sweep to its start and plays.
+  controls.restart();
+  if (snapshot().playing !== true || snapshot().signalClock !== 0) {
+    throw new Error(`restart did not reset the sweep: ${JSON.stringify(snapshot())}`);
+  }
+  if (!close(read(), min)) throw new Error(`restart value was ${read()}, expected ${min}`);
+
+  // Step pauses and jumps instantaneously between range-min and range-max;
+  // the render clock still advances while the held endpoint settles.
+  harness.frameAt(9000);
+  controls.step();
+  if (!close(read(), max)) throw new Error(`first step was ${read()}, expected ${max}`);
+  const stepState = snapshot();
+  if (stepState.playing !== false || stepState.stepAtMax !== true || stepState.stepped !== true) {
+    throw new Error(`first step state was ${JSON.stringify(stepState)}`);
+  }
+  harness.frameAt(12000);
+  if (!close(read(), max)) throw new Error(`stepped preview drifted to ${read()} from ${max}`);
+  if (!(snapshot().renderClock > stepState.renderClock)) {
+    throw new Error('render clock did not advance while stepped');
+  }
+  controls.step();
+  if (!close(read(), min)) throw new Error(`second step was ${read()}, expected ${min}`);
+  if (snapshot().stepAtMax !== false) throw new Error('second step did not toggle to min');
+  controls.step();
+  if (!close(read(), max)) throw new Error(`third step was ${read()}, expected ${max}`);
+
+  // Play clears the manual step and resumes the sweep.
+  controls.play();
+  const cleared = snapshot();
+  if (cleared.stepAtMax !== null || cleared.playing !== true) {
+    throw new Error(`play did not clear the step: ${JSON.stringify(cleared)}`);
+  }
+
+  // A lamp follows the same controls: Step toggles its on/off levels.
+  const lamp = {
+    schema_version: 2,
+    id: 'preview-lamp-controls',
+    name: 'Preview Lamp Controls',
+    data: {
+      channel: 'rpm',
+      range: { min: 0, max: 8000 },
+      on_when: { op: 'gte', value: 6500 },
+    },
+    renderer: { id: 'led' },
+  };
+  const lampHarness = await loadPreview(lamp, { controls: true });
+  const lampRead = () => lampHarness.host.options.valueProvider();
+  lampHarness.frameAt(0);
+  const lampOff = lampRead();
+  lampHarness.controls.step();
+  const lampOn = lampRead();
+  if (lampOff === lampOn) {
+    throw new Error(`lamp controls step did not toggle: ${lampOff}/${lampOn}`);
+  }
+  lampHarness.controls.step();
+  if (lampRead() !== lampOff) throw new Error('lamp controls step did not toggle back');
+
+  return { gauge: gauge.id, range: [min, max], pausedRenders: rendersWhilePaused };
 }
 
 function hostFor(hosts, gaugeId) {
@@ -3060,6 +3193,7 @@ const groups = await verifyGroups();
 const authoredGroup = await verifyStoreAuthoredGroup();
 const labelPictogram = await verifyLabelPictogram();
 const preview = await verifyPreview();
+const previewControls = await verifyPreviewControls();
 
 console.log(`ok: ${rendered} gauges rendered from ${bundlePath.split(/[\\/]/).pop()}`);
 console.log(`    engine ${(readFileSync(enginePath).length / 1024).toFixed(0)} KB, ` +
@@ -3104,3 +3238,6 @@ console.log(`    preview: ${preview.gauge} sweeps ${preview.sweep.join(' -> ')} 
   `lifecycle reports mounted/fetch/stage+gauge, 0x0 retry resizes ` +
   `${preview.lifecycle.resize.join('x')} (percentage #gauge of #stage) once and stops, ` +
   `stalled stage reports both layers`);
+console.log(`    preview controls: ${previewControls.gauge} opt-in ?controls=1 pause/play/restart/` +
+  `step ${previewControls.range.join('..')} (render continues while paused/stepped), ` +
+  `default mount stays automatic`);

@@ -1,9 +1,9 @@
 package dev.gyattodash.app
 
 /**
- * One authored surface of the gauge editor (issue #87), in display order.
- * The enum also carries the jump-chip / section-heading wording so the sheet
- * and its navigation cannot drift apart.
+ * One authored surface of the gauge editor (issue #87, full-screen surface
+ * issue #146), in display order. The enum also carries the jump-chip /
+ * section-heading wording so the editor and its navigation cannot drift apart.
  */
 internal enum class GaugeEditorSection(val title: String, val chipTitle: String = title) {
     Binding("Binding"),
@@ -24,14 +24,12 @@ internal enum class GaugeEditorSection(val title: String, val chipTitle: String 
  */
 internal data class GaugeEditorLayout(
     val sections: List<GaugeEditorSection>,
-    /** A group owns the thresholds; the sheet shows the member a read-only view. */
-    val thresholdsReadOnly: Boolean,
     /** Show the factory read-only banner (first edit forks a copy). */
     val showFactoryNotice: Boolean,
 )
 
 /**
- * One LazyColumn entry in the gauge editor sheet. The sheet emits its items
+ * One LazyColumn entry in the gauge editor. The editor emits its items
  * from [GaugeEditorSections.listItems] so every item has a unique Compose key
  * and the trailing filler is emitted once, never per section.
  */
@@ -71,13 +69,14 @@ internal sealed interface GaugeEditorListItem {
  * - A transient pre-place copy hides Group and Palette (nothing is stored in
  *   the dashboard yet) and never shows the factory banner.
  * - A factory gauge hides Palette/Reset because its copy forks on first edit.
+ * - Group membership never removes or makes Thresholds read-only: a member
+ *   edits its group's thresholds inline in the editor (issue #146).
  */
 internal object GaugeEditorSections {
     fun forGauge(
         gauge: GaugeInfo,
         readOnly: Boolean = false,
         transient: Boolean = false,
-        groupMember: Boolean = false,
     ): GaugeEditorLayout {
         val sections = buildList {
             if (!gauge.isLabel) {
@@ -94,7 +93,6 @@ internal object GaugeEditorSections {
         }
         return GaugeEditorLayout(
             sections = sections,
-            thresholdsReadOnly = groupMember,
             showFactoryNotice = readOnly && !transient,
         )
     }

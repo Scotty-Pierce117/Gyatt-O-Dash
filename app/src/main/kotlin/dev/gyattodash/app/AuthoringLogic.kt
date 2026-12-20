@@ -22,6 +22,8 @@ data class AuthoringLaunch(
     val openChat: Boolean,
     val conversationId: String?,
     val target: ConversationTarget,
+    /** True when launched by the gauge editor's Edit with AI; confirm reads "Use in editor". */
+    val returnToEditor: Boolean = false,
 )
 
 /** Parses the raw intent extras into an [AuthoringLaunch]. */
@@ -32,16 +34,23 @@ fun parseAuthoringLaunch(
     entryName: String?,
     currentDesignJson: String?,
     startNewChat: Boolean,
+    returnToEditor: Boolean = false,
 ): AuthoringLaunch {
     val conversation = conversationId?.trim()?.takeIf { it.isNotEmpty() }
     if (startNewChat) {
-        return AuthoringLaunch(openChat = true, conversationId = null, target = ConversationTarget())
+        return AuthoringLaunch(
+            openChat = true,
+            conversationId = null,
+            target = ConversationTarget(),
+            returnToEditor = returnToEditor,
+        )
     }
     if (conversation != null) {
         return AuthoringLaunch(
             openChat = true,
             conversationId = conversation,
             target = ConversationTarget(),
+            returnToEditor = returnToEditor,
         )
     }
     val kind = ConversationTargetKind.fromWire(targetKindWire)
@@ -53,7 +62,12 @@ fun parseAuthoringLaunch(
         name != null ||
         design != null
     if (!hasContext) {
-        return AuthoringLaunch(openChat = false, conversationId = null, target = ConversationTarget())
+        return AuthoringLaunch(
+            openChat = false,
+            conversationId = null,
+            target = ConversationTarget(),
+            returnToEditor = returnToEditor,
+        )
     }
     return AuthoringLaunch(
         openChat = true,
@@ -64,6 +78,7 @@ fun parseAuthoringLaunch(
             linkedName = name,
             currentDesignJson = design,
         ),
+        returnToEditor = returnToEditor,
     )
 }
 
@@ -86,6 +101,105 @@ object AuthoringLineage {
         linkedName = entryName?.trim()?.takeIf { it.isNotEmpty() } ?: existing.linkedName,
         currentDesignJson = designJson?.takeIf { it.isNotBlank() } ?: existing.currentDesignJson,
     )
+
+    /**
+     * Records a return-to-editor revision (issue #146): the conversation's
+     * current design moves to the confirmed document without creating a palette
+     * entry or binding it to a new entry id. An existing linked entry id, when
+     * the conversation had one, stays untouched.
+     */
+    fun reviseInEditor(
+        existing: ConversationTarget,
+        kind: ConversationTargetKind,
+        designJson: String?,
+        name: String? = null,
+    ): ConversationTarget = existing.copy(
+        kind = kind,
+        linkedName = name?.trim()?.takeIf { it.isNotEmpty() } ?: existing.linkedName,
+        currentDesignJson = designJson?.takeIf { it.isNotBlank() } ?: existing.currentDesignJson,
+    )
+}
+
+/** The validated gauge document returned to the gauge editor as a pending draft. */
+data class AuthoringEditorReturn(
+    val gaugeJson: String,
+    /** The preview-confirmed name, when the preview returned one. */
+    val chosenName: String? = null,
+)
+
+/** How the authoring chat's preview confirm resolves for the current launch mode. */
+internal enum class AuthoringPreviewOutcome {
+    Cancelled,
+    AddToLibrary,
+    UseInEditor,
+}
+
+/**
+ * Pure routing/contract helpers for the gauge editor's Edit with AI return mode
+ * (issue #146): normal palette/chat launches keep "Add to library" and add a
+ * palette entry; a return-to-editor launch labels the confirm "Use in editor",
+ * validates through the same gates, records the conversation's revised current
+ * design and returns the document to the gauge editor without writing a palette
+ * entry.
+ */
+internal object AuthoringReturn {
+    const val USE_IN_EDITOR_LABEL = "Use in editor"
+    const val USE_IN_EDITOR_ACTION = "use_in_editor"
+    const val EXTRA_GAUGE_JSON = "dev.gyattodash.app.AUTHORING_RETURN_GAUGE_JSON"
+    const val EXTRA_CHOSEN_NAME = "dev.gyattodash.app.AUTHORING_RETURN_CHOSEN_NAME"
+
+    data class PreviewContract(val confirmLabel: String, val action: String)
+
+    /** The preview window's label/action pair for the current launch mode. */
+    fun previewContract(returnToEditor: Boolean): PreviewContract =
+        if (returnToEditor) {
+            PreviewContract(USE_IN_EDITOR_LABEL, USE_IN_EDITOR_ACTION)
+        } else {
+            PreviewContract(
+                AuthoringChat.PREVIEW_CONFIRM_LABEL,
+                AuthoringChat.PREVIEW_ACTION_ADD_TO_LIBRARY,
+            )
+        }
+
+    /** Routes the preview window's result without conflating the two confirm contracts. */
+    fun outcomeFor(
+        resultOk: Boolean,
+        returnedAction: String?,
+        returnToEditor: Boolean,
+    ): AuthoringPreviewOutcome {
+        if (!resultOk) return AuthoringPreviewOutcome.Cancelled
+        val expected = previewContract(returnToEditor)
+        return when {
+            returnedAction != expected.action -> AuthoringPreviewOutcome.Cancelled
+            returnToEditor -> AuthoringPreviewOutcome.UseInEditor
+            else -> AuthoringPreviewOutcome.AddToLibrary
+        }
+    }
+
+    /** Whether an accepted reply adds a new palette entry (only normal mode does). */
+    fun addsPaletteEntry(returnToEditor: Boolean): Boolean = !returnToEditor
+
+    fun cancelledNotice(returnToEditor: Boolean): String =
+        if (returnToEditor) {
+            "Preview cancelled — the gauge editor is unchanged."
+        } else {
+            "Preview cancelled — nothing was added."
+        }
+
+    fun acceptedNotice(name: String, returnToEditor: Boolean): String =
+        if (returnToEditor) {
+            "Returned \"$name\" to the gauge editor."
+        } else {
+            "Added \"$name\" to Your gauges."
+        }
+
+    /** Reads a return-to-editor Activity result, null for cancel/blank. */
+    fun parseResult(ok: Boolean, gaugeJson: String?, chosenName: String?): AuthoringEditorReturn? {
+        if (!ok) return null
+        val json = gaugeJson?.takeIf { it.isNotBlank() } ?: return null
+        val name = chosenName?.trim()?.takeIf { it.isNotEmpty() }
+        return AuthoringEditorReturn(json, name)
+    }
 }
 
 /** Pure Accept-screen naming helpers. */

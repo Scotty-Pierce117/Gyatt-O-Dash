@@ -337,6 +337,27 @@ class PaletteWindowTest {
         assertSame(PaletteSelection.NONE, PaletteSelection.NONE.withDocument(editedDoc))
     }
 
+    @Test
+    fun `withReplacedDocument swaps the transient working copy and validates the document`() {
+        val source = GaugeFiles.withName(GaugeFiles.starter("tach")!!, "Source")
+        val sourceId = GaugeFiles.id(source)!!
+        val draft = PaletteDraft.of(source)
+        val next = GaugeFiles.withName(source, "AI Copy")
+        val replaced = edited(draft.withReplacedDocument(next))
+        assertTrue(replaced.edited)
+        assertEquals(source, replaced.source)
+        assertEquals(sourceId, GaugeFiles.id(replaced.document))
+        assertEquals("AI Copy", GaugeFiles.name(replaced.document))
+        assertFalse(draft.edited)
+        assertEquals(source, draft.document)
+
+        val invalid = kotlinx.serialization.json.buildJsonObject {
+            put("schema_version", kotlinx.serialization.json.JsonPrimitive(2))
+        }
+        assertTrue(draft.withReplacedDocument(invalid) is PaletteDraft.Result.Refused)
+        assertFalse(draft.edited)
+    }
+
     /** Reads the few document facts the transient-edit test asserts. */
     private fun infoOf(document: kotlinx.serialization.json.JsonObject): Map<String, String?> {
         val data = document["data"] as? kotlinx.serialization.json.JsonObject

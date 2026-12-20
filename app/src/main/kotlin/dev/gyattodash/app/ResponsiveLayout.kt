@@ -136,3 +136,88 @@ internal data class SectionChipCues(
 
 internal fun sectionChipCues(canScrollBackward: Boolean, canScrollForward: Boolean): SectionChipCues =
     SectionChipCues(back = canScrollBackward, forward = canScrollForward)
+
+// -- Full-screen Gauge editor layout with persistent preview pane (issue #146) --
+
+/** How the full-screen gauge editor arranges the sections and the live preview pane. */
+internal enum class GaugeEditorArrangement {
+    /** Sections above, preview pane + controls pinned below the top bar (portrait/narrow). */
+    Stacked,
+
+    /** Sections on one side, preview pane on the other (wide landscape). */
+    Split,
+}
+
+/**
+ * The full-screen gauge editor's adaptive layout decision, pinned off-device:
+ * - wide landscape ([widthDp] > [heightDp] and at least
+ *   [GAUGE_EDITOR_SPLIT_MIN_WIDTH_DP]) splits sections and preview;
+ * - portrait and narrow split-screen windows stack preview above the scrolling
+ *   section chips/sections;
+ * - an open keyboard or a very short height shrinks the preview to a compact
+ *   strip/pane so fields and Apply stay reachable;
+ * - narrow widths or large font scales move Edit with AI into the top-bar
+ *   overflow menu with the same label.
+ */
+internal data class GaugeEditorResponsiveLayout(
+    val arrangement: GaugeEditorArrangement,
+    /** Compact preview strip (stacked) or narrow preview pane (split). */
+    val compactPreview: Boolean,
+    /** Compact header/section navigation for short heights or landscape IME. */
+    val compactChrome: Boolean,
+    /** Preview weight in the split Row (sections get the remainder). */
+    val previewWeight: Float,
+    /** Fixed preview pane height in the stacked Column (preview + controls). */
+    val previewHeightDp: Float,
+    /** Edit with AI lives in the top-bar overflow menu instead of inline. */
+    val editWithAiInOverflow: Boolean,
+)
+
+internal const val GAUGE_EDITOR_SPLIT_MIN_WIDTH_DP = 600f
+internal const val GAUGE_EDITOR_SHORT_HEIGHT_DP = 360f
+internal const val GAUGE_EDITOR_COMPACT_PREVIEW_HEIGHT_DP = 156f
+internal const val GAUGE_EDITOR_SPLIT_PREVIEW_WEIGHT = 0.42f
+internal const val GAUGE_EDITOR_SPLIT_COMPACT_PREVIEW_WEIGHT = 0.32f
+
+/** Inline Edit with AI needs this much window width and no larger font scale. */
+internal const val GAUGE_EDITOR_AI_INLINE_MIN_WIDTH_DP = 360f
+internal const val GAUGE_EDITOR_AI_INLINE_MAX_FONT_SCALE = 1.3f
+
+/** Whether Edit with AI must move from the top bar into the overflow menu. */
+internal fun gaugeEditorEditWithAiOverflowFor(widthDp: Float, fontScale: Float): Boolean =
+    widthDp < GAUGE_EDITOR_AI_INLINE_MIN_WIDTH_DP ||
+        fontScale > GAUGE_EDITOR_AI_INLINE_MAX_FONT_SCALE
+
+internal fun gaugeEditorLayoutFor(
+    widthDp: Float,
+    heightDp: Float,
+    imeVisible: Boolean,
+    fontScale: Float,
+): GaugeEditorResponsiveLayout {
+    val arrangement = if (
+        widthDp > heightDp && widthDp >= GAUGE_EDITOR_SPLIT_MIN_WIDTH_DP
+    ) {
+        GaugeEditorArrangement.Split
+    } else {
+        GaugeEditorArrangement.Stacked
+    }
+    val compactPreview = imeVisible || heightDp < GAUGE_EDITOR_SHORT_HEIGHT_DP
+    val previewHeight = if (compactPreview) {
+        GAUGE_EDITOR_COMPACT_PREVIEW_HEIGHT_DP
+    } else {
+        (heightDp * 0.34f).coerceIn(168f, 260f)
+    }
+    val previewWeight = if (compactPreview) {
+        GAUGE_EDITOR_SPLIT_COMPACT_PREVIEW_WEIGHT
+    } else {
+        GAUGE_EDITOR_SPLIT_PREVIEW_WEIGHT
+    }
+    return GaugeEditorResponsiveLayout(
+        arrangement = arrangement,
+        compactPreview = compactPreview,
+        compactChrome = compactSurfaceFor(widthDp, heightDp, imeVisible),
+        previewWeight = previewWeight,
+        previewHeightDp = previewHeight,
+        editWithAiInOverflow = gaugeEditorEditWithAiOverflowFor(widthDp, fontScale),
+    )
+}

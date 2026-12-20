@@ -271,6 +271,17 @@ class PaletteDraft private constructor(
         return accept(GaugeEdits.withPictogramImage(document, state, asset))
     }
 
+    /**
+     * Replaces the working copy with a whole validated gauge document (issue
+     * #146 Edit with AI pending draft). The source stays untouched, an edited
+     * factory-origin copy still mints a fresh ordinary user id, and no library
+     * entry is written.
+     */
+    fun withReplacedDocument(next: JsonObject): Result {
+        GaugeFiles.problem(next, "That gauge")?.let { return Result.Refused(it) }
+        return accept(next)
+    }
+
     companion object {
         /** Start a transient copy of [document]; the source is not modified. */
         fun of(document: JsonObject): PaletteDraft = PaletteDraft(document, document)

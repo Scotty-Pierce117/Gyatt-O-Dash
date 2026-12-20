@@ -95,7 +95,10 @@ import org.json.JSONObject
  * [EXTRA_ACTION]) and the editable name prefilled on the screen
  * ([EXTRA_EDITABLE_NAME]). The window itself performs no placement or write;
  * it reports `RESULT_OK` with the action id and the confirmed name
- * ([EXTRA_CHOSEN_NAME]), or `RESULT_CANCELED` on Back.
+ * ([EXTRA_CHOSEN_NAME]), or `RESULT_CANCELED` on Back. In the gauge editor's
+ * Edit with AI return-to-editor mode (issue #146) the caller passes
+ * "Use in editor"/`use_in_editor`, and the validated document travels back to
+ * the gauge editor as a pending draft without creating a palette entry.
  *
  * Spec #93 adds the non-destructive **preview actions**: Save to device and
  * Share (prefilled from the editable name, `.ltgauge`), and the Rendered /

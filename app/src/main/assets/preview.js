@@ -21,6 +21,23 @@
   var FONT_TIMEOUT_MS = 3000;
   var ZERO_STAGE_REPORT_MS = 1000;
 
+  /**
+   * Opt-in test-signal control protocol (issue #146): the gauge editor loads
+   * the mount with `?controls=1` and drives `window.PreviewControls`
+   * (`play`, `pause`, `restart`, `step`, `snapshot`). The palette window and
+   * preview window keep the plain URL and the automatic sweep unchanged.
+   */
+  function controlsEnabled() {
+    try {
+      var search = (window.location && window.location.search) || '';
+      return /(?:^|[?&])controls=1(?:&|$)/.test(search);
+    } catch (e) {
+      return false;
+    }
+  }
+
+  var controlsOn = controlsEnabled();
+
   var state = {
     gauge: null,
     host: null,
@@ -33,6 +50,15 @@
     stagePollStartedAt: null,
     zeroStageReported: false,
     paintedReported: false,
+    controls: controlsOn
+      ? {
+          playing: true,
+          signalClock: 0,
+          renderClock: 0,
+          lastNow: null,
+          stepAtMax: null,
+        }
+      : null,
   };
 
   function report(kind, message) {
@@ -155,6 +181,39 @@
     }
     var switchPhase = (t + (plan.phaseMs || 0)) % SWITCH_PERIOD_MS;
     return switchPhase < SWITCH_PERIOD_MS / 2 ? plan.on : plan.off;
+  }
+
+  /** A plan's two Step endpoints: [low, high]. */
+  function stepLevels(plan) {
+    if (plan.kind === 'sweep') return [plan.min, plan.max];
+    if (plan.kind === 'switch') return [plan.off, plan.on];
+    return [plan.value, plan.value];
+  }
+
+  function stepSample(plan, high) {
+    var levels = stepLevels(plan);
+    return high ? levels[1] : levels[0];
+  }
+
+  /** One plan's raw sample: manual step endpoints when active, else the sweep. */
+  function sampleCurrent(plan) {
+    var controls = state.controls;
+    if (controls && controls.stepAtMax !== null) {
+      if (!plan) return undefined;
+      return stepSample(plan, controls.stepAtMax);
+    }
+    return samplePlan(plan, state.clock);
+  }
+
+  function oppositeStepHigh(plan) {
+    if (!plan || plan.kind === 'constant') return true;
+    var current = sampleCurrent(plan);
+    var levels = stepLevels(plan);
+    var low = levels[0];
+    var high = levels[1];
+    if (typeof current !== 'number' || !finiteNumber(current)) return true;
+    var nearLow = Math.abs(current - low) <= Math.abs(current - high);
+    return nearLow;
   }
 
   /** Runs a custom painter in-process, exactly as host.js does. */
@@ -316,12 +375,37 @@
     window.requestAnimationFrame(pollStageSize);
   }
 
+  function advanceClock(now) {
+    var timestamp = finiteNumber(now) ? now : 0;
+    if (!state.startedAt) {
+      state.startedAt = timestamp;
+      if (state.controls) {
+        state.controls.lastNow = timestamp;
+        state.controls.signalClock = 0;
+        state.controls.renderClock = 0;
+      }
+    }
+    if (!state.controls) {
+      state.clock = timestamp - state.startedAt;
+      return;
+    }
+    var last = finiteNumber(state.controls.lastNow) ? state.controls.lastNow : timestamp;
+    var delta = timestamp - last;
+    if (delta < 0) delta = 0;
+    state.controls.lastNow = timestamp;
+    // The render clock keeps moving while paused or stepped so the engine's
+    // motion smoothing can settle toward the held signal (damping/overshoot).
+    state.controls.renderClock += delta;
+    if (state.controls.playing) state.controls.signalClock += delta;
+    state.clock = state.controls.signalClock;
+  }
+
   function frame(now) {
-    if (!state.startedAt) state.startedAt = now;
-    state.clock = now - state.startedAt;
+    advanceClock(now);
     if (state.host) {
+      var renderTime = state.controls ? state.controls.renderClock : state.clock;
       try {
-        state.host.render(state.clock);
+        state.host.render(renderTime);
         if (state.sized && !state.paintedReported) {
           state.paintedReported = true;
           report('info', 'first-painted');
@@ -353,7 +437,7 @@
     var primaryName = normalizeChannel(gauge.data && gauge.data.channel);
     var channelSource = {
       getValue: function (name) {
-        return normalizeChannel(name) === primaryName ? samplePlan(plan, state.clock) : undefined;
+        return normalizeChannel(name) === primaryName ? sampleCurrent(plan) : undefined;
       },
     };
 
@@ -364,10 +448,10 @@
       instance: { gauge_ref: gauge.id, layout: { x: 0, y: 0, w: 1, h: 1 }, z: 0 },
       groups: null,
       pageId: 'preview',
-      valueProvider: function () { return samplePlan(plan, state.clock); },
+      valueProvider: function () { return sampleCurrent(plan); },
       inputValueProvider: function (name) {
         var p = inputPlans[name];
-        return p ? samplePlan(p, state.clock) : undefined;
+        return p ? sampleCurrent(p) : undefined;
       },
       channelSource: channelSource,
       createSandboxRunner: createSandboxRunner,
@@ -385,6 +469,50 @@
       window.requestAnimationFrame(pollStageSize);
     }
     window.requestAnimationFrame(frame);
+  }
+
+  function controlSnapshot() {
+    var controls = state.controls;
+    if (!controls) return null;
+    return {
+      playing: controls.playing,
+      stepped: controls.stepAtMax !== null,
+      stepAtMax: controls.stepAtMax,
+      signalClock: controls.signalClock,
+      renderClock: controls.renderClock,
+    };
+  }
+
+  function installControls() {
+    if (!state.controls || typeof window === 'undefined') return;
+    window.PreviewControls = {
+      play: function () {
+        state.controls.playing = true;
+        state.controls.stepAtMax = null;
+        return controlSnapshot();
+      },
+      pause: function () {
+        state.controls.playing = false;
+        return controlSnapshot();
+      },
+      restart: function () {
+        state.controls.signalClock = 0;
+        state.controls.playing = true;
+        state.controls.stepAtMax = null;
+        state.clock = 0;
+        return controlSnapshot();
+      },
+      step: function () {
+        state.controls.playing = false;
+        state.controls.stepAtMax = state.controls.stepAtMax === null
+          ? oppositeStepHigh(state.plan)
+          : !state.controls.stepAtMax;
+        return controlSnapshot();
+      },
+      snapshot: function () {
+        return controlSnapshot();
+      },
+    };
   }
 
   function boot() {
@@ -408,6 +536,7 @@
   }
 
   window.addEventListener('resize', resize);
+  installControls();
 
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', boot);

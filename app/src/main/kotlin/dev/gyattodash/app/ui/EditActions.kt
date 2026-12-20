@@ -85,7 +85,6 @@ internal fun DashboardState.selectCopiedRefs(pageId: String, refs: List<String>)
     ) ?: return
     session = session.copy(
         editorOpen = false,
-        groupEditorOpen = false,
         pickerOpen = false,
     )
     applyEditSurface(next)
@@ -100,7 +99,6 @@ internal fun DashboardState.holdGauge(instance: PlacedInstance) {
     paletteSaveMessage = null
     session = session.copy(
         editorOpen = false,
-        groupEditorOpen = false,
         pickerOpen = false,
     )
     applyEditSurface(EditMultiSelect.surfaceHold(currentEditSurface(), instance.key))
@@ -285,7 +283,6 @@ internal fun DashboardState.deleteSelected() {
                 session = session.copy(
                     selectedKeys = emptyList(),
                     editorOpen = false,
-                    groupEditorOpen = false,
                     pickerOpen = false,
                     bubblePage = EditBubblePage.Root,
                 ).normalized()
@@ -302,7 +299,6 @@ internal fun DashboardState.openAttributes() {
     paletteSaveMessage = null
     session = session.copy(
         editorOpen = true,
-        groupEditorOpen = false,
         pickerOpen = false,
     ).normalized()
 }
@@ -691,7 +687,6 @@ internal fun DashboardState.resetAll() {
         session = session.copy(
             selectedKeys = emptyList(),
             editorOpen = false,
-            groupEditorOpen = false,
             pickerOpen = false,
             bubblePage = EditBubblePage.Root,
         ).normalized()

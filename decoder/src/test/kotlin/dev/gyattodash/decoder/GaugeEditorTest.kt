@@ -711,6 +711,38 @@ class GaugeEditorTest {
         assertEquals(before, store.gaugeFile(labelDashboard, pictogramId).readText())
     }
 
+    // -- whole-document replacement (issue #146 pending AI draft) --------------
+
+    @Test
+    fun `replaceGaugeDocument preserves the id buffers one undo step and refuses invalid documents`() {
+        val store = newStore()
+        val original = store.gaugeDocument(id, tach)!!
+        val revised = GaugeFiles.withName(original, "AI Tach")
+        written(store.replaceGaugeDocument(id, tach, revised))
+        assertEquals("AI Tach", GaugeFiles.name(store.gaugeDocument(id, tach)!!))
+        assertEquals(tach, GaugeFiles.id(store.gaugeDocument(id, tach)!!))
+
+        val mismatched = GaugeFiles.withId(revised, "another-id")
+        assertTrue(refused(store.replaceGaugeDocument(id, tach, mismatched)).contains("document id"))
+        val broken = JsonObject(revised - "renderer")
+        assertTrue(refused(store.replaceGaugeDocument(id, tach, broken)).contains("renderer.id"))
+        assertEquals("AI Tach", GaugeFiles.name(store.gaugeDocument(id, tach)!!))
+
+        val buffered = GaugeFiles.withName(revised, "AI Buffered")
+        val fileBefore = store.gaugeFile(id, tach).readText()
+        store.openSession(id)!!
+        written(store.replaceGaugeDocument(id, tach, buffered))
+        assertEquals("AI Buffered", GaugeFiles.name(store.gaugeDocument(id, tach)!!))
+        assertEquals(fileBefore, store.gaugeFile(id, tach).readText(), "a buffered replace leaves the file untouched")
+        assertTrue(store.undoSession(id) != null)
+        assertEquals("AI Tach", GaugeFiles.name(store.gaugeDocument(id, tach)!!))
+        assertEquals(false, store.sessionState(id)!!.canUndo)
+
+        written(store.replaceGaugeDocument(id, tach, buffered))
+        assertTrue(store.saveSession(id))
+        assertEquals("AI Buffered", GaugeFiles.name(store.gaugeDocument(id, tach)!!))
+    }
+
     @Test
     fun `an export carries the pictogram artwork the phone authored`() {
         val store = labelStore()

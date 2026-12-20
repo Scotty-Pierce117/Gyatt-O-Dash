@@ -35,7 +35,7 @@ import org.junit.jupiter.api.io.TempDir
  * on both homes the cascade offers: a member's `state_style` and a standalone
  * gauge's base `style.palette`.
  *
- * The dialogs, the read-only group panel and the colour picker are review-
+ * The dialogs, the inline group thresholds form and the colour picker are review-
  * verified on the phone (no Compose infrastructure here); the store facts they
  * write are what this file pins.
  */

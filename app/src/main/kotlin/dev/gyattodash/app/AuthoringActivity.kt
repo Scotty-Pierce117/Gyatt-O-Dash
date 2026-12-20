@@ -1,5 +1,6 @@
 package dev.gyattodash.app
 
+import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
@@ -76,6 +77,7 @@ class AuthoringActivity : ComponentActivity() {
             entryName = intent.getStringExtra(EXTRA_ENTRY_NAME),
             currentDesignJson = intent.getStringExtra(EXTRA_CURRENT_DESIGN_JSON),
             startNewChat = intent.getBooleanExtra(EXTRA_START_NEW_CHAT, false),
+            returnToEditor = intent.getBooleanExtra(EXTRA_RETURN_TO_EDITOR, false),
         )
         val hostState = AuthoringHostState(
             skillPrompt = null,
@@ -86,6 +88,7 @@ class AuthoringActivity : ComponentActivity() {
             initialRoute = authoringInitialRoute(launch),
             runManager = authoringRuns,
             hostKey = "standalone",
+            returnToEditor = launch.returnToEditor,
         )
         setContent {
             var settings by remember { mutableStateOf(initialSettings) }
@@ -234,6 +237,15 @@ class AuthoringActivity : ComponentActivity() {
                             ).show()
                         }
                     },
+                    onUseInEditor = { gaugeJson, chosenName ->
+                        setResult(
+                            Activity.RESULT_OK,
+                            Intent()
+                                .putExtra(AuthoringReturn.EXTRA_GAUGE_JSON, gaugeJson)
+                                .putExtra(AuthoringReturn.EXTRA_CHOSEN_NAME, chosenName),
+                        )
+                        finish()
+                    },
                 )
             }
         }
@@ -247,10 +259,14 @@ class AuthoringActivity : ComponentActivity() {
         private const val EXTRA_CURRENT_DESIGN_JSON =
             "dev.gyattodash.app.AUTHORING_CURRENT_DESIGN_JSON"
         private const val EXTRA_START_NEW_CHAT = "dev.gyattodash.app.AUTHORING_START_NEW_CHAT"
+        private const val EXTRA_RETURN_TO_EDITOR = "dev.gyattodash.app.AUTHORING_RETURN_TO_EDITOR"
 
         /**
          * Opens the authoring home, an existing conversation, or a new chat
-         * already bound to an existing design ("Revise with AI…").
+         * already bound to an existing design ("Revise with AI…"). With
+         * [returnToEditor] the gauge editor launched Edit with AI: confirm reads
+         * "Use in editor" and the validated document returns as an Activity
+         * result instead of creating a palette entry.
          */
         fun intent(
             context: Context,
@@ -260,6 +276,7 @@ class AuthoringActivity : ComponentActivity() {
             entryName: String? = null,
             currentDesignJson: String? = null,
             startNewChat: Boolean = false,
+            returnToEditor: Boolean = false,
         ): Intent = Intent(context, AuthoringActivity::class.java).apply {
             if (!conversationId.isNullOrBlank()) putExtra(EXTRA_CONVERSATION_ID, conversationId)
             if (targetKind != ConversationTargetKind.UNSET) putExtra(EXTRA_TARGET_KIND, targetKind.wire)
@@ -269,6 +286,7 @@ class AuthoringActivity : ComponentActivity() {
                 putExtra(EXTRA_CURRENT_DESIGN_JSON, currentDesignJson)
             }
             if (startNewChat) putExtra(EXTRA_START_NEW_CHAT, true)
+            if (returnToEditor) putExtra(EXTRA_RETURN_TO_EDITOR, true)
         }
     }
 }

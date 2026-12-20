@@ -37,10 +37,8 @@ internal data class DashboardSession(
     val editMode: Boolean = false,
     /** Ordered `pageId::gaugeRef` selection; the first key is the anchor. */
     val selectedKeys: List<String> = emptyList(),
-    /** The gauge editor (issues #37, #60) is up for the single selection. */
+    /** The full-screen gauge editor (issues #37, #60, #146) is up for the single selection. */
     val editorOpen: Boolean = false,
-    /** The group editor is the gauge editor's current surface (issue #60). */
-    val groupEditorOpen: Boolean = false,
     val pickerOpen: Boolean = false,
     /** The page whose Background sheet is open; the sheet re-reads its draft. */
     val backgroundPageId: String? = null,
@@ -84,7 +82,6 @@ internal data class DashboardSession(
             editMode = true,
             selectedKeys = selection,
             editorOpen = single && (editorOpen || picker),
-            groupEditorOpen = single && editorOpen && groupEditorOpen,
             pickerOpen = picker,
             backgroundPageId = backgroundPageId?.takeIf { it.isNotBlank() },
             settingsOpen = false,
@@ -99,7 +96,6 @@ internal data class DashboardSession(
         KEY_EDIT to editMode,
         KEY_SELECTION to ArrayList(EditSelection.clean(selectedKeys)),
         KEY_EDITOR to editorOpen,
-        KEY_GROUP_EDITOR to groupEditorOpen,
         KEY_PICKER to pickerOpen,
         KEY_BACKGROUND to (backgroundPageId ?: ""),
         KEY_SETTINGS to settingsOpen,
@@ -145,7 +141,6 @@ internal data class DashboardSession(
                 editMode = saved[KEY_EDIT] as? Boolean ?: false,
                 selectedKeys = keys,
                 editorOpen = saved[KEY_EDITOR] as? Boolean ?: false,
-                groupEditorOpen = saved[KEY_GROUP_EDITOR] as? Boolean ?: false,
                 pickerOpen = saved[KEY_PICKER] as? Boolean ?: false,
                 backgroundPageId = saved[KEY_BACKGROUND] as? String,
                 settingsOpen = saved[KEY_SETTINGS] as? Boolean ?: false,
@@ -165,7 +160,6 @@ internal data class DashboardSession(
         private const val KEY_SELECTION = "selectedKeys"
         private const val KEY_SELECTED = "selectedKey"
         private const val KEY_EDITOR = "editorOpen"
-        private const val KEY_GROUP_EDITOR = "groupEditorOpen"
         private const val KEY_PICKER = "pickerOpen"
         private const val KEY_BACKGROUND = "backgroundPageId"
         private const val KEY_SETTINGS = "settingsOpen"

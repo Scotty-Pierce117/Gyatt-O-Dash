@@ -841,66 +841,68 @@ internal fun PaletteWindowScreen(
         }
     }
 
-    Surface(
-        modifier = Modifier.fillMaxSize(),
-        color = MaterialTheme.colorScheme.background,
-        contentColor = MaterialTheme.colorScheme.onBackground,
-    ) {
-        BoxWithConstraints(
-            modifier = Modifier
-                .fillMaxSize()
-                .safeDrawingPadding()
-                .imePadding(),
+    Box(modifier = Modifier.fillMaxSize()) {
+        Surface(
+            modifier = Modifier.fillMaxSize(),
+            color = MaterialTheme.colorScheme.background,
+            contentColor = MaterialTheme.colorScheme.onBackground,
         ) {
-            when (paletteArrangementFor(maxWidth.value, maxHeight.value)) {
-                PaletteArrangement.Split -> Row(modifier = Modifier.fillMaxSize()) {
-                    catalogue(
-                        Modifier
-                            .weight(0.4f)
-                            .fillMaxHeight()
-                            .padding(start = 12.dp, top = 8.dp, bottom = 8.dp, end = 8.dp),
-                    )
-                    Box(
-                        modifier = Modifier
-                            .width(1.dp)
-                            .fillMaxHeight()
-                            .background(MaterialTheme.colorScheme.outlineVariant),
-                    )
-                    previewPane(
-                        Modifier
-                            .weight(0.6f)
-                            .fillMaxHeight()
-                            .padding(start = 8.dp, top = 8.dp, bottom = 8.dp, end = 12.dp),
-                    )
-                }
-                PaletteArrangement.Stacked -> Column(modifier = Modifier.fillMaxSize()) {
-                    previewPane(
-                        Modifier
-                            .weight(0.46f)
-                            .fillMaxWidth()
-                            .padding(start = 12.dp, top = 8.dp, bottom = 4.dp, end = 12.dp),
-                    )
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                    catalogue(
-                        Modifier
-                            .weight(0.54f)
-                            .fillMaxWidth()
-                            .padding(start = 12.dp, top = 8.dp, bottom = 8.dp, end = 12.dp),
-                    )
+            BoxWithConstraints(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .safeDrawingPadding()
+                    .imePadding(),
+            ) {
+                when (paletteArrangementFor(maxWidth.value, maxHeight.value)) {
+                    PaletteArrangement.Split -> Row(modifier = Modifier.fillMaxSize()) {
+                        catalogue(
+                            Modifier
+                                .weight(0.4f)
+                                .fillMaxHeight()
+                                .padding(start = 12.dp, top = 8.dp, bottom = 8.dp, end = 8.dp),
+                        )
+                        Box(
+                            modifier = Modifier
+                                .width(1.dp)
+                                .fillMaxHeight()
+                                .background(MaterialTheme.colorScheme.outlineVariant),
+                        )
+                        previewPane(
+                            Modifier
+                                .weight(0.6f)
+                                .fillMaxHeight()
+                                .padding(start = 8.dp, top = 8.dp, bottom = 8.dp, end = 12.dp),
+                        )
+                    }
+                    PaletteArrangement.Stacked -> Column(modifier = Modifier.fillMaxSize()) {
+                        previewPane(
+                            Modifier
+                                .weight(0.46f)
+                                .fillMaxWidth()
+                                .padding(start = 12.dp, top = 8.dp, bottom = 4.dp, end = 12.dp),
+                        )
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        catalogue(
+                            Modifier
+                                .weight(0.54f)
+                                .fillMaxWidth()
+                                .padding(start = 12.dp, top = 8.dp, bottom = 8.dp, end = 12.dp),
+                        )
+                    }
                 }
             }
         }
-    }
 
-    // -- the transient pre-place editor (issue #72) ---------------------------
+        // -- the transient pre-place editor (issue #72, full-screen #146) -------
 
-    editing?.let { session ->
-        TransientGaugeEditor(
-            draft = session.draft,
-            channels = channels,
-            onDraft = { updated -> editing = editing?.copy(draft = updated) },
-            onDismiss = { closeTransientEditor() },
-        )
+        editing?.let { session ->
+            TransientGaugeEditor(
+                draft = session.draft,
+                channels = channels,
+                onDraft = { updated -> editing = editing?.copy(draft = updated) },
+                onDismiss = { closeTransientEditor() },
+            )
+        }
     }
 
     // -- dialogs -------------------------------------------------------------
