@@ -263,6 +263,14 @@ fun diagnosticsSummary(logFile: File?, crashReport: String?): DiagnosticsSummary
     )
 }
 
+/**
+ * The exact text the Diagnostics copy button places on the clipboard, or null
+ * when there is no recorded report to copy. Kept pure so the button's enabled
+ * state and copied payload cannot drift apart.
+ */
+fun crashReportClipboardText(crashReport: String?): String? =
+    crashReport?.takeIf { it.isNotBlank() }
+
 fun diagnosticsSizeLabel(bytes: Long): String = when {
     bytes < 1024L -> "$bytes B"
     bytes < 1024L * 1024L -> String.format(Locale.US, "%.1f KB", bytes / 1024.0)

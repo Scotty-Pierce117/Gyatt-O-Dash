@@ -350,6 +350,16 @@ class ShellLogicTest {
     }
 
     @Test
+    fun `crash report clipboard text copies the full report verbatim`() {
+        assertNull(crashReportClipboardText(null))
+        assertNull(crashReportClipboardText(""))
+        assertNull(crashReportClipboardText("   \n\t "))
+
+        val report = "2026-12-20T12:10:00Z\nmain\n\njava.lang.IllegalStateException: boom\n\tat a.b.C.d(C.kt:1)"
+        assertEquals(report, crashReportClipboardText(report))
+    }
+
+    @Test
     fun `diagnostics summary reports log size and crash presence`() {
         val dir = tmp.newFolder("diagnostics")
         val log = File(dir, "diagnostics.log")
