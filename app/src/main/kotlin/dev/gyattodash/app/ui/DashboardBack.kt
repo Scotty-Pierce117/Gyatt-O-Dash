@@ -31,6 +31,12 @@ internal enum class DashboardBack {
      */
     CollapseBubble,
 
+    /**
+     * Multi-select mode owns Back once the Edit bubble is collapsed: Back
+     * clears the selection, exits the mode and stays in edit (Spec #140).
+     */
+    ExitMultiSelect,
+
     /** Leave the edit surface; the live dash comes back. */
     LeaveEdit,
 
@@ -61,6 +67,10 @@ internal enum class DashboardBack {
  * a panel on screen takes the first Back as its collapse, the next one leaves
  * edit. An edit sheet still owns Back itself while it is up, and the bubble
  * does not exist outside edit mode.
+ *
+ * Multi-select mode (Spec #140) sits between the expanded bubble and leaving
+ * edit: Back pops/collapses an expanded bubble first, then exits the mode by
+ * clearing the selection and staying in edit, and the next Back leaves edit.
  */
 internal fun dashboardBack(
     editMode: Boolean,
@@ -71,12 +81,14 @@ internal fun dashboardBack(
     bubbleExpanded: Boolean = false,
     moreOpen: Boolean = false,
     bubblePage: EditBubblePage = EditBubblePage.Root,
+    multiSelectMode: Boolean = false,
 ): DashboardBack? = when {
     settingsOpen -> DashboardBack.CloseSettings
     warningOpen -> DashboardBack.DismissWarning
     editMode && editSheetOpen -> null
     editMode && bubbleExpanded && bubblePage.isSelectionPage -> DashboardBack.PopBubblePage
     editMode && bubbleExpanded -> DashboardBack.CollapseBubble
+    editMode && multiSelectMode -> DashboardBack.ExitMultiSelect
     editMode -> DashboardBack.LeaveEdit
     moreOpen -> DashboardBack.DismissMore
     chromeVisible -> DashboardBack.DismissChrome

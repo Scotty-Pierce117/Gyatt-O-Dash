@@ -63,76 +63,91 @@ internal fun DashboardState.replaceSelection(keys: List<String>) {
  * page. The bubble is expanded so the new selection's page is visible.
  */
 internal fun DashboardState.selectCopiedRefs(pageId: String, refs: List<String>) {
-    val keys = EditSelection.copyKeys(pageId, refs)
-    if (keys.isEmpty()) return
+    val copied = EditMultiSelect.afterCopies(pageId, refs, multiSelectMode) ?: return
     session = session.copy(
-        selectedKeys = keys,
-        bubblePage = EditSelection.pageAfterCopies(keys.size),
+        selectedKeys = copied.selectedKeys,
+        bubblePage = copied.bubble.page,
         editorOpen = false,
         groupEditorOpen = false,
         pickerOpen = false,
     ).normalized()
+    multiSelectMode = copied.multiSelectMode
     syncAspect()
-    bubbleExpanded = true
+    bubbleExpanded = copied.bubble.expanded
 }
 
-internal fun DashboardState.tapGauge(instance: PlacedInstance, selectionMode: Boolean) {
-    val old = session.selectedKeys
-    val next = if (selectionMode) {
-        EditSelection.toggle(old, instance.key)
-    } else {
-        EditSelection.single(instance.key)
-    }
-    // A tap always selects and opens the selection-driven Edit bubble page:
-    // Gauge actions for one gauge, Selection for two or more, Root when a
-    // toggle removed the last gauge. This also reopens the panel when the
-    // tapped gauge was already the only selection.
-    val page = EditSelection.pageForSelection(next.size)
-    if (next != old || session.bubblePage != page) {
-        session = session.copy(
-            selectedKeys = next,
-            bubblePage = page,
-        ).normalized()
-        syncAspect()
-    }
-    bubbleExpanded = true
+/**
+ * Applies a pure gauge-selection transition, following the Edit bubble's
+ * page rule for the new count without ever expanding or collapsing the bubble.
+ */
+private fun DashboardState.applyGaugeSelection(next: SelectionModeState) {
+    val bubble = EditMultiSelect.bubbleForSelection(
+        expanded = bubbleExpanded,
+        page = session.bubblePage,
+        selectedCount = next.selectedKeys.size,
+    )
+    session = session.copy(
+        selectedKeys = next.selectedKeys,
+        bubblePage = bubble.page,
+    ).normalized()
+    multiSelectMode = next.multiSelectMode
+    syncAspect()
+}
+
+internal fun DashboardState.tapGauge(instance: PlacedInstance) {
+    applyGaugeSelection(
+        EditMultiSelect.tap(session.selectedKeys, multiSelectMode, instance.key),
+    )
 }
 
 internal fun DashboardState.holdGauge(instance: PlacedInstance) {
     editorMessage = null
     paletteSaveMessage = null
     session = session.copy(
-        selectedKeys = EditSelection.single(instance.key),
         editorOpen = false,
         groupEditorOpen = false,
         pickerOpen = false,
-        bubblePage = EditBubblePage.GaugeActions,
-    ).normalized()
-    syncAspect()
-    bubbleExpanded = true
+    )
+    applyGaugeSelection(
+        EditMultiSelect.hold(session.selectedKeys, multiSelectMode, instance.key),
+    )
 }
 
 internal fun DashboardState.dragStartGauge(instance: PlacedInstance) {
-    val next = EditSelection.single(instance.key)
-    if (next != session.selectedKeys) {
-        replaceSelection(next)
-    }
+    applyGaugeSelection(
+        EditMultiSelect.dragStart(session.selectedKeys, multiSelectMode, instance.key),
+    )
 }
 
 internal fun DashboardState.onEmptyTap() {
+    val next = EditMultiSelect.emptyTap()
+    val bubble = EditMultiSelect.bubbleAfterEmptyTap(bubbleExpanded)
     session = session.copy(
-        selectedKeys = emptyList(),
-        bubblePage = EditBubblePage.Root,
+        selectedKeys = next.selectedKeys,
+        bubblePage = bubble.page,
     ).normalized()
+    multiSelectMode = next.multiSelectMode
+    aspect = aspect.select(null)
+}
+
+/**
+ * Back's multi-select mode exit: clears the selection, ends the mode and stays
+ * in edit; bubble expansion is already collapsed by Back's earlier steps.
+ */
+internal fun DashboardState.exitMultiSelectMode() {
+    val next = EditMultiSelect.exitMultiSelect()
+    val bubble = EditMultiSelect.bubbleAfterEmptyTap(bubbleExpanded)
+    session = session.copy(
+        selectedKeys = next.selectedKeys,
+        bubblePage = bubble.page,
+    ).normalized()
+    multiSelectMode = next.multiSelectMode
     aspect = aspect.select(null)
 }
 
 internal fun DashboardState.gaugeInteraction() {
-    // Pressing a gauge collapses only the Root layout panel; selection pages
-    // stay open so taps and gestures keep working on them.
-    if (bubbleExpanded && session.bubblePage == EditBubblePage.Root) {
-        bubbleExpanded = false
-    }
+    // Gauge touches never expand or collapse the Edit bubble (Spec #140);
+    // the handle is the explicit expand/collapse control.
 }
 
 internal fun DashboardState.cycleAspect() {
@@ -149,21 +164,19 @@ internal fun DashboardState.setAspectMode(mode: AspectMode) {
  * Handle tap/drag: expanding opens the selection-driven page (Gauge actions
  * for one selected gauge, Selection for two or more, Root when nothing is
  * selected); collapsing resets the page to Root while keeping the selection.
+ * Opening or collapsing via the handle keeps multi-select mode active.
  */
 internal fun DashboardState.changeBubbleExpanded(expanded: Boolean) {
-    val page = if (expanded) {
-        EditSelection.pageForSelection(session.selectedKeys.size)
-    } else {
-        EditBubblePage.Root
-    }
-    session = session.copy(bubblePage = page).normalized()
-    bubbleExpanded = expanded
+    val bubble = EditMultiSelect.bubbleAfterHandle(expanded, session.selectedKeys.size)
+    session = session.copy(bubblePage = bubble.page).normalized()
+    bubbleExpanded = bubble.expanded
     syncAspect()
 }
 
 internal fun DashboardState.collapseBubble() {
-    session = session.copy(bubblePage = EditBubblePage.Root).normalized()
-    bubbleExpanded = false
+    val bubble = EditMultiSelect.bubbleAfterHandle(expanded = false, session.selectedKeys.size)
+    session = session.copy(bubblePage = bubble.page).normalized()
+    bubbleExpanded = bubble.expanded
 }
 
 internal fun DashboardState.bubbleBack() {
@@ -190,6 +203,7 @@ internal fun DashboardState.applySelectionSnapshot(
         selectedKeys = next.selectedKeys,
         bubblePage = next.bubblePage,
     ).normalized()
+    multiSelectMode = EditMultiSelect.retained(session.selectedKeys, multiSelectMode).multiSelectMode
     syncAspect()
 }
 
@@ -203,6 +217,7 @@ internal fun DashboardState.reconcileSelectionWithDash() {
     } else {
         session.normalized()
     }
+    multiSelectMode = EditMultiSelect.retained(session.selectedKeys, multiSelectMode).multiSelectMode
     syncAspect()
 }
 
@@ -307,6 +322,7 @@ internal fun DashboardState.deleteSelected() {
                     pickerOpen = false,
                     bubblePage = EditBubblePage.Root,
                 ).normalized()
+                multiSelectMode = EditMultiSelect.retained(session.selectedKeys, multiSelectMode).multiSelectMode
                 aspect = aspect.select(null)
                 toast(if (outcome.refs.size == 1) "Deleted gauge" else "Deleted ${outcome.refs.size} gauges")
             }
@@ -712,6 +728,7 @@ internal fun DashboardState.resetAll() {
             pickerOpen = false,
             bubblePage = EditBubblePage.Root,
         ).normalized()
+        multiSelectMode = EditMultiSelect.retained(session.selectedKeys, multiSelectMode).multiSelectMode
         aspect = aspect.select(null)
     }
 }

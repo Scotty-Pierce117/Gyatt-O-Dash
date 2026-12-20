@@ -24,9 +24,10 @@ internal enum class EditBubblePage(val id: String) {
 
 /**
  * Pure selection and Edit-bubble-page transitions. The first key in the
- * ordered list is the anchor: holding a gauge promotes it to the single
- * selection, tapping in selection mode appends/removes it, and removing the
- * anchor leaves the next selected key first.
+ * ordered list is the anchor: holding a gauge outside multi-select mode
+ * promotes it to the single selection and enters the mode, tapping or holding
+ * inside the mode appends/removes it, and removing the anchor leaves the next
+ * selected key first.
  */
 internal object EditSelection {
 
@@ -124,8 +125,9 @@ internal object EditSelection {
     /**
      * The Edit bubble page for the current selection count: Gauge actions for
      * one selected gauge, Selection for two or more, Root when nothing is
-     * selected. Used when the floating pencil expands and when a tap selects
-     * or toggles a gauge, so the expanded menu always matches the selection.
+     * selected. Used when the handle expands and when a gauge selection
+     * changes on an open selection-driven page, so the expanded Edit bubble
+     * always matches the selection.
      */
     fun pageForSelection(selectedCount: Int): EditBubblePage = when {
         selectedCount <= 0 -> EditBubblePage.Root

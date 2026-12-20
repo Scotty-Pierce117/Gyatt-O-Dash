@@ -284,11 +284,10 @@ private fun orientationTargetOf(value: String): String =
  * flipping to whichever side has room.
  *
  * The layer is additive: only the handle and the open panel take pointer input,
- * so a touch anywhere else still reaches the gauges beneath. A gauge press
- * collapses the panel only while it is on the Root page; that is
- * [DashboardScreen]'s call (it watches the edit surface), not this layer's,
- * which is what keeps the bubble's own drag from collapsing it mid-gesture.
- * The handle tap/Back collapse the panel from any page.
+ * so a touch anywhere else still reaches the gauges beneath. Gauge taps, holds
+ * and presses never expand or collapse the panel (Spec #140); the handle is
+ * the explicit expand/collapse control. Its tap/Back collapse the panel from
+ * any page, and drag still collapses it as before.
  */
 @Composable
 internal fun EditBubble(

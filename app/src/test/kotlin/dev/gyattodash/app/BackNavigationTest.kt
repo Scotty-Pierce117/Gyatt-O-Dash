@@ -309,6 +309,107 @@ class BackNavigationTest {
     }
 
     @Test
+    fun `multi-select mode exits on back after the expanded bubble and before leaving edit`() {
+        // Spec #140: Back pops/collapses an expanded bubble first, then exits
+        // multi-select mode clearing the selection while staying in edit, and
+        // the next Back leaves edit.
+        assertEquals(
+            DashboardBack.ExitMultiSelect,
+            dashboardBack(
+                editMode = true,
+                editSheetOpen = false,
+                settingsOpen = false,
+                chromeVisible = false,
+                bubbleExpanded = false,
+                multiSelectMode = true,
+            ),
+        )
+        assertEquals(
+            "the next Back leaves edit once the mode has exited",
+            DashboardBack.LeaveEdit,
+            dashboardBack(
+                editMode = true,
+                editSheetOpen = false,
+                settingsOpen = false,
+                chromeVisible = false,
+                bubbleExpanded = false,
+                multiSelectMode = false,
+            ),
+        )
+        assertEquals(
+            "an expanded Root bubble collapses before the mode exit",
+            DashboardBack.CollapseBubble,
+            dashboardBack(
+                editMode = true,
+                editSheetOpen = false,
+                settingsOpen = false,
+                chromeVisible = false,
+                bubbleExpanded = true,
+                bubblePage = EditBubblePage.Root,
+                multiSelectMode = true,
+            ),
+        )
+        assertEquals(
+            "an expanded selection page pops before the mode exit",
+            DashboardBack.PopBubblePage,
+            dashboardBack(
+                editMode = true,
+                editSheetOpen = false,
+                settingsOpen = false,
+                chromeVisible = false,
+                bubbleExpanded = true,
+                bubblePage = EditBubblePage.Selection,
+                multiSelectMode = true,
+            ),
+        )
+        assertEquals(
+            "multi-select mode does not exist outside edit mode",
+            DashboardBack.CloseDashboard,
+            dashboardBack(
+                editMode = false,
+                editSheetOpen = false,
+                settingsOpen = false,
+                chromeVisible = false,
+                multiSelectMode = true,
+            ),
+        )
+    }
+
+    @Test
+    fun `sheets, the warning and settings still outrank multi-select mode exit`() {
+        assertNull(
+            dashboardBack(
+                editMode = true,
+                editSheetOpen = true,
+                settingsOpen = false,
+                chromeVisible = false,
+                multiSelectMode = true,
+            ),
+        )
+        assertEquals(
+            DashboardBack.DismissWarning,
+            dashboardBack(
+                editMode = true,
+                editSheetOpen = false,
+                settingsOpen = false,
+                chromeVisible = false,
+                warningOpen = true,
+                multiSelectMode = true,
+            ),
+        )
+        assertEquals(
+            DashboardBack.CloseSettings,
+            dashboardBack(
+                editMode = true,
+                editSheetOpen = false,
+                settingsOpen = true,
+                chromeVisible = false,
+                multiSelectMode = true,
+            ),
+        )
+    }
+
+    @Test
     fun `without a warning a dirty edit surface still leaves edit on back`() {
         assertEquals(
             DashboardBack.LeaveEdit,
@@ -380,16 +481,19 @@ class BackNavigationTest {
             for (settingsOpen in listOf(false, true)) {
                 for (chromeVisible in listOf(false, true)) {
                     for (bubbleExpanded in listOf(false, true)) {
-                        assertNotNull(
-                            "Back must always have somewhere to go",
-                            dashboardBack(
-                                editMode,
-                                editSheetOpen = false,
-                                settingsOpen,
-                                chromeVisible,
-                                bubbleExpanded = bubbleExpanded,
-                            ),
-                        )
+                        for (multiSelectMode in listOf(false, true)) {
+                            assertNotNull(
+                                "Back must always have somewhere to go",
+                                dashboardBack(
+                                    editMode,
+                                    editSheetOpen = false,
+                                    settingsOpen,
+                                    chromeVisible,
+                                    bubbleExpanded = bubbleExpanded,
+                                    multiSelectMode = multiSelectMode,
+                                ),
+                            )
+                        }
                     }
                 }
             }

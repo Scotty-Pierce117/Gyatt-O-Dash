@@ -245,6 +245,10 @@ fun DashboardScreen(
             if (!editMode) {
                 bubbleExpanded = false
                 snapEnabled = true
+                multiSelectMode = multiSelectModeAfter(
+                    MultiSelectBoundary.LeaveEdit,
+                    multiSelectMode,
+                )
             }
         }
         LaunchedEffect(session.selectedKeys.firstOrNull(), session.selectedKeys.size) {
@@ -380,7 +384,6 @@ fun DashboardScreen(
     val selected = selectedInstances.firstOrNull()
     state.selected = selected
     val selectedGauge = selected?.let { gauges[it.gaugeRef] }
-    val selectionMode = bubbleExpanded && session.bubblePage.isSelectionPage
     val selectionPageId = session.selectedKeys.firstOrNull()?.let(PlacementLocks::pageId)
     val selectionRefs = session.selectedKeys.mapNotNull(PlacementLocks::gaugeRef)
     val anchorInstanceDoc = dashDoc?.let { doc ->
@@ -781,13 +784,14 @@ fun DashboardScreen(
     }
 
     // Back's route in one place: settings, then the unsaved-changes warning,
-    // then an edit sheet, then an open Edit bubble, then the edit surface,
-    // then the dashboard. Leaving the dashboard lands on the library (issue
-    // #46) — only the library screen finishes the activity. A car user still
-    // cannot lose the dash to a stray gesture while a gauge is selected, a
-    // dirty buffer never leaves edit without answering Save / Discard / Stay
-    // (issue #62), and an open bubble takes the first Back as its collapse
-    // (issue #63).
+    // then an edit sheet, then an open Edit bubble, then multi-select mode
+    // exit, then the edit surface, then the dashboard. Leaving the dashboard
+    // lands on the library (issue #46) — only the library screen finishes the
+    // activity. A car user still cannot lose the dash to a stray gesture while
+    // a gauge is selected, a dirty buffer never leaves edit without answering
+    // Save / Discard / Stay (issue #62), an open bubble takes the first Back as
+    // its collapse (issue #63), and multi-select mode exits by clearing the
+    // selection on the next Back while staying in edit (Spec #140).
     if (preview != null) {
         // A staged preview's Back is Discard: the staged files go and the
         // screen returns to the paste editor with the pasted text intact.
@@ -803,6 +807,7 @@ fun DashboardScreen(
             bubbleExpanded = bubbleExpanded,
             moreOpen = moreOpen,
             bubblePage = session.bubblePage,
+            multiSelectMode = multiSelectMode,
         )
         BackHandler(enabled = back == DashboardBack.CloseSettings) {
             session = session.copy(settingsOpen = false)
@@ -822,6 +827,11 @@ fun DashboardScreen(
             // The expanded Root bubble owns Back like a sheet (issue #63): the
             // first Back closes the panel, the next leaves edit.
             collapseBubble()
+        }
+        BackHandler(enabled = back == DashboardBack.ExitMultiSelect) {
+            // Multi-select mode exits by clearing the selection and staying in
+            // edit (Spec #140); the next Back leaves edit.
+            exitMultiSelectMode()
         }
         BackHandler(enabled = back == DashboardBack.LeaveEdit) {
             requestExitEdit()
@@ -912,6 +922,8 @@ fun DashboardScreen(
                     val prematureEmpty = placed.isEmpty() && !surfaceReady
                     if (valid != session.selectedKeys && !prematureEmpty) {
                         session = session.copy(selectedKeys = valid).normalized()
+                        multiSelectMode = EditMultiSelect
+                            .retained(session.selectedKeys, multiSelectMode).multiSelectMode
                         syncAspect()
                     }
                 }
@@ -945,7 +957,7 @@ fun DashboardScreen(
                 safeInsetTop = safeInsetTop.dp,
                 safeInsetLeft = safeInsetLeft.dp,
                 safeInsetRight = safeInsetRight.dp,
-                onTapGauge = { instance -> tapGauge(instance, selectionMode) },
+                onTapGauge = { instance -> tapGauge(instance) },
                 onHoldGauge = { holdGauge(it) },
                 onDragStart = { dragStartGauge(it) },
                 onEmptyTap = { onEmptyTap() },
@@ -1456,6 +1468,7 @@ internal class DashboardState(
     bubbleSpotState: MutableState<BubbleSpot>,
     bubbleExpandedState: MutableState<Boolean>,
     snapEnabledState: MutableState<Boolean>,
+    multiSelectModeState: MutableState<Boolean>,
 ) {
     var entry: LibraryEntry = entry
     var bundle: Bundle? = bundle
@@ -1487,6 +1500,14 @@ internal class DashboardState(
     var gridOn by gridOnState
     var bubbleSpot by bubbleSpotState
     var bubbleExpanded by bubbleExpandedState
+    /**
+     * Multi-select mode (Spec #140): transient in-memory edit-surface state,
+     * never in [DashboardSession] or the recovery draft. It survives panel/page
+     * changes, same-target recomposition and in-place rotation, and resets on
+     * leaving/re-entering edit, target switches, process death, recovery drafts
+     * and Activity-recreating config changes.
+     */
+    var multiSelectMode by multiSelectModeState
     /** Session-only Snap toggle: default on, reset on leaving/re-entering edit. */
     var snapEnabled by snapEnabledState
     /** Phone-side placement locks in the buffered session (`pageId::gaugeRef`). */
@@ -1877,6 +1898,10 @@ internal class DashboardState(
         clearClipboards()
         snapEnabled = true
         bubbleExpanded = false
+        multiSelectMode = multiSelectModeAfter(
+            MultiSelectBoundary.ReenterEdit,
+            multiSelectMode,
+        )
         aspect = AspectModeState()
         applySession(opened, pushGauges = opened.restored)
         pushOrientationLayout(opened.frameAspect, opened.dashJson)
@@ -1941,6 +1966,10 @@ internal class DashboardState(
         selectionHistory.clear()
         snapEnabled = true
         bubbleExpanded = false
+        multiSelectMode = multiSelectModeAfter(
+            MultiSelectBoundary.LeaveEdit,
+            multiSelectMode,
+        )
         aspect = AspectModeState()
         lockedKeys = emptySet()
         layoutRevision += 1
@@ -2129,6 +2158,10 @@ internal class DashboardState(
             backgroundPageId = null,
             bubblePage = EditBubblePage.Root,
         ).normalized()
+        multiSelectMode = multiSelectModeAfter(
+            MultiSelectBoundary.TargetSwitch,
+            multiSelectMode,
+        )
         layoutRevision += 1
     }
 
@@ -2303,6 +2336,11 @@ private fun rememberDashboardState(
     }
     val bubbleExpandedState = rememberSaveable(entry.id) { mutableStateOf(false) }
     val snapEnabledState = rememberSaveable(entry.id) { mutableStateOf(true) }
+    // Multi-select mode (Spec #140) is transient in-memory edit-surface state:
+    // plain remember (not rememberSaveable, never in DashboardSession or the
+    // recovery draft) keeps it across recomposition and in-place rotation while
+    // resetting on Activity-recreating config changes and process death.
+    val multiSelectModeState = remember(entry.id) { mutableStateOf(false) }
     val context = LocalContext.current
     val state = remember(entry.id) {
         DashboardState(
@@ -2320,6 +2358,7 @@ private fun rememberDashboardState(
             bubbleSpotState = bubbleSpotState,
             bubbleExpandedState = bubbleExpandedState,
             snapEnabledState = snapEnabledState,
+            multiSelectModeState = multiSelectModeState,
         )
     }
     state.entry = entry

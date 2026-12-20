@@ -165,11 +165,14 @@ private val frameJson = Json { ignoreUnknownKeys = true }
  * routing and pinch obey it, and the readout says which one is active.
  *
  * A long press on the gauge **body** is the other long press (issues #37,
- * #60; map #117): it selects that gauge, gives the platform long-press haptic
- * and opens the Edit bubble's Gauge actions page. The Gauge editor sheet later
- * opens from Attributes on that page. Body and corner are separate hit targets,
- * so a body hold never cycles a resize mode and a corner hold never opens the
- * bubble page; a tap only ever selects.
+ * #60; map #117; Spec #140): outside multi-select mode it replaces the
+ * selection with that gauge as the anchor, gives the platform long-press
+ * haptic and turns multi-select mode on; inside the mode it toggles like a
+ * tap. Gauge taps, holds and presses never expand or collapse the Edit bubble;
+ * the handle is its explicit control. The Gauge editor sheet opens from
+ * Attributes on the bubble's Gauge actions page. Body and corner are separate
+ * hit targets, so a body hold never cycles a resize mode and a corner hold
+ * never touches selection or the bubble.
  *
  * A grid ([grid], issue #61) is drawn over the frame for the eyes only: the
  * 5% and 10% lines never snap a gesture, and dragging keeps the 1% grid and the
@@ -202,9 +205,9 @@ internal fun EditOverlay(
     onEmptyTap: () -> Unit,
     onManipulating: (Boolean) -> Unit,
     /**
-     * A press that starts on a gauge or one of its corners. The Edit bubble
-     * collapses on it while on its Root page (issue #63); a press that misses
-     * every gauge is not one.
+     * A press that starts on a gauge or one of its corners. Gauge touches
+     * never expand or collapse the Edit bubble (Spec #140); a press that
+     * misses every gauge is not one.
      */
     onGaugeInteraction: () -> Unit = {},
     /**
@@ -297,8 +300,8 @@ internal fun EditOverlay(
                         val startCorner = if (inFrame) corner else null
                         val startHit = if (inFrame) hit else null
                         // A press on a gauge or its corner is a gauge
-                        // interaction: on the Root page the Edit panel gets
-                        // out of the way (issue #63); selection pages stay.
+                        // interaction; it never expands or collapses the Edit
+                        // bubble (Spec #140).
                         if (startCorner != null || startHit != null) latestGaugeTouch.value()
                         val hitLocked = startHit != null && startHit.key in lockedNow
 
@@ -327,13 +330,15 @@ internal fun EditOverlay(
                                 current = handleInstance.layout
                             }
                             startHit != null -> {
-                                // A tap toggles in selection mode or selects
-                                // singly otherwise; a hold selects this gauge,
-                                // haptics and opens the Edit bubble's Gauge
-                                // actions page; past-slop motion promotes it
-                                // singly and starts a move. The screen owns
-                                // those transitions; a locked hit still
-                                // selects/holds but a drag does nothing.
+                                // Outside multi-select mode a tap selects this
+                                // gauge singly and a hold selects it as the
+                                // anchor and enters the mode with haptics;
+                                // inside the mode both toggle. Past-slop
+                                // motion promotes it singly and starts a move.
+                                // The screen owns those transitions and never
+                                // expands or collapses the bubble from them;
+                                // a locked hit still selects/holds but a drag
+                                // does nothing.
                                 when (holdForLongPress(down, touchSlop)) {
                                     Hold.Pressed -> {
                                         view.performHapticFeedback(
