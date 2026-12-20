@@ -19,7 +19,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
@@ -30,7 +29,6 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -52,7 +50,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import dev.gyattodash.decoder.AttributeSubset
@@ -113,6 +110,8 @@ internal class EditBubbleActions(
     val onResetAll: () -> Unit = {},
     val onAddGauge: () -> Unit = {},
     val onBack: () -> Unit = {},
+    /** Root's selection entry opens its pure target page (Gauge actions or Selection). */
+    val onOpenSelectionPage: (EditBubblePage) -> Unit = {},
     val onToggleSnap: () -> Unit = {},
     val onCopy: () -> Unit = {},
     val onPaste: () -> Unit = {},
@@ -140,41 +139,81 @@ internal class EditBubbleActions(
     val onPasteSubset: (AttributeSubset) -> Unit = {},
 )
 
-@Composable
-private fun BubblePageHeader(
-    title: String,
-    onBack: () -> Unit,
-    note: String? = null,
-) {
-    Column(modifier = Modifier.fillMaxWidth()) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            // A 48 dp touch target carrying a compact back icon; it stays the
-            // only header control so the header reads as one compact line.
-            IconButton(
-                onClick = onBack,
-                modifier = Modifier.size(BUBBLE_TOUCH_TARGET_DP.dp),
-            ) {
-                Icon(
-                    Icons.AutoMirrored.Filled.ArrowBack,
-                    contentDescription = "Back",
-                    modifier = Modifier.size(20.dp),
-                )
-            }
-            Text(
-                title,
-                style = MaterialTheme.typography.titleSmall,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(end = 4.dp),
-            )
-        }
-        note?.let { message -> BubbleCaption(message) }
+/**
+ * Root's selection-page entry model (Spec #150): hidden with nothing selected;
+ * one selected gauge opens Gauge actions labelled "Gauge actions", while two or
+ * more open Selection labelled "Selection · N selected".
+ */
+internal data class RootSelectionEntryModel(
+    val visible: Boolean,
+    val label: String,
+    val targetPage: EditBubblePage?,
+)
+
+/** Pure Root selection-page entry decision for [selectionCount] selected gauges. */
+internal fun rootSelectionEntry(selectionCount: Int): RootSelectionEntryModel {
+    if (selectionCount <= 0) {
+        return RootSelectionEntryModel(visible = false, label = "", targetPage = null)
     }
+    val label = if (selectionCount == 1) {
+        "Gauge actions"
+    } else {
+        "Selection · $selectionCount selected"
+    }
+    return RootSelectionEntryModel(
+        visible = true,
+        label = label,
+        targetPage = EditSelection.pageForSelection(selectionCount),
+    )
+}
+
+/** The actions the pinned Edit bubble header can pin (Spec #150). */
+internal enum class BubbleHeaderAction {
+    Back,
+    Undo,
+    Redo,
+}
+
+/**
+ * The pinned single-row header plan for one [EditBubblePage]: its single-line
+ * title, which actions are visible, and the Undo/Redo enabled states. Undo and
+ * Redo are pinned on every page; Back is present on every subpage; Root shows
+ * the title plus Undo/Redo only. The scrolling body never repeats them.
+ */
+internal data class EditBubbleHeaderModel(
+    val title: String,
+    val actions: List<BubbleHeaderAction>,
+    val canUndo: Boolean,
+    val canRedo: Boolean,
+) {
+    val showsBack: Boolean get() = BubbleHeaderAction.Back in actions
+    val showsUndo: Boolean get() = BubbleHeaderAction.Undo in actions
+    val showsRedo: Boolean get() = BubbleHeaderAction.Redo in actions
+}
+
+/** Pure pinned-header model for [page] and [ui], used by the panel's header row. */
+internal fun editBubbleHeaderModel(
+    page: EditBubblePage,
+    ui: EditBubbleUi,
+): EditBubbleHeaderModel {
+    val title = when (page) {
+        EditBubblePage.Root -> editBubbleRootTitle(ui.anchorName)
+        EditBubblePage.GaugeActions -> ui.anchorName?.let { "Editing $it" } ?: "Gauge actions"
+        EditBubblePage.Selection -> "${ui.selectionCount} selected · anchor ${ui.anchorName ?: "gauge"}"
+        EditBubblePage.Transform -> "Transform ${ui.anchorName ?: "gauge"}"
+        EditBubblePage.PasteSpecial -> "Paste special"
+    }
+    val actions = listOfNotNull(
+        if (page != EditBubblePage.Root) BubbleHeaderAction.Back else null,
+        BubbleHeaderAction.Undo,
+        BubbleHeaderAction.Redo,
+    )
+    return EditBubbleHeaderModel(
+        title = title,
+        actions = actions,
+        canUndo = ui.canUndo,
+        canRedo = ui.canRedo,
+    )
 }
 
 @Composable
@@ -532,12 +571,6 @@ internal fun GaugeActionsBubblePage(
     sectionState: BubbleSectionState,
     onToggleSection: (EditBubblePage, BubbleSectionId) -> Unit,
 ) {
-    BubblePageHeader(
-        title = ui.anchorName?.let { "Editing $it" } ?: "Gauge actions",
-        onBack = actions.onBack,
-        note = ui.note,
-    )
-
     CollapsibleBubbleSection(
         page = EditBubblePage.GaugeActions,
         section = BubbleSectionId.Gauge,
@@ -606,11 +639,6 @@ internal fun SelectionBubblePage(
     sectionState: BubbleSectionState,
     onToggleSection: (EditBubblePage, BubbleSectionId) -> Unit,
 ) {
-    BubblePageHeader(
-        title = "${ui.selectionCount} selected · anchor ${ui.anchorName ?: "gauge"}",
-        onBack = actions.onBack,
-        note = ui.note,
-    )
     val alignExpanded = sectionState.isExpanded(
         EditBubblePage.Selection,
         BubbleSectionId.AlignGroup,
@@ -677,7 +705,6 @@ internal fun SelectionBubblePage(
 
 @Composable
 internal fun PasteSpecialBubblePage(ui: EditBubbleUi, actions: EditBubbleActions) {
-    BubblePageHeader(title = "Paste special", onBack = actions.onBack, note = ui.note)
     BubbleCaption(
         if (ui.selectionCount == 1) {
             "Choose what to paste into this gauge."
@@ -703,11 +730,6 @@ internal fun PasteSpecialBubblePage(ui: EditBubbleUi, actions: EditBubbleActions
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun TransformBubblePage(ui: EditBubbleUi, actions: EditBubbleActions) {
-    BubblePageHeader(
-        title = "Transform ${ui.anchorName ?: "gauge"}",
-        onBack = actions.onBack,
-        note = ui.note,
-    )
     val current = ui.transformRect
     val editable = current != null && !ui.anchorLocked
     val xField = remember { TransformFieldState() }

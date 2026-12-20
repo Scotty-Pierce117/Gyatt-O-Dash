@@ -34,6 +34,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
@@ -43,6 +44,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -275,13 +277,16 @@ private fun orientationTargetOf(value: String): String =
  * Collapsed it is one circular button; a drag anywhere on it moves it, and on
  * release it glides to the nearest screen edge ([magnetTarget]) and reports
  * where it landed as a [BubbleSpot] the session saves. Expanded it shows the
- * panel: the Root page carries the global controls (layout target, Done, Save,
- * Undo, Redo, Grid, frame Align, Background, Reset to baseline, Add gauge and
- * the contextual Paste row for a non-empty placement clipboard) with the
- * baseline "Editing <name>" title (or "Edit layout" without an anchor), while
- * the selection-driven pages host Gauge actions, the multi Selection,
- * Transform and Paste special. The panel is anchored beside the handle,
- * flipping to whichever side has room.
+ * panel with a pinned single 48 dp header row (title, plus Back on subpages,
+ * and Undo/Redo on every page) above a scrolling body. The Root page carries
+ * the global controls (layout target, Done, Save, Grid, frame Align,
+ * Background, Reset to baseline, Add gauge and the contextual Paste row for a
+ * non-empty placement clipboard) plus a selection-page entry when something is
+ * selected, with the baseline "Editing <name>" title (or "Edit layout" without
+ * an anchor), while the selection-driven pages host Gauge actions, the multi
+ * Selection, Transform and Paste special. Switching pages resets the body
+ * scroll to the top. The panel is anchored beside the handle, flipping to
+ * whichever side has room.
  *
  * The layer is additive: only the handle and the open panel take pointer input,
  * so a touch anywhere else still reaches the gauges beneath. Gauge taps, holds
@@ -569,12 +574,15 @@ internal fun EditBubble(
 }
 
 /**
- * The panel the bubble opens (issue #63): the Root page carries the global
- * controls (Portrait/Landscape target, Done, Save, Undo, Redo, Grid, the
+ * The panel the bubble opens (issue #63, Spec #150): one pinned 48 dp header
+ * row (title, Back on subpages, Undo/Redo on every page) above a scrolling
+ * body. The Root page carries the global controls (selection-page entry when
+ * something is selected, Portrait/Landscape target, Done, Save, Grid, the
  * single frame Align, Background, Reset to baseline, Add gauge and the
  * contextual Paste row); the selection pages (Gauge actions, Selection,
  * Transform, Paste special) are drawn by their own composables in
- * EditBubblePages.kt.
+ * EditBubblePages.kt. The session note is the first caption in the body, and
+ * switching pages resets the body scroll to the top.
  */
 @Composable
 private fun EditBubblePanel(
@@ -590,6 +598,11 @@ private fun EditBubblePanel(
         contentWidthDp = editBubblePanelContentWidthDp(panelWidth.value),
         fontScale = LocalDensity.current.fontScale,
     ) >= 2
+    val header = editBubbleHeaderModel(ui.page, ui)
+    val scrollState = rememberScrollState()
+    LaunchedEffect(ui.page) {
+        scrollState.scrollTo(0)
+    }
     Surface(
         modifier = modifier
             .width(panelWidth)
@@ -600,30 +613,102 @@ private fun EditBubblePanel(
         shadowElevation = 8.dp,
     ) {
         CompositionLocalProvider(LocalBubbleTwoColumn provides twoColumn) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .padding(BUBBLE_PANEL_PADDING_DP.dp),
-                verticalArrangement = Arrangement.spacedBy(BUBBLE_PANEL_GAP_DP.dp),
-            ) {
-                when (ui.page) {
-                    EditBubblePage.Root -> RootBubblePage(ui, actions)
-                    EditBubblePage.GaugeActions -> GaugeActionsBubblePage(
-                        ui = ui,
-                        actions = actions,
-                        sectionState = sectionState,
-                        onToggleSection = onToggleSection,
-                    )
-                    EditBubblePage.Selection -> SelectionBubblePage(
-                        ui = ui,
-                        actions = actions,
-                        sectionState = sectionState,
-                        onToggleSection = onToggleSection,
-                    )
-                    EditBubblePage.Transform -> TransformBubblePage(ui, actions)
-                    EditBubblePage.PasteSpecial -> PasteSpecialBubblePage(ui, actions)
+            Column(modifier = Modifier.fillMaxWidth()) {
+                BubblePanelHeader(header, actions)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(scrollState)
+                        .padding(BUBBLE_PANEL_PADDING_DP.dp),
+                    verticalArrangement = Arrangement.spacedBy(BUBBLE_PANEL_GAP_DP.dp),
+                ) {
+                    ui.note?.let { message -> BubbleCaption(message) }
+                    when (ui.page) {
+                        EditBubblePage.Root -> RootBubblePage(ui, actions)
+                        EditBubblePage.GaugeActions -> GaugeActionsBubblePage(
+                            ui = ui,
+                            actions = actions,
+                            sectionState = sectionState,
+                            onToggleSection = onToggleSection,
+                        )
+                        EditBubblePage.Selection -> SelectionBubblePage(
+                            ui = ui,
+                            actions = actions,
+                            sectionState = sectionState,
+                            onToggleSection = onToggleSection,
+                        )
+                        EditBubblePage.Transform -> TransformBubblePage(ui, actions)
+                        EditBubblePage.PasteSpecial -> PasteSpecialBubblePage(ui, actions)
+                    }
                 }
+            }
+        }
+    }
+}
+
+/**
+ * The pinned 48 dp Edit bubble header row: Root shows its single-line title
+ * plus icon-only Undo/Redo; subpages add the 48 dp Back button. Undo and Redo
+ * stay visible on every page with their enabled states read from the header
+ * model.
+ */
+@Composable
+private fun BubblePanelHeader(
+    header: EditBubbleHeaderModel,
+    actions: EditBubbleActions,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = BUBBLE_TOUCH_TARGET_DP.dp)
+            .padding(horizontal = BUBBLE_PANEL_PADDING_DP.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (header.showsBack) {
+            IconButton(
+                onClick = actions.onBack,
+                modifier = Modifier.size(BUBBLE_TOUCH_TARGET_DP.dp),
+            ) {
+                Icon(
+                    Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = "Back",
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+        }
+        Text(
+            header.title,
+            style = MaterialTheme.typography.titleSmall,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier
+                .weight(1f)
+                .padding(horizontal = 4.dp),
+        )
+        if (header.showsUndo) {
+            IconButton(
+                onClick = actions.onUndo,
+                enabled = header.canUndo,
+                modifier = Modifier.size(BUBBLE_TOUCH_TARGET_DP.dp),
+            ) {
+                Icon(
+                    painterResource(R.drawable.ic_undo),
+                    contentDescription = "Undo",
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+        }
+        if (header.showsRedo) {
+            IconButton(
+                onClick = actions.onRedo,
+                enabled = header.canRedo,
+                modifier = Modifier.size(BUBBLE_TOUCH_TARGET_DP.dp),
+            ) {
+                Icon(
+                    painterResource(R.drawable.ic_redo),
+                    contentDescription = "Redo",
+                    modifier = Modifier.size(20.dp),
+                )
             }
         }
     }
@@ -674,16 +759,30 @@ private fun RootBubblePage(ui: EditBubbleUi, actions: EditBubbleActions) {
         alignOpen = false
     }
 
-    Text(
-        editBubbleRootTitle(ui.anchorName),
-        style = MaterialTheme.typography.titleSmall,
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 2.dp),
-    )
-    ui.note?.let { message -> BubbleCaption(message) }
+    // Selection-page entry (Spec #150): directly below the header/title and
+    // session note, above the layout target. Hidden with nothing selected.
+    // The note itself is drawn once at the top of the scrolling body.
+    val selectionEntry = rootSelectionEntry(ui.selectionCount)
+    if (selectionEntry.visible) {
+        selectionEntry.targetPage?.let { target ->
+            BubbleAction(
+                label = selectionEntry.label,
+                onClick = { actions.onOpenSelectionPage(target) },
+                tone = BubbleTone.Tonal,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                BubbleIcon(
+                    painterResource(
+                        if (target == EditBubblePage.GaugeActions) {
+                            R.drawable.ic_tune
+                        } else {
+                            R.drawable.ic_dashboard
+                        },
+                    ),
+                )
+            }
+        }
+    }
 
     // Layout target (Spec #112): which orientation layout is edited.
     // Tapping the other target turns the window to that orientation. The
@@ -742,24 +841,7 @@ private fun RootBubblePage(ui: EditBubbleUi, actions: EditBubbleActions) {
         },
     )
 
-    BubbleActionPair(
-        first = { modifier ->
-            BubbleAction(
-                label = "Undo",
-                enabled = ui.canUndo,
-                onClick = actions.onUndo,
-                modifier = modifier,
-            ) { BubbleIcon(painterResource(R.drawable.ic_undo)) }
-        },
-        second = { modifier ->
-            BubbleAction(
-                label = "Redo",
-                enabled = ui.canRedo,
-                onClick = actions.onRedo,
-                modifier = modifier,
-            ) { BubbleIcon(painterResource(R.drawable.ic_redo)) }
-        },
-    )
+    // Undo and Redo live only in the pinned header row (Spec #150).
 
     // View and placement tools.
     BubbleActionPair(

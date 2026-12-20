@@ -707,6 +707,7 @@ internal fun DashboardState.bubbleActions(): EditBubbleActions = EditBubbleActio
     onResetAll = { resetAll() },
     onAddGauge = { openPaletteWindow() },
     onBack = { bubbleBack() },
+    onOpenSelectionPage = { page -> setBubblePage(page) },
     onToggleSnap = { toggleSnap() },
     onCopy = { copySelected() },
     onPaste = { pasteSelected() },
