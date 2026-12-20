@@ -88,18 +88,48 @@ A single instrument bound to one **channel** and drawn by one **renderer**.
 _Avoid_: widget, element, control
 
 **Gauge editor**:
-The full-height Material 3 sheet that authors one **instance**'s gauge: its
-binding (channel, display range, units), its motion preset, its thresholds and
-**group** membership, its state colours, its typography (readout or label
-family), its pictogram art where applicable, and its palette copy when
-allowed. Its top jump chips move between the ordered sections without dropping
-in-progress fields, sticky section headers track the current section, and its
-header carries an explicit **Done** action. Opened from **Attributes** on the
-**Edit bubble**'s Gauge actions page; tapping the body of an **instance** in
-edit mode selects that gauge without opening the Edit bubble, holding it
-enters **multi-select mode** with platform long-press haptic feedback, and a
-long press on a corner handle still cycles the **aspect mode**.
+The full-screen in-host editor that authors one placed **instance**'s gauge or
+the **palette window**'s pre-place draft: its binding (channel, display range,
+units), its Gauge response motion preset, its thresholds (or a **group**
+member's inline group thresholds, per-boundary **jitter** and fade), **group**
+creation and membership, its state colours, its typography (readout or label
+family), its pictogram art where applicable, and its palette copy when allowed.
+Opened from **Attributes** on the **Edit bubble**'s Gauge actions page and from
+the **palette window**'s **Edit** action; its top bar carries Back, the gauge
+title, **Edit with AI** and Done, returning to the originating edit session or
+palette preview. A persistent live preview pane renders the working gauge on the
+**test signal** with compact Play/Pause, Restart and Step controls: portrait pins
+the preview and controls above the scrolling section chips/sections, wide
+landscape splits sections and preview, short or IME-open heights shrink the
+preview to a compact strip or pane so fields and Apply stay reachable, narrow
+windows stack, and large font wraps controls with 48 dp targets. The preview
+refreshes after each accepted Apply/write (invalid in-progress field text leaves
+the last valid preview), and applying a Gauge response preset immediately
+refreshes it with that preset. Tapping the body of an **instance** in edit mode
+selects that gauge without opening the Edit bubble, holding it enters
+**multi-select mode** with platform long-press haptic feedback, and a long press
+on a corner handle still cycles the **aspect mode**.
 _Avoid_: properties sheet, attribute sheet, inspector
+
+**Edit with AI**:
+The top-bar action in the **gauge editor** (auto_awesome icon, labelled "Edit
+with AI", kept in the top bar when it fits and moved to an overflow menu with
+the same label when it cannot fit) that launches **in-app authoring** prefilled
+with the current gauge draft, including unsaved editor edits, as the current
+design. Gauge replies use the validation and **preview window** gate in
+return-to-editor mode, whose confirm reads "Use in editor" and returns the
+validated document to the gauge editor as a pending draft instead of creating a
+palette entry: the pending draft replaces the preview and fields under an
+Apply/Discard banner while section Apply/write controls are paused. Apply
+commits one buffered, undoable **edit session** action in dashboard context (or
+updates the palette transient draft), stays in the editor and resumes normal
+editing; Discard drops it and stays on the original; Done commits pending then
+exits; Back discards pending then exits without applying. Edit with AI never
+automatically creates or overwrites a palette entry; the palette window's
+**Revise with AI…** keeps its new-entry behavior, and on a **factory gauge**
+committing follows the fork-on-first-edit rule for a placed gauge (the palette
+transient editor edits the pre-place copy only).
+_Avoid_: ask AI, magic edit, regenerate button
 
 **Instance**:
 One placement of a **gauge** on a **page**, carrying its own position, size and
@@ -182,7 +212,11 @@ A dashboard-level rule (Dec 2026) that owns one **channel** binding and the
 ascending thresholds — `low_crit`, `low_warn`, `warn`, `crit`, with per-boundary
 **jitter** — for its **members**, the instances named by page and `gauge_ref`. A
 member is judged against the group and can style each of its five states; a
-gauge that is not a member keeps its own thresholds.
+gauge that is not a member keeps its own thresholds. The group's thresholds,
+per-boundary jitter and fade are edited inline in a member's **gauge editor**
+Thresholds section, with a caption that all members share them and Apply
+updating the group atomically; the Group section covers membership (create,
+join, leave) only.
 _Avoid_: band, threshold set, alarm group
 
 **Bundle**:
@@ -330,11 +364,11 @@ sheet before the revealed chrome or the dashboard.
 _Avoid_: overflow menu, options menu, settings sheet, dashboard options
 
 **Palette window**:
-The add-gauge surface: a dedicated Activity, not a sheet, following the device sensor in both orientations. In landscape it is a split — the gauge catalogue on the left (**factory gauges** in their seven renderer-family sections, **saved gauges**, and **type starters**), a live preview pane on the right rendering the selected gauge on the **test signal**'s sweep, with **Edit** and Place under it; in portrait it stacks — the preview pane and its Edit / Place actions above the scrolling catalogue. All sections start collapsed and remember their expansion per session. Tapping a row previews in the pane in either orientation; **Edit** opens the **gauge editor** on a transient copy of the previewed gauge — the edits apply to the copy being placed only (the library entry is untouched, nothing forks into Your gauges, and a pre-edited factory placement no longer matches the factory document, so later edits touch it directly); back in the pane, the preview sweeps the edited document. **Place** lands the (possibly edited) gauge (frame centre, grid-snapped, selected, one undo step, toast) and the window stays open for the next add; Back is the only exit. Long-press (or the row's overflow) opens the actions: duplicate, rename, delete and export on saved entries, and export/duplicate on factory rows; **Revise with AI…** is offered on both saved and factory rows, which opens **in-app authoring** with that gauge document as the current design — accepting a revision always creates a new Your gauges entry and never modifies a factory gauge. The **+** in the upper-left corner of the catalogue column opens a small popup with **Import .ltgauge** / **Paste gauge JSON** — the import paths live there, not as rows in the list.
+The add-gauge surface: a dedicated Activity, not a sheet, following the device sensor in both orientations. In landscape it is a split — the gauge catalogue on the left (**factory gauges** in their seven renderer-family sections, **saved gauges**, and **type starters**), a live preview pane on the right rendering the selected gauge on the **test signal**'s sweep, with **Edit** and Place under it; in portrait it stacks — the preview pane and its Edit / Place actions above the scrolling catalogue. All sections start collapsed and remember their expansion per session. Tapping a row previews in the pane in either orientation; **Edit** opens the full-screen **gauge editor** on a transient copy of the previewed gauge — the edits apply to the copy being placed only (the library entry is untouched, nothing forks into Your gauges, and a pre-edited factory placement no longer matches the factory document, so later edits touch it directly); back in the pane, the preview sweeps the edited document. **Place** lands the (possibly edited) gauge (frame centre, grid-snapped, selected, one undo step, toast) and the window stays open for the next add; Back is the only exit. Long-press (or the row's overflow) opens the actions: duplicate, rename, delete and export on saved entries, and export/duplicate on factory rows; **Revise with AI…** is offered on both saved and factory rows, which opens **in-app authoring** with that gauge document as the current design — accepting a revision always creates a new Your gauges entry and never modifies a factory gauge. The **+** in the upper-left corner of the catalogue column opens a small popup with **Import .ltgauge** / **Paste gauge JSON** — the import paths live there, not as rows in the list.
 _Avoid_: widget drawer, toolbox, gallery, palette sheet, add-gauge dialog
 
 **Preview window**:
-The dedicated Activity that renders one **gauge** on the **test signal**'s sweep before committing it — the accept step for **in-app authoring**, whose confirm is labelled "Add to library"; Back cancels. It shows an editable name field prefilled with the suggested/default name and returns the confirmed name, and carries the **preview actions** (Save to device, Share and the Rendered / Code tabs with copy/collapse). In read-only mode for a historical **design card** it keeps Back only in its chrome while Save to device, Share and Code stay available. Not a dialog. The **palette window** has its own embedded preview pane; this Activity is the list-less preview.
+The dedicated Activity that renders one **gauge** on the **test signal**'s sweep before committing it — the accept step for **in-app authoring**, whose confirm is labelled "Add to library", or "Use in editor" in the return-to-editor mode launched from the **gauge editor**'s **Edit with AI** (which returns the validated gauge document to the gauge editor as a pending draft instead of creating a palette entry); Back cancels. It shows an editable name field prefilled with the suggested/default name and returns the confirmed name, and carries the **preview actions** (Save to device, Share and the Rendered / Code tabs with copy/collapse). In read-only mode for a historical **design card** it keeps Back only in its chrome while Save to device, Share and Code stay available. Not a dialog. The **palette window** has its own embedded preview pane; this Activity is the list-less preview.
 _Avoid_: popup, preview dialog
 
 **Factory gauge**:
@@ -346,7 +380,7 @@ The self-contained, SKILL.md-style markdown document that lets an external codin
 _Avoid_: authoring pack, prompt chooser, prompt template, plugin
 
 **In-app authoring**:
-The **AI tab** of the shell (or the standalone `AuthoringActivity` wrapper opened by entry points such as the palette's **Revise with AI…**), both reading the same persisted conversation store. It opens on the **Author home** with **New chat**, **Revise existing…** (dashboards and palette gauges) and a newest-first history of saved **authoring conversations** (auto-titled from the first prompt, renameable, deletable with stored photos; deleting leaves library entries alone). Each conversation is one design lineage — target kind, linked entry and current design JSON — persisted on-device; old conversations reopen and continue with their stored photos and thinking. The chat sends the **authoring skill** as the lead prompt to the user's configured provider (BYO API key), streams replies with collapsible thinking, readable markdown/code and a Stop button, and accepts reference photos from the camera or Photo Picker (up to four, downscaled and EXIF-oriented, stored app-privately and included on requests to models that accept images). It extracts one `.ltgauge` gauge or one whole `.gdash` dashboard per reply, validates through the same gates as **Paste gauge JSON** / **Paste dashboard JSON**, and opens the **preview window** for a gauge (editable name, confirm "Add to library") or the staged read-only dashboard preview with **Accept** / **Discard** and an editable name, validated against the **active definition**. Nothing is written until confirm; each accept creates a new library entry, appends a notice and binds the conversation's lineage to that entry while keeping the conversation open for another iteration. Later turns auto-attach the stored current design so the model returns a complete revised document.
+The **AI tab** of the shell (or the standalone `AuthoringActivity` wrapper opened by entry points such as the palette's **Revise with AI…**), both reading the same persisted conversation store. It opens on the **Author home** with **New chat**, **Revise existing…** (dashboards and palette gauges) and a newest-first history of saved **authoring conversations** (auto-titled from the first prompt, renameable, deletable with stored photos; deleting leaves library entries alone). Each conversation is one design lineage — target kind, linked entry and current design JSON — persisted on-device; old conversations reopen and continue with their stored photos and thinking. The chat sends the **authoring skill** as the lead prompt to the user's configured provider (BYO API key), streams replies with collapsible thinking, readable markdown/code and a Stop button, and accepts reference photos from the camera or Photo Picker (up to four, downscaled and EXIF-oriented, stored app-privately and included on requests to models that accept images). It extracts one `.ltgauge` gauge or one whole `.gdash` dashboard per reply, validates through the same gates as **Paste gauge JSON** / **Paste dashboard JSON**, and opens the **preview window** for a gauge (editable name, confirm "Add to library" — or "Use in editor" when launched in return-to-editor mode from the **gauge editor**'s **Edit with AI**, which returns the validated document as a pending draft and creates no palette entry) or the staged read-only dashboard preview with **Accept** / **Discard** and an editable name, validated against the **active definition**. Nothing is written until confirm; each normal-mode accept creates a new library entry, appends a notice and binds the conversation's lineage to that entry while keeping the conversation open for another iteration; a return-to-editor accept records the revised current design without adding a palette entry. Later turns auto-attach the stored current design so the model returns a complete revised document.
 _Avoid_: AI chat popup, assistant sheet, prompt chooser
 
 **Design card**:
@@ -362,7 +396,11 @@ The user's configured LLM endpoint for **in-app authoring**: OpenAI, Anthropic, 
 _Avoid_: AI account, built-in bot, API key setting
 
 **Test signal**:
-A synthetic value sweep that drives every **gauge** with no ECU attached.
+A synthetic value sweep that drives every **gauge** with no ECU attached. The
+**gauge editor**'s live preview renders it with compact Play/Pause, Restart and
+Step (range-min ↔ max instantaneous step) 48 dp controls so Gauge response
+presets can be compared; the **palette window** and **preview window** keep
+their automatic sweep.
 _Avoid_: demo mode, preview, simulation
 
 **Info hint**:
