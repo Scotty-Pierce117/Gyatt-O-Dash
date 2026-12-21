@@ -11,16 +11,18 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -30,28 +32,25 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MenuDefaults
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -72,7 +71,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.gyattodash.app.ui.InfoHint
-import dev.gyattodash.decoder.GaugeLibrary
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -149,16 +147,19 @@ internal fun routeDesignCardAction(
     }
 }
 
-/** The global Author home: New chat, Revise existing… and saved history. */
-@OptIn(ExperimentalMaterial3Api::class)
+/** The Author home plus FAB stays visible except while the keyboard covers it. */
+internal fun authoringHomeFabVisible(imeVisible: Boolean): Boolean = !imeVisible
+
+/** Bottom scroll clearance for the scrollable history so the FAB never covers a row. */
+internal const val AUTHORING_HOME_FAB_CLEARANCE_DP: Int = 72
+
+/** The global Author home: saved history and the new-chat plus FAB. */
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 internal fun AuthoringHomeScreen(
-    store: LibraryStore,
     conversations: AuthoringConversations,
     onNewChat: () -> Unit,
     onOpenConversation: (String) -> Unit,
-    onReviseDashboard: (LibraryEntry, String) -> Unit,
-    onReviseGauge: (GaugeLibrary.Entry) -> Unit,
     /** Standalone Activity back; null when embedded as the AI tab. */
     onClose: (() -> Unit)?,
     onSaveSkill: () -> Unit,
@@ -171,10 +172,7 @@ internal fun AuthoringHomeScreen(
     var message by remember { mutableStateOf<String?>(null) }
     var renameFor by remember { mutableStateOf<ConversationSummary?>(null) }
     var deleteFor by remember { mutableStateOf<ConversationSummary?>(null) }
-    var reviseOpen by remember { mutableStateOf(false) }
-    var loadingRevise by remember { mutableStateOf(false) }
-    var dashboards by remember { mutableStateOf<List<LibraryEntry>>(emptyList()) }
-    var gauges by remember { mutableStateOf<List<GaugeLibrary.Entry>>(emptyList()) }
+    val imeVisible = WindowInsets.isImeVisible
 
     fun refresh() {
         scope.launch {
@@ -190,40 +188,14 @@ internal fun AuthoringHomeScreen(
 
     LaunchedEffect(Unit) { refresh() }
 
-    fun openRevisePicker() {
-        reviseOpen = true
-        loadingRevise = true
-        message = null
-        scope.launch {
-            val loaded = withContext(Dispatchers.IO) {
-                runCatching { store.entries() to store.paletteEntries() }.getOrNull()
-            }
-            loadingRevise = false
-            if (loaded == null) {
-                message = "The library could not be read."
-                reviseOpen = false
-            } else {
-                dashboards = loaded.first
-                gauges = loaded.second
-            }
-        }
-    }
-
-    fun reviseDashboard(entry: LibraryEntry) {
-        reviseOpen = false
-        scope.launch {
-            val opened = withContext(Dispatchers.IO) {
-                runCatching { store.open(entry.id) }.getOrNull()
-            }
-            when (opened) {
-                is OpenResult.Ready -> onReviseDashboard(entry, opened.bundleJson)
-                is OpenResult.Unreadable -> message = opened.message
-                null -> message = "This dashboard could not be read."
-            }
-        }
-    }
-
     Scaffold(
+        floatingActionButton = {
+            if (authoringHomeFabVisible(imeVisible)) {
+                SmallFloatingActionButton(onClick = onNewChat) {
+                    Icon(Icons.Filled.Add, contentDescription = "New chat")
+                }
+            }
+        },
         topBar = {
             TopAppBar(
                 title = {
@@ -294,38 +266,6 @@ internal fun AuthoringHomeScreen(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Spacer(Modifier.height(12.dp))
-            val newChatInteraction = remember { MutableInteractionSource() }
-            val reviseInteraction = remember { MutableInteractionSource() }
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Button(
-                    onClick = onNewChat,
-                    modifier = Modifier.pressScale(newChatInteraction),
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
-                    interactionSource = newChatInteraction,
-                ) {
-                    Icon(
-                        Icons.Filled.Add,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Text("New chat")
-                }
-                FilledTonalButton(
-                    onClick = { openRevisePicker() },
-                    modifier = Modifier.pressScale(reviseInteraction),
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
-                    interactionSource = reviseInteraction,
-                ) {
-                    Icon(
-                        Icons.Filled.Edit,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Text("Revise existing…")
-                }
-            }
             var lastMessage by remember { mutableStateOf<String?>(null) }
             if (message != null) lastMessage = message
             AnimatedVisibility(
@@ -383,7 +323,8 @@ internal fun AuthoringHomeScreen(
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
-                            .verticalScroll(rememberScrollState()),
+                            .verticalScroll(rememberScrollState())
+                            .padding(bottom = AUTHORING_HOME_FAB_CLEARANCE_DP.dp),
                     ) {
                         Surface(
                             modifier = Modifier.fillMaxWidth(),
@@ -409,7 +350,7 @@ internal fun AuthoringHomeScreen(
                                 )
                                 Spacer(Modifier.height(2.dp))
                                 Text(
-                                    "Start a new chat or revise an existing design.",
+                                    "Tap the + button to start a new chat.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     textAlign = TextAlign.Center,
@@ -420,7 +361,7 @@ internal fun AuthoringHomeScreen(
                 } else {
                     LazyColumn(
                         modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(bottom = 16.dp),
+                        contentPadding = PaddingValues(bottom = AUTHORING_HOME_FAB_CLEARANCE_DP.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         items(summaries, key = { it.id }) { summary ->
@@ -489,78 +430,6 @@ internal fun AuthoringHomeScreen(
             },
             dismissButton = {
                 TextButton(onClick = { deleteFor = null }) { Text("Cancel") }
-            },
-            shape = MaterialTheme.shapes.extraLarge,
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            titleContentColor = MaterialTheme.colorScheme.onSurface,
-            textContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-            tonalElevation = 6.dp,
-        )
-    }
-
-    if (reviseOpen) {
-        AlertDialog(
-            onDismissRequest = { reviseOpen = false },
-            title = { Text("Revise existing…") },
-            text = {
-                DialogTextColumn {
-                    if (loadingRevise) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(18.dp),
-                                strokeWidth = 2.dp,
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Text("Loading your library…", style = MaterialTheme.typography.bodySmall)
-                        }
-                    } else {
-                        Text(
-                            "Dashboards",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
-                        if (dashboards.isEmpty()) {
-                            Text(
-                                "No dashboards yet.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        dashboards.forEach { entry ->
-                            ReviseRow(
-                                title = entry.name,
-                                detail = "${entry.pages} page(s) · ${entry.gauges} gauge(s)",
-                                onClick = { reviseDashboard(entry) },
-                            )
-                        }
-                        Spacer(Modifier.height(10.dp))
-                        Text(
-                            "Palette gauges",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
-                        if (gauges.isEmpty()) {
-                            Text(
-                                "No palette gauges yet.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        gauges.forEach { entry ->
-                            ReviseRow(
-                                title = entry.name,
-                                detail = if (entry.readOnly) "Factory gauge" else (entry.rendererId ?: "gauge"),
-                                onClick = {
-                                    reviseOpen = false
-                                    onReviseGauge(entry)
-                                },
-                            )
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { reviseOpen = false }) { Text("Close") }
             },
             shape = MaterialTheme.shapes.extraLarge,
             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -669,45 +538,6 @@ private fun ConversationRowMenuIcon(action: ConversationRowAction) {
             contentDescription = null,
             tint = MaterialTheme.colorScheme.error,
         )
-    }
-}
-
-@Composable
-private fun ReviseRow(title: String, detail: String, onClick: () -> Unit) {
-    Surface(
-        onClick = onClick,
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 2.dp),
-        shape = MaterialTheme.shapes.medium,
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        contentColor = MaterialTheme.colorScheme.onSurface,
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    title,
-                    style = MaterialTheme.typography.bodyLarge,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    detail,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            Icon(
-                Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
     }
 }
 

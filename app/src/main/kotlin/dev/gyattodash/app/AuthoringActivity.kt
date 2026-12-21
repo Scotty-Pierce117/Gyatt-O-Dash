@@ -38,15 +38,15 @@ import kotlinx.coroutines.withContext
 
 /**
  * **In-app authoring** (#69 re-scope, overhauled by #76): a dedicated
- * Activity/window opening on the **Author home** (New chat, Revise existing…,
- * saved conversation history). A conversation is one design lineage: gauge or
- * dashboard target, linked library entry and current design JSON, persisted
- * on-device by [AuthoringConversations]. Chat streams provider replies through
- * [AuthoringChat.sendStreaming] with collapsible thinking, markdown/code
- * rendering, reference photos and a Stop button. Every reply still passes the
- * existing validation and preview/accept gate before anything is written; the
- * Accept screens carry an editable name. Accepted designs become new library
- * entries and bind the conversation's lineage for later revisions.
+ * Activity/window opening on the **Author home** (saved conversation history
+ * with a plus FAB that starts a new chat). A conversation is one design
+ * lineage: gauge or dashboard target, linked library entry and current design
+ * JSON, persisted on-device by [AuthoringConversations]. Chat streams provider
+ * replies through [AuthoringChat.sendStreaming] with collapsible thinking,
+ * markdown/code rendering, reference photos and a Stop button. Every reply still
+ * passes the existing validation and preview/accept gate before anything is
+ * written; the Accept screens carry an editable name. Accepted designs become
+ * new library entries and bind the conversation's lineage for later revisions.
  *
  * Overhaul phase 1B embeds the same [AuthoringHost] in MainActivity's AI tab;
  * this Activity remains the standalone wrapper for existing callers such as

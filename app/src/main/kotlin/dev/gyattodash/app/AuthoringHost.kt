@@ -26,7 +26,7 @@ import dev.gyattodash.decoder.HttpTransport
 import dev.gyattodash.decoder.LlmProviderConfig
 import dev.gyattodash.decoder.UrlConnectionTransport
 
-/** Home (New chat, Revise existing…, history) or one chat conversation. */
+/** Home (saved history and new-chat FAB) or one chat conversation. */
 internal sealed interface AuthoringRoute {
     data object Home : AuthoringRoute
 
@@ -218,30 +218,9 @@ internal fun AuthoringHost(
             AuthoringRoute.Home -> {
                 LaunchedEffect(Unit) { onFullScreen(false) }
                 AuthoringHomeScreen(
-                    store = state.store,
                     conversations = state.conversations,
                     onNewChat = { state.openNewChat() },
                     onOpenConversation = { id -> state.openConversation(id) },
-                    onReviseDashboard = { entry, designJson ->
-                        state.openNewChat(
-                            ConversationTarget(
-                                kind = ConversationTargetKind.DASHBOARD,
-                                linkedEntryId = entry.id,
-                                linkedName = entry.name,
-                                currentDesignJson = designJson,
-                            ),
-                        )
-                    },
-                    onReviseGauge = { entry ->
-                        state.openNewChat(
-                            ConversationTarget(
-                                kind = ConversationTargetKind.GAUGE,
-                                linkedEntryId = entry.id,
-                                linkedName = entry.name,
-                                currentDesignJson = entry.document.toString(),
-                            ),
-                        )
-                    },
                     onClose = onClose,
                     onSaveSkill = onSaveSkill,
                     onShareSkill = onShareSkill,
