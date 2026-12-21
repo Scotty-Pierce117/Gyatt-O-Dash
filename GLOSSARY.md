@@ -274,8 +274,8 @@ The per-session notice that a dashboard or gauge binds **channels** the **active
 _Avoid_: binding error, missing channel error
 
 **Dashboard authoring**:
-The whole-dashboard authoring flow in the **AI tab** and **in-app authoring**:
-**Paste dashboard JSON** (from the AI tab overflow or a dedicated entry point) opens a full-screen editor
+The whole-dashboard authoring flow in the **AI screen** and **in-app authoring**:
+**Paste dashboard JSON** (from the AI screen overflow or a dedicated entry point) opens a full-screen editor
 capped at 4 MB, and an AI chat reply carrying a valid whole-dashboard bundle
 uses the same staging gate. Structural validation is source-independent and
 all-or-nothing (the first fault names its document); a valid set is validated
@@ -320,28 +320,50 @@ _Avoid_: driver, connection, port
 **Library**:
 The set of **dashboards** installed on the phone: each a set of documents, with
 its **Baseline** when it came from a **bundle** or a cloned **Manifest** when
-it was authored on the phone. Listed on the **Dashboards tab** as compact rows
-with search, a row action sheet (**Share**, **Save to file**, **Duplicate**,
+it was authored on the phone. Listed on **Dashboards home** as compact rows
+with an inline search pill, a row action sheet (**Share**, **Save to file**, **Duplicate**,
 **Rename**, **Delete**), end-to-start swipe delete with an Undo snackbar, and a
 **New dashboard** bottom sheet; **Duplicate** forks an independent `<Name> copy`
 entry, and deletes move to the durable trash until Undo restores or the next
 launch sweeps them.
 _Avoid_: dashboard list, collection
 
-**Dashboards tab**:
-The first of the three shell tabs (**Dashboards**, **AI**, **Settings**) in the
-bottom navigation bar; the library's home. The bottom bar belongs to the three
-top-level tabs and is hidden while a dashboard, the paste editor, a staged
-preview or a palette/preview/authoring window owns the screen.
-_Avoid_: library overlay, home activity
+**Shell**:
+The app's top-level chrome outside an open dashboard, the paste editor, a staged
+preview or a palette/preview/authoring window: **Dashboards home**, the **AI
+screen** and **Settings**, with no bottom navigation bar. The **AI screen** and
+**Settings** carry a top-bar back arrow returning to **Dashboards home**.
+_Avoid_: bottom navigation, tab bar
 
-**AI tab**:
-The shell tab hosting **in-app authoring** (Author home and streaming chat)
-with the bottom bar kept visible, including its overflow menu for **Export
-authoring skill** (Save to Files / Share) and **Paste dashboard JSON**. Its
-only full-screen takeover is a staged dashboard preview awaiting Accept or
-Discard.
-_Avoid_: chat popup, assistant screen
+**Dashboards home**:
+The shell's home and the **library**'s home: a top bar with the tappable app
+logo (opening the **Credits popup**), an inline search pill, an **AI** action
+and a **Settings** action, plus a small plus FAB whose speed-dial actions are
+**New dashboard** and **Import .gdash bundle**.
+_Avoid_: library overlay, home activity, Dashboards tab
+
+**AI screen**:
+The shell destination hosting **in-app authoring** (Author home and streaming
+chat) with an overflow menu for **Export authoring skill** (Save to Files /
+Share) and **Paste dashboard JSON**; Author home carries a small plus FAB that
+starts a new chat directly. Its only full-screen takeover is a staged dashboard
+preview awaiting Accept or Discard.
+_Avoid_: AI tab, chat popup, assistant screen
+
+**Credits popup**:
+The dialog opened by the app logo on **Dashboards home**, carrying a concise
+sourced tribute to the original instrument-cluster teams and automotive
+designers behind the app's dashboards, with clickable source links.
+_Avoid_: About dialog, acknowledgements screen, credits page
+
+**Authoring conversation**:
+One saved chat in **in-app authoring** — its transcript, design lineage and
+stored reference photos — persisted on-device under its own folder. Swiping its
+history row end-to-start or choosing **Delete** moves it and its photos to a
+temporary undo slot with an Undo snackbar (accepted library entries stay), and
+it is permanently gone once that snackbar ends; if a reply is still running,
+deletion first warns that the reply will stop.
+_Avoid_: chat thread, AI session, history item
 
 **Diagnostics hub**:
 The Settings tab's **Diagnostics** card: rolling diagnostics log status,
@@ -381,11 +403,11 @@ One of the curated, tuned **gauges** shipped with the app and seeded read-only i
 _Avoid_: default gauge, built-in gauge, preset gauge, template
 
 **Authoring skill**:
-The self-contained, SKILL.md-style markdown document that lets an external coding agent author for this app — **one skill, two tasks**: one gauge (the `.ltgauge` schema, style and motion vocabulary, the `ltgauge-draw/1` painter API reference and a worked gauge) or one whole dashboard (the `.gdash` v2 bundle envelope, dash/groups schema, channel-naming rules, placeholder `channels` block and a worked one-page dashboard using every document kind). Exported from the **AI tab**'s overflow menu through Save-to-Files (`gyatt-authoring-skill.md`) or the share sheet; a gauge answer returns as a `.ltgauge` file or **Paste gauge JSON**, and a dashboard answer returns through **Paste dashboard JSON**.
+The self-contained, SKILL.md-style markdown document that lets an external coding agent author for this app — **one skill, two tasks**: one gauge (the `.ltgauge` schema, style and motion vocabulary, the `ltgauge-draw/1` painter API reference and a worked gauge) or one whole dashboard (the `.gdash` v2 bundle envelope, dash/groups schema, channel-naming rules, placeholder `channels` block and a worked one-page dashboard using every document kind). Exported from the **AI screen**'s overflow menu through Save-to-Files (`gyatt-authoring-skill.md`) or the share sheet; a gauge answer returns as a `.ltgauge` file or **Paste gauge JSON**, and a dashboard answer returns through **Paste dashboard JSON**.
 _Avoid_: authoring pack, prompt chooser, prompt template, plugin
 
 **In-app authoring**:
-The **AI tab** of the shell (or the standalone `AuthoringActivity` wrapper opened by entry points such as the palette's **Revise with AI…**), both reading the same persisted conversation store. It opens on the **Author home** with **New chat**, **Revise existing…** (dashboards and palette gauges) and a newest-first history of saved **authoring conversations** (auto-titled from the first prompt, renameable, deletable with stored photos; deleting leaves library entries alone). Each conversation is one design lineage — target kind, linked entry and current design JSON — persisted on-device; old conversations reopen and continue with their stored photos and thinking. The chat sends the **authoring skill** as the lead prompt to the user's configured provider (BYO API key), streams replies with collapsible thinking, readable markdown/code and a Stop button, and accepts reference photos from the camera or Photo Picker (up to four, downscaled and EXIF-oriented, stored app-privately and included on requests to models that accept images). It extracts one `.ltgauge` gauge or one whole `.gdash` dashboard per reply, validates through the same gates as **Paste gauge JSON** / **Paste dashboard JSON**, and opens the **preview window** for a gauge (editable name, confirm "Add to library" — or "Use in editor" when launched in return-to-editor mode from the **gauge editor**'s **Edit with AI**, which returns the validated document as a pending draft and creates no palette entry) or the staged read-only dashboard preview with **Accept** / **Discard** and an editable name, validated against the **active definition**. Nothing is written until confirm; each normal-mode accept creates a new library entry, appends a notice and binds the conversation's lineage to that entry while keeping the conversation open for another iteration; a return-to-editor accept records the revised current design without adding a palette entry. Later turns auto-attach the stored current design so the model returns a complete revised document.
+The **AI screen** of the shell (or the standalone `AuthoringActivity` wrapper opened by entry points such as the palette's **Revise with AI…**), both reading the same persisted conversation store. It opens on the **Author home** with a plus FAB for a new chat and a newest-first history of saved **authoring conversations** (auto-titled from the first prompt and renameable). Each conversation is one design lineage — target kind, linked entry and current design JSON — persisted on-device; old conversations reopen and continue with their stored photos and thinking. The chat sends the **authoring skill** as the lead prompt to the user's configured provider (BYO API key), streams replies with collapsible thinking, readable markdown/code and a Stop button, and accepts reference photos from the camera or Photo Picker (up to four, downscaled and EXIF-oriented, stored app-privately and included on requests to models that accept images). It extracts one `.ltgauge` gauge or one whole `.gdash` dashboard per reply, validates through the same gates as **Paste gauge JSON** / **Paste dashboard JSON**, and opens the **preview window** for a gauge (editable name, confirm "Add to library" — or "Use in editor" when launched in return-to-editor mode from the **gauge editor**'s **Edit with AI**, which returns the validated document as a pending draft and creates no palette entry) or the staged read-only dashboard preview with **Accept** / **Discard** and an editable name, validated against the **active definition**. Nothing is written until confirm; each normal-mode accept creates a new library entry, appends a notice and binds the conversation's lineage to that entry while keeping the conversation open for another iteration; a return-to-editor accept records the revised current design without adding a palette entry. Later turns auto-attach the stored current design so the model returns a complete revised document.
 _Avoid_: AI chat popup, assistant sheet, prompt chooser
 
 **Design card**:
