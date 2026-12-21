@@ -153,6 +153,8 @@ class AuthoringActivity : ComponentActivity() {
                     },
                     authoringConfig = configBinding.config,
                     onAuthoringConfig = configBinding.update,
+                    authoringProfiles = configBinding.profiles,
+                    authoringProfileActions = configBinding.profileActions,
                     active = true,
                     libraryReady = libraryReady,
                     onClose = { finish() },

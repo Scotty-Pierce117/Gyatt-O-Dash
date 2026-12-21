@@ -165,6 +165,8 @@ internal fun AuthoringHost(
     onSettings: (Settings) -> Unit,
     authoringConfig: LlmProviderConfig?,
     onAuthoringConfig: (LlmProviderConfig) -> Unit,
+    authoringProfiles: AuthoringProfilesState?,
+    authoringProfileActions: AuthoringProfileActions,
     active: Boolean = true,
     /** False while launch store maintenance is still running (issue #107). */
     libraryReady: Boolean = true,
@@ -246,6 +248,8 @@ internal fun AuthoringHost(
                     onSettings = onSettings,
                     authoringConfig = authoringConfig,
                     onAuthoringConfig = onAuthoringConfig,
+                    authoringProfiles = authoringProfiles,
+                    authoringProfileActions = authoringProfileActions,
                     onBack = { state.backToHome() },
                     // An exiting chat must not keep swallowing Back while the
                     // home route is already entering.

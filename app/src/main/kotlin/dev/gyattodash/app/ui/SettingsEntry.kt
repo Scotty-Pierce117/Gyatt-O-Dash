@@ -42,6 +42,7 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -56,10 +57,13 @@ import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -87,6 +91,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -148,6 +153,10 @@ internal fun SettingsScreen(
     onPollHz: (Int?) -> Unit,
     onDynamicColor: (Boolean) -> Unit,
     onAuthoringConfig: (LlmProviderConfig) -> Unit,
+    /** Saved AI profiles plus the active profile id; null while loading (issue #170). */
+    authoringProfiles: AuthoringProfilesState?,
+    /** Profile select/save-as-new/rename/delete actions (issue #170). */
+    authoringProfileActions: AuthoringProfileActions,
     onBack: (() -> Unit)? = null,
     onCrashLogCleared: () -> Unit = {},
     /** Bumped by the shell when the crash report changed elsewhere. */
@@ -221,7 +230,9 @@ internal fun SettingsScreen(
         if (aiAuthoringOpen) {
             AiAuthoringPage(
                 authoringConfig = authoringConfig,
+                authoringProfiles = authoringProfiles,
                 onAuthoringConfig = onAuthoringConfig,
+                authoringProfileActions = authoringProfileActions,
                 onBack = { aiAuthoringOpen = false },
             )
             return@Surface
@@ -343,8 +354,8 @@ internal fun SettingsScreen(
                                 "Fetch base URLs reads the public models.dev catalogue on demand.",
                         )
                     },
-                    status = authoringConfig?.let { AuthoringSettingsLogic.providerSummary(it) },
-                    loading = authoringConfig == null,
+                    status = authoringProfiles?.let { AuthoringSettingsLogic.settingsSummary(it) },
+                    loading = authoringConfig == null || authoringProfiles == null,
                     onClick = { aiAuthoringOpen = true },
                 )
 
@@ -792,16 +803,19 @@ private fun SettingsNavigationCard(
 }
 
 /**
- * The full-screen Settings → AI authoring subpage (issue #168): Back arrow and
- * title, provider controls that still save live through [onAuthoringConfig],
- * and the models.dev base-URL catalogue picker. Its own BackHandler wins over
- * both Settings hosts' Back while the page is open.
+ * The full-screen Settings → AI authoring subpage (issues #168, #170): Back
+ * arrow and title, the AI profile row (dropdown, overflow actions and Test)
+ * above provider controls that save live through [onAuthoringConfig], and the
+ * models.dev base-URL catalogue picker. Its own BackHandler wins over both
+ * Settings hosts' Back while the page is open.
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 private fun AiAuthoringPage(
     authoringConfig: LlmProviderConfig?,
+    authoringProfiles: AuthoringProfilesState?,
     onAuthoringConfig: (LlmProviderConfig) -> Unit,
+    authoringProfileActions: AuthoringProfileActions,
     onBack: () -> Unit,
 ) {
     BackHandler(onBack = onBack)
@@ -849,7 +863,10 @@ private fun AiAuthoringPage(
                 .padding(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            if (authoringConfig == null) {
+            val profiles = authoringProfiles
+            val config = authoringConfig
+            val activeProfile = profiles?.activeProfile
+            if (config == null || profiles == null || activeProfile == null) {
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
                     shape = MaterialTheme.shapes.large,
@@ -872,10 +889,447 @@ private fun AiAuthoringPage(
                     }
                 }
             } else {
-                AuthoringProviderControls(
-                    config = authoringConfig,
-                    onAuthoringConfig = onAuthoringConfig,
+                AuthoringProfileSection(
+                    profiles = profiles,
+                    activeProfile = activeProfile,
+                    actions = authoringProfileActions,
                 )
+                // Switching profiles resets transient fetch state in the
+                // provider controls (fetched models, catalogue pickers, messages).
+                key(activeProfile.id) {
+                    AuthoringProviderControls(
+                        config = config,
+                        onAuthoringConfig = onAuthoringConfig,
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** The overflow actions on the AI profile row (issue #170). */
+private sealed interface ProfileDialog {
+    data class SaveAsNew(val suggestedName: String) : ProfileDialog
+    data class Rename(val initialName: String) : ProfileDialog
+    data object Delete : ProfileDialog
+}
+
+/**
+ * The AI authoring page's profile row: profile dropdown, overflow actions
+ * (Save as new/Rename/Delete) and the compact Test button, with the inline
+ * connection-test status card directly below.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun AuthoringProfileSection(
+    profiles: AuthoringProfilesState,
+    activeProfile: AiProfile,
+    actions: AuthoringProfileActions,
+) {
+    val scope = rememberCoroutineScope()
+    val fingerprint = AuthoringConnectionTest.profileFingerprint(activeProfile)
+    var testState by remember { mutableStateOf(ConnectionTestState(fingerprint = fingerprint)) }
+    // Switching profile, renaming it or editing any tested field clears the
+    // result and bumps the token so a late probe result is dropped.
+    LaunchedEffect(fingerprint) {
+        if (testState.fingerprint != fingerprint) {
+            testState = testState.invalidate(fingerprint)
+        }
+    }
+    var dropdownOpen by remember { mutableStateOf(false) }
+    var overflowOpen by remember { mutableStateOf(false) }
+    var dialog by remember { mutableStateOf<ProfileDialog?>(null) }
+
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.large,
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+        ) {
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Box(modifier = Modifier.weight(1f).widthIn(min = 160.dp)) {
+                    Surface(
+                        onClick = { dropdownOpen = true },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp),
+                        shape = MaterialTheme.shapes.medium,
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    activeProfile.name,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    AuthoringSettingsLogic.profileSubtitle(activeProfile),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Spacer(Modifier.width(4.dp))
+                            Icon(
+                                Icons.Filled.ArrowDropDown,
+                                contentDescription = "Choose AI profile",
+                            )
+                        }
+                    }
+                    DropdownMenu(
+                        expanded = dropdownOpen,
+                        onDismissRequest = { dropdownOpen = false },
+                    ) {
+                        for (profile in profiles.profiles) {
+                            DropdownMenuItem(
+                                text = {
+                                    Column {
+                                        Text(
+                                            profile.name,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            AuthoringSettingsLogic.profileSubtitle(profile),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                },
+                                leadingIcon = if (profile.id == activeProfile.id) {
+                                    {
+                                        Icon(
+                                            Icons.Filled.Check,
+                                            contentDescription = "Active profile",
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
+                                } else {
+                                    null
+                                },
+                                onClick = {
+                                    dropdownOpen = false
+                                    if (profile.id != activeProfile.id) actions.select(profile.id)
+                                },
+                            )
+                        }
+                    }
+                }
+                Box {
+                    IconButton(onClick = { overflowOpen = true }) {
+                        Icon(
+                            Icons.Filled.MoreVert,
+                            contentDescription = "Profile actions",
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = overflowOpen,
+                        onDismissRequest = { overflowOpen = false },
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("Save as new profile…") },
+                            onClick = {
+                                overflowOpen = false
+                                dialog = ProfileDialog.SaveAsNew(
+                                    AuthoringProfiles.suggestName(
+                                        activeProfile.provider,
+                                        activeProfile.model,
+                                        profiles.profiles.map { it.name },
+                                    ),
+                                )
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Rename…") },
+                            onClick = {
+                                overflowOpen = false
+                                dialog = ProfileDialog.Rename(activeProfile.name)
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Delete") },
+                            enabled = profiles.profiles.size > 1,
+                            onClick = {
+                                overflowOpen = false
+                                dialog = ProfileDialog.Delete
+                            },
+                        )
+                    }
+                }
+                OutlinedButton(
+                    onClick = {
+                        val snapshot = activeProfile
+                        val started = testState.started(fingerprint)
+                        testState = started
+                        val token = started.token
+                        scope.launch {
+                            val result = withContext(Dispatchers.IO) {
+                                AuthoringConnectionTest.probe(
+                                    config = snapshot.toConfig(profiles.reasoningEffort),
+                                    transport = UrlConnectionTransport(),
+                                )
+                            }
+                            testState = testState.finished(token, result)
+                        }
+                    },
+                    enabled = testState.canTest,
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
+                    Text("Test")
+                }
+            }
+            ConnectionTestStatusCard(
+                state = testState,
+                profile = activeProfile,
+            )
+        }
+    }
+
+    when (val activeDialog = dialog) {
+        is ProfileDialog.SaveAsNew -> ProfileNameDialog(
+            title = "Save as new profile",
+            confirmLabel = "Save",
+            initialName = activeDialog.suggestedName,
+            profiles = profiles.profiles,
+            excludeId = null,
+            onDismiss = { dialog = null },
+            onConfirm = { name ->
+                dialog = null
+                actions.saveAsNew(name)
+            },
+        )
+        is ProfileDialog.Rename -> ProfileNameDialog(
+            title = "Rename profile",
+            confirmLabel = "Rename",
+            initialName = activeDialog.initialName,
+            profiles = profiles.profiles,
+            excludeId = activeProfile.id,
+            onDismiss = { dialog = null },
+            onConfirm = { name ->
+                dialog = null
+                actions.rename(activeProfile.id, name)
+            },
+        )
+        ProfileDialog.Delete -> ProfileDeleteDialog(
+            profiles = profiles,
+            activeProfile = activeProfile,
+            onDismiss = { dialog = null },
+            onConfirm = {
+                dialog = null
+                actions.deleteActive()
+            },
+        )
+        null -> Unit
+    }
+}
+
+/** Request-focus-style name dialog shared by Save as new profile… and Rename…. */
+@Composable
+private fun ProfileNameDialog(
+    title: String,
+    confirmLabel: String,
+    initialName: String,
+    profiles: List<AiProfile>,
+    excludeId: String?,
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit,
+) {
+    var name by remember { mutableStateOf(initialName) }
+    val error = AuthoringProfiles.validateName(name, profiles, excludeId)
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            Column(
+                modifier = Modifier
+                    .verticalScroll(rememberScrollState())
+                    .imePadding(),
+            ) {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    isError = error != null,
+                    shape = MaterialTheme.shapes.medium,
+                    label = { Text("Profile name") },
+                    supportingText = if (error != null) {
+                        { Text(error) }
+                    } else {
+                        null
+                    },
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(
+                        onDone = { if (error == null) onConfirm(name.trim()) },
+                    ),
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = error == null,
+                modifier = Modifier.heightIn(min = 48.dp),
+                onClick = { onConfirm(name.trim()) },
+            ) {
+                Text(confirmLabel)
+            }
+        },
+        dismissButton = {
+            TextButton(
+                modifier = Modifier.heightIn(min = 48.dp),
+                onClick = onDismiss,
+            ) {
+                Text("Cancel")
+            }
+        },
+    )
+}
+
+/** Confirmation dialog for deleting the active profile (the last one is refused). */
+@Composable
+private fun ProfileDeleteDialog(
+    profiles: AuthoringProfilesState,
+    activeProfile: AiProfile,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit,
+) {
+    val index = profiles.profiles.indexOfFirst { it.id == activeProfile.id }
+        .takeIf { it >= 0 } ?: 0
+    val remaining = profiles.profiles.filterNot { it.id == activeProfile.id }
+    val next = remaining.getOrNull(index.coerceAtMost(remaining.lastIndex))
+    val canDelete = remaining.isNotEmpty()
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Delete \"${activeProfile.name}\"?") },
+        text = {
+            Text(
+                if (next != null) {
+                    "AI authoring will switch to \"${next.name}\". Its saved API key is removed."
+                } else {
+                    "The last AI profile cannot be deleted."
+                },
+            )
+        },
+        confirmButton = {
+            TextButton(
+                enabled = canDelete,
+                modifier = Modifier.heightIn(min = 48.dp),
+                colors = ButtonDefaults.textButtonColors(
+                    contentColor = MaterialTheme.colorScheme.error,
+                ),
+                onClick = onConfirm,
+            ) {
+                Text("Delete")
+            }
+        },
+        dismissButton = {
+            TextButton(
+                modifier = Modifier.heightIn(min = 48.dp),
+                onClick = onDismiss,
+            ) {
+                Text("Cancel")
+            }
+        },
+    )
+}
+
+/** The inline connection-test status card below the profile row. */
+@Composable
+private fun ConnectionTestStatusCard(
+    state: ConnectionTestState,
+    profile: AiProfile,
+) {
+    val message: String? = when {
+        state.testing -> AuthoringConnectionTest.TESTING_MESSAGE
+        state.result is ConnectionTestResult.Success -> {
+            val success = state.result as ConnectionTestResult.Success
+            AuthoringConnectionTest.connectedMessage(
+                provider = profile.provider,
+                model = profile.model,
+                latencyMs = success.latencyMs,
+            )
+        }
+        state.result is ConnectionTestResult.Failed -> {
+            val failed = state.result as ConnectionTestResult.Failed
+            AuthoringConnectionTest.failedMessage(failed.message)
+        }
+        else -> null
+    }
+    val isError = !state.testing && state.result is ConnectionTestResult.Failed
+    var lastMessage by remember { mutableStateOf<String?>(null) }
+    var lastError by remember { mutableStateOf(false) }
+    var lastTesting by remember { mutableStateOf(false) }
+    if (message != null) {
+        lastMessage = message
+        lastError = isError
+        lastTesting = state.testing
+    }
+    AnimatedVisibility(
+        visible = message != null,
+        enter = fadeIn(tween(durationMillis = 160)) + expandVertically(
+            animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
+        ),
+        exit = fadeOut(tween(durationMillis = 100)) + shrinkVertically(
+            animationSpec = tween(durationMillis = 160, easing = FastOutLinearInEasing),
+        ),
+    ) {
+        lastMessage?.let { text ->
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 10.dp),
+                shape = MaterialTheme.shapes.medium,
+                color = if (lastError) {
+                    MaterialTheme.colorScheme.errorContainer
+                } else {
+                    MaterialTheme.colorScheme.surfaceContainerHigh
+                },
+                contentColor = if (lastError) {
+                    MaterialTheme.colorScheme.onErrorContainer
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (lastTesting) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                        )
+                    } else {
+                        Icon(
+                            if (lastError) Icons.Filled.Info else Icons.Filled.Check,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
             }
         }
     }

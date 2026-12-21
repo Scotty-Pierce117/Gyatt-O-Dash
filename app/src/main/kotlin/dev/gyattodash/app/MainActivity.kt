@@ -148,6 +148,8 @@ class MainActivity : ComponentActivity() {
                     settings = settings,
                     authoringConfig = configBinding.config,
                     onAuthoringConfig = configBinding.update,
+                    authoringProfiles = configBinding.profiles,
+                    authoringProfileActions = configBinding.profileActions,
                     activity = this,
                     onSettings = { next ->
                         settings = next
@@ -433,6 +435,8 @@ internal fun App(
     settings: Settings,
     authoringConfig: LlmProviderConfig?,
     onAuthoringConfig: (LlmProviderConfig) -> Unit,
+    authoringProfiles: AuthoringProfilesState?,
+    authoringProfileActions: AuthoringProfileActions,
     activity: ComponentActivity,
     onSettings: (Settings) -> Unit,
     authoringState: AuthoringHostState,
@@ -1361,6 +1365,8 @@ internal fun App(
                             onSettings = onSettings,
                             authoringConfig = authoringConfig,
                             onAuthoringConfig = onAuthoringConfig,
+                            authoringProfiles = authoringProfiles,
+                            authoringProfileActions = authoringProfileActions,
                             active = selectedTab == AppTab.AI && !externalFullScreen,
                             libraryReady = storeReady,
                             onClose = { selectedTab = AppTab.Dashboards },
@@ -1420,6 +1426,8 @@ internal fun App(
                         pollHz = settings.pollHz,
                         dynamicColor = settings.dynamicColor,
                         authoringConfig = authoringConfig,
+                        authoringProfiles = authoringProfiles,
+                        authoringProfileActions = authoringProfileActions,
                         onFrameRate = { onSettings(settings.copy(frameRateFps = it)) },
                         onPollHz = { onSettings(settings.copy(pollHz = it)) },
                         onDynamicColor = { onSettings(settings.copy(dynamicColor = it)) },
@@ -1512,6 +1520,8 @@ internal fun App(
                     onSettings = onSettings,
                     authoringConfig = authoringConfig,
                     onAuthoringConfig = onAuthoringConfig,
+                    authoringProfiles = authoringProfiles,
+                    authoringProfileActions = authoringProfileActions,
                     rawJson = pasteText,
                     headerName = activeStaged.entry.name,
                     readOnly = false,
@@ -1580,6 +1590,8 @@ internal fun App(
                     onSettings = onSettings,
                     authoringConfig = authoringConfig,
                     onAuthoringConfig = onAuthoringConfig,
+                    authoringProfiles = authoringProfiles,
+                    authoringProfileActions = authoringProfileActions,
                     onBack = {
                         // A repeated Back during the fade-through close is
                         // ignored; the closing effect clears openId and refreshes

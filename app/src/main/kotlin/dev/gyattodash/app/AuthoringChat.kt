@@ -274,7 +274,7 @@ class AuthoringChat(
                 ),
             )
         }
-        if (hostedProvider(config.provider) && config.apiKey.isBlank()) {
+        if (AuthoringReadiness.hostedProvider(config.provider) && config.apiKey.isBlank()) {
             return ProviderCheck.Error(
                 SendResult.NotConfigured(
                     "AI authoring has no API key. Open Settings → AI authoring and enter one.",
@@ -354,12 +354,6 @@ class AuthoringChat(
             )
         }
     }
-
-    private fun hostedProvider(provider: String): Boolean =
-        when (provider.trim().lowercase()) {
-            "", "openai", "anthropic", "claude", "google", "gemini" -> true
-            else -> false
-        }
 
     companion object {
         /** The preview window's confirm action for in-app authoring (its own id). */

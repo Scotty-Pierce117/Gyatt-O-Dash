@@ -305,6 +305,28 @@ object AuthoringSettingsLogic {
     }
 
     /**
+     * The #170 Settings AI authoring row summary: `Profile · Provider · model`
+     * (e.g. `Work · OpenAI · gpt-5-mini`), or `Profile · Not configured` when
+     * the active profile has no model.
+     */
+    fun profileSummary(profile: AiProfile): String {
+        val name = profile.name.trim()
+        val model = profile.model.trim()
+        if (model.isEmpty()) return "$name · Not configured"
+        return "$name · ${providerLabel(profile.provider)} · $model"
+    }
+
+    fun settingsSummary(state: AuthoringProfilesState): String? =
+        state.activeProfile?.let { profileSummary(it) }
+
+    /** The profile dropdown subtitle: `Provider · model`, or `Provider · Not configured`. */
+    fun profileSubtitle(profile: AiProfile): String {
+        val model = profile.model.trim()
+        if (model.isEmpty()) return "${providerLabel(profile.provider)} · Not configured"
+        return "${providerLabel(profile.provider)} · $model"
+    }
+
+    /**
      * A manual provider-chip switch always clears the base URL so a stale
      * wrong-protocol endpoint cannot redirect the newly chosen provider.
      */
