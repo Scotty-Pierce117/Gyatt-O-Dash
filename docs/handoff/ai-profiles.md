@@ -1,8 +1,14 @@
 # Handoff — AI profiles, connection test and setup prompt
 
-> **Status (2026-12-21): grilling in progress.** Decisions below are settled; open
-> questions follow until the remaining round closes. Base: `feature/ai-composer-compact`
-> at 0.22.0 (versionCode 79); delivery bumps to 0.23.0 (versionCode 80). No push or tag.
+> **Status (2026-12-21): implemented and delivered in 0.23.0 (versionCode 80), merged to
+> `feature/ai-composer-compact`; issues #170–#171 closed.** Local branch only — not
+> pushed or tagged. The debug APK is delivered to
+> `C:\Users\SPTuner\My Drive\Projects\Gyatt-O-Dash\Gyatt-O-Dash-0.23.0-debug.apk`
+> (14,037,116 bytes, SHA-256
+> `3CBD2F355EA5E8FB8CD89C07281E5FF4651F0B03E6F71568530406037E6A1423`) with its checksum
+> appended to `SHA256SUMS.txt` and `INSTALL.md` updated. Final merged-tree gates: decoder
+> 621 tests / app 838 tests, 0 failures; APK build green; `node tools/verify-host.mjs`
+> all pins green. The sections below are the settled design, kept as the reference.
 
 ## Settled decisions
 
@@ -125,16 +131,41 @@
 
 ## Issue map
 
-- **Issue 1 (#170)** — AI profiles store/migration + AI authoring page profile row
+- **Issue 1 (#170) — AI profiles store/migration + AI authoring page profile row
   (dropdown, Save as new/Rename/Delete, Test button and streaming probe) + Settings row
-  summary. No blockers.
-- **Issue 2 (#171)** — AI screen/chat Authoring actions profile section + all-entry-point
+  summary.** Landed `baca454`; data-safety fixes (`AuthoringProfilesLoad` degraded-read
+  guard, corrupt-metadata no-migration, name validation, SHA-256 probe fingerprint,
+  explicit delete copy) in `70266b4`. Code reviewer and tester PASS on `70266b4`;
+  merged fast-forward into `feature/ai-composer-compact`.
+- **Issue 2 (#171) — AI screen/chat Authoring actions profile section + all-entry-point
   setup prompt/first-usable auto-select + redirect to Settings → AI authoring + config
-  sync between standalone and main. Blocked by #170.
+  sync between standalone and main.** Landed `1ab03af`; fixes in `a3e3f0d` (FIFO
+  coordinator with latest-state mutation/rebase, dashboard external-leave guard through
+  Save/Discard/Stay, entry-gate latch, saveable flags) and `e014c90` (save-outcome
+  propagation + `commit()` failure detection, sensor-cancel guard cleanup, newest-load
+  ordering, field-level rebase tests). Code reviewer and tester PASS on `e014c90`;
+  merged fast-forward.
+
+Both issues ran implementor / code reviewer / tester triples on
+`opencode-go/deepseek-v4.1-flash`; evidence comments are on #170 and #171.
+
+## Delivery record (0.23.0)
+
+- Integration branch `feature/ai-composer-compact`, final source head `e014c90`; version
+  bump commit `1d93daf` (`versionName 0.23.0`, `versionCode 80`). No push or tag.
+- Final merged-tree forced gates (driving session, `--rerun-tasks`): BUILD SUCCESSFUL
+  (47 tasks), decoder 621 tests / app 838 tests, 0 failures/errors/skipped;
+  `node tools/verify-host.mjs` all pins green.
+- Debug APK delivered to
+  `C:\Users\SPTuner\My Drive\Projects\Gyatt-O-Dash\Gyatt-O-Dash-0.23.0-debug.apk`
+  (14,037,116 bytes, SHA-256
+  `3CBD2F355EA5E8FB8CD89C07281E5FF4651F0B03E6F71568530406037E6A1423`), checksum line
+  appended to `SHA256SUMS.txt`, `INSTALL.md` updated (0.23.0 is the one to install;
+  0.22.0 demoted/superseded). Verified file exists and hash matches.
 
 ## Open questions
 
 None — frontier empty after four grilling rounds (2026-12-21). Driving dev confirmed
 shared understanding and approved opening #170/#171 with triples on
 `opencode-go/deepseek-v4.1-flash`, current-branch integration and 0.23.0 APK delivery
-(no push).
+(no push). Both issues implemented, reviewed, tested, merged, delivered and closed.
