@@ -95,6 +95,30 @@ class DashboardExternalLeaveTest {
     }
 
     @Test
+    fun `sensor cancel prompt withdraws the pending external leave and a future request works`() {
+        val guard = DashboardExternalLeaveGuard()
+        assertEquals(
+            DashboardExternalLeaveDirective.WaitForWarning,
+            guard.request(editMode = true, dirty = true, warningOpen = true),
+        )
+        assertTrue(guard.awaitingAnswer)
+
+        // Rotating back to the current target cancels the sensor target-switch
+        // prompt, which must also cancel the pending external leave.
+        assertTrue(guard.cancel())
+        assertFalse(guard.awaitingAnswer)
+        assertFalse(guard.completeLeave())
+
+        // A fresh external request is not wedged behind the old dedupe guard.
+        assertEquals(
+            DashboardExternalLeaveDirective.PromptUnsaved,
+            guard.request(editMode = true, dirty = true, warningOpen = false),
+        )
+        assertTrue(guard.awaitingAnswer)
+        assertTrue(guard.completeLeave())
+    }
+
+    @Test
     fun `redirect plan routes an open dashboard through its leave guard`() {
         assertEquals(
             AiAuthoringRedirectPlan.RequestDashboardLeave,

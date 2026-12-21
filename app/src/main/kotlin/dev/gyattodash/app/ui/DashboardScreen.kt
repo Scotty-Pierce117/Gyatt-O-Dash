@@ -244,7 +244,7 @@ fun DashboardScreen(
             val target = session.editTarget ?: return@LaunchedEffect
             if (session.editOrientationLock != null) return@LaunchedEffect
             when (sensorTargetSwitchAction(windowOrientation, target, pendingSwitch)) {
-                SensorSwitchAction.CancelPrompt -> pendingSwitch = null
+                SensorSwitchAction.CancelPrompt -> cancelSensorTargetSwitchPrompt()
                 SensorSwitchAction.RequestSwitch -> requestTargetSwitch(windowOrientation, explicit = false)
                 SensorSwitchAction.None -> Unit
             }
@@ -2051,6 +2051,16 @@ internal class DashboardState(
             }
             DashboardExternalLeaveDirective.WaitForWarning -> Unit
         }
+    }
+
+    /**
+     * Rotating back dismisses a dirty sensor-driven target-switch prompt; it
+     * must also cancel any external leave waiting on that prompt so the shell
+     * clears its request instead of staying wedged (issue #171).
+     */
+    fun cancelSensorTargetSwitchPrompt() {
+        pendingSwitch = null
+        if (externalLeave.cancel()) onExternalLeaveCancelled()
     }
 
     private fun editDirtyNow(): Boolean {

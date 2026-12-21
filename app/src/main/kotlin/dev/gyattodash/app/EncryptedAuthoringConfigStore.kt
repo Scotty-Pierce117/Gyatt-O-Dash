@@ -56,6 +56,9 @@ class EncryptedAuthoringConfigStore(context: Context) : AuthoringConfigStore {
 
     override fun saveProfiles(state: AuthoringProfilesState) = repository.saveProfiles(state)
 
+    override fun saveProfilesOutcome(state: AuthoringProfilesState): AuthoringProfilesSaveResult =
+        repository.saveProfilesOutcome(state)
+
     companion object {
         private const val PLAIN_PREFS = "authoring_config"
         private const val SECRET_PREFS = "authoring_secrets"
@@ -72,12 +75,13 @@ private class SharedPreferencesProfilePrefs(
         prefs().getBoolean(key, default)
 
     override fun putString(key: String, value: String) {
-        prefs().edit().putString(key, value).apply()
+        val committed = prefs().edit().putString(key, value).commit()
+        if (!committed) error("Stored AI settings could not be saved.")
     }
 
     override fun remove(keys: Collection<String>) {
         val editor = prefs().edit()
         for (key in keys) editor.remove(key)
-        editor.apply()
+        if (!editor.commit()) error("Stored AI settings could not be removed.")
     }
 }

@@ -212,6 +212,10 @@ class AuthoringEntryTest {
             tasks.addLast(task)
         }
 
+        fun runNext() {
+            tasks.removeFirst().invoke()
+        }
+
         fun runAll() {
             while (tasks.isNotEmpty()) tasks.removeFirst().invoke()
         }
@@ -223,6 +227,7 @@ class AuthoringEntryTest {
     ) : AuthoringConfigStore {
         var reads = 0
         var writes = 0
+        var failNextSave = false
 
         override fun load(): LlmProviderConfig =
             state.activeConfig ?: LlmProviderConfig(provider = "")
@@ -234,9 +239,22 @@ class AuthoringEntryTest {
         override fun loadProfiles(): AuthoringProfilesState = state
 
         override fun saveProfiles(state: AuthoringProfilesState) {
-            if (!healthy) return
+            saveProfilesOutcome(state)
+        }
+
+        override fun saveProfilesOutcome(
+            state: AuthoringProfilesState,
+        ): AuthoringProfilesSaveResult {
+            if (!healthy) {
+                return AuthoringProfilesSaveResult.Failed("Stored AI settings could not be saved.")
+            }
+            if (failNextSave) {
+                failNextSave = false
+                return AuthoringProfilesSaveResult.Failed("Stored AI settings could not be saved.")
+            }
             writes += 1
             this.state = state
+            return AuthoringProfilesSaveResult.Saved
         }
 
         override fun loadProfilesOutcome(): AuthoringProfilesLoad {
@@ -252,16 +270,22 @@ class AuthoringEntryTest {
     private class CoordinatorHarness(
         initial: AuthoringProfilesState,
         healthy: Boolean = true,
+        deferPosts: Boolean = false,
     ) {
         val store = FakeProfileStore(initial, healthy)
         val executor = ManualExecutor()
         val published = mutableListOf<AuthoringConfigSnapshot>()
+        val posts = ArrayDeque<() -> Unit>()
         val coordinator = AuthoringConfigCoordinator(
             store = store,
             executor = { task -> executor.submit(task) },
-            post = { action -> action() },
+            post = { action -> if (deferPosts) posts.addLast(action) else action() },
             onSnapshot = { next -> published += next },
         )
+
+        fun deliverAllPosts() {
+            while (posts.isNotEmpty()) posts.removeFirst().invoke()
+        }
     }
 
     @Test
@@ -384,6 +408,248 @@ class AuthoringEntryTest {
         harness.coordinator.select("p2")
         harness.executor.runAll()
         assertEquals("p2", harness.store.state.activeId)
+        assertEquals(1, harness.store.writes)
+    }
+
+    @Test
+    fun `coordinator surfaces post-load save failure and recovers after reload`() {
+        val harness = CoordinatorHarness(sampleState())
+        harness.coordinator.start()
+        harness.executor.runAll()
+
+        harness.store.failNextSave = true
+        val staleConfig = harness.coordinator.snapshot.profiles!!.activeConfig!!
+        harness.coordinator.update(staleConfig.copy(model = "gpt-5"))
+        // Live UI stays responsive while the queued save has not run yet.
+        assertEquals("gpt-5", harness.coordinator.snapshot.profiles!!.activeProfile!!.model)
+        assertFalse(harness.coordinator.snapshot.unavailable)
+
+        harness.executor.runAll()
+        assertNull(harness.coordinator.snapshot.profiles)
+        assertTrue(harness.coordinator.snapshot.unavailable)
+        assertEquals(sampleState(), harness.store.state)
+        assertEquals(0, harness.store.writes)
+
+        harness.coordinator.reload()
+        assertNull(harness.coordinator.snapshot.profiles)
+        assertFalse(harness.coordinator.snapshot.unavailable)
+        harness.executor.runAll()
+        assertEquals(sampleState(), harness.coordinator.snapshot.profiles)
+        assertFalse(harness.coordinator.snapshot.unavailable)
+
+        harness.coordinator.update(staleConfig.copy(model = "gpt-5"))
+        harness.executor.runAll()
+        assertEquals("gpt-5", harness.store.state.activeProfile!!.model)
+        assertEquals(1, harness.store.writes)
+        assertEquals(harness.store.state, harness.coordinator.snapshot.profiles)
+        assertFalse(harness.coordinator.snapshot.unavailable)
+    }
+
+    @Test
+    fun `coordinator surfaces a non-latest mutation failure and blocks later queued saves`() {
+        val harness = CoordinatorHarness(sampleState())
+        harness.coordinator.start()
+        harness.executor.runAll()
+
+        harness.store.failNextSave = true
+        val staleConfig = harness.coordinator.snapshot.profiles!!.activeConfig!!
+        harness.coordinator.update(staleConfig.copy(model = "first-model"))
+        harness.coordinator.update(staleConfig.copy(model = "second-model"))
+        harness.executor.runAll()
+
+        assertNull(harness.coordinator.snapshot.profiles)
+        assertTrue(harness.coordinator.snapshot.unavailable)
+        assertEquals(sampleState(), harness.store.state)
+        assertEquals(0, harness.store.writes)
+
+        harness.coordinator.reload()
+        harness.executor.runAll()
+        assertEquals(sampleState(), harness.coordinator.snapshot.profiles)
+        assertFalse(harness.coordinator.snapshot.unavailable)
+        harness.coordinator.update(staleConfig.copy(model = "recovered"))
+        harness.executor.runAll()
+        assertEquals("recovered", harness.store.state.activeProfile!!.model)
+        assertEquals(1, harness.store.writes)
+    }
+
+    @Test
+    fun `coordinator drops an older load delivered after a newer load`() {
+        val harness = CoordinatorHarness(sampleState(), deferPosts = true)
+        harness.coordinator.start()
+        harness.executor.runAll()
+        harness.deliverAllPosts()
+
+        harness.coordinator.refreshOnResume()
+        harness.coordinator.refreshOnResume()
+        assertEquals(2, harness.executor.pending)
+        harness.executor.runNext()
+        val newerState = sampleState().copy(reasoningEffort = "high")
+        harness.store.state = newerState
+        harness.executor.runNext()
+        assertEquals(2, harness.posts.size)
+        val newerLoad = harness.posts.removeLast()
+        val olderLoad = harness.posts.removeLast()
+        newerLoad()
+        assertEquals(newerState, harness.coordinator.snapshot.profiles)
+        olderLoad()
+        assertEquals(newerState, harness.coordinator.snapshot.profiles)
+    }
+
+    @Test
+    fun `update config delta rebases all changed fields onto externally active profile`() {
+        val base = AuthoringProfilesState(
+            profiles = listOf(
+                profile(
+                    id = "p1",
+                    name = "Home",
+                    provider = "openai",
+                    baseUrl = "https://old.example/v1",
+                    apiKey = "k-old",
+                    model = "old-model",
+                    supportsImages = true,
+                    supportsThinking = true,
+                ),
+                profile(
+                    id = "p2",
+                    name = "Local",
+                    provider = "compatible",
+                    baseUrl = "http://localhost:11434/v1",
+                    apiKey = "",
+                    model = "llama3",
+                    supportsImages = true,
+                    supportsThinking = false,
+                ),
+            ),
+            activeId = "p1",
+            reasoningEffort = "",
+        )
+        // External store changed the active profile's fields and moved active to p2.
+        val latest = base.copy(
+            profiles = listOf(
+                base.profiles[0].copy(name = "Home renamed", model = "p1-external"),
+                base.profiles[1].copy(
+                    name = "Local moved",
+                    provider = "openai-compatible",
+                    baseUrl = "http://127.0.0.1:8080/v1",
+                    apiKey = "ext-key",
+                    model = "ext-model",
+                    supportsImages = true,
+                    supportsThinking = true,
+                ),
+            ),
+            activeId = "p2",
+            reasoningEffort = "high",
+        )
+        val shellNext = base.activeConfig!!.copy(
+            provider = "google",
+            baseUrl = "https://proxy.example/v1",
+            apiKey = "k-new",
+            model = "gemini-3-pro",
+            supportsImages = false,
+            supportsThinking = false,
+            reasoningEffort = "max",
+        )
+        val next = AuthoringConfigMutations.apply(
+            latest,
+            AuthoringConfigMutation.UpdateConfig(base = base, config = shellNext),
+        )
+        assertEquals("p2", next.activeId)
+        val p2 = next.profiles.first { it.id == "p2" }
+        assertEquals("google", p2.provider)
+        assertEquals("https://proxy.example/v1", p2.baseUrl)
+        assertEquals("k-new", p2.apiKey)
+        assertEquals("gemini-3-pro", p2.model)
+        assertFalse(p2.supportsImages)
+        assertFalse(p2.supportsThinking)
+        assertEquals("max", next.reasoningEffort)
+        // The externally edited non-active profile stays untouched.
+        val p1 = next.profiles.first { it.id == "p1" }
+        assertEquals("Home renamed", p1.name)
+        assertEquals("p1-external", p1.model)
+    }
+
+    @Test
+    fun `update config delta preserves externally changed fields the shell did not change`() {
+        val base = sampleState()
+        val latest = base.copy(
+            profiles = listOf(
+                base.profiles[0],
+                base.profiles[1].copy(
+                    provider = "openai-compatible",
+                    baseUrl = "http://external.example/v1",
+                    apiKey = "ext-key",
+                    model = "ext-model",
+                    supportsImages = false,
+                    supportsThinking = false,
+                ),
+            ),
+            activeId = "p2",
+            reasoningEffort = "high",
+        )
+        // Only the model changed in the shell; every external field must survive.
+        val shellNext = base.activeConfig!!.copy(model = "new-model")
+        val next = AuthoringConfigMutations.apply(
+            latest,
+            AuthoringConfigMutation.UpdateConfig(base = base, config = shellNext),
+        )
+        val p2 = next.profiles.first { it.id == "p2" }
+        assertEquals("openai-compatible", p2.provider)
+        assertEquals("http://external.example/v1", p2.baseUrl)
+        assertEquals("ext-key", p2.apiKey)
+        assertEquals("new-model", p2.model)
+        assertFalse(p2.supportsImages)
+        assertFalse(p2.supportsThinking)
+        assertEquals("high", next.reasoningEffort)
+    }
+
+    @Test
+    fun `coordinator update rebases full field delta onto externally changed active profile`() {
+        val harness = CoordinatorHarness(sampleState())
+        harness.coordinator.start()
+        harness.executor.runAll()
+
+        harness.store.state = sampleState().copy(
+            profiles = sampleState().profiles.map { profile ->
+                if (profile.id == "p2") {
+                    profile.copy(
+                        provider = "openai-compatible",
+                        baseUrl = "http://external.example/v1",
+                        apiKey = "ext-key",
+                        model = "ext-model",
+                    )
+                } else {
+                    profile
+                }
+            },
+            activeId = "p2",
+            reasoningEffort = "high",
+        )
+        val staleConfig = harness.coordinator.snapshot.profiles!!.activeConfig!!
+        harness.coordinator.refreshOnResume()
+        harness.coordinator.update(
+            staleConfig.copy(
+                provider = "google",
+                baseUrl = "https://proxy.example/v1",
+                apiKey = "new-key",
+                model = "gemini-3-pro",
+                supportsImages = false,
+                supportsThinking = false,
+                reasoningEffort = "max",
+            ),
+        )
+        harness.executor.runAll()
+
+        val stored = harness.store.state
+        assertEquals("p2", stored.activeId)
+        val p2 = stored.profiles.first { it.id == "p2" }
+        assertEquals("google", p2.provider)
+        assertEquals("https://proxy.example/v1", p2.baseUrl)
+        assertEquals("new-key", p2.apiKey)
+        assertEquals("gemini-3-pro", p2.model)
+        assertFalse(p2.supportsImages)
+        assertFalse(p2.supportsThinking)
+        assertEquals("max", stored.reasoningEffort)
+        assertEquals(stored, harness.coordinator.snapshot.profiles)
         assertEquals(1, harness.store.writes)
     }
 

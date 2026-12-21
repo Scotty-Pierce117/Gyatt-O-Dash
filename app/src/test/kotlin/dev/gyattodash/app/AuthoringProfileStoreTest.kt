@@ -516,6 +516,59 @@ class AuthoringProfileStoreTest {
     }
 
     @Test
+    fun `saveProfilesOutcome reports degraded corrupt and write failures then recovers`() {
+        val plain = FakePrefs()
+        val secrets = FakePrefs()
+        val repo = AuthoringProfileRepository(plain, secrets)
+
+        // Before any healthy load the store refuses writes with a failure outcome.
+        assertTrue(
+            repo.saveProfilesOutcome(sampleState()) is AuthoringProfilesSaveResult.Failed,
+        )
+        assertTrue(plain.strings.isEmpty())
+        assertTrue(secrets.strings.isEmpty())
+
+        expectHealthy(repo.loadProfilesOutcome())
+        assertEquals(AuthoringProfilesSaveResult.Saved, repo.saveProfilesOutcome(sampleState()))
+
+        // Post-load write failure reports Failed, degrades and leaves stored data untouched.
+        val beforeMetadata = plain.strings["profiles_state"]
+        val beforeKeys = secrets.strings.toMap()
+        val plainLog = plain.log.toList()
+        secrets.failWrites = true
+        val failed = repo.saveProfilesOutcome(sampleState().copy(reasoningEffort = "low"))
+        assertTrue(failed is AuthoringProfilesSaveResult.Failed)
+        assertEquals(beforeMetadata, plain.strings["profiles_state"])
+        assertEquals(beforeKeys, secrets.strings)
+        assertEquals(plainLog, plain.log)
+        secrets.failWrites = false
+        // Still degraded until a healthy read; refusal adds no writes at all.
+        val secretLogAfterFailure = secrets.log.toList()
+        assertTrue(
+            repo.saveProfilesOutcome(sampleState().copy(reasoningEffort = "low"))
+                is AuthoringProfilesSaveResult.Failed,
+        )
+        assertEquals(secretLogAfterFailure, secrets.log)
+        assertEquals(plainLog, plain.log)
+
+        // Recovery via a healthy load makes subsequent saves work.
+        assertEquals(sampleState(), expectHealthy(repo.loadProfilesOutcome()))
+        val updated = sampleState().copy(reasoningEffort = "low")
+        assertEquals(AuthoringProfilesSaveResult.Saved, repo.saveProfilesOutcome(updated))
+        assertEquals(updated, expectHealthy(repo.loadProfilesOutcome()))
+
+        // Corrupt current metadata between load and save is refused without overwriting it.
+        plain.strings["profiles_state"] = "{corrupt"
+        val metadataLog = plain.log.toList()
+        val secretSnapshot = secrets.strings.toMap()
+        val corruptResult = repo.saveProfilesOutcome(sampleState())
+        assertTrue(corruptResult is AuthoringProfilesSaveResult.Failed)
+        assertEquals("{corrupt", plain.strings["profiles_state"])
+        assertEquals(secretSnapshot, secrets.strings)
+        assertEquals(metadataLog, plain.log)
+    }
+
+    @Test
     fun `existing stores without profile methods keep working through the default API`() {
         var stored = LlmProviderConfig(
             provider = "openai",

@@ -46,6 +46,29 @@ interface AuthoringConfigStore {
      */
     fun loadProfilesOutcome(): AuthoringProfilesLoad =
         AuthoringProfilesLoad.Healthy(loadProfiles())
+
+    /**
+     * Outcome-returning profile save (issue #171): production stores report
+     * degraded storage, corrupt current metadata and write failures instead of
+     * silently swallowing them. Defaults preserve older fakes by delegating to
+     * [saveProfiles] and treating a throw as a failure.
+     */
+    fun saveProfilesOutcome(state: AuthoringProfilesState): AuthoringProfilesSaveResult =
+        try {
+            saveProfiles(state)
+            AuthoringProfilesSaveResult.Saved
+        } catch (e: Exception) {
+            AuthoringProfilesSaveResult.Failed(
+                e.message ?: "Stored AI settings could not be saved.",
+            )
+        }
+}
+
+/** Outcome of persisting [AuthoringProfilesState] (issue #171). */
+sealed interface AuthoringProfilesSaveResult {
+    data object Saved : AuthoringProfilesSaveResult
+
+    data class Failed(val reason: String) : AuthoringProfilesSaveResult
 }
 
 /** The provider selected on a fresh install, matching the provider layer's default. */
@@ -206,8 +229,13 @@ internal class AuthoringConfigCoordinator(
     private var initialLoadFinished = false
     private var reloadPending = false
     private var nextRequestId = 0L
+    private var latestLoadId = 0L
     private var latestMutationId = 0L
     private var reloadFloorId = 0L
+    // Set on the worker when a save fails so later queued mutations never
+    // apply a delta built on an unsaved optimistic base; cleared by a healthy
+    // load (reload/retry). Guarded by the single-worker FIFO executor.
+    private val writeBlocked = java.util.concurrent.atomic.AtomicBoolean(false)
 
     private enum class LoadKind { Initial, Refresh, Reload }
 
@@ -289,8 +317,10 @@ internal class AuthoringConfigCoordinator(
 
     private fun submitLoad(kind: LoadKind) {
         val id = ++nextRequestId
+        latestLoadId = id
         executor {
             val outcome = loadOutcome()
+            if (outcome is AuthoringProfilesLoad.Healthy) writeBlocked.set(false)
             post { handleLoadResult(id, kind, outcome) }
         }
     }
@@ -315,13 +345,23 @@ internal class AuthoringConfigCoordinator(
             // stale data (or drop an optimistic edit) before it lands.
             if (id < latestMutationId) return
         }
+        // Overlapping loads may deliver out of order; only the newest read wins.
+        if (id < latestLoadId) return
         initialLoadFinished = true
         publish(outcome.toSnapshot())
     }
 
     private fun handleMutationResult(id: Long, outcome: AuthoringProfilesLoad) {
-        if (id != latestMutationId) return
         if (id < reloadFloorId) return
+        if (outcome is AuthoringProfilesLoad.Unavailable) {
+            // Surface any failed queued save, including one superseded by a
+            // newer optimistic edit, so a lost field cannot vanish silently.
+            publish(outcome.toSnapshot())
+            return
+        }
+        // A healthy save only wins when it is the newest mutation; an older
+        // result cannot overwrite the newer optimistic state.
+        if (id != latestMutationId) return
         publish(outcome.toSnapshot())
     }
 
@@ -334,6 +374,9 @@ internal class AuthoringConfigCoordinator(
     }
 
     private fun mutateOutcome(mutation: AuthoringConfigMutation): AuthoringProfilesLoad {
+        if (writeBlocked.get()) {
+            return AuthoringProfilesLoad.Unavailable("Stored AI settings could not be saved.")
+        }
         val outcome = loadOutcome()
         if (outcome !is AuthoringProfilesLoad.Healthy) {
             // Degraded storage never takes a write (issue #170 invariant).
@@ -343,12 +386,19 @@ internal class AuthoringConfigCoordinator(
         val next = AuthoringConfigMutations.apply(latest, mutation)
         if (next == latest) return outcome
         val saved = runCatching {
-            store.saveProfiles(next)
-        }.isSuccess
-        if (!saved) {
-            return AuthoringProfilesLoad.Unavailable("Stored AI settings could not be saved.")
+            store.saveProfilesOutcome(next)
+        }.getOrElse { error ->
+            AuthoringProfilesSaveResult.Failed(
+                error.message ?: "Stored AI settings could not be saved.",
+            )
         }
-        return AuthoringProfilesLoad.Healthy(next)
+        return when (saved) {
+            AuthoringProfilesSaveResult.Saved -> AuthoringProfilesLoad.Healthy(next)
+            is AuthoringProfilesSaveResult.Failed -> {
+                writeBlocked.set(true)
+                AuthoringProfilesLoad.Unavailable(saved.reason)
+            }
+        }
     }
 
     private fun AuthoringProfilesLoad.toSnapshot(): AuthoringConfigSnapshot = when (this) {

@@ -151,8 +151,18 @@ internal class AuthoringProfileRepository(
 
     @Synchronized
     fun saveProfiles(state: AuthoringProfilesState) {
-        if (!healthy) return
-        if (state.profiles.isEmpty()) return
+        saveProfilesOutcome(state)
+    }
+
+    /**
+     * Outcome-returning save (issue #171): reports degraded storage, corrupt
+     * current metadata and any write failure instead of swallowing them, while
+     * preserving #170's no-write invariants and write-new-before-cleanup order.
+     */
+    @Synchronized
+    fun saveProfilesOutcome(state: AuthoringProfilesState): AuthoringProfilesSaveResult {
+        if (!healthy) return AuthoringProfilesSaveResult.Failed(SAVE_FAILED)
+        if (state.profiles.isEmpty()) return AuthoringProfilesSaveResult.Failed(SAVE_FAILED)
         val activeId = state.profiles.firstOrNull { it.id == state.activeId }?.id
             ?: state.profiles.first().id
         val normalized = state.copy(activeId = activeId)
@@ -161,16 +171,16 @@ internal class AuthoringProfileRepository(
         // or corrupt, degrade instead of overwriting it.
         val previousRead = runCatching { plain.getString(KEY_PROFILES_STATE) }
         if (previousRead.isFailure) {
-            degrade("Stored AI settings could not be read.")
-            return
+            degrade(READ_FAILED)
+            return AuthoringProfilesSaveResult.Failed(READ_FAILED)
         }
         val previousJson = previousRead.getOrNull()
         val previousIds: Set<String> = if (previousJson.isNullOrBlank()) {
             emptySet()
         } else {
             val decoded = AuthoringProfileCodec.decode(previousJson) ?: run {
-                degrade("Stored AI settings could not be read.")
-                return
+                degrade(READ_FAILED)
+                return AuthoringProfilesSaveResult.Failed(READ_FAILED)
             }
             decoded.profiles.mapTo(HashSet()) { it.id }
         }
@@ -184,8 +194,8 @@ internal class AuthoringProfileRepository(
             plain.putString(KEY_PROFILES_STATE, AuthoringProfileCodec.encode(normalized))
         }.isSuccess
         if (!wrote) {
-            degrade("Stored AI settings could not be saved.")
-            return
+            degrade(SAVE_FAILED)
+            return AuthoringProfilesSaveResult.Failed(SAVE_FAILED)
         }
 
         val liveIds = normalized.profiles.mapTo(HashSet()) { it.id }
@@ -193,6 +203,7 @@ internal class AuthoringProfileRepository(
         if (orphanedKeys.isNotEmpty()) {
             runCatching { secrets.remove(orphanedKeys) }
         }
+        return AuthoringProfilesSaveResult.Saved
     }
 
     /** Legacy engine callers read the active profile's combined config. */
@@ -291,6 +302,8 @@ internal class AuthoringProfileRepository(
     }
 
     companion object {
+        private const val READ_FAILED = "Stored AI settings could not be read."
+        private const val SAVE_FAILED = "Stored AI settings could not be saved."
         private const val KEY_PROFILES_STATE = "profiles_state"
         private const val KEY_PROVIDER = "provider"
         private const val KEY_BASE_URL = "base_url"
