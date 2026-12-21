@@ -329,6 +329,7 @@ class AuthoringRunManagerTest {
         assertEquals(1, stored.messages.size)
         assertEquals(ConversationRole.NOTICE, stored.messages[0].role)
         assertEquals("Stopped.", stored.messages[0].content)
+        assertNull(stored.messages[0].refusal)
         assertEquals(1, host.finished.size)
 
         // A cancelled run leaves the manager free for the next send.
@@ -365,6 +366,93 @@ class AuthoringRunManagerTest {
         assertEquals(1, stored.messages.size)
         assertEquals(ConversationRole.NOTICE, stored.messages[0].role)
         assertEquals("The provider request failed: offline", stored.messages[0].content)
+        assertNull(stored.messages[0].refusal)
+        assertEquals(1, host.finished.size)
+    }
+
+    @Test
+    fun `refused gauge run persists the rejected reply and a structured refusal notice outside provider history`() {
+        val store = conversations()
+        val host = RecordingHost()
+        val manager = AuthoringRunManager(store, host, newId = ids())
+        val rejectedReply = "Here is the bad gauge: {\"schema_version\":2}"
+        val sender = AuthoringTurnSender { _, _, _, _ ->
+            AuthoringChat.SendResult.Refused(
+                reply = rejectedReply,
+                message = "warn must be <= range max",
+                kind = ConversationTargetKind.GAUGE,
+            )
+        }
+        manager.start(
+            request(
+                text = "Make an oil pressure dial",
+                target = ConversationTarget(kind = ConversationTargetKind.GAUGE),
+            ),
+            sender,
+        )
+        val done = completed(manager)
+        val completion = done.completion!!
+        assertFalse(completion.restoreDraft)
+        assertNull(completion.ephemeralNotice)
+        assertNull(completion.candidateGauge)
+        assertNull(completion.candidateDashboard)
+
+        val conversationId = done.conversationId!!
+        val stored = store.load(conversationId)!!
+        assertEquals(3, stored.messages.size)
+        assertEquals(ConversationRole.USER, stored.messages[0].role)
+        assertEquals("Make an oil pressure dial", stored.messages[0].content)
+        assertEquals(ConversationRole.ASSISTANT, stored.messages[1].role)
+        assertEquals(rejectedReply, stored.messages[1].content)
+        assertEquals(ConversationRole.NOTICE, stored.messages[2].role)
+        assertEquals(
+            "The design was refused: warn must be <= range max",
+            stored.messages[2].content,
+        )
+        assertEquals(
+            ConversationRefusal("warn must be <= range max", ConversationTargetKind.GAUGE),
+            stored.messages[2].refusal,
+        )
+
+        // Reloading from disk keeps the metadata; provider history keeps the
+        // rejected assistant reply and excludes the refusal notice.
+        val reloaded = store.load(conversationId)!!
+        assertEquals(stored.messages[2].refusal, reloaded.messages[2].refusal)
+        val history = store.llmHistory(conversationId, reloaded)
+        assertEquals(listOf("user", "assistant"), history.map { it.role })
+        assertEquals(rejectedReply, history[1].content)
+        assertTrue(history.none { it.content.contains("The design was refused") })
+        assertEquals(1, host.finished.size)
+    }
+
+    @Test
+    fun `refused dashboard run records the dashboard kind in the refusal notice`() {
+        val store = conversations()
+        val host = RecordingHost()
+        val manager = AuthoringRunManager(store, host, newId = ids())
+        val sender = AuthoringTurnSender { _, _, _, _ ->
+            AuthoringChat.SendResult.Refused(
+                reply = "{\"kind\":\"gdash\"}",
+                message = "missing channels map",
+                kind = ConversationTargetKind.DASHBOARD,
+            )
+        }
+        manager.start(
+            request(
+                text = "Make a dashboard",
+                target = ConversationTarget(kind = ConversationTargetKind.DASHBOARD),
+            ),
+            sender,
+        )
+        val done = completed(manager)
+        val stored = store.load(done.conversationId!!)!!
+        assertEquals(3, stored.messages.size)
+        assertEquals(ConversationRole.NOTICE, stored.messages[2].role)
+        assertEquals("The design was refused: missing channels map", stored.messages[2].content)
+        assertEquals(
+            ConversationRefusal("missing channels map", ConversationTargetKind.DASHBOARD),
+            stored.messages[2].refusal,
+        )
         assertEquals(1, host.finished.size)
     }
 

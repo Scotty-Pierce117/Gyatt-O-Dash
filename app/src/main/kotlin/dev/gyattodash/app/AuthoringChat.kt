@@ -84,6 +84,8 @@ class AuthoringChat(
             val message: String,
             val thinking: String? = null,
             val reasoningMeta: String? = null,
+            /** The refused document kind (gauge or dashboard). */
+            val kind: ConversationTargetKind = ConversationTargetKind.UNSET,
         ) : SendResult
 
         /** A validated gauge document ready for the preview window. */
@@ -331,6 +333,7 @@ class AuthoringChat(
                     message = checked.message,
                     thinking = thinking,
                     reasoningMeta = reasoningMeta,
+                    kind = ConversationTargetKind.DASHBOARD,
                 )
                 is PastedDashboards.Check.Ok -> SendResult.CandidateDashboard(
                     reply = reply,
@@ -351,6 +354,7 @@ class AuthoringChat(
                 message = checked.message,
                 thinking = thinking,
                 reasoningMeta = reasoningMeta,
+                kind = ConversationTargetKind.GAUGE,
             )
             is GaugeLibrary.TextCheck.Ok -> SendResult.Candidate(
                 reply = reply,

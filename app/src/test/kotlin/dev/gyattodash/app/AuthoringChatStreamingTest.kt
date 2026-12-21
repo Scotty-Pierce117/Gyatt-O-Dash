@@ -227,6 +227,38 @@ class AuthoringChatStreamingTest {
         )
         assertTrue(refused.message, refused.message.contains("missing"))
         assertTrue(refused.message, refused.message.contains("channels"))
+        assertEquals(ConversationTargetKind.DASHBOARD, refused.kind)
+    }
+
+    @Test
+    fun `a refused streaming gauge reply carries the gauge kind and keeps the refused turn in history`() {
+        val bad = validGauge.replace("\"warn\": 90", "\"warn\": 1e400")
+        val replies = ArrayDeque(
+            listOf(
+                sse(contentChunk("```json\n$bad\n```"), finishChunk()),
+                sse(contentChunk("```json\n$validGauge\n```"), finishChunk()),
+            ),
+        )
+        val transport = FakeTransport { HttpResponse(200, replies.removeFirst()) }
+        val chat = AuthoringChat(compatibleStore(), skill, transport)
+
+        val refused = expect(
+            chat.sendStreaming("Make a dial"),
+            AuthoringChat.SendResult.Refused::class.java,
+        )
+        assertEquals(ConversationTargetKind.GAUGE, refused.kind)
+        assertTrue(refused.message, refused.message.contains("finite"))
+        assertTrue(refused.message, refused.message.contains("gauge document"))
+        // The refused turn stays in provider history so the repair turn has context.
+        assertEquals(2, chat.history().size)
+        assertEquals("assistant", chat.history()[1].role)
+        assertTrue(chat.history()[1].content.contains("1e400"))
+
+        expect(
+            chat.sendStreaming("Fix the threshold"),
+            AuthoringChat.SendResult.Candidate::class.java,
+        )
+        assertEquals(4, requestJson(transport.requests[1])["messages"]!!.jsonArray.size)
     }
 
     @Test

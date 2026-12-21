@@ -393,6 +393,130 @@ class AuthoringConversationsTest {
         )
     }
 
+    @Test
+    fun `refusal metadata round-trips through conversation json and stays out of provider history`() {
+        val root = tempRoot()
+        val store = AuthoringConversations(root) { 1_000L }
+        val conversation = store.create()
+        store.appendMessage(conversation.id, ConversationRole.USER, "Make a dial")
+        store.appendMessage(conversation.id, ConversationRole.ASSISTANT, "bad reply")
+        val gaugeRefusal = ConversationRefusal("warn must be <= 100", ConversationTargetKind.GAUGE)
+        val appended = present(
+            store.appendMessage(
+                conversation.id,
+                ConversationRole.NOTICE,
+                "The design was refused: warn must be <= 100",
+                refusal = gaugeRefusal,
+            ),
+        )
+        assertEquals(gaugeRefusal, appended.messages.last().refusal)
+
+        // A fresh store instance reloads the structured refusal intact.
+        val reopened = AuthoringConversations(root)
+        val reloaded = present(reopened.load(conversation.id))
+        assertEquals(gaugeRefusal, reloaded.messages.last().refusal)
+        assertEquals("The design was refused: warn must be <= 100", reloaded.messages.last().content)
+        assertNull(reloaded.messages[0].refusal)
+        assertNull(reloaded.messages[1].refusal)
+        val history = reopened.llmHistory(conversation.id, reloaded)
+        assertEquals(2, history.size)
+        assertEquals(listOf("user", "assistant"), history.map { it.role })
+        assertTrue(File(root, "${conversation.id}/conversation.json").readText().contains("\"refusal\""))
+
+        // Dashboard refusals persist the same way.
+        val dashboardRefusal = ConversationRefusal("missing channels", ConversationTargetKind.DASHBOARD)
+        val withDashboard = present(
+            store.appendMessage(
+                conversation.id,
+                ConversationRole.NOTICE,
+                "The design was refused: missing channels",
+                refusal = dashboardRefusal,
+            ),
+        )
+        assertEquals(dashboardRefusal, withDashboard.messages.last().refusal)
+        val reloadedAgain = present(reopened.load(conversation.id))
+        assertEquals(
+            listOf(gaugeRefusal, dashboardRefusal),
+            reloadedAgain.messages.mapNotNull { it.refusal },
+        )
+    }
+
+    @Test
+    fun `old conversations without refusal metadata load with plain notices and null refusals`() {
+        val root = tempRoot()
+        val oldId = "old-refusal"
+        val oldDir = File(root, oldId).apply { mkdirs() }
+        File(oldDir, "conversation.json").writeText(
+            """
+            {
+              "version": 1,
+              "id": "$oldId",
+              "title": "Old chat",
+              "createdAt": 1,
+              "updatedAt": 2,
+              "target": {"kind": "gauge"},
+              "messages": [
+                {"id":"m1","role":"user","content":"Make a gauge","createdAt":1},
+                {"id":"m2","role":"assistant","content":"bad reply","createdAt":2},
+                {"id":"m3","role":"notice","content":"The design was refused: old format","createdAt":3}
+              ]
+            }
+            """.trimIndent(),
+        )
+        val store = AuthoringConversations(root)
+        val loaded = present(store.load(oldId))
+        assertEquals(3, loaded.messages.size)
+        assertEquals("The design was refused: old format", loaded.messages[2].content)
+        assertTrue(loaded.messages.all { it.refusal == null })
+        val history = store.llmHistory(oldId, loaded)
+        assertEquals(listOf("user", "assistant"), history.map { it.role })
+    }
+
+    @Test
+    fun `malformed refusal metadata degrades to null without failing the conversation load`() {
+        val root = tempRoot()
+        val id = "malformed-refusals"
+        val dir = File(root, id).apply { mkdirs() }
+        File(dir, "conversation.json").writeText(
+            """
+            {
+              "version": 1,
+              "id": "$id",
+              "title": "Malformed refusals",
+              "createdAt": 1,
+              "updatedAt": 10,
+              "target": {"kind": "gauge"},
+              "messages": [
+                {"id":"m1","role":"user","content":"Make a gauge","createdAt":1},
+                {"id":"m2","role":"notice","content":"string refusal","refusal":"not an object","createdAt":2},
+                {"id":"m3","role":"notice","content":"array refusal","refusal":[],"createdAt":3},
+                {"id":"m4","role":"notice","content":"numeric error","refusal":{"error":42,"kind":"gauge"},"createdAt":4},
+                {"id":"m5","role":"notice","content":"blank error","refusal":{"error":"   ","kind":"gauge"},"createdAt":5},
+                {"id":"m6","role":"notice","content":"unknown kind","refusal":{"error":"boom","kind":"widget"},"createdAt":6},
+                {"id":"m7","role":"notice","content":"unset kind","refusal":{"error":"boom","kind":"unset"},"createdAt":7},
+                {"id":"m8","role":"notice","content":"missing error","refusal":{"kind":"gauge"},"createdAt":8},
+                {"id":"m9","role":"notice","content":"null refusal","refusal":null,"createdAt":9},
+                {"id":"m10","role":"notice","content":"valid refusal","refusal":{"error":"bad page ref","kind":"dashboard","extra":true},"createdAt":10}
+              ]
+            }
+            """.trimIndent(),
+        )
+        val store = AuthoringConversations(root)
+        val loaded = present(store.load(id))
+        assertEquals(10, loaded.messages.size)
+        for (index in 1..8) {
+            assertNull("message m${index + 1}", loaded.messages[index].refusal)
+        }
+        assertEquals(
+            ConversationRefusal("bad page ref", ConversationTargetKind.DASHBOARD),
+            loaded.messages[9].refusal,
+        )
+        assertEquals("valid refusal", loaded.messages[9].content)
+        val history = store.llmHistory(id, loaded)
+        assertEquals(1, history.size)
+        assertEquals("user", history[0].role)
+    }
+
     private val validGaugeJson = """
         {
           "schema_version": 2,

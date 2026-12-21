@@ -216,6 +216,7 @@ class AuthoringChatTest {
         )
         assertTrue(refused.message, refused.message.contains("finite"))
         assertTrue(refused.message, refused.message.contains("gauge document"))
+        assertEquals(ConversationTargetKind.GAUGE, refused.kind)
 
         // The next turn still has context and can succeed after the model fixes it.
         expect(
@@ -267,6 +268,7 @@ class AuthoringChatTest {
             AuthoringChat.SendResult.Refused::class.java,
         )
         assertTrue(second.message, second.message.contains("kind"))
+        assertEquals(ConversationTargetKind.DASHBOARD, second.kind)
         val body = Json.parseToJsonElement(transport.requests[1].body).jsonObject
         assertEquals(4, body["messages"]!!.jsonArray.size)
     }

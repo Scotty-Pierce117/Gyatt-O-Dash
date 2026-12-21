@@ -50,6 +50,12 @@ internal object AuthoringResultPresentation {
         active && resumed && observedLiveRun
 }
 
+/** One transcript NOTICE to persist, with optional structured refusal metadata. */
+private data class PersistedNotice(
+    val text: String,
+    val refusal: ConversationRefusal? = null,
+)
+
 /** Process-host hook (foreground service/notification) driven by the manager. */
 internal interface AuthoringRunHost {
     fun onRunStarted(run: AuthoringRun)
@@ -427,28 +433,29 @@ internal class AuthoringRunManager(
             val replyText = replyTextOf(finalResult)
             val resultThinking = thinkingOf(finalResult) ?: streamThinking
             val reasoningMeta = reasoningMetaOf(finalResult)
-            val notices = mutableListOf<String>()
+            val notices = mutableListOf<PersistedNotice>()
             var candidateGauge: PendingGauge? = null
             var candidateDashboard: PendingDashboard? = null
             var candidateMeta: ConversationCandidate? = null
             var restoreDraft = false
             when (finalResult) {
                 is AuthoringChat.SendResult.NotConfigured -> {
-                    notices += finalResult.message
+                    notices += PersistedNotice(finalResult.message)
                     restoreDraft = true
                 }
                 is AuthoringChat.SendResult.Failed -> {
-                    notices += finalResult.message
+                    notices += PersistedNotice(finalResult.message)
                     restoreDraft = true
                 }
                 is AuthoringChat.SendResult.Cancelled -> {
-                    notices += finalResult.message
+                    notices += PersistedNotice(finalResult.message)
                     restoreDraft = true
                 }
-                is AuthoringChat.SendResult.NoJson -> notices += finalResult.message
-                is AuthoringChat.SendResult.Refused -> notices +=
-                    "The design was refused: ${finalResult.message}\n" +
-                    "The conversation is still open — ask the model to fix it and send again."
+                is AuthoringChat.SendResult.NoJson -> notices += PersistedNotice(finalResult.message)
+                is AuthoringChat.SendResult.Refused -> notices += PersistedNotice(
+                    text = AuthoringRefusal.noticeText(finalResult.message),
+                    refusal = AuthoringRefusal.refusalOf(finalResult),
+                )
                 is AuthoringChat.SendResult.Candidate -> {
                     val fallbackName = request.target.linkedName ?: request.existingTitle
                     val suggested = AuthoringConversations.suggestedName(
@@ -456,16 +463,20 @@ internal class AuthoringRunManager(
                         fallback = fallbackName,
                         default = "Gauge",
                     )
-                    notices += AuthoringReturn.previewPromptNotice(
-                        gaugeName = finalResult.gaugeName,
-                        returnToEditor = request.returnToEditor,
+                    notices += PersistedNotice(
+                        AuthoringReturn.previewPromptNotice(
+                            gaugeName = finalResult.gaugeName,
+                            returnToEditor = request.returnToEditor,
+                        ),
                     )
                     candidateGauge = PendingGauge(finalResult.gaugeJson, suggested)
                     candidateMeta = ConversationCandidate(ConversationTargetKind.GAUGE, suggested)
                 }
                 is AuthoringChat.SendResult.CandidateDashboard -> {
-                    notices += "Validated dashboard \"${finalResult.suggestedName}\". " +
-                        "Opening the preview — Accept to add it, or Discard to cancel."
+                    notices += PersistedNotice(
+                        "Validated dashboard \"${finalResult.suggestedName}\". " +
+                            "Opening the preview — Accept to add it, or Discard to cancel.",
+                    )
                     candidateDashboard = PendingDashboard(
                         dashboardJson = finalResult.dashboardJson,
                         suggestedName = finalResult.suggestedName,
@@ -475,7 +486,7 @@ internal class AuthoringRunManager(
                         finalResult.suggestedName,
                     )
                 }
-                else -> notices += "The provider returned an unexpected result."
+                else -> notices += PersistedNotice("The provider returned an unexpected result.")
             }
 
             withContext(NonCancellable + dispatcher) {
@@ -525,7 +536,8 @@ internal class AuthoringRunManager(
                                 conv = conversations.appendMessage(
                                     conv.id,
                                     ConversationRole.NOTICE,
-                                    notice,
+                                    notice.text,
+                                    refusal = notice.refusal,
                                 ) ?: conv
                             }
                             persisted = conv
@@ -536,10 +548,11 @@ internal class AuthoringRunManager(
                                 persisted = conversations.appendMessage(
                                     existingId,
                                     ConversationRole.NOTICE,
-                                    notice,
+                                    notice.text,
+                                    refusal = notice.refusal,
                                 )
                             } else if (notice != null) {
-                                ephemeral = notice
+                                ephemeral = notice.text
                             }
                         }
                         val completion = AuthoringRunCompletion(

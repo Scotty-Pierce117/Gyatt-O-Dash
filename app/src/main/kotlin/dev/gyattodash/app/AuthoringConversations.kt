@@ -57,6 +57,18 @@ data class ConversationCandidate(
     val name: String,
 )
 
+/**
+ * Structured metadata for a **refusal notice** (Spec #172): the exact
+ * validation error and the kind of document that was refused. Persisted on
+ * the NOTICE message so **Ask AI to fix** survives reopening and the
+ * **repair prompt** uses the raw validation error rather than the notice's
+ * visible prefix.
+ */
+data class ConversationRefusal(
+    val error: String,
+    val kind: ConversationTargetKind,
+)
+
 /** The validated design document extracted from one assistant reply. */
 data class ValidatedDesignReply(
     val kind: ConversationTargetKind,
@@ -152,6 +164,11 @@ data class ConversationMessage(
      * so the first [AuthoringConversations.load] derives and caches it once.
      */
     val candidateChecked: Boolean = false,
+    /**
+     * Structured validation-refusal metadata for a **refusal notice**; null
+     * for ordinary notices and old `conversation.json` files without it.
+     */
+    val refusal: ConversationRefusal? = null,
     val createdAt: Long = 0L,
 )
 
@@ -370,6 +387,7 @@ class AuthoringConversations internal constructor(
         attachments: List<ConversationAttachment> = emptyList(),
         reasoningMeta: String? = null,
         candidate: ConversationCandidate? = null,
+        refusal: ConversationRefusal? = null,
     ): Conversation? = appendMessage(
         id,
         ConversationMessage(
@@ -381,6 +399,7 @@ class AuthoringConversations internal constructor(
             reasoningMeta = reasoningMeta,
             candidate = candidate,
             candidateChecked = candidate != null,
+            refusal = refusal,
             createdAt = now(),
         ),
     )
@@ -741,6 +760,16 @@ class AuthoringConversations internal constructor(
                                     // reply; absent means an old file to hydrate.
                                     message.candidateChecked -> put("candidate", JsonNull)
                                 }
+                                val refusal = message.refusal
+                                if (refusal != null) {
+                                    put(
+                                        "refusal",
+                                        buildJsonObject {
+                                            put("error", refusal.error)
+                                            put("kind", refusal.kind.wire)
+                                        },
+                                    )
+                                }
                                 put("createdAt", message.createdAt)
                                 put(
                                     "attachments",
@@ -798,6 +827,7 @@ class AuthoringConversations internal constructor(
                 reasoningMeta = obj.str("reasoningMeta"),
                 candidate = candidate,
                 candidateChecked = candidateChecked,
+                refusal = parseRefusal(obj["refusal"]),
                 createdAt = obj.long("createdAt"),
             )
         }
@@ -839,6 +869,22 @@ class AuthoringConversations internal constructor(
         if (kind != ConversationTargetKind.GAUGE && kind != ConversationTargetKind.DASHBOARD) return null
         val name = obj.str("name")?.trim()?.takeIf { it.isNotEmpty() } ?: return null
         return ConversationCandidate(kind, name.take(GaugeFiles.MAX_NAME_LENGTH).trim())
+    }
+
+    /**
+     * Parses persisted refusal metadata defensively: malformed, unknown or
+     * incomplete data degrades to null so the conversation still loads.
+     */
+    private fun parseRefusal(element: kotlinx.serialization.json.JsonElement?): ConversationRefusal? {
+        val obj = element as? JsonObject ?: return null
+        val errorPrimitive = obj["error"] as? JsonPrimitive ?: return null
+        if (!errorPrimitive.isString) return null
+        val error = errorPrimitive.contentOrNull?.takeIf { it.isNotBlank() } ?: return null
+        val kindPrimitive = obj["kind"] as? JsonPrimitive ?: return null
+        if (!kindPrimitive.isString) return null
+        val kind = ConversationTargetKind.fromWire(kindPrimitive.contentOrNull)
+        if (kind != ConversationTargetKind.GAUGE && kind != ConversationTargetKind.DASHBOARD) return null
+        return ConversationRefusal(error = error, kind = kind)
     }
 
     private fun JsonObject.str(key: String): String? =
