@@ -419,8 +419,24 @@ The non-destructive actions shared by gauge and staged dashboard preview surface
 _Avoid_: export menu, share dialog, download actions
 
 **Authoring provider**:
-The user's configured LLM endpoint for **in-app authoring**: OpenAI, Anthropic, Google, or any OpenAI-compatible base URL (DeepSeek, Ollama/LM Studio local), with an editable model id (curated suggestions plus a **Fetch models** action for the provider's list), an API key kept in `EncryptedSharedPreferences` (Android Keystore), capability toggles for image input and thinking, and a reasoning-effort choice (Auto/Low/Medium/High). The key is sent only to that endpoint and never logged or displayed.
+The user's configured LLM endpoint for **in-app authoring**: OpenAI, Anthropic, Google, or any OpenAI-compatible base URL (DeepSeek, Ollama/LM Studio local), with an editable model id (curated suggestions plus a **Fetch models** action for the provider's list and a **Fetch base URLs** action over the **base URL catalogue**), an API key kept in `EncryptedSharedPreferences` (Android Keystore), and capability toggles for image input and thinking. Its **reasoning effort** is chosen from the AI chat composer rather than on the **AI authoring page**. The key is sent only to that endpoint and never logged or displayed.
 _Avoid_: AI account, built-in bot, API key setting
+
+**AI authoring page**:
+The Settings subpage, reached from the compact AI authoring row and closed with Back, that holds the **authoring provider** controls (provider, base URL, model, API key and capability toggles). It is separate from the **AI screen**, which hosts **in-app authoring** chats.
+_Avoid_: AI settings tab, provider sheet, authoring config screen
+
+**Base URL catalogue**:
+The on-demand list of provider names and base URLs fetched from `https://models.dev/api.json` by the **AI authoring page**'s **Fetch base URLs** action and shown in a searchable picker. Picking an entry maps its protocol to the matching **authoring provider** (Anthropic-protocol entries to Anthropic, the rest to OpenAI-compatible) and fills that provider's base URL; the catalogue is not stored configuration.
+_Avoid_: provider marketplace, endpoint store, model list
+
+**Reasoning effort**:
+The app-wide, persisted hint chosen from the chip above the AI chat composer and sent with each new request while **Show thinking** is on. Auto leaves the provider default unset; the choice applies to every chat and survives restarts. The menu offers Auto plus the values the active provider accepts — OpenAI and OpenAI-compatible add Minimal, Low, Medium, High, XHigh and Max; Google adds Minimal, Low, Medium, High and XHigh; Anthropic offers Auto only and disables the chip. A stored value the active provider does not accept displays and sends as Auto without being erased; the chip is also visible but disabled while **Show thinking** is off.
+_Avoid_: thinking level, effort slider, reasoning toggle
+
+**Show thinking**:
+The **authoring provider** capability toggle on the **AI authoring page** that asks for and displays reasoning summaries when the model supports them. While it is off, the chat's **reasoning effort** chip is disabled and providers send no reasoning parameters.
+_Avoid_: thinking toggle, reasoning switch, CoT mode
 
 **Test signal**:
 A synthetic value sweep that drives every **gauge** with no ECU attached. The
