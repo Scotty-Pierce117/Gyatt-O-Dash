@@ -53,6 +53,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -79,8 +80,6 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TextField
-import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -99,7 +98,7 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
@@ -1251,6 +1250,7 @@ internal fun AuthoringChatScreen(
                 animationSpec = tween(durationMillis = 180),
                 label = "attachTint",
             )
+            val composerSizing = authoringComposerSizingFor(chatLayout.compact)
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1266,8 +1266,8 @@ internal fun AuthoringChatScreen(
                     modifier = Modifier.padding(
                         start = 4.dp,
                         end = 6.dp,
-                        top = if (chatLayout.compact) 0.dp else 4.dp,
-                        bottom = if (chatLayout.compact) 0.dp else 4.dp,
+                        top = composerSizing.rowVerticalPaddingDp.dp,
+                        bottom = composerSizing.rowVerticalPaddingDp.dp,
                     ),
                     verticalAlignment = Alignment.Bottom,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -1283,24 +1283,40 @@ internal fun AuthoringChatScreen(
                             tint = attachTint,
                         )
                     }
-                    TextField(
+                    BasicTextField(
                         value = input,
                         onValueChange = { input = it },
                         modifier = Modifier
                             .weight(1f)
-                            .padding(vertical = if (chatLayout.compact) 0.dp else 4.dp)
+                            .heightIn(min = composerSizing.fieldMinHeightDp.dp)
                             .onFocusChanged { composerFocused = it.isFocused },
-                        maxLines = chatLayout.composerMaxLines,
-                        placeholder = { Text("Describe a gauge or dashboard…") },
-                        shape = RoundedCornerShape(24.dp),
-                        colors = TextFieldDefaults.colors(
-                            focusedContainerColor = Color.Transparent,
-                            unfocusedContainerColor = Color.Transparent,
-                            disabledContainerColor = Color.Transparent,
-                            focusedIndicatorColor = Color.Transparent,
-                            unfocusedIndicatorColor = Color.Transparent,
-                            disabledIndicatorColor = Color.Transparent,
+                        textStyle = MaterialTheme.typography.bodyLarge.copy(
+                            color = MaterialTheme.colorScheme.onSurface,
                         ),
+                        maxLines = chatLayout.composerMaxLines,
+                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                        decorationBox = { innerTextField ->
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = composerSizing.fieldMinHeightDp.dp)
+                                    .padding(
+                                        horizontal = 12.dp,
+                                        vertical = composerSizing.fieldVerticalPaddingDp.dp,
+                                    ),
+                                contentAlignment = Alignment.CenterStart,
+                            ) {
+                                if (input.isEmpty()) {
+                                    Text(
+                                        "Message",
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                    )
+                                }
+                                innerTextField()
+                            }
+                        },
                     )
                     AnimatedContent(
                         targetState = busy,

@@ -80,8 +80,21 @@ class OrientationLayoutTest {
         val portrait = authoringChatLayoutFor(411f, 891f, imeVisible = false)
         assertFalse(portrait.compact)
         assertTrue(portrait.showTopBar)
-        assertEquals(6, portrait.composerMaxLines)
+        assertEquals(4, portrait.composerMaxLines)
         assertEquals(64, portrait.photoChipSizeDp)
+    }
+
+    @Test
+    fun `authoring chat sizes the idle composer pill shorter with tighter padding`() {
+        val normal = authoringComposerSizingFor(compact = false)
+        assertEquals(44, normal.fieldMinHeightDp)
+        assertEquals(8, normal.fieldVerticalPaddingDp)
+        assertEquals(2, normal.rowVerticalPaddingDp)
+
+        val compact = authoringComposerSizingFor(compact = true)
+        assertEquals(40, compact.fieldMinHeightDp)
+        assertEquals(4, compact.fieldVerticalPaddingDp)
+        assertEquals(0, compact.rowVerticalPaddingDp)
     }
 
     @Test
