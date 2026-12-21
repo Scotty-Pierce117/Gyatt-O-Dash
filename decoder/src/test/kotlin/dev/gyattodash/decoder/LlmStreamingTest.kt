@@ -188,6 +188,42 @@ class LlmStreamingTest {
         assertTrue(response.reasoningMeta!!.contains("\"encrypted_content\""))
     }
 
+    @Test
+    fun `openai reasoning effort override treats empty as explicit Auto while null falls back to config`() {
+        val sseBody = sse(
+            "event: response.completed",
+            data("""{"type":"response.completed","response":{"status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"ok"}]}]}}"""),
+            "",
+        )
+        val transport = FakeTransport { HttpResponse(200, sseBody) }
+        val provider = LlmProviders.build(
+            LlmProviderConfig(
+                provider = "openai",
+                apiKey = "sk-test",
+                model = "gpt-5",
+                reasoningEffort = "high",
+            ),
+            transport,
+        )
+        fun effortFor(request: LlmRequest): String? {
+            provider.stream(request, onEvent = {})
+            val body = jsonBody(transport.requests.last())
+            val reasoning = body["reasoning"]!!.jsonObject
+            return reasoning["effort"]?.jsonPrimitive?.content
+        }
+        val messages = listOf(LlmMessage.user("hi"))
+
+        // Explicit Auto ("") suppresses the configured effort but keeps summaries.
+        assertEquals(null, effortFor(LlmRequest(messages = messages, reasoningEffort = "")))
+        val autoBody = jsonBody(transport.requests.last())
+        assertEquals("auto", autoBody["reasoning"]!!.jsonObject["summary"]!!.jsonPrimitive.content)
+        // null still falls back to the configured effort.
+        assertEquals("high", effortFor(LlmRequest(messages = messages, reasoningEffort = null)))
+        assertEquals("high", effortFor(LlmRequest(messages = messages)))
+        // A non-empty override wins over config.
+        assertEquals("low", effortFor(LlmRequest(messages = messages, reasoningEffort = "low")))
+    }
+
     // -- OpenAI-compatible ----------------------------------------------------
 
     @Test
@@ -284,6 +320,36 @@ class LlmStreamingTest {
         assertEquals("ok", response.content)
         val body = jsonBody(transport.requests.single())
         assertEquals("medium", body["reasoning_effort"]!!.jsonPrimitive.content)
+    }
+
+    @Test
+    fun `compatible reasoning effort override treats empty as explicit Auto and passes through max`() {
+        val sseBody = sse(
+            data("""{"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}"""),
+            "",
+            "data: [DONE]",
+            "",
+        )
+        val transport = FakeTransport { HttpResponse(200, sseBody) }
+        val provider = LlmProviders.build(
+            LlmProviderConfig(
+                provider = "compatible",
+                baseUrl = "https://api.deepseek.com/v1",
+                model = "deepseek-reasoner",
+                reasoningEffort = "medium",
+            ),
+            transport,
+        )
+        fun effortFor(request: LlmRequest): String? {
+            provider.stream(request, onEvent = {})
+            return jsonBody(transport.requests.last())["reasoning_effort"]?.jsonPrimitive?.content
+        }
+        val messages = listOf(LlmMessage.user("hi"))
+
+        assertEquals(null, effortFor(LlmRequest(messages = messages, reasoningEffort = "")))
+        assertEquals("medium", effortFor(LlmRequest(messages = messages, reasoningEffort = null)))
+        assertEquals("max", effortFor(LlmRequest(messages = messages, reasoningEffort = "max")))
+        assertEquals("xhigh", effortFor(LlmRequest(messages = messages, reasoningEffort = "xhigh")))
     }
 
     // -- Anthropic ------------------------------------------------------------
@@ -532,6 +598,46 @@ class LlmStreamingTest {
         assertEquals("answer", response.content)
         assertEquals("why", response.thinking)
         assertTrue(response.reasoningMeta!!.contains("\"s\""))
+    }
+
+    @Test
+    fun `google reasoning effort override suppresses configured effort on Auto and keeps its allow-list`() {
+        val sseBody = sse(
+            data("""{"candidates":[{"content":{"parts":[{"text":"ok"}]},"finishReason":"STOP"}]}"""),
+            "",
+        )
+        fun thinkingLevelFor(configEffort: String, requestEffort: String?): String? {
+            val transport = FakeTransport { HttpResponse(200, sseBody) }
+            val provider = LlmProviders.build(
+                LlmProviderConfig(
+                    provider = "google",
+                    apiKey = "g-key",
+                    model = "gemini-3-pro-preview",
+                    reasoningEffort = configEffort,
+                ),
+                transport,
+            )
+            provider.stream(
+                LlmRequest(
+                    messages = listOf(LlmMessage.user("hi")),
+                    reasoningEffort = requestEffort,
+                ),
+                onEvent = {},
+            )
+            val thinkingConfig = jsonBody(transport.requests.single())["generationConfig"]!!
+                .jsonObject["thinkingConfig"]!!.jsonObject
+            assertEquals(true, thinkingConfig["includeThoughts"]!!.jsonPrimitive.content.toBoolean())
+            return thinkingConfig["thinkingLevel"]?.jsonPrimitive?.content
+        }
+
+        assertEquals(null, thinkingLevelFor("medium", ""))
+        assertEquals("medium", thinkingLevelFor("medium", null))
+        assertEquals("xhigh", thinkingLevelFor("medium", "xhigh"))
+        assertEquals("minimal", thinkingLevelFor("medium", "minimal"))
+        // Max is not in Google's allow-list, whether configured or overridden.
+        assertEquals(null, thinkingLevelFor("max", null))
+        assertEquals(null, thinkingLevelFor("medium", "max"))
+        assertEquals(null, thinkingLevelFor("medium", "ultra"))
     }
 
     @Test

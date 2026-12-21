@@ -136,6 +136,12 @@ internal data class AuthoringRunRequest(
     val photos: List<PreparedPhoto>,
     /** True when launched from the gauge editor's Edit with AI (Use in editor confirm). */
     val returnToEditor: Boolean = false,
+    /**
+     * Displayed normalized reasoning effort at send time: `""` is explicit Auto
+     * (suppresses configured effort), non-empty overrides config, and `null`
+     * keeps the legacy fallback to the stored provider config.
+     */
+    val reasoningEffort: String? = null,
 )
 
 internal sealed interface AuthoringRunStart {
@@ -351,6 +357,7 @@ internal class AuthoringRunManager(
                 },
                 fallbackName = request.target.linkedName ?: request.existingTitle,
                 cancellation = cancellation,
+                reasoningEffort = request.reasoningEffort,
             )
             result = sender.send(history, request.userText, options) { event ->
                 when (event) {

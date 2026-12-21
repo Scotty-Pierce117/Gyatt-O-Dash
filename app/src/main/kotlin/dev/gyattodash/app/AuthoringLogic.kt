@@ -2,6 +2,7 @@ package dev.gyattodash.app
 
 import dev.gyattodash.decoder.GaugeFiles
 import dev.gyattodash.decoder.LlmModels
+import dev.gyattodash.decoder.LlmProviderConfig
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -242,18 +243,34 @@ object AuthoringAccept {
     }
 }
 
-/** Model-dropdown and reasoning-effort mapping for Settings → AI authoring. */
+/** Model-dropdown and provider-aware reasoning-effort helpers for in-app authoring. */
 object AuthoringSettingsLogic {
 
     data class ReasoningOption(val label: String, val value: String)
 
-    /** Auto ("") means provider default; the rest map straight to `reasoningEffort`. */
-    val reasoningOptions: List<ReasoningOption> = listOf(
-        ReasoningOption("Auto", ""),
-        ReasoningOption("Low", "low"),
-        ReasoningOption("Medium", "medium"),
-        ReasoningOption("High", "high"),
+    data class ReasoningChipState(
+        val label: String,
+        val availableOptions: List<ReasoningOption>,
+        val enabled: Boolean,
+        val disabledReason: String?,
+        val effectiveEffort: String,
     )
+
+    private val AUTO = ReasoningOption("Auto", "")
+    private val MINIMAL = ReasoningOption("Minimal", "minimal")
+    private val LOW = ReasoningOption("Low", "low")
+    private val MEDIUM = ReasoningOption("Medium", "medium")
+    private val HIGH = ReasoningOption("High", "high")
+    private val XHIGH = ReasoningOption("XHigh", "xhigh")
+    private val MAX = ReasoningOption("Max", "max")
+
+    private val OPENAI_OPTIONS = listOf(AUTO, MINIMAL, LOW, MEDIUM, HIGH, XHIGH, MAX)
+    private val GOOGLE_OPTIONS = listOf(AUTO, MINIMAL, LOW, MEDIUM, HIGH, XHIGH)
+    private val COMPATIBLE_OPTIONS = listOf(AUTO, MINIMAL, LOW, MEDIUM, HIGH, XHIGH, MAX)
+    private val ANTHROPIC_OPTIONS = listOf(AUTO)
+
+    /** Auto ("") means provider default; the rest map straight to `reasoningEffort`. */
+    val reasoningOptions: List<ReasoningOption> = OPENAI_OPTIONS
 
     /** Curated defaults for [provider] followed by fetched ids, de-duplicated in order. */
     fun modelOptions(provider: String, fetched: List<String>): List<String> =
@@ -262,10 +279,72 @@ object AuthoringSettingsLogic {
             .filter { it.isNotEmpty() }
             .distinct()
 
-    /** Coerces a stored effort to the one of the four offered values. */
-    fun normalizeEffort(raw: String?): String {
-        val value = raw?.trim()?.lowercase() ?: return ""
-        return if (reasoningOptions.any { it.value == value }) value else ""
+    /** Maps provider aliases to the canonical provider ids. */
+    fun normalizeProvider(provider: String?): String = when (provider?.trim()?.lowercase().orEmpty()) {
+        "", "openai" -> "openai"
+        "anthropic", "claude" -> "anthropic"
+        "google", "gemini" -> "google"
+        "compatible", "openai-compatible" -> "compatible"
+        else -> "openai"
+    }
+
+    /** The reasoning-effort choices the active provider accepts, in display order. */
+    fun reasoningOptionsFor(provider: String?): List<ReasoningOption> = when (normalizeProvider(provider)) {
+        "google" -> GOOGLE_OPTIONS
+        "compatible" -> COMPATIBLE_OPTIONS
+        "anthropic" -> ANTHROPIC_OPTIONS
+        else -> OPENAI_OPTIONS
+    }
+
+    /**
+     * Returns [raw] when it is valid for [provider], else Auto (`""`). The
+     * stored raw value is never modified; unsupported values simply display
+     * and send as Auto.
+     */
+    fun normalizeEffortFor(provider: String?, raw: String?): String {
+        val value = raw?.trim()?.lowercase().orEmpty()
+        return if (reasoningOptionsFor(provider).any { it.value == value }) value else ""
+    }
+
+    /** Coerces a stored effort to the legacy OpenAI/default offered values. */
+    fun normalizeEffort(raw: String?): String = normalizeEffortFor(null, raw)
+
+    /**
+     * Pure state for the composer reasoning-effort chip. Provider and
+     * Show-thinking capability decide the menu and whether the chip is usable;
+     * an unsupported stored effort displays as Auto without touching the raw
+     * stored value. A null [config] means the config is still loading.
+     */
+    fun reasoningChipState(config: LlmProviderConfig?): ReasoningChipState {
+        if (config == null) {
+            return ReasoningChipState(
+                label = "Reasoning: Auto",
+                availableOptions = emptyList(),
+                enabled = false,
+                disabledReason = null,
+                effectiveEffort = "",
+            )
+        }
+        val provider = normalizeProvider(config.provider)
+        val options = reasoningOptionsFor(provider)
+        val effective = normalizeEffortFor(provider, config.reasoningEffort)
+        val optionLabel = options.firstOrNull { it.value == effective }?.label
+            ?: AUTO.label
+        val disabledReason = when {
+            !config.supportsThinking ->
+                "Show thinking is off. Turn it on in Settings → AI authoring to choose " +
+                    "reasoning effort."
+            provider == "anthropic" ->
+                "Anthropic uses adaptive thinking without configurable effort."
+            else -> null
+        }
+        return ReasoningChipState(
+            label = "Reasoning: $optionLabel",
+            availableOptions = options,
+            enabled = disabledReason == null,
+            disabledReason = disabledReason,
+            effectiveEffort = effective,
+        )
     }
 }
 

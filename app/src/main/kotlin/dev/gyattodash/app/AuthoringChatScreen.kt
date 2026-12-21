@@ -59,11 +59,13 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -869,6 +871,11 @@ internal fun AuthoringChatScreen(
             it == AuthoringConversations.DEFAULT_TITLE
         }
         val activeIdAtSend = activeId
+        // The displayed normalized effort is captured at send time so a chip
+        // change immediately before Send is honored even before config saves.
+        val reasoningEffort = authoringConfig?.let { config ->
+            AuthoringSettingsLogic.reasoningChipState(config).effectiveEffort
+        }
         input = ""
         pendingPhotos = emptyList()
         ephemeralNotice = null
@@ -883,6 +890,7 @@ internal fun AuthoringChatScreen(
                 userText = text,
                 photos = sentPhotos,
                 returnToEditor = returnToEditor,
+                reasoningEffort = reasoningEffort,
             ),
             AuthoringChatTurnSender(
                 configStore = configStore,
@@ -1236,6 +1244,16 @@ internal fun AuthoringChatScreen(
                 chipSizeDp = chatLayout.photoChipSizeDp,
                 onRemove = { photo -> pendingPhotos = pendingPhotos - photo },
             )
+            val reasoningState = AuthoringSettingsLogic.reasoningChipState(authoringConfig)
+            ReasoningEffortChipRow(
+                state = reasoningState,
+                compact = chatLayout.compact,
+                onSelect = { value ->
+                    authoringConfig?.let { config ->
+                        onAuthoringConfig(config.copy(reasoningEffort = value))
+                    }
+                },
+            )
             val composerContainer by animateColorAsState(
                 targetValue = if (composerFocused) {
                     MaterialTheme.colorScheme.surfaceContainerHighest
@@ -1494,6 +1512,87 @@ private fun AttachmentAction(
         icon()
         Spacer(Modifier.width(16.dp))
         Text(title, style = MaterialTheme.typography.bodyLarge)
+    }
+}
+
+/**
+ * The composer's slim reasoning-effort chip row: provider-aware choices, a
+ * checkmark on the current normalized value, and an Info hint explaining why
+ * the chip is disabled when Show thinking is off or the provider has no
+ * configurable effort. It stays available while a reply streams; changes
+ * apply to the next send.
+ */
+@Composable
+private fun ReasoningEffortChipRow(
+    state: AuthoringSettingsLogic.ReasoningChipState,
+    compact: Boolean,
+    onSelect: (String) -> Unit,
+) {
+    var menuOpen by remember { mutableStateOf(false) }
+    LaunchedEffect(state.enabled) {
+        if (!state.enabled) menuOpen = false
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(
+                start = if (compact) 12.dp else 16.dp,
+                end = if (compact) 12.dp else 16.dp,
+                top = if (compact) 0.dp else 2.dp,
+            ),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Start,
+    ) {
+        Box {
+            AssistChip(
+                onClick = { menuOpen = true },
+                enabled = state.enabled,
+                label = {
+                    Text(
+                        text = state.label,
+                        style = MaterialTheme.typography.labelMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                },
+                leadingIcon = {
+                    Icon(
+                        painterResource(R.drawable.ic_auto_awesome),
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                    )
+                },
+            )
+            DropdownMenu(
+                expanded = menuOpen && state.enabled,
+                onDismissRequest = { menuOpen = false },
+            ) {
+                for (option in state.availableOptions) {
+                    val selected = option.value == state.effectiveEffort
+                    DropdownMenuItem(
+                        text = { Text(option.label) },
+                        leadingIcon = if (selected) {
+                            {
+                                Icon(
+                                    Icons.Filled.Check,
+                                    contentDescription = "Selected",
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        } else {
+                            null
+                        },
+                        onClick = {
+                            menuOpen = false
+                            onSelect(option.value)
+                        },
+                    )
+                }
+            }
+        }
+        state.disabledReason?.let { reason ->
+            InfoHint(title = "Reasoning effort", detail = reason)
+        }
     }
 }
 

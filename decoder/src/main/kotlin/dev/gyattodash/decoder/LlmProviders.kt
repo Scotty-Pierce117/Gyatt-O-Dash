@@ -96,7 +96,9 @@ data class LlmRequest(
     val reasoningEnabled: Boolean? = null,
     /**
      * Overrides the config's reasoning effort (for example `"low"`,
-     * `"medium"`, `"high"`), or `""`/`null` for the provider default.
+     * `"medium"`, `"high"`, `"xhigh"`, `"max"`). Tri-state: `null` falls back
+     * to the provider config's effort; `""` is an explicit Auto that suppresses
+     * any configured effort; a non-empty value overrides the config.
      */
     val reasoningEffort: String? = null,
 )
@@ -665,9 +667,10 @@ private class OpenAiProvider(
         return headers
     }
 
-    private fun effortFor(request: LlmRequest): String? =
-        request.reasoningEffort?.trim()?.takeIf { it.isNotEmpty() }
-            ?: reasoningEffort.trim().takeIf { it.isNotEmpty() }
+    private fun effortFor(request: LlmRequest): String? {
+        val raw = request.reasoningEffort ?: reasoningEffort
+        return raw.trim().takeIf { it.isNotEmpty() }
+    }
 
     private fun chatReasoningEnabled(request: LlmRequest): Boolean =
         supportsThinking && request.reasoningEnabled == true
@@ -1672,10 +1675,12 @@ private class GoogleProvider(
                     "thinkingConfig",
                     buildJsonObject {
                         put("includeThoughts", true)
-                        val effort = request.reasoningEffort?.trim()?.takeIf { it.isNotEmpty() }
-                            ?: reasoningEffort.trim().takeIf { it.isNotEmpty() }
-                        if (effort != null && effort.lowercase() in GOOGLE_THINKING_LEVELS) {
-                            put("thinkingLevel", effort.lowercase())
+                        val effort = (request.reasoningEffort ?: reasoningEffort)
+                            .trim()
+                            .lowercase()
+                            .takeIf { it.isNotEmpty() && it in GOOGLE_THINKING_LEVELS }
+                        if (effort != null) {
+                            put("thinkingLevel", effort)
                         }
                     },
                 )

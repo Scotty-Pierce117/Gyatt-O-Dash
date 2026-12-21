@@ -99,6 +99,7 @@ class AuthoringRunManagerTest {
         target: ConversationTarget = ConversationTarget(),
         photos: List<PreparedPhoto> = emptyList(),
         returnToEditor: Boolean = false,
+        reasoningEffort: String? = null,
     ) = AuthoringRunRequest(
         host = host,
         conversationId = conversationId,
@@ -108,6 +109,7 @@ class AuthoringRunManagerTest {
         userText = text,
         photos = photos,
         returnToEditor = returnToEditor,
+        reasoningEffort = reasoningEffort,
     )
 
     private fun ids(): () -> String {
@@ -223,6 +225,41 @@ class AuthoringRunManagerTest {
         manager.cancel("run-1")
         assertEquals(1, host.finished.size)
         assertEquals(3, store.load(conversationId)!!.messages.size)
+    }
+
+    @Test
+    fun `request reasoning effort override flows into stream options including explicit Auto`() {
+        val store = conversations()
+        val host = RecordingHost()
+        val manager = AuthoringRunManager(store, host, newId = ids())
+        val noJson = AuthoringChat.SendResult.NoJson(reply = "ok", message = "No JSON.")
+
+        val autoSender = GatedSender(noJson)
+        manager.start(request(token = 1, reasoningEffort = ""), autoSender)
+        assertTrue(autoSender.started.await(4, TimeUnit.SECONDS))
+        assertEquals("", autoSender.receivedOptions?.reasoningEffort)
+        autoSender.release.countDown()
+        completed(manager)
+
+        val overrideSender = GatedSender(noJson)
+        manager.start(request(token = 2, text = "next", reasoningEffort = "xhigh"), overrideSender)
+        assertTrue(overrideSender.started.await(4, TimeUnit.SECONDS))
+        assertEquals("xhigh", overrideSender.receivedOptions?.reasoningEffort)
+        overrideSender.release.countDown()
+        waitUntil("second run completes") {
+            manager.run.value?.id == "run-2" &&
+                manager.run.value?.status == AuthoringRunStatus.Completed
+        }
+
+        val defaultSender = GatedSender(noJson)
+        manager.start(request(token = 3, text = "third"), defaultSender)
+        assertTrue(defaultSender.started.await(4, TimeUnit.SECONDS))
+        assertNull(defaultSender.receivedOptions?.reasoningEffort)
+        defaultSender.release.countDown()
+        waitUntil("third run completes") {
+            manager.run.value?.id == "run-3" &&
+                manager.run.value?.status == AuthoringRunStatus.Completed
+        }
     }
 
     @Test
