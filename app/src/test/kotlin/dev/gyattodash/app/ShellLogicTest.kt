@@ -13,10 +13,10 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
 /**
- * Pure shell rules for the Google-style three-tab overhaul (phase 1B):
- * bottom-bar visibility, Back target, Dashboards search/metadata, swipe-delete
+ * Pure shell rules for the Google-style shell: home FAB and speed-dial
+ * visibility/actions, Back target, Dashboards search/metadata, swipe-delete
  * decisions, Undo token replacement, AI-tab overflow model and Diagnostics
- * status.
+ * status. The shell has no bottom navigation bar (spec #155).
  */
 class ShellLogicTest {
 
@@ -56,7 +56,7 @@ class ShellLogicTest {
     )
 
     @Test
-    fun `bottom nav declares AI left Dashboards center Settings right`() {
+    fun `shell destinations keep AI Dashboards Settings order`() {
         assertEquals(
             listOf("AI", "Dashboards", "Settings"),
             AppTab.entries.map { it.label },
@@ -86,20 +86,67 @@ class ShellLogicTest {
     }
 
     @Test
-    fun `bottom bar is visible only on top-level tabs`() {
-        assertTrue(bottomBarVisible(false, false, false, false))
-        assertFalse("open dashboard hides bar", bottomBarVisible(true, false, false, false))
-        assertFalse("paste editor hides bar", bottomBarVisible(false, true, false, false))
-        assertFalse("staged preview hides bar", bottomBarVisible(false, false, true, false))
-        assertFalse("AI staged full-screen hides bar", bottomBarVisible(false, false, false, true))
+    fun `home plus FAB is visible only on Dashboards home outside full-screen surfaces and the keyboard`() {
+        assertTrue(
+            homeFabVisible(
+                selectedTab = AppTab.Dashboards,
+                storeReady = true,
+                fullScreen = false,
+                imeVisible = false,
+            ),
+        )
+        assertFalse(
+            "AI screen hides the home FAB",
+            homeFabVisible(AppTab.AI, storeReady = true, fullScreen = false, imeVisible = false),
+        )
+        assertFalse(
+            "Settings screen hides the home FAB",
+            homeFabVisible(AppTab.Settings, storeReady = true, fullScreen = false, imeVisible = false),
+        )
+        assertFalse(
+            "full-screen surfaces hide the home FAB",
+            homeFabVisible(AppTab.Dashboards, storeReady = true, fullScreen = true, imeVisible = false),
+        )
+        assertFalse(
+            "the keyboard hides the home FAB",
+            homeFabVisible(AppTab.Dashboards, storeReady = true, fullScreen = false, imeVisible = true),
+        )
+        assertFalse(
+            "the FAB waits for store maintenance",
+            homeFabVisible(AppTab.Dashboards, storeReady = false, fullScreen = false, imeVisible = false),
+        )
     }
 
     @Test
-    fun `bottom chrome hides while the keyboard is visible`() {
-        assertTrue(bottomChromeVisible(showBar = true, imeVisible = false))
-        assertFalse(bottomChromeVisible(showBar = true, imeVisible = true))
-        assertFalse(bottomChromeVisible(showBar = false, imeVisible = false))
-        assertFalse(bottomChromeVisible(showBar = false, imeVisible = true))
+    fun `home speed dial offers New dashboard and Import gdash bundle`() {
+        assertEquals(
+            listOf("New dashboard", "Import .gdash bundle"),
+            homeFabActions.map { it.label },
+        )
+        assertEquals(
+            listOf(HomeFabAction.NewDashboard, HomeFabAction.ImportBundle),
+            homeFabActions,
+        )
+    }
+
+    @Test
+    fun `each home speed-dial action routes only to its own destination`() {
+        var newDashboard = 0
+        var importBundle = 0
+        routeHomeFabAction(
+            HomeFabAction.NewDashboard,
+            onNewDashboard = { newDashboard += 1 },
+            onImport = { importBundle += 1 },
+        )
+        assertEquals(1, newDashboard)
+        assertEquals(0, importBundle)
+        routeHomeFabAction(
+            HomeFabAction.ImportBundle,
+            onNewDashboard = { newDashboard += 1 },
+            onImport = { importBundle += 1 },
+        )
+        assertEquals(1, newDashboard)
+        assertEquals(1, importBundle)
     }
 
     @Test

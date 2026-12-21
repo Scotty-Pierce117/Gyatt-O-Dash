@@ -13,13 +13,18 @@ over a Bluetooth SPP adapter for the cable-free case (see [Connect](#connect)).
 
 ## How it fits together
 
-The app opens on a three-tab Material 3 shell — **Dashboards**, **AI** and
-**Settings** — with a Gmail-style dashboard list (search, row overflow/long-press
-actions, swipe-to-delete with Undo, and a **New dashboard** bottom sheet), an
-embedded AI authoring tab (chat, history, and an overflow for the authoring
-skill / Paste dashboard JSON), and a Settings tab with **Definitions** (ECU
-definitions and the active definition), **AI authoring** and **Diagnostics** (the
-rolling log, **Share diagnostics** and the last crash report).
+The app opens on a Material 3 shell — **Dashboards home**, the **AI screen** and
+**Settings** — with no bottom navigation bar. Dashboards home has one compact
+top bar with the tappable app logo (opening the **Credits** popup), an inline
+search pill, **AI** and **Settings** actions, plus a small plus FAB whose
+speed-dial actions are **New dashboard** and **Import .gdash bundle**. Its
+Gmail-style list has row overflow/long-press actions and swipe-to-delete with
+Undo; the AI screen and Settings each carry a top-bar back arrow to Dashboards
+home. The AI screen embeds authoring (chat, history, and an overflow for the
+authoring skill / Paste dashboard JSON), and Settings carries **Definitions**
+(ECU definitions and the active definition), **AI authoring** and
+**Diagnostics** (the rolling log, **Share diagnostics** and the last crash
+report).
 
 ```
 LibreTune (desktop)  ──export──▶  .gdash bundle  ──import──▶  Gyatt-O-Dash (phone)
@@ -69,7 +74,7 @@ beside it.
 > dashboard, every gauge edit made on the phone, the entire document library.
 >
 > The way out is the app's own headline feature. **Export the dash first** — open
-> it from the **Dashboards** tab, then use **Save to file** or **Share** in the
+> it from **Dashboards home**, then use **Save to file** or **Share** in the
 > row's action sheet (long-press the row, tap its ⋯ button, or swipe to delete
 > only after exporting). The `.gdash` it writes
 > carries every phone-side edit, the way a bundle from LibreTune carries every

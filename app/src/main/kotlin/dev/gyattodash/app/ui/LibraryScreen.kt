@@ -39,6 +39,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -47,12 +48,11 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -100,15 +100,15 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /**
- * The **Dashboards** tab (Gmail-style home, overhaul phase 1B): a large
- * "Dashboards" top app bar with an Import overflow, a live search pill, and
- * compact tonal list rows with thumbnail, name and metadata (signature folded
+ * The **Dashboards home** shell destination (spec #155): one compact Material 3
+ * top bar with the tappable app logo (opening the Credits popup), an inline
+ * fixed live-filter search pill, an AI action and a Settings action. The body
+ * lists compact tonal rows with thumbnail, name and metadata (signature folded
  * in). Each row opens on tap, has a trailing overflow (and long-press) action
  * sheet with Share / Save to file / Duplicate / Rename / Delete, and a full
  * end-to-start swipe deletes through the durable-trash store with an Undo
- * snackbar owned by the shell. The FAB in the shell opens the New dashboard
- * bottom sheet (name + active ECU definition), replacing the old New / Log /
- * Author top-bar buttons — authoring tools now live in the AI tab.
+ * snackbar owned by the shell. The shell's small plus FAB opens a speed dial
+ * with New dashboard (this screen's sheet) and Import .gdash bundle.
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
@@ -135,6 +135,8 @@ fun LibraryScreen(
     onImport: () -> Unit,
     onCreateDashboard: (name: String) -> Unit,
     onOpenDefinitions: () -> Unit = {},
+    onOpenAi: () -> Unit,
+    onOpenSettings: () -> Unit,
     onOpen: (LibraryEntry) -> Unit,
     onExport: (LibraryEntry) -> Unit,
     onShare: (LibraryEntry) -> Unit,
@@ -153,13 +155,15 @@ fun LibraryScreen(
         animationSpec = tween(durationMillis = 180),
         label = "searchFieldContainer",
     )
-    var importMenuOpen by remember { mutableStateOf(false) }
-    // The row action sheet and rename dialog are modal: swipes are disabled
-    // while any modal is up so a gesture cannot delete behind it.
+    var creditsOpen by rememberSaveable { mutableStateOf(false) }
+    // The row action sheet, rename dialog, credits popup and sheets are modal:
+    // swipes are disabled while any modal is up so a gesture cannot delete
+    // behind it.
     var actionsFor by remember { mutableStateOf<LibraryEntry?>(null) }
     var renameFor by remember { mutableStateOf<LibraryEntry?>(null) }
     val modalOpen = actionsFor != null ||
         renameFor != null ||
+        creditsOpen ||
         newDashboardOpen ||
         pendingImport != null ||
         exportError != null
@@ -207,6 +211,9 @@ fun LibraryScreen(
             },
         )
     }
+    if (creditsOpen) {
+        CreditsDialog(onDismiss = { creditsOpen = false })
+    }
 
     Scaffold(
         contentWindowInsets = ScaffoldDefaults.contentWindowInsets.union(
@@ -219,46 +226,81 @@ fun LibraryScreen(
                         WindowInsetsSides.Horizontal + WindowInsetsSides.Top,
                     ),
                 ),
+                navigationIcon = {
+                    IconButton(
+                        onClick = { creditsOpen = true },
+                        modifier = Modifier.size(48.dp),
+                    ) {
+                        Image(
+                            painter = painterResource(R.mipmap.ic_launcher),
+                            contentDescription = "Credits",
+                            modifier = Modifier
+                                .size(32.dp)
+                                .clip(CircleShape),
+                        )
+                    }
+                },
                 title = {
-                    Text(
-                        "Dashboards",
-                        style = MaterialTheme.typography.headlineSmall,
-                        fontWeight = FontWeight.SemiBold,
+                    TextField(
+                        value = query,
+                        onValueChange = { query = it },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .onFocusChanged { searchFocused = it.isFocused },
+                        placeholder = {
+                            Text(
+                                "Search dashboards",
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(
+                                Icons.Filled.Search,
+                                contentDescription = null,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        },
+                        trailingIcon = {
+                            if (query.isNotEmpty()) {
+                                IconButton(onClick = { query = "" }) {
+                                    Icon(
+                                        Icons.Filled.Close,
+                                        contentDescription = "Clear search",
+                                    )
+                                }
+                            }
+                        },
+                        singleLine = true,
+                        shape = RoundedCornerShape(28.dp),
+                        colors = TextFieldDefaults.colors(
+                            focusedContainerColor = searchContainer,
+                            unfocusedContainerColor = searchContainer,
+                            focusedIndicatorColor = Color.Transparent,
+                            unfocusedIndicatorColor = Color.Transparent,
+                            disabledIndicatorColor = Color.Transparent,
+                        ),
                     )
                 },
                 actions = {
-                    IconButton(
-                        onClick = { importMenuOpen = true },
-                        enabled = libraryLoaded,
-                    ) {
+                    IconButton(onClick = onOpenAi) {
                         Icon(
-                            Icons.Filled.MoreVert,
-                            contentDescription = "Dashboards menu",
+                            painterResource(R.drawable.ic_auto_awesome),
+                            contentDescription = "AI",
                         )
                     }
-                    DropdownMenu(
-                        expanded = importMenuOpen,
-                        onDismissRequest = { importMenuOpen = false },
-                    ) {
-                        DropdownMenuItem(
-                            text = { Text("Import .gdash bundle…") },
-                            enabled = libraryLoaded,
-                            leadingIcon = {
-                                Icon(
-                                    painterResource(R.drawable.ic_upload),
-                                    contentDescription = null,
-                                )
-                            },
-                            onClick = {
-                                importMenuOpen = false
-                                onImport()
-                            },
+                    IconButton(onClick = onOpenSettings) {
+                        Icon(
+                            Icons.Filled.Settings,
+                            contentDescription = "Settings",
                         )
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = MaterialTheme.colorScheme.surface,
                     titleContentColor = MaterialTheme.colorScheme.onSurface,
+                    navigationIconContentColor = MaterialTheme.colorScheme.onSurface,
+                    actionIconContentColor = MaterialTheme.colorScheme.onSurface,
                 ),
             )
         },
@@ -292,38 +334,6 @@ fun LibraryScreen(
                     )
                 }
             }
-
-            TextField(
-                value = query,
-                onValueChange = { query = it },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .onFocusChanged { searchFocused = it.isFocused }
-                    .padding(horizontal = 16.dp, vertical = 4.dp),
-                placeholder = { Text("Search dashboards") },
-                leadingIcon = {
-                    Icon(Icons.Filled.Search, contentDescription = null)
-                },
-                trailingIcon = {
-                    if (query.isNotEmpty()) {
-                        IconButton(onClick = { query = "" }) {
-                            Icon(
-                                Icons.Filled.Close,
-                                contentDescription = "Clear search",
-                            )
-                        }
-                    }
-                },
-                singleLine = true,
-                shape = RoundedCornerShape(28.dp),
-                colors = TextFieldDefaults.colors(
-                    focusedContainerColor = searchContainer,
-                    unfocusedContainerColor = searchContainer,
-                    focusedIndicatorColor = Color.Transparent,
-                    unfocusedIndicatorColor = Color.Transparent,
-                    disabledIndicatorColor = Color.Transparent,
-                ),
-            )
 
             when {
                 entries.isEmpty() && !libraryLoaded -> Box(

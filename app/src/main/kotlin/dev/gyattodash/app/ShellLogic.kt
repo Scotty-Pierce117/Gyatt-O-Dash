@@ -5,17 +5,18 @@ import java.io.File
 import java.util.Locale
 
 /**
- * Pure shell logic for the Google-style three-tab home (overhaul phase 1B):
- * tab visibility, Back precedence, Gmail-style dashboard search/metadata,
- * swipe-delete/Undo state, the AI tab overflow model and diagnostics status.
- * Kept free of Compose and Android types so every rule tests on the plain JVM.
+ * Pure shell logic for the Google-style shell (spec #155): home FAB and
+ * speed-dial visibility/actions, Back precedence, Gmail-style dashboard
+ * search/metadata, swipe-delete/Undo state, the AI-tab overflow model and
+ * diagnostics status. Kept free of Compose and Android types so every rule
+ * tests on the plain JVM.
  */
 
 /**
- * The three top-level destinations in the bottom navigation bar, declared in
- * their visual left-to-right order (AI left, Dashboards center, Settings
- * right). [tabTransitionDirection] reads the ordinal, so the enum order must
- * stay in step with the NavigationBar's item order.
+ * The three shell destinations, kept in their historical enum order (AI,
+ * Dashboards, Settings) so no existing state or test changes. The shell has no
+ * bottom navigation bar; [tabTransitionDirection] reads the ordinal for the
+ * shared-axis tab slot transition.
  */
 enum class AppTab(val label: String) {
     AI("AI"),
@@ -24,28 +25,40 @@ enum class AppTab(val label: String) {
 }
 
 /**
- * The bottom [androidx.compose.material3.NavigationBar] belongs to the
- * top-level tabs only: an open dashboard (viewer or editor), the full-screen
- * paste editor, a staged dashboard preview and the AI tab's staged preview all
- * take the whole window. Palette, Preview and Authoring are separate
- * Activities and never draw this shell's bar.
+ * The home plus FAB's two speed-dial actions, in their visual order above the
+ * button.
  */
-fun bottomBarVisible(
-    openDashboard: Boolean,
-    pasteOpen: Boolean,
-    stagedPreview: Boolean,
-    authoringFullScreen: Boolean,
-): Boolean = !openDashboard && !pasteOpen && !stagedPreview && !authoringFullScreen
+enum class HomeFabAction(val label: String) {
+    NewDashboard("New dashboard"),
+    ImportBundle("Import .gdash bundle"),
+}
+
+val homeFabActions: List<HomeFabAction> = HomeFabAction.entries
+
+/** Routes one chosen home speed-dial action to its single destination. */
+internal fun routeHomeFabAction(
+    action: HomeFabAction,
+    onNewDashboard: () -> Unit,
+    onImport: () -> Unit,
+) {
+    when (action) {
+        HomeFabAction.NewDashboard -> onNewDashboard()
+        HomeFabAction.ImportBundle -> onImport()
+    }
+}
 
 /**
- * The shell's bottom chrome (NavigationBar and Dashboard FAB) is hidden while
- * the IME is visible, Material-style. Keeping the bar out of the layout lets
- * the outer Scaffold stop reserving its height above the keyboard so the AI
- * chat composer can sit directly on the IME instead of floating a bar-height
- * above it. The selected tab and transitions are untouched.
+ * The home plus FAB and its speed dial belong to Dashboards home only: they are
+ * hidden on the AI and Settings destinations, behind every full-screen surface
+ * and while the IME is visible, and wait for launch store maintenance.
  */
-fun bottomChromeVisible(showBar: Boolean, imeVisible: Boolean): Boolean =
-    showBar && !imeVisible
+fun homeFabVisible(
+    selectedTab: AppTab,
+    storeReady: Boolean,
+    fullScreen: Boolean,
+    imeVisible: Boolean,
+): Boolean =
+    selectedTab == AppTab.Dashboards && storeReady && !fullScreen && !imeVisible
 
 /**
  * Which way a top-level tab switch moves in the shared-axis transition:
@@ -70,9 +83,9 @@ fun tabSlotPlacementX(active: Boolean, hiddenOffscreen: Boolean, widthPx: Int): 
     if (!active && hiddenOffscreen && widthPx > 0) -widthPx - 1 else 0
 
 /**
- * Back on a top-level tab goes to Dashboards before it leaves the app (the
- * second Back on Dashboards exits). Null means this handler does not consume
- * Back.
+ * Back on the AI screen or Settings returns to Dashboards home before it
+ * leaves the app (the second Back on Dashboards exits). Null means this handler
+ * does not consume Back.
  */
 fun tabBackTarget(selectedTab: AppTab): AppTab? =
     if (selectedTab == AppTab.Dashboards) null else AppTab.Dashboards
