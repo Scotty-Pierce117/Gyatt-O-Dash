@@ -113,6 +113,9 @@ class MainActivity : ComponentActivity() {
             openAiAuthoringRequest.value = true
             intent.removeExtra(EXTRA_OPEN_AI_AUTHORING)
         }
+        if (savedInstanceState?.getBoolean(STATE_OPEN_AI_AUTHORING, false) == true) {
+            openAiAuthoringRequest.value = true
+        }
         // Crash-sweep maintenance, migrations and bundled seeding all run on
         // Dispatchers.IO in prepareLibrary before entries/definitions load;
         // the store starts without main-thread sweeps (issue #107).
@@ -175,6 +178,11 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean(STATE_OPEN_AI_AUTHORING, openAiAuthoringRequest.value)
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
@@ -201,6 +209,8 @@ class MainActivity : ComponentActivity() {
         private const val EXTRA_OPEN_DASHBOARD = "dev.gyattodash.app.OPEN_DASHBOARD"
         private const val EXTRA_OPEN_DEFINITIONS = "dev.gyattodash.app.OPEN_DEFINITIONS"
         internal const val EXTRA_OPEN_AI_AUTHORING = "dev.gyattodash.app.OPEN_AI_AUTHORING"
+        private const val STATE_OPEN_AI_AUTHORING =
+            "dev.gyattodash.app.STATE_OPEN_AI_AUTHORING"
 
         /** Opens MainActivity directly on the full-screen Paste dashboard JSON flow. */
         fun pasteIntent(context: Context): Intent = Intent(context, MainActivity::class.java).apply {
@@ -506,7 +516,10 @@ internal fun App(
     var aiSetupPromptOpen by rememberSaveable { mutableStateOf(false) }
     // Set when an external AI-authoring request must reveal Settings after an
     // open dashboard finishes its normal close fade (issue #171).
-    var openAiAuthoringAfterDashboard by remember { mutableStateOf(false) }
+    var openAiAuthoringAfterDashboard by rememberSaveable { mutableStateOf(false) }
+    // Dashboard leave routing for the external request (saveable across recreate).
+    var dashboardExternalLeaveActive by rememberSaveable { mutableStateOf(false) }
+    var dashboardExternalLeaveToken by rememberSaveable { mutableStateOf(0) }
     var newDashboardOpen by rememberSaveable { mutableStateOf(false) }
     var speedDialOpen by rememberSaveable { mutableStateOf(false) }
     var authoringFullScreen by remember { mutableStateOf(false) }
@@ -712,26 +725,48 @@ internal fun App(
     }
     // An external open-AI-authoring request (setup prompt primary action or
     // standalone AuthoringActivity redirect) switches to Settings; SettingsScreen
-    // consumes the request into its AI authoring page state (#171).
-    LaunchedEffect(openAiAuthoringRequest.value) {
-        if (openAiAuthoringRequest.value) {
-            // Settings is a shell tab behind full-screen surfaces; dismiss any
-            // paste/staged/definitions overlay and close an open dashboard
-            // through its normal fade before revealing the Settings tab.
-            if (openId != null || closingId != null) {
-                openAiAuthoringAfterDashboard = true
-                if (closingId == null && openId != null) closingId = openId
-            } else {
-                selectedTab = AppTab.Settings
+    // consumes the request into its AI authoring page state (#171). An open
+    // dashboard is never force-closed: DashboardScreen routes the leave through
+    // its normal Save / Discard / Stay guard first.
+    val dashboardEntryOpen = openId != null && entries.any { it.id == openId }
+    LaunchedEffect(
+        openAiAuthoringRequest.value,
+        staged?.stagedId,
+        dashboardEntryOpen,
+        closingId != null,
+        pasteOpen,
+    ) {
+        if (!openAiAuthoringRequest.value) return@LaunchedEffect
+        val plan = planAiAuthoringRedirect(
+            dashboardRendered = dashboardEntryOpen && staged == null && !pasteOpen,
+            dashboardClosing = closingId != null,
+            stagedPreviewOpen = staged != null,
+            requestPending = dashboardExternalLeaveActive || openAiAuthoringAfterDashboard,
+        )
+        when (plan) {
+            AiAuthoringRedirectPlan.AlreadyPending -> Unit
+            // Wait for the staged preview to resolve (Accept/Discard); the key
+            // change re-evaluates this request once it closes.
+            AiAuthoringRedirectPlan.DeferStagedPreview -> Unit
+            AiAuthoringRedirectPlan.RequestDashboardLeave -> {
+                definitionsOpen = false
+                dashboardExternalLeaveActive = true
+                dashboardExternalLeaveToken += 1
             }
-            staged = null
-            pasteOpen = false
-            definitionsOpen = false
+            AiAuthoringRedirectPlan.AfterDashboardClose -> {
+                openAiAuthoringAfterDashboard = true
+            }
+            AiAuthoringRedirectPlan.OpenSettingsNow -> {
+                pasteOpen = false
+                definitionsOpen = false
+                if (!dashboardEntryOpen && staged == null) selectedTab = AppTab.Settings
+            }
         }
     }
     LaunchedEffect(openId, closingId, openAiAuthoringAfterDashboard) {
         if (openAiAuthoringAfterDashboard && openId == null && closingId == null) {
             openAiAuthoringAfterDashboard = false
+            dashboardExternalLeaveActive = false
             selectedTab = AppTab.Settings
         }
     }
@@ -1529,7 +1564,16 @@ internal fun App(
                             !authoringFullScreen,
                         definitionsEnabled = storeReady,
                         onOpenDefinitions = { if (storeReady) definitionsOpen = true },
-                        openAiAuthoringRequest = openAiAuthoringRequest.value,
+                        // Consume the open request only once Settings is actually
+                        // visible, so a Stay-cancelled dashboard request never
+                        // opens the page behind the user's back (issue #171).
+                        openAiAuthoringRequest = openAiAuthoringRequest.value &&
+                            selectedTab == AppTab.Settings &&
+                            openId == null &&
+                            closingId == null &&
+                            staged == null &&
+                            !pasteOpen &&
+                            !definitionsOpen,
                         onAiAuthoringRequestConsumed = { openAiAuthoringRequest.value = false },
                         activeDefinitionSignature = activeDefinition?.signature,
                         unmappedWarningsEnabled = settings.unmappedWarningsEnabled,
@@ -1689,7 +1733,22 @@ internal fun App(
                         // A repeated Back during the fade-through close is
                         // ignored; the closing effect clears openId and refreshes
                         // the cached library thumbnail once the scrim is opaque.
-                        if (closingId == null) closingId = open.id
+                        if (closingId == null) {
+                            closingId = open.id
+                            if (dashboardExternalLeaveActive || openAiAuthoringRequest.value) {
+                                openAiAuthoringAfterDashboard = true
+                            }
+                        }
+                    },
+                    externalLeaveRequest = if (dashboardExternalLeaveActive && closingId == null) {
+                        dashboardExternalLeaveToken
+                    } else {
+                        0
+                    },
+                    onExternalLeaveCancelled = {
+                        dashboardExternalLeaveActive = false
+                        openAiAuthoringAfterDashboard = false
+                        openAiAuthoringRequest.value = false
                     },
                     onAspect = { aspect ->
                         // DashboardScreen has already written the durable

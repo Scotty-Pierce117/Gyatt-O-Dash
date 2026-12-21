@@ -145,19 +145,31 @@ class AuthoringActivity : ComponentActivity() {
                 androidx.compose.runtime.LaunchedEffect(settings.dynamicColor) {
                     applyGyattWindowBackground(settings.dynamicColor)
                 }
-                val entryDecision = AuthoringEntryDecision.whenLoaded(
-                    profiles = configBinding.profiles,
-                    unavailable = configBinding.unavailable,
-                )
-                when (entryDecision) {
-                    null -> AuthoringSkillLoading()
-                    is AuthoringEntryDecision.SelectFirstUsable -> {
-                        LaunchedEffect(entryDecision.profileId) {
-                            configBinding.profileActions.select(entryDecision.profileId)
+                // Gate once: the first settled decision is latched so a later
+                // resume refresh failure cannot tear down an open authoring
+                // host or replace an open setup prompt (issue #171).
+                val entryGate = remember { AuthoringEntryGate() }
+                var entryGateRevision by remember { mutableStateOf(0) }
+                val entryState = entryGateRevision.let {
+                    entryGate.resolve(
+                        AuthoringEntryDecision.whenLoaded(
+                            profiles = configBinding.profiles,
+                            unavailable = configBinding.unavailable,
+                        ),
+                    )
+                }
+                when (entryState) {
+                    AuthoringEntryGateState.Waiting -> AuthoringSkillLoading()
+                    is AuthoringEntryGateState.SelectAndOpen -> {
+                        LaunchedEffect(entryState.profileId) {
+                            if (entryGate.markSelectionRequested(entryState.profileId)) {
+                                configBinding.profileActions.select(entryState.profileId)
+                                entryGateRevision += 1
+                            }
                         }
                         AuthoringSkillLoading()
                     }
-                    AuthoringEntryDecision.ShowSetupPrompt -> {
+                    AuthoringEntryGateState.SetupPrompt -> {
                         val closeCancelled = {
                             setResult(Activity.RESULT_CANCELED)
                             finish()
@@ -184,7 +196,7 @@ class AuthoringActivity : ComponentActivity() {
                             )
                         }
                     }
-                    AuthoringEntryDecision.Open -> AuthoringHost(
+                    AuthoringEntryGateState.Open -> AuthoringHost(
                     state = hostState,
                     settings = settings,
                     onSettings = { next ->

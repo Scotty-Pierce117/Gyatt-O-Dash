@@ -295,6 +295,37 @@ object AuthoringTabModel {
     )
 }
 
+/** How the shell routes an external Open AI authoring request (issue #171). */
+internal sealed interface AiAuthoringRedirectPlan {
+    /** Select the Settings tab now; SettingsScreen consumes the request. */
+    data object OpenSettingsNow : AiAuthoringRedirectPlan
+
+    /** An open dashboard owns the screen: ask its exit guard to leave. */
+    data object RequestDashboardLeave : AiAuthoringRedirectPlan
+
+    /** A dashboard is already closing: reveal Settings when its fade completes. */
+    data object AfterDashboardClose : AiAuthoringRedirectPlan
+
+    /** A staged preview awaits Accept/Discard: resolve it before revealing Settings. */
+    data object DeferStagedPreview : AiAuthoringRedirectPlan
+
+    /** A request is already being routed or awaits a warning answer: do not duplicate. */
+    data object AlreadyPending : AiAuthoringRedirectPlan
+}
+
+internal fun planAiAuthoringRedirect(
+    dashboardRendered: Boolean,
+    dashboardClosing: Boolean,
+    stagedPreviewOpen: Boolean,
+    requestPending: Boolean,
+): AiAuthoringRedirectPlan = when {
+    requestPending -> AiAuthoringRedirectPlan.AlreadyPending
+    stagedPreviewOpen -> AiAuthoringRedirectPlan.DeferStagedPreview
+    dashboardClosing -> AiAuthoringRedirectPlan.AfterDashboardClose
+    dashboardRendered -> AiAuthoringRedirectPlan.RequestDashboardLeave
+    else -> AiAuthoringRedirectPlan.OpenSettingsNow
+}
+
 /** Where Back goes while the AI screen is showing: chat → AI home, home → Dashboards home. */
 enum class AiBackStep { ToAiHome, ToDashboardsTab }
 

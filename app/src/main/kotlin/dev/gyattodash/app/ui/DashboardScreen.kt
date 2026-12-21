@@ -166,6 +166,10 @@ fun DashboardScreen(
     authoringProfilesUnavailable: Boolean,
     authoringProfileActions: AuthoringProfileActions,
     onBack: () -> Unit,
+    /** Increments to ask the dashboard to leave via its normal exit guard (#171). */
+    externalLeaveRequest: Int = 0,
+    /** The external leave request was answered Stay or otherwise cancelled (#171). */
+    onExternalLeaveCancelled: () -> Unit = {},
     /** Frame-aspect changes; unreachable in a staged preview. */
     onAspect: (Double?) -> Unit = {},
     /** Reports which viewer surface is visible so the shell can apply the Orientation policy. */
@@ -197,6 +201,7 @@ fun DashboardScreen(
         settings = settings,
         onSettings = onSettings,
         onBack = onBack,
+        onExternalLeaveCancelled = onExternalLeaveCancelled,
         previewMode = previewMode,
     )
     with(state) {
@@ -564,6 +569,12 @@ fun DashboardScreen(
         }
     }
 
+    // An external Open AI authoring redirect leaves through the normal exit
+    // guard instead of being force-closed by the shell (issue #171).
+    LaunchedEffect(externalLeaveRequest) {
+        if (externalLeaveRequest > 0) requestExternalLeave()
+    }
+
     // The "Saved" confirmation is brief, then Save goes quiet until the next
     // action dirties the buffer.
     LaunchedEffect(savedFlash) {
@@ -831,7 +842,7 @@ fun DashboardScreen(
             if (pendingSwitch != null) {
                 resolveSwitchPrompt(TargetSwitchChoice.Stay)
             } else {
-                unsavedWarning = false
+                answerUnsavedWarning(DashboardUnsavedAnswer.Stay)
             }
         }
         BackHandler(enabled = back == DashboardBack.PopBubblePage) {
@@ -1427,9 +1438,9 @@ fun DashboardScreen(
         // the orientation layout target asks the same Save / Discard / Stay.
         if (unsavedWarning) {
             UnsavedChangesDialog(
-                onSave = { saveNow(thenExit = true) },
-                onDiscard = { finishExit(discardBuffer = true) },
-                onStay = { unsavedWarning = false },
+                onSave = { answerUnsavedWarning(DashboardUnsavedAnswer.Save) },
+                onDiscard = { answerUnsavedWarning(DashboardUnsavedAnswer.Discard) },
+                onStay = { answerUnsavedWarning(DashboardUnsavedAnswer.Stay) },
             )
         }
         if (pendingSwitch != null) {
@@ -1482,6 +1493,7 @@ internal class DashboardState(
     settings: Settings,
     onSettings: (Settings) -> Unit,
     onBack: () -> Unit,
+    onExternalLeaveCancelled: () -> Unit = {},
     context: Context,
     previewMode: Boolean,
     testSignalOnState: MutableState<Boolean>,
@@ -1498,6 +1510,7 @@ internal class DashboardState(
     var settings: Settings = settings
     var onSettings: (Settings) -> Unit = onSettings
     var onBack: () -> Unit = onBack
+    var onExternalLeaveCancelled: () -> Unit = onExternalLeaveCancelled
     var context: Context = context
     var previewMode: Boolean = previewMode
     // Derived composition facts the action paths read, refreshed every composition.
@@ -1513,6 +1526,8 @@ internal class DashboardState(
     var layoutRevision: Int by mutableStateOf(0)
     /** A dirty target switch waiting on Save / Discard / Stay. */
     var pendingSwitch: TargetSwitchRequest? by mutableStateOf(null)
+    /** Routes an external leave through the Save / Discard / Stay guard (#171). */
+    private val externalLeave = DashboardExternalLeaveGuard()
 
     // The saved state: a recreate returns it coherently (see DashboardSession).
     var testSignalOn by testSignalOnState
@@ -2012,6 +2027,69 @@ internal class DashboardState(
     }
 
     /**
+     * External redirect (Open AI authoring, issue #171): viewer and clean edit
+     * leave normally; a dirty buffer raises the existing Save / Discard / Stay
+     * warning. Never bypasses or stacks a warning, and Stay withdraws the
+     * request through [onExternalLeaveCancelled].
+     */
+    fun requestExternalLeave() {
+        val dirtyNow = if (session.editMode) editDirtyNow() else false
+        when (
+            externalLeave.request(
+                editMode = session.editMode,
+                dirty = dirtyNow,
+                warningOpen = unsavedWarning || pendingSwitch != null,
+            )
+        ) {
+            DashboardExternalLeaveDirective.Ignore -> Unit
+            DashboardExternalLeaveDirective.CloseNow -> {
+                if (session.editMode) finishExit(discardBuffer = false)
+                leaveDashboard()
+            }
+            DashboardExternalLeaveDirective.PromptUnsaved -> {
+                unsavedWarning = true
+            }
+            DashboardExternalLeaveDirective.WaitForWarning -> Unit
+        }
+    }
+
+    private fun editDirtyNow(): Boolean {
+        val state = store.editSessionState(entry.id)
+            ?: runCatching {
+                store.openEditSession(entry.id, session.editTarget ?: windowOrientation)
+            }.getOrNull()
+        if (state != null) applySession(state)
+        return state?.dirty == true
+    }
+
+    /** Answers the existing unsaved-changes dialog, completing an external leave when asked. */
+    fun answerUnsavedWarning(answer: DashboardUnsavedAnswer) {
+        when (answer) {
+            DashboardUnsavedAnswer.Save -> {
+                saveNow(thenExit = true)
+                if (!unsavedWarning) completeExternalLeaveIfPending()
+            }
+            DashboardUnsavedAnswer.Discard -> {
+                finishExit(discardBuffer = true)
+                completeExternalLeaveIfPending()
+            }
+            DashboardUnsavedAnswer.Stay -> {
+                unsavedWarning = false
+                if (externalLeave.cancel()) onExternalLeaveCancelled()
+            }
+        }
+    }
+
+    private fun completeExternalLeaveIfPending() {
+        if (externalLeave.completeLeave()) leaveForExternalRequest()
+    }
+
+    private fun leaveForExternalRequest() {
+        if (session.editMode) finishExit(discardBuffer = false)
+        leaveDashboard()
+    }
+
+    /**
      * Done / Back out of edit mode. A dirty buffer raises the Save / Discard /
      * Stay warning; a clean one leaves directly, because there is nothing to
      * lose.
@@ -2130,6 +2208,14 @@ internal class DashboardState(
                 // The dirty buffer stays exactly here; lock the window back to
                 // the current target's orientation if it had rotated.
                 session = session.copy(editOrientationLock = resolution.orientationLock)
+            }
+        }
+        when (choice) {
+            TargetSwitchChoice.Save, TargetSwitchChoice.Discard -> {
+                if (externalLeave.completeLeave()) leaveForExternalRequest()
+            }
+            TargetSwitchChoice.Stay -> {
+                if (externalLeave.cancel()) onExternalLeaveCancelled()
             }
         }
     }
@@ -2369,6 +2455,7 @@ private fun rememberDashboardState(
     settings: Settings,
     onSettings: (Settings) -> Unit,
     onBack: () -> Unit,
+    onExternalLeaveCancelled: () -> Unit = {},
     previewMode: Boolean,
 ): DashboardState {
     // A recreate is not a cold start: the toggle the user flipped comes back.
@@ -2410,6 +2497,7 @@ private fun rememberDashboardState(
             settings = settings,
             onSettings = onSettings,
             onBack = onBack,
+            onExternalLeaveCancelled = onExternalLeaveCancelled,
             context = context,
             previewMode = previewMode,
             testSignalOnState = testSignalOnState,
@@ -2427,6 +2515,7 @@ private fun rememberDashboardState(
     state.settings = settings
     state.onSettings = onSettings
     state.onBack = onBack
+    state.onExternalLeaveCancelled = onExternalLeaveCancelled
     state.context = context
     state.previewMode = previewMode
     return state

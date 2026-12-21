@@ -256,6 +256,57 @@ object AuthoringSetupPrompt {
     const val NOT_NOW = "Not now"
 }
 
+/** The latched state of a gated AI entry point such as standalone AuthoringActivity (#171). */
+internal sealed interface AuthoringEntryGateState {
+    /** The off-main profile read has not settled yet. */
+    data object Waiting : AuthoringEntryGateState
+
+    /** Auto-switch to the first usable profile once, then open the host. */
+    data class SelectAndOpen(val profileId: String) : AuthoringEntryGateState
+
+    /** The authoring host is open and stays mounted regardless of later storage hiccups. */
+    data object Open : AuthoringEntryGateState
+
+    /** No usable profile was available before opening; show the setup prompt. */
+    data object SetupPrompt : AuthoringEntryGateState
+}
+
+/**
+ * Resolves the AI entry gate exactly once (issue #171): the first settled
+ * decision is latched, the automatic first-usable switch can be requested once,
+ * and later refresh/unavailable changes can never tear down an open host or
+ * replace an open setup prompt.
+ */
+internal class AuthoringEntryGate {
+    private var latched: AuthoringEntryGateState? = null
+    private var selectionRequested: Boolean = false
+
+    val current: AuthoringEntryGateState
+        get() = latched ?: AuthoringEntryGateState.Waiting
+
+    fun resolve(decision: AuthoringEntryDecision?): AuthoringEntryGateState {
+        latched?.let { return it }
+        if (decision == null) return AuthoringEntryGateState.Waiting
+        val next = when (decision) {
+            AuthoringEntryDecision.Open -> AuthoringEntryGateState.Open
+            is AuthoringEntryDecision.SelectFirstUsable ->
+                AuthoringEntryGateState.SelectAndOpen(decision.profileId)
+            AuthoringEntryDecision.ShowSetupPrompt -> AuthoringEntryGateState.SetupPrompt
+        }
+        latched = next
+        return next
+    }
+
+    /** Records the one automatic profile switch; true only the first time. */
+    fun markSelectionRequested(profileId: String): Boolean {
+        if (selectionRequested) return false
+        if (latched != AuthoringEntryGateState.SelectAndOpen(profileId)) return false
+        selectionRequested = true
+        latched = AuthoringEntryGateState.Open
+        return true
+    }
+}
+
 /** Model-dropdown and provider-aware reasoning-effort helpers for in-app authoring. */
 object AuthoringSettingsLogic {
 
