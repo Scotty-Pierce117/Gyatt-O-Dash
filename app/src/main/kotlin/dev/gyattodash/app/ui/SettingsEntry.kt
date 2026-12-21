@@ -122,9 +122,10 @@ internal fun frameRateCeiling(refreshHz: Float): Int =
  * The settings surface: frame rate, poll rate, AI authoring, appearance,
  * diagnostics and about, grouped into Material 3 tonal cards.
  *
- * It is the Settings tab of the three-tab shell (no back affordance) and also
- * the dashboard chrome's Settings overlay ([onBack] non-null shows a back
- * icon so the user returns to the dashboard). Diagnostics — the rolling log,
+ * It is the Settings destination of the shell (its top-bar back arrow returns
+ * to Dashboards home) and also the dashboard chrome's Settings overlay
+ * ([onBack] non-null shows the back icon so the user returns to the
+ * dashboard). Diagnostics — the rolling log,
  * Share diagnostics, the last crash report and Clear crash log — live here,
  * not in a Library top-bar button or an About dialog.
  *

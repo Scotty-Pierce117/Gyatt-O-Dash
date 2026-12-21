@@ -17,9 +17,9 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.WindowInsets
@@ -30,24 +30,14 @@ import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
-import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ExtendedFloatingActionButton
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarDefaults
-import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -60,6 +50,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
@@ -71,7 +62,6 @@ import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
@@ -219,9 +209,9 @@ class MainActivity : ComponentActivity() {
 }
 
 /**
- * One row of the bottom navigation shell. Inactive tabs stay composed so AI
- * chat streaming and home search state survive tab switches; focus is dropped
- * when a tab hides.
+ * One destination slot of the shell. Inactive destinations stay composed so AI
+ * chat streaming and home search state survive switches; focus is dropped
+ * when a slot hides.
  *
  * Hidden tabs stay at full size with alpha 0 and input/semantics cleared rather
  * than collapsing to `Modifier.size(0.dp)`: measuring a whole hidden tab at
@@ -484,6 +474,7 @@ internal fun App(
     SideEffect { lastTab = selectedTab }
     var aiVisited by rememberSaveable { mutableStateOf(false) }
     var newDashboardOpen by rememberSaveable { mutableStateOf(false) }
+    var speedDialOpen by rememberSaveable { mutableStateOf(false) }
     var authoringFullScreen by remember { mutableStateOf(false) }
     val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
@@ -1142,123 +1133,68 @@ internal fun App(
     // the shell visible with its loading state instead of a blank window.
     val definitionsVisible = definitionsOpen && storeReady
     val externalFullScreen = activeStaged != null || pasteOpen || open != null || definitionsVisible
-    val showBar = bottomBarVisible(
-        openDashboard = open != null,
-        pasteOpen = pasteOpen,
-        stagedPreview = activeStaged != null,
-        authoringFullScreen = authoringFullScreen,
-    )
-    // Material chat behavior: hide the bottom NavigationBar and FAB while the
-    // keyboard is open so the outer Scaffold stops reserving bar height above
-    // the IME. isImeVisible is a snapshot-backed insets read (not a one-shot
-    // pixel check), so the bar reacts as the keyboard animates in and out
-    // instead of staying stale until the activity is focused again. The
-    // selected tab and transitions are untouched.
+    // isImeVisible is a snapshot-backed insets read (not a one-shot pixel
+    // check), so the home FAB reacts as the keyboard animates in and out.
     val imeVisible = WindowInsets.isImeVisible
-    val showChrome = bottomChromeVisible(showBar, imeVisible)
+    val showHomeFab = homeFabVisible(
+        selectedTab = selectedTab,
+        storeReady = storeReady,
+        fullScreen = externalFullScreen || authoringFullScreen,
+        imeVisible = imeVisible,
+    )
+    // The speed dial belongs to the visible home FAB: leaving Dashboards home,
+    // entering a full-screen surface or raising the keyboard closes it unused.
+    LaunchedEffect(showHomeFab) {
+        if (!showHomeFab) speedDialOpen = false
+    }
+    val openNewDashboardSheet: () -> Unit = {
+        if (storeReady) newDashboardOpen = true
+    }
+    val launchImport: () -> Unit = {
+        if (storeReady) {
+            picker.launch(
+                arrayOf(
+                    "application/json",
+                    "application/octet-stream",
+                    "text/plain",
+                    "*/*",
+                ),
+            )
+        }
+    }
 
-    // System Back on a top-level tab returns to Dashboards before leaving the
-    // app; a chat's own BackHandler (composed later) wins while it is active.
+    // System Back on the AI screen or Settings returns to Dashboards home
+    // before leaving the app; a chat's own BackHandler (composed later) wins
+    // while it is active. An open speed dial consumes Back first.
     BackHandler(enabled = selectedTab != AppTab.Dashboards && !externalFullScreen && !authoringFullScreen) {
         tabBackTarget(selectedTab)?.let { selectedTab = it }
+    }
+    BackHandler(enabled = speedDialOpen) {
+        speedDialOpen = false
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
         Scaffold(
             modifier = Modifier.fillMaxSize(),
             contentWindowInsets = WindowInsets(0, 0, 0, 0),
-            bottomBar = {
-                AnimatedVisibility(
-                    visible = showChrome,
-                    enter = slideInVertically(
-                        initialOffsetY = { it },
-                        animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
-                    ) + fadeIn(tween(durationMillis = 180)),
-                    exit = slideOutVertically(
-                        targetOffsetY = { it },
-                        animationSpec = tween(durationMillis = 170, easing = FastOutLinearInEasing),
-                    ) + fadeOut(tween(durationMillis = 120)),
-                ) {
-                    NavigationBar(
-                        windowInsets = NavigationBarDefaults.windowInsets.union(
-                            WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal),
-                        ),
-                    ) {
-                        NavigationBarItem(
-                            selected = selectedTab == AppTab.AI,
-                            onClick = {
-                                // Compose AI in the same frame as the switch so
-                                // its first visit enters with the shared-axis
-                                // motion instead of popping in one frame later.
-                                if (selectedTab != AppTab.AI) aiVisited = true
-                                selectedTab = AppTab.AI
-                            },
-                            icon = {
-                                Icon(
-                                    painterResource(R.drawable.ic_auto_awesome),
-                                    contentDescription = null,
-                                )
-                            },
-                            label = { Text(AppTab.AI.label) },
-                        )
-                        NavigationBarItem(
-                            selected = selectedTab == AppTab.Dashboards,
-                            onClick = { selectedTab = AppTab.Dashboards },
-                            icon = {
-                                Icon(
-                                    painterResource(R.drawable.ic_dashboard),
-                                    contentDescription = null,
-                                )
-                            },
-                            label = { Text(AppTab.Dashboards.label) },
-                        )
-                        NavigationBarItem(
-                            selected = selectedTab == AppTab.Settings,
-                            onClick = { selectedTab = AppTab.Settings },
-                            icon = {
-                                Icon(
-                                    Icons.Filled.Settings,
-                                    contentDescription = null,
-                                )
-                            },
-                            label = { Text(AppTab.Settings.label) },
-                        )
-                    }
-                }
-            },
-            floatingActionButton = {
-                AnimatedVisibility(
-                    visible = showChrome &&
-                        storeReady &&
-                        !authoringFullScreen &&
-                        selectedTab == AppTab.Dashboards,
-                    enter = fadeIn(tween(durationMillis = 180)) + scaleIn(
-                        initialScale = 0.85f,
-                        animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
-                    ),
-                    exit = fadeOut(tween(durationMillis = 120)) + scaleOut(
-                        targetScale = 0.85f,
-                        animationSpec = tween(durationMillis = 160, easing = FastOutLinearInEasing),
-                    ),
-                ) {
-                    Box(
-                        modifier = Modifier.windowInsetsPadding(
-                            WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal),
-                        ),
-                    ) {
-                        ExtendedFloatingActionButton(
-                            onClick = { if (storeReady) newDashboardOpen = true },
-                            icon = { Icon(Icons.Filled.Add, contentDescription = null) },
-                            text = { Text("New dashboard") },
-                        )
-                    }
-                }
-            },
             // Material 3's SnackbarHost already wraps snackbar content in
             // FadeInFadeOutWithScale (fade + scale enter/exit), so this default
             // host supplies the snackbar motion for Undo and message snackbars
-            // without animating per-frame content.
-            snackbarHost = { SnackbarHost(snackbarHostState) },
+            // without animating per-frame content. Without the retired bottom
+            // bar the host itself supplies the navigation-bar and cutout insets,
+            // and clears the home FAB while it is showing.
+            snackbarHost = {
+                SnackbarHost(
+                    hostState = snackbarHostState,
+                    modifier = Modifier
+                        .windowInsetsPadding(
+                            WindowInsets.safeDrawing.only(
+                                WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom,
+                            ),
+                        )
+                        .padding(bottom = if (showHomeFab) 84.dp else 0.dp),
+                )
+            },
         ) { padding ->
             Box(
                 modifier = Modifier
@@ -1300,18 +1236,7 @@ internal fun App(
                             pendingImport?.let { resolveReimport(it, choice) }
                         },
                         onDismissReimport = { pendingImport = null },
-                        onImport = {
-                            if (storeReady) {
-                                picker.launch(
-                                    arrayOf(
-                                        "application/json",
-                                        "application/octet-stream",
-                                        "text/plain",
-                                        "*/*",
-                                    ),
-                                )
-                            }
-                        },
+                        onImport = launchImport,
                         onCreateDashboard = { name ->
                             if (storeReady) {
                                 scope.launch {
@@ -1327,6 +1252,13 @@ internal fun App(
                             }
                         },
                         onOpenDefinitions = { if (storeReady) definitionsOpen = true },
+                        onOpenAi = {
+                            // Compose AI in the same frame as the switch so its
+                            // first visit enters with the shared-axis motion.
+                            if (selectedTab != AppTab.AI) aiVisited = true
+                            selectedTab = AppTab.AI
+                        },
+                        onOpenSettings = { selectedTab = AppTab.Settings },
                         onOpen = { entry ->
                             openId = entry.id
                             selectedTab = AppTab.Dashboards
@@ -1429,7 +1361,7 @@ internal fun App(
                             onAuthoringConfig = onAuthoringConfig,
                             active = selectedTab == AppTab.AI && !externalFullScreen,
                             libraryReady = storeReady,
-                            onClose = null,
+                            onClose = { selectedTab = AppTab.Dashboards },
                             onSaveSkill = onSaveAuthoringSkill,
                             onShareSkill = onShareAuthoringSkill,
                             onPasteDashboard = onPasteDashboard,
@@ -1490,7 +1422,7 @@ internal fun App(
                         onPollHz = { onSettings(settings.copy(pollHz = it)) },
                         onDynamicColor = { onSettings(settings.copy(dynamicColor = it)) },
                         onAuthoringConfig = onAuthoringConfig,
-                        onBack = null,
+                        onBack = { selectedTab = AppTab.Dashboards },
                         onCrashLogCleared = { crashBanner = null },
                         refreshToken = crashLogEpoch,
                         visible = selectedTab == AppTab.Settings &&
@@ -1507,6 +1439,57 @@ internal fun App(
                         onOrientation = { onSettings(settings.copy(orientation = it)) },
                     )
                 }
+            }
+        }
+
+        // Speed-dial scrim: an outside tap dismisses the dial without acting.
+        if (speedDialOpen && showHomeFab) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.32f))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClickLabel = "Close dashboard actions",
+                    ) {
+                        speedDialOpen = false
+                    },
+            )
+        }
+        AnimatedVisibility(
+            visible = showHomeFab,
+            modifier = Modifier.align(Alignment.BottomEnd),
+            enter = fadeIn(tween(durationMillis = 180)) + scaleIn(
+                initialScale = 0.85f,
+                animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+            ),
+            exit = fadeOut(tween(durationMillis = 120)) + scaleOut(
+                targetScale = 0.85f,
+                animationSpec = tween(durationMillis = 160, easing = FastOutLinearInEasing),
+            ),
+        ) {
+            Box(
+                modifier = Modifier
+                    .windowInsetsPadding(
+                        WindowInsets.safeDrawing.only(
+                            WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom,
+                        ),
+                    )
+                    .padding(16.dp),
+            ) {
+                HomeSpeedDial(
+                    expanded = speedDialOpen,
+                    onExpandedChange = { speedDialOpen = it },
+                    onNewDashboard = {
+                        speedDialOpen = false
+                        openNewDashboardSheet()
+                    },
+                    onImport = {
+                        speedDialOpen = false
+                        launchImport()
+                    },
+                )
             }
         }
 
