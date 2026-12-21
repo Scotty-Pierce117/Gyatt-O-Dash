@@ -120,12 +120,15 @@ object LlmBaseUrls {
         val seenIds = HashSet<String>()
         for ((rawId, value) in root) {
             val id = rawId.trim()
-            // Keys that differ only in surrounding whitespace map to the same
-            // picker id: keep the first one so LazyColumn keys stay unique.
-            if (id.isEmpty() || !seenIds.add(id)) continue
+            if (id.isEmpty()) continue
             val obj = value as? JsonObject ?: continue
             val api = stringField(obj["api"])?.trim()
             if (api.isNullOrEmpty()) continue
+            // Keys that differ only in surrounding whitespace map to the same
+            // picker id: among emitted entries keep the first valid one so
+            // LazyColumn keys stay unique. Hidden/malformed entries never
+            // consume an id and cannot suppress a later valid entry.
+            if (!seenIds.add(id)) continue
             val name = stringField(obj["name"])?.trim()?.takeIf { it.isNotEmpty() } ?: id
             val npm = stringField(obj["npm"])?.trim().orEmpty()
             if (npm == ANTHROPIC_NPM) {

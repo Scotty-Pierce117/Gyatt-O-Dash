@@ -343,7 +343,24 @@ class AuthoringLogicTest {
         val endpointB = AuthoringSettingsLogic.fetchEndpoint(
             LlmProviderConfig(provider = "compatible", baseUrl = "http://localhost:11434/v1"),
         )
-        assertEquals(endpointA, endpointA)
+        // Alias and whitespace normalization: blank/`openai` providers and
+        // trimmed Base URLs produce the same endpoint key.
+        assertEquals(
+            endpointA,
+            AuthoringSettingsLogic.fetchEndpoint(LlmProviderConfig(provider = "", baseUrl = "  ")),
+        )
+        assertEquals(
+            endpointA,
+            AuthoringSettingsLogic.fetchEndpoint(LlmProviderConfig(provider = " OpenAI ", baseUrl = "")),
+        )
+        assertEquals(
+            AuthoringSettingsLogic.fetchEndpoint(
+                LlmProviderConfig(provider = "openai", baseUrl = "https://api.openai.com/v1"),
+            ),
+            AuthoringSettingsLogic.fetchEndpoint(
+                LlmProviderConfig(provider = "openai", baseUrl = "  https://api.openai.com/v1  "),
+            ),
+        )
         assertTrue(endpointA != endpointB)
 
         // A fetch in flight: started() bumps the token and shows Fetching….

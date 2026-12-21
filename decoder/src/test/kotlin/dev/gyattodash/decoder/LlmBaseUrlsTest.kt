@@ -199,6 +199,28 @@ class LlmBaseUrlsTest {
     }
 
     @Test
+    fun `hidden or malformed first key does not consume an id from a later valid entry`() {
+        val transport = FakeTransport {
+            HttpResponse(
+                200,
+                """
+                    {
+                      "x": {"name": "Hidden X", "npm": "@ai-sdk/openai"},
+                      " x ": {"name": "Malformed X", "npm": "@ai-sdk/openai", "api": 42},
+                      "  x  ": {"name": "Valid X", "npm": "@ai-sdk/openai", "api": "https://valid-x.example/v1"}
+                    }
+                """.trimIndent(),
+            )
+        }
+        val result = LlmBaseUrls.fetch(transport)
+        assertTrue(result is LlmBaseUrlsResult.Ok)
+        val entries = (result as LlmBaseUrlsResult.Ok).entries
+        assertEquals(listOf("x"), entries.map { it.id })
+        assertEquals("Valid X", entries.single().name)
+        assertEquals("https://valid-x.example/v1", entries.single().baseUrl)
+    }
+
+    @Test
     fun `http errors are scrubbed of the catalogue url and query keys`() {
         val transport = FakeTransport {
             HttpResponse(
