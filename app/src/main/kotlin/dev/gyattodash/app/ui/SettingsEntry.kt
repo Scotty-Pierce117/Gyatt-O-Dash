@@ -42,6 +42,7 @@ import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -85,8 +86,10 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -94,6 +97,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
@@ -105,18 +109,6 @@ import dev.gyattodash.decoder.UrlConnectionTransport
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlin.math.roundToInt
-
-/** The lowest cap the settings offer; below it a dash reads as frozen. */
-internal const val FRAME_RATE_MIN = 30
-
-/**
- * The top of the frame-rate slider: the display's own refresh rate, which is
- * also the default. A display that reports something implausible (zero, a
- * ridiculous lab setting) falls back to the floor rather than a dead slider.
- */
-internal fun frameRateCeiling(refreshHz: Float): Int =
-    if (refreshHz.isFinite() && refreshHz >= FRAME_RATE_MIN) refreshHz.roundToInt() else FRAME_RATE_MIN
 
 /**
  * The settings surface: frame rate, poll rate, AI authoring, appearance,
@@ -267,17 +259,14 @@ internal fun SettingsScreen(
                     hint = {
                         InfoHint(
                             title = "Frame rate",
-                            detail = "The top of the range matches the display refresh rate and is the " +
-                                "default. Lower values reduce rendering load; below $FRAME_RATE_MIN fps " +
-                                "the dashboard reads as frozen.",
+                            detail = "Sets the dashboard's redraw cap, from $FRAME_RATE_MIN fps up " +
+                                "to the display refresh rate (MAX), which is the default. The slider " +
+                                "snaps to 24, 30, 50, 60, 90, 120 and MAX; stops above the display rate " +
+                                "are hidden. The box accepts any whole number from $FRAME_RATE_MIN to " +
+                                "MAX. Lower values reduce rendering load.",
                         )
                     },
                 ) {
-                    Text(
-                        "Caps how often the dashboard redraws.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
                     FrameRateSlider(
                         current = frameRateFps,
                         maxFps = maxFps,
@@ -297,12 +286,6 @@ internal fun SettingsScreen(
                         )
                     },
                 ) {
-                    Text(
-                        "Caps how often the ECU is asked for data.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Spacer(Modifier.height(8.dp))
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -357,12 +340,6 @@ internal fun SettingsScreen(
                         }
                         return@authoringSection
                     }
-                    Text(
-                        "Bring your own provider and API key.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Spacer(Modifier.height(8.dp))
                     val currentProvider = authoringConfig.provider
                         .trim()
                         .lowercase()
@@ -420,24 +397,28 @@ internal fun SettingsScreen(
                             shrinkTowards = Alignment.Top,
                         ),
                     ) {
-                        OutlinedTextField(
-                            value = authoringConfig.baseUrl,
-                            onValueChange = {
-                                onAuthoringConfig(authoringConfig.copy(baseUrl = it))
-                            },
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(top = 8.dp),
-                            singleLine = true,
-                            shape = MaterialTheme.shapes.medium,
-                            label = { Text("Base URL") },
-                            supportingText = {
-                                Text(
-                                    "Required for OpenAI-compatible endpoints, e.g. " +
-                                        "https://api.deepseek.com/v1",
-                                )
-                            },
-                        )
+                        ) {
+                            LabelWithInfo(
+                                label = "Base URL",
+                                detail = "Required for OpenAI-compatible endpoints, e.g. " +
+                                    "https://api.deepseek.com/v1. Leave blank to use " +
+                                    "the provider's default for OpenAI, Anthropic and Google.",
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            OutlinedTextField(
+                                value = authoringConfig.baseUrl,
+                                onValueChange = {
+                                    onAuthoringConfig(authoringConfig.copy(baseUrl = it))
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                                singleLine = true,
+                                shape = MaterialTheme.shapes.medium,
+                            )
+                        }
                     }
                     Spacer(Modifier.height(8.dp))
                     val modelOptions = AuthoringSettingsLogic.modelOptions(
@@ -453,6 +434,11 @@ internal fun SettingsScreen(
                         animationSpec = tween(durationMillis = 180),
                         label = "modelArrowTint",
                     )
+                    LabelWithInfo(
+                        label = "Model",
+                        detail = modelHint(currentProvider),
+                    )
+                    Spacer(Modifier.height(4.dp))
                     Box(modifier = Modifier.fillMaxWidth()) {
                         OutlinedTextField(
                             value = authoringConfig.model,
@@ -462,8 +448,6 @@ internal fun SettingsScreen(
                             modifier = Modifier.fillMaxWidth(),
                             singleLine = true,
                             shape = MaterialTheme.shapes.medium,
-                            label = { Text("Model") },
-                            supportingText = { Text(modelHint(currentProvider)) },
                             trailingIcon = {
                                 IconButton(
                                     onClick = { modelMenuOpen = true },
@@ -605,6 +589,12 @@ internal fun SettingsScreen(
                         }
                     }
                     Spacer(Modifier.height(8.dp))
+                    LabelWithInfo(
+                        label = "API key",
+                        detail = "Stored encrypted (Android Keystore); never logged. " +
+                            "Optional for local OpenAI-compatible endpoints.",
+                    )
+                    Spacer(Modifier.height(4.dp))
                     OutlinedTextField(
                         value = authoringConfig.apiKey,
                         onValueChange = {
@@ -613,24 +603,12 @@ internal fun SettingsScreen(
                         modifier = Modifier.fillMaxWidth(),
                         singleLine = true,
                         shape = MaterialTheme.shapes.medium,
-                        label = { Text("API key") },
                         visualTransformation = PasswordVisualTransformation(),
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                        supportingText = {
-                            Text(
-                                if (currentProvider == LlmProviders.PROVIDER_COMPATIBLE) {
-                                    "Optional for local endpoints. Stored encrypted " +
-                                        "(Android Keystore); never logged."
-                                } else {
-                                    "Stored encrypted (Android Keystore); never logged."
-                                },
-                            )
-                        },
                     )
                     Spacer(Modifier.height(8.dp))
                     CapabilityToggle(
                         title = "Model accepts images",
-                        detail = "Attach reference photos to requests.",
                         hint = "Assert this model accepts image input; turn off if the endpoint " +
                             "rejects image content.",
                         checked = authoringConfig.supportsImages,
@@ -641,7 +619,6 @@ internal fun SettingsScreen(
                     Spacer(Modifier.height(6.dp))
                     CapabilityToggle(
                         title = "Show thinking",
-                        detail = "Display reasoning summaries in replies.",
                         hint = "Ask for reasoning summaries when the model supports them; turn off " +
                             "for endpoints that reject reasoning parameters.",
                         checked = authoringConfig.supportsThinking,
@@ -649,39 +626,6 @@ internal fun SettingsScreen(
                             onAuthoringConfig(authoringConfig.copy(supportsThinking = it))
                         },
                     )
-                    Spacer(Modifier.height(8.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            "Reasoning effort",
-                            style = MaterialTheme.typography.titleSmall,
-                        )
-                        InfoHint(
-                            title = "Reasoning effort",
-                            detail = "Auto leaves the effort unset so the provider uses the model's " +
-                                "default, and falls back when a model has no reasoning support. Low, " +
-                                "Medium and High are hints sent only when configured.",
-                        )
-                    }
-                    Spacer(Modifier.height(4.dp))
-                    val currentEffort = AuthoringSettingsLogic.normalizeEffort(
-                        authoringConfig.reasoningEffort,
-                    )
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                    ) {
-                        for (option in AuthoringSettingsLogic.reasoningOptions) {
-                            SettingsChip(
-                                label = option.label,
-                                selected = currentEffort == option.value,
-                                onClick = {
-                                    onAuthoringConfig(
-                                        authoringConfig.copy(reasoningEffort = option.value),
-                                    )
-                                },
-                            )
-                        }
-                    }
                 }
 
                 SettingsCard(
@@ -710,15 +654,6 @@ internal fun SettingsScreen(
                                     },
                                 )
                             }
-                            Text(
-                                if (dynamicSupported) {
-                                    "Use the system Material You palette."
-                                } else {
-                                    "Requires Android 12 or newer."
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
                         }
                         Spacer(Modifier.width(8.dp))
                         Switch(
@@ -737,11 +672,6 @@ internal fun SettingsScreen(
                                 "mode, full-screen overlays and every other screen follow the sensor.",
                         )
                     }
-                    Text(
-                        "Locks the dashboard viewer only.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
                     Spacer(Modifier.height(8.dp))
                     val currentOrientation = normalizeOrientationSetting(orientation)
                     FlowRow(
@@ -814,11 +744,6 @@ internal fun SettingsScreen(
                                         "palette badges permanently until it is turned back on.",
                                 )
                             }
-                            Text(
-                                "Flag channels missing from the active definition.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
                         }
                         Spacer(Modifier.width(8.dp))
                         Switch(
@@ -1036,20 +961,14 @@ internal fun SettingsScreen(
                         InfoHint(
                             title = "About Gyatt-O-Dash",
                             detail = "Imports .gdash bundles, tunes gauges and dashboards on the " +
-                                "phone, and authors new ones with AI; edits export back as a bundle.",
+                                "phone, and authors new ones with AI; edits export back as a bundle. " +
+                                "Never writes to the ECU.",
                         )
                     },
                 ) {
                     Text(
                         "Gyatt-O-Dash ${BuildConfig.VERSION_NAME}",
                         style = MaterialTheme.typography.titleMedium,
-                    )
-                    Spacer(Modifier.height(2.dp))
-                    Text(
-                        "Peer editor and author for LibreTune dashboard clusters. " +
-                            "Never writes to the ECU.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Spacer(Modifier.height(6.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1087,7 +1006,7 @@ private fun modelHint(provider: String): String = when (provider) {
     LlmProviders.PROVIDER_ANTHROPIC -> "Pick a model or type any Claude id"
     LlmProviders.PROVIDER_GOOGLE -> "Pick a model or type any Gemini id"
     LlmProviders.PROVIDER_COMPATIBLE -> "Type the endpoint's model id, e.g. deepseek-chat or llama3.1"
-    else -> ""
+    else -> "Pick a model or type any model id"
 }
 
 /**
@@ -1144,7 +1063,6 @@ private fun FetchMessageCard(text: String, isError: Boolean) {
 @Composable
 private fun CapabilityToggle(
     title: String,
-    detail: String,
     hint: String?,
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
@@ -1157,43 +1075,89 @@ private fun CapabilityToggle(
                     InfoHint(title = title, detail = hint)
                 }
             }
-            Text(
-                detail,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
         }
         Spacer(Modifier.width(8.dp))
         Switch(checked = checked, onCheckedChange = onCheckedChange)
     }
 }
 
-/** The cap, as a slider from the floor to the display's rate; the top is default. */
+/**
+ * The cap, as a continuous slider (no ticks) plus an editable numeric box.
+ * Dragging snaps the thumb and box to the nearest stop and commits the stop
+ * on release; a non-stop value keeps its thumb position until the next drag.
+ * The box commits on IME Done or focus loss and reverts invalid input.
+ */
 @Composable
 private fun FrameRateSlider(current: Int?, maxFps: Int, onFrameRate: (Int?) -> Unit) {
-    val stored = current?.coerceIn(FRAME_RATE_MIN, maxFps) ?: maxFps
-    // Dragging writes repeatedly; only the released value is committed, so a
-    // gesture cannot rewrite the settings file per pixel.
-    var draft by remember(current, maxFps) { mutableStateOf(stored.toFloat()) }
+    val displayed = frameRateDisplayed(current, maxFps)
+    // Dragging updates the draft every move; only the released value is
+    // written, so a gesture cannot rewrite the settings file per pixel.
+    var draft by remember(current, maxFps) { mutableStateOf(displayed.toFloat()) }
+    var text by remember(current, maxFps) { mutableStateOf(displayed.toString()) }
+    var hadFocus by remember { mutableStateOf(false) }
+    val focusManager = LocalFocusManager.current
 
-    Text(
-        if (current == null) "Display (${maxFps} fps)" else "$stored fps",
-        modifier = Modifier.padding(top = 8.dp),
-        style = MaterialTheme.typography.titleMedium,
-    )
-    Slider(
-        value = draft,
-        onValueChange = { draft = it },
-        onValueChangeFinished = {
-            val fps = draft.roundToInt().coerceIn(FRAME_RATE_MIN, maxFps)
-            // The top of the range *is* the display default, so no separate
-            // "default" control is needed to get back to it.
-            onFrameRate(if (fps >= maxFps) null else fps)
-        },
+    fun commitText() {
+        when (val result = commitFrameRateText(text, maxFps)) {
+            is FrameRateCommit.Save -> {
+                val shown = frameRateDisplayed(result.setting, maxFps)
+                draft = shown.toFloat()
+                text = shown.toString()
+                if (result.setting != current) onFrameRate(result.setting)
+            }
+            FrameRateCommit.Revert -> {
+                draft = displayed.toFloat()
+                text = displayed.toString()
+            }
+        }
+    }
+
+    Row(
         modifier = Modifier.fillMaxWidth(),
-        valueRange = FRAME_RATE_MIN.toFloat()..maxFps.toFloat(),
-        steps = (maxFps - FRAME_RATE_MIN - 1).coerceAtLeast(0),
-    )
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Slider(
+            value = draft,
+            onValueChange = { raw ->
+                val snapped = snapFrameRate(raw, maxFps)
+                draft = snapped.toFloat()
+                text = snapped.toString()
+            },
+            onValueChangeFinished = {
+                val snapped = snapFrameRate(draft, maxFps)
+                draft = snapped.toFloat()
+                text = snapped.toString()
+                onFrameRate(frameRateSettingFor(snapped, maxFps))
+            },
+            modifier = Modifier.weight(1f),
+            valueRange = FRAME_RATE_MIN.toFloat()..maxFps.toFloat(),
+            steps = 0,
+        )
+        Spacer(Modifier.width(12.dp))
+        OutlinedTextField(
+            value = text,
+            onValueChange = { text = it },
+            modifier = Modifier
+                .width(96.dp)
+                .onFocusChanged { state ->
+                    if (hadFocus && !state.isFocused) commitText()
+                    hadFocus = state.isFocused
+                },
+            singleLine = true,
+            shape = MaterialTheme.shapes.medium,
+            label = { Text("FPS") },
+            keyboardOptions = KeyboardOptions(
+                keyboardType = KeyboardType.Number,
+                imeAction = ImeAction.Done,
+            ),
+            keyboardActions = KeyboardActions(
+                onDone = {
+                    commitText()
+                    focusManager.clearFocus()
+                },
+            ),
+        )
+    }
 }
 
 /** One Material 3 tonal group card in [SettingsScreen], with an icon header. */
