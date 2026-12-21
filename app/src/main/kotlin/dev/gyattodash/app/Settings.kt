@@ -16,7 +16,7 @@ import java.io.File
  */
 @Serializable
 data class Settings(
-    /** `null` = the display's refresh rate; otherwise 30..that rate. */
+    /** `null` = the display's refresh rate; otherwise 24..that rate. */
     val frameRateFps: Int? = null,
     /** `null` = no artificial pacing; otherwise 1..20 Hz. */
     val pollHz: Int? = null,

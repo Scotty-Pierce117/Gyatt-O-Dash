@@ -961,7 +961,8 @@ internal fun SettingsScreen(
                         InfoHint(
                             title = "About Gyatt-O-Dash",
                             detail = "Imports .gdash bundles, tunes gauges and dashboards on the " +
-                                "phone, and authors new ones with AI; edits export back as a bundle.",
+                                "phone, and authors new ones with AI; edits export back as a bundle. " +
+                                "Never writes to the ECU.",
                         )
                     },
                 ) {
