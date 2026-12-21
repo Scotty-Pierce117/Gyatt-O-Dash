@@ -269,3 +269,44 @@ object AuthoringReadiness {
     fun firstUsableProfile(state: AuthoringProfilesState): AiProfile? =
         state.profiles.firstOrNull { isUsable(it) }
 }
+
+/**
+ * What a gated AI entry point (the Dashboards home AI icon and standalone
+ * [AuthoringActivity] launches) should do once the saved profiles are loaded
+ * (issue #171).
+ */
+sealed interface AuthoringEntryDecision {
+    /** Active profile is usable: open authoring normally. */
+    data object Open : AuthoringEntryDecision
+
+    /** Active profile is unusable but another is usable: switch to it, persist, then open. */
+    data class SelectFirstUsable(val profileId: String) : AuthoringEntryDecision
+
+    /** No saved profile is usable: show the **AI setup prompt** and write nothing. */
+    data object ShowSetupPrompt : AuthoringEntryDecision
+
+    companion object {
+        /** Decision over loaded saved profiles + active id. */
+        fun forState(state: AuthoringProfilesState): AuthoringEntryDecision {
+            val active = state.activeProfile ?: return ShowSetupPrompt
+            if (AuthoringReadiness.isUsable(active)) return Open
+            val usable = AuthoringReadiness.firstUsableProfile(state) ?: return ShowSetupPrompt
+            return SelectFirstUsable(usable.id)
+        }
+
+        /**
+         * Decision once the off-main profile read settles; null while it is
+         * still loading so callers defer the tap instead of showing a false
+         * prompt. Unavailable storage can offer no usable profile, so it opens
+         * the setup prompt (whose Settings page surfaces the retry).
+         */
+        fun whenLoaded(
+            profiles: AuthoringProfilesState?,
+            unavailable: Boolean,
+        ): AuthoringEntryDecision? = when {
+            profiles != null -> forState(profiles)
+            unavailable -> ShowSetupPrompt
+            else -> null
+        }
+    }
+}

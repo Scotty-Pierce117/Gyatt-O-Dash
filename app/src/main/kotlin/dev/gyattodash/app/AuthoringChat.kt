@@ -45,7 +45,14 @@ class AuthoringChat(
     private val configStore: AuthoringConfigStore,
     private val skillPrompt: String,
     private val transport: HttpTransport,
+    /**
+     * Active **authoring provider** captured at send time (issue #171). When
+     * set, a profile switch while the run is in flight or queued cannot
+     * redirect this run; null keeps the legacy store read.
+     */
+    private val configOverride: LlmProviderConfig? = null,
 ) {
+    private fun activeConfig(): LlmProviderConfig = configOverride ?: configStore.load()
     private val conversation = mutableListOf<LlmMessage>()
 
     /**
@@ -145,7 +152,7 @@ class AuthoringChat(
      * [sendStreaming].
      */
     fun send(userText: String): SendResult {
-        val config = configStore.load()
+        val config = activeConfig()
         val provider = when (val checked = providerFor(config)) {
             is ProviderCheck.Error -> return checked.result
             is ProviderCheck.Ok -> checked.provider
@@ -191,7 +198,7 @@ class AuthoringChat(
         options: StreamOptions = StreamOptions(),
         onEvent: (LlmStreamEvent) -> Unit = {},
     ): SendResult {
-        val config = configStore.load()
+        val config = activeConfig()
         val provider = when (val checked = providerFor(config)) {
             is ProviderCheck.Error -> return checked.result
             is ProviderCheck.Ok -> checked.provider

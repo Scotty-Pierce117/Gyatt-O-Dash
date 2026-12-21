@@ -177,6 +177,10 @@ internal fun SettingsScreen(
     /** The global Orientation setting (Spec #112): sensor | portrait | landscape. */
     orientation: String = ORIENTATION_SENSOR,
     onOrientation: (String) -> Unit = {},
+    /** External request to open the AI authoring page directly (issue #171). */
+    openAiAuthoringRequest: Boolean = false,
+    /** Called once [openAiAuthoringRequest] has opened the page so it clears. */
+    onAiAuthoringRequestConsumed: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
@@ -209,6 +213,14 @@ internal fun SettingsScreen(
     var clearingCrash by remember { mutableStateOf(false) }
     var diagMessage by remember { mutableStateOf<String?>(null) }
     var aiAuthoringOpen by rememberSaveable { mutableStateOf(false) }
+    // The setup prompt and standalone intent fallback open this subpage
+    // directly (issue #171); consume the one-shot request once it is applied.
+    LaunchedEffect(openAiAuthoringRequest) {
+        if (openAiAuthoringRequest) {
+            aiAuthoringOpen = true
+            onAiAuthoringRequestConsumed()
+        }
+    }
     LaunchedEffect(visible, resumed, refreshToken) {
         if (!visible || !resumed) return@LaunchedEffect
         val token = diagnosticsToken + 1

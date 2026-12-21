@@ -713,4 +713,50 @@ class AuthoringRunManagerTest {
         assertEquals("Oil Pressure Dial", candidate!!.prefillName)
         assertEquals(1, host.finished.size)
     }
+
+    @Test
+    fun `production chat sender uses the profile snapshot captured at send time`() {
+        val store = conversations()
+        val host = RecordingHost()
+        val manager = AuthoringRunManager(store, host, newId = ids())
+        val gauge = """
+            {
+              "schema_version": 2,
+              "id": "01J8DASHGAGE00000000000000",
+              "name": "Oil Pressure Dial",
+              "data": {
+                "channel": "oilPressure",
+                "range": {"min": 0, "max": 120}
+              },
+              "renderer": {"id": "analog-dial"}
+            }
+        """.trimIndent()
+        val content = kotlinx.serialization.json.JsonPrimitive(gauge).toString()
+        val sse = "data: {\"choices\":[{\"delta\":{\"content\":$content}}]}\n\n" +
+            "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n" +
+            "data: [DONE]\n\n"
+        val transport = FakeTransport { HttpResponse(200, sse) }
+        val storeConfig = FakeConfigStore(
+            LlmProviderConfig(
+                provider = "openai",
+                baseUrl = "",
+                apiKey = "store-key",
+                model = "store-model",
+            ),
+        )
+        val snapshot = LlmProviderConfig(
+            provider = "compatible",
+            baseUrl = "http://localhost:11434/v1",
+            apiKey = "",
+            model = "snap-model",
+        )
+        val sender = AuthoringChatTurnSender(storeConfig, "SKILL", transport, snapshot)
+        manager.start(request(token = 1, text = "Make a dial"), sender)
+        val done = completed(manager)
+        assertNotNull(done.completion?.candidateGauge)
+        val sent = transport.requests.single()
+        assertEquals("http://localhost:11434/v1/chat/completions", sent.url)
+        assertTrue(sent.body.contains("snap-model"))
+        assertEquals("store-model", storeConfig.config.model)
+    }
 }

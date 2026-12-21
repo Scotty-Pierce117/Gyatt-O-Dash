@@ -228,6 +228,8 @@ internal fun AuthoringHost(
                     onSaveSkill = onSaveSkill,
                     onShareSkill = onShareSkill,
                     onPasteDashboard = onPasteDashboard,
+                    authoringProfiles = authoringProfiles,
+                    onSelectProfile = { id -> authoringProfileActions.select(id) },
                     activeReplyConversationId = { runManager.activeConversationId() },
                     cancelReplyForDeletion = { id -> runManager.cancelForDeletion(id) },
                 )

@@ -245,6 +245,17 @@ object AuthoringAccept {
     }
 }
 
+/**
+ * Copy for the Material 3 **AI setup prompt** (issue #171): shown when a gated
+ * AI entry point opens while no saved **AI profile** is usable.
+ */
+object AuthoringSetupPrompt {
+    const val TITLE = "AI authoring isn't set up"
+    const val BODY = "Set up an AI profile in Settings → AI authoring."
+    const val OPEN = "Open AI authoring"
+    const val NOT_NOW = "Not now"
+}
+
 /** Model-dropdown and provider-aware reasoning-effort helpers for in-app authoring. */
 object AuthoringSettingsLogic {
 

@@ -258,6 +258,66 @@ class ShellLogicTest {
     }
 
     @Test
+    fun `ai screen overflow puts profiles in creation order above the authoring tools`() {
+        val state = AuthoringProfilesState(
+            profiles = listOf(
+                AiProfile(
+                    id = "p2",
+                    name = "Work",
+                    provider = "openai",
+                    apiKey = "k",
+                    model = "gpt-5-mini",
+                ),
+                AiProfile(
+                    id = "p1",
+                    name = "Local",
+                    provider = "compatible",
+                    baseUrl = "http://localhost:11434/v1",
+                    model = "llama3",
+                ),
+                AiProfile(
+                    id = "p3",
+                    name = "Draft",
+                    provider = "claude",
+                    model = "",
+                ),
+            ),
+            activeId = "p2",
+        )
+        val model = AuthoringTabModel.model(state)
+        assertEquals("Profile", model.profileHeader)
+        assertEquals(listOf("p2", "p1", "p3"), model.profiles.map { it.id })
+        assertEquals(listOf("Work", "Local", "Draft"), model.profiles.map { it.name })
+        assertEquals(
+            listOf(
+                "OpenAI · gpt-5-mini",
+                "OpenAI-compatible · llama3",
+                "Anthropic · Not configured",
+            ),
+            model.profiles.map { it.subtitle },
+        )
+        assertEquals(listOf(true, false, false), model.profiles.map { it.active })
+        assertEquals(
+            listOf(
+                AuthoringMenuAction.SaveSkill,
+                AuthoringMenuAction.ShareSkill,
+                AuthoringMenuAction.PasteDashboard,
+            ),
+            model.actions.map { it.action },
+        )
+        assertEquals(AuthoringTabModel.items(), model.actions)
+
+        // The active marker follows the active id, not the first row.
+        val switched = AuthoringTabModel.model(state.copy(activeId = "p1"))
+        assertEquals(listOf(false, true, false), switched.profiles.map { it.active })
+
+        // While profiles are loading the authoring tools stay available.
+        val loading = AuthoringTabModel.model(null)
+        assertTrue(loading.profiles.isEmpty())
+        assertEquals(AuthoringTabModel.items(), loading.actions)
+    }
+
+    @Test
     fun `launch refresh loads unconditionally once ready while returns require a visible list`() {
         assertFalse(LibraryRefreshPolicy.shouldLoadInitial(storeReady = false, libraryLoaded = false))
         assertTrue(LibraryRefreshPolicy.shouldLoadInitial(storeReady = true, libraryLoaded = false))

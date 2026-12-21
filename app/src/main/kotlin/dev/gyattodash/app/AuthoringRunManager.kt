@@ -2,6 +2,7 @@ package dev.gyattodash.app
 
 import dev.gyattodash.decoder.HttpTransport
 import dev.gyattodash.decoder.LlmMessage
+import dev.gyattodash.decoder.LlmProviderConfig
 import dev.gyattodash.decoder.LlmStreamEvent
 import dev.gyattodash.decoder.StreamCancellation
 import java.util.UUID
@@ -80,6 +81,8 @@ internal class AuthoringChatTurnSender(
     private val configStore: AuthoringConfigStore,
     private val skillPrompt: String,
     private val transport: HttpTransport,
+    /** Active profile config captured at send time; null keeps the store read. */
+    private val configSnapshot: LlmProviderConfig? = null,
 ) : AuthoringTurnSender {
     override fun send(
         history: List<LlmMessage>,
@@ -91,6 +94,7 @@ internal class AuthoringChatTurnSender(
             configStore = configStore,
             skillPrompt = skillPrompt,
             transport = transport,
+            configOverride = configSnapshot,
         )
         chat.setHistory(history)
         return chat.sendStreaming(userText, options, onEvent)

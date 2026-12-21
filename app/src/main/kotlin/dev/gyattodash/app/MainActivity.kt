@@ -91,6 +91,9 @@ class MainActivity : ComponentActivity() {
     /** A Settings → Definitions request from a standalone authoring prompt. */
     private val openDefinitionsRequest = mutableStateOf(false)
 
+    /** A Settings → AI authoring page request (setup prompt or standalone window, #171). */
+    private val openAiAuthoringRequest = mutableStateOf(false)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableGyattEdgeToEdge()
@@ -105,6 +108,10 @@ class MainActivity : ComponentActivity() {
         if (intent?.getBooleanExtra(EXTRA_OPEN_DEFINITIONS, false) == true) {
             openDefinitionsRequest.value = true
             intent.removeExtra(EXTRA_OPEN_DEFINITIONS)
+        }
+        if (intent?.getBooleanExtra(EXTRA_OPEN_AI_AUTHORING, false) == true) {
+            openAiAuthoringRequest.value = true
+            intent.removeExtra(EXTRA_OPEN_AI_AUTHORING)
         }
         // Crash-sweep maintenance, migrations and bundled seeding all run on
         // Dispatchers.IO in prepareLibrary before entries/definitions load;
@@ -162,6 +169,7 @@ class MainActivity : ComponentActivity() {
                     openPasteRequest = openPasteRequest,
                     openEntryRequest = openEntryRequest,
                     openDefinitionsRequest = openDefinitionsRequest,
+                    openAiAuthoringRequest = openAiAuthoringRequest,
                 )
             }
         }
@@ -182,12 +190,17 @@ class MainActivity : ComponentActivity() {
             openDefinitionsRequest.value = true
             intent.removeExtra(EXTRA_OPEN_DEFINITIONS)
         }
+        if (intent.getBooleanExtra(EXTRA_OPEN_AI_AUTHORING, false)) {
+            openAiAuthoringRequest.value = true
+            intent.removeExtra(EXTRA_OPEN_AI_AUTHORING)
+        }
     }
 
     companion object {
         private const val EXTRA_OPEN_PASTE = "dev.gyattodash.app.OPEN_PASTE_DASHBOARD"
         private const val EXTRA_OPEN_DASHBOARD = "dev.gyattodash.app.OPEN_DASHBOARD"
         private const val EXTRA_OPEN_DEFINITIONS = "dev.gyattodash.app.OPEN_DEFINITIONS"
+        internal const val EXTRA_OPEN_AI_AUTHORING = "dev.gyattodash.app.OPEN_AI_AUTHORING"
 
         /** Opens MainActivity directly on the full-screen Paste dashboard JSON flow. */
         fun pasteIntent(context: Context): Intent = Intent(context, MainActivity::class.java).apply {
@@ -207,6 +220,13 @@ class MainActivity : ComponentActivity() {
             Intent(context, MainActivity::class.java).apply {
                 addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
                 putExtra(EXTRA_OPEN_DEFINITIONS, true)
+            }
+
+        /** Opens MainActivity on Settings → AI authoring page (issue #171). */
+        fun aiAuthoringIntent(context: Context): Intent =
+            Intent(context, MainActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                putExtra(EXTRA_OPEN_AI_AUTHORING, true)
             }
     }
 }
@@ -445,6 +465,7 @@ internal fun App(
     openPasteRequest: MutableState<Boolean> = remember { mutableStateOf(false) },
     openEntryRequest: MutableState<String?> = remember { mutableStateOf(null) },
     openDefinitionsRequest: MutableState<Boolean> = remember { mutableStateOf(false) },
+    openAiAuthoringRequest: MutableState<Boolean> = remember { mutableStateOf(false) },
     definitionFetcher: DefinitionFetcher = remember { UrlConnectionDefinitionFetcher() },
 ) {
     // The index and thumbnails are read off the main thread (issue #107);
@@ -479,6 +500,13 @@ internal fun App(
     val tabDirection = tabTransitionDirection(lastTab, selectedTab)
     SideEffect { lastTab = selectedTab }
     var aiVisited by rememberSaveable { mutableStateOf(false) }
+    // AI entry gating (issue #171): a tap while profiles are still loading is
+    // deferred here; once loaded the decision opens, auto-selects or prompts.
+    var pendingAiOpen by rememberSaveable { mutableStateOf(false) }
+    var aiSetupPromptOpen by rememberSaveable { mutableStateOf(false) }
+    // Set when an external AI-authoring request must reveal Settings after an
+    // open dashboard finishes its normal close fade (issue #171).
+    var openAiAuthoringAfterDashboard by remember { mutableStateOf(false) }
     var newDashboardOpen by rememberSaveable { mutableStateOf(false) }
     var speedDialOpen by rememberSaveable { mutableStateOf(false) }
     var authoringFullScreen by remember { mutableStateOf(false) }
@@ -681,6 +709,56 @@ internal fun App(
             definitionsOpen = true
             openDefinitionsRequest.value = false
         }
+    }
+    // An external open-AI-authoring request (setup prompt primary action or
+    // standalone AuthoringActivity redirect) switches to Settings; SettingsScreen
+    // consumes the request into its AI authoring page state (#171).
+    LaunchedEffect(openAiAuthoringRequest.value) {
+        if (openAiAuthoringRequest.value) {
+            // Settings is a shell tab behind full-screen surfaces; dismiss any
+            // paste/staged/definitions overlay and close an open dashboard
+            // through its normal fade before revealing the Settings tab.
+            if (openId != null || closingId != null) {
+                openAiAuthoringAfterDashboard = true
+                if (closingId == null && openId != null) closingId = openId
+            } else {
+                selectedTab = AppTab.Settings
+            }
+            staged = null
+            pasteOpen = false
+            definitionsOpen = false
+        }
+    }
+    LaunchedEffect(openId, closingId, openAiAuthoringAfterDashboard) {
+        if (openAiAuthoringAfterDashboard && openId == null && closingId == null) {
+            openAiAuthoringAfterDashboard = false
+            selectedTab = AppTab.Settings
+        }
+    }
+    fun openAiTab() {
+        // Compose AI in the same frame as the switch so its first visit enters
+        // with the shared-axis motion.
+        if (selectedTab != AppTab.AI) aiVisited = true
+        selectedTab = AppTab.AI
+    }
+    fun applyAiEntryDecision(decision: AuthoringEntryDecision) {
+        when (decision) {
+            AuthoringEntryDecision.Open -> openAiTab()
+            is AuthoringEntryDecision.SelectFirstUsable -> {
+                authoringProfileActions.select(decision.profileId)
+                openAiTab()
+            }
+            AuthoringEntryDecision.ShowSetupPrompt -> aiSetupPromptOpen = true
+        }
+    }
+    LaunchedEffect(pendingAiOpen, authoringProfiles, authoringProfilesUnavailable) {
+        if (!pendingAiOpen) return@LaunchedEffect
+        val decision = AuthoringEntryDecision.whenLoaded(
+            profiles = authoringProfiles,
+            unavailable = authoringProfilesUnavailable,
+        ) ?: return@LaunchedEffect
+        pendingAiOpen = false
+        applyAiEntryDecision(decision)
     }
     LaunchedEffect(openEntryRequest.value, storeReady) {
         if (!storeReady) return@LaunchedEffect
@@ -1261,10 +1339,17 @@ internal fun App(
                         },
                         onOpenDefinitions = { if (storeReady) definitionsOpen = true },
                         onOpenAi = {
-                            // Compose AI in the same frame as the switch so its
-                            // first visit enters with the shared-axis motion.
-                            if (selectedTab != AppTab.AI) aiVisited = true
-                            selectedTab = AppTab.AI
+                            // Gate every fresh AI entry on profile readiness
+                            // (issue #171); defer while the profile read loads.
+                            val decision = AuthoringEntryDecision.whenLoaded(
+                                profiles = authoringProfiles,
+                                unavailable = authoringProfilesUnavailable,
+                            )
+                            if (decision == null) {
+                                pendingAiOpen = true
+                            } else {
+                                applyAiEntryDecision(decision)
+                            }
                         },
                         onOpenSettings = { selectedTab = AppTab.Settings },
                         onOpen = { entry ->
@@ -1444,6 +1529,8 @@ internal fun App(
                             !authoringFullScreen,
                         definitionsEnabled = storeReady,
                         onOpenDefinitions = { if (storeReady) definitionsOpen = true },
+                        openAiAuthoringRequest = openAiAuthoringRequest.value,
+                        onAiAuthoringRequestConsumed = { openAiAuthoringRequest.value = false },
                         activeDefinitionSignature = activeDefinition?.signature,
                         unmappedWarningsEnabled = settings.unmappedWarningsEnabled,
                         onUnmappedWarnings = {
@@ -1707,6 +1794,16 @@ internal fun App(
             entryName = notice.entryName,
             summary = notice.summary,
             onDismiss = { conversionNotice = null },
+        )
+    }
+
+    if (aiSetupPromptOpen) {
+        AuthoringSetupPromptDialog(
+            onOpenAiAuthoring = {
+                aiSetupPromptOpen = false
+                openAiAuthoringRequest.value = true
+            },
+            onDismiss = { aiSetupPromptOpen = false },
         )
     }
 

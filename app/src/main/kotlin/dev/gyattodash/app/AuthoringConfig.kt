@@ -1,16 +1,19 @@
 package dev.gyattodash.app
 
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import dev.gyattodash.decoder.LlmProviderConfig
+import java.util.concurrent.Executors
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
@@ -77,31 +80,87 @@ internal class AuthoringConfigBinding(
 )
 
 /**
+ * Serializes every AI config read and write across hosts (the shell AI screen,
+ * Settings and standalone `AuthoringActivity`) on one FIFO worker: a profile
+ * switch persisted in a standalone window lands before the shell's resume
+ * refresh reads storage, and a save is never cancelled when a composition
+ * leaves (issue #171).
+ */
+internal object AuthoringConfigPersistence {
+    private val dispatcher = Executors
+        .newSingleThreadExecutor { runnable ->
+            Thread(runnable, "authoring-config").apply { isDaemon = true }
+        }
+        .asCoroutineDispatcher()
+    private val scope = CoroutineScope(SupervisorJob() + dispatcher)
+
+    fun submit(block: () -> Unit) {
+        scope.launch { runCatching(block) }
+    }
+
+    suspend fun <T> onWorker(block: () -> T): T = withContext(dispatcher) { block() }
+}
+
+/**
+ * Pure load/edit ordering guard (issue #171): only the newest load may publish,
+ * and a load that started before a local edit must not overwrite that newer
+ * in-memory state (the edit's queued save wins instead).
+ */
+internal class AuthoringConfigLoadGate {
+    private var loads: Long = 0L
+    private var edits: Long = 0L
+
+    fun recordEdit() {
+        edits += 1
+    }
+
+    fun beginLoad(): Pair<Long, Long> {
+        loads += 1
+        return loads to edits
+    }
+
+    fun invalidateLoads() {
+        loads += 1
+    }
+
+    fun shouldPublish(loadToken: Long, editsAtRequest: Long): Boolean =
+        loadToken == loads && editsAtRequest == edits
+}
+
+private suspend fun readAuthoringProfilesOutcome(store: AuthoringConfigStore): AuthoringProfilesLoad =
+    try {
+        AuthoringConfigPersistence.onWorker { store.loadProfilesOutcome() }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        // A broken Keystore/preferences file must not leave Settings dead
+        // or editable: report unreadable storage without writing anything.
+        AuthoringProfilesLoad.Unavailable("Stored AI settings could not be read.")
+    }
+
+/**
  * Loads the Keystore-backed authoring profile state off the main thread (issue
  * #107, profiles #170). [AuthoringConfigBinding.config] and
  * [AuthoringConfigBinding.profiles] are null until that first read completes
  * so Settings never renders or saves blanks over stored data; once loaded
- * healthy, edits and profile mutations are applied in order on
- * Dispatchers.IO. An unreadable/corrupt store keeps both null and sets
+ * healthy, edits and profile mutations are applied in order on the shared
+ * config worker. An unreadable/corrupt store keeps both null and sets
  * [AuthoringConfigBinding.unavailable] so the UI shows an error state and
  * ignores edits until a healthy reload.
+ *
+ * Returning to a host (e.g. the shell after a standalone [AuthoringActivity]
+ * profile switch) silently re-reads storage behind any pending saves, and a
+ * stale read can never overwrite a newer local edit (issue #171).
  */
 @Composable
 internal fun rememberAuthoringConfig(store: AuthoringConfigStore): AuthoringConfigBinding {
     var profiles by remember(store) { mutableStateOf<AuthoringProfilesState?>(null) }
     var unavailable by remember(store) { mutableStateOf(false) }
     var reloadToken by remember(store) { mutableStateOf(0) }
-    val saves = remember(store) { Channel<AuthoringProfilesState>(Channel.UNLIMITED) }
-    LaunchedEffect(store, reloadToken) {
-        val outcome = try {
-            withContext(Dispatchers.IO) { store.loadProfilesOutcome() }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            // A broken Keystore/preferences file must not leave Settings dead
-            // or editable: report unreadable storage without writing anything.
-            AuthoringProfilesLoad.Unavailable("Stored AI settings could not be read.")
-        }
+    var refreshToken by remember(store) { mutableStateOf(0) }
+    val gate = remember(store) { AuthoringConfigLoadGate() }
+
+    fun publish(outcome: AuthoringProfilesLoad) {
         when (outcome) {
             is AuthoringProfilesLoad.Healthy -> {
                 profiles = outcome.state
@@ -113,20 +172,30 @@ internal fun rememberAuthoringConfig(store: AuthoringConfigStore): AuthoringConf
             }
         }
     }
-    LaunchedEffect(store) {
-        withContext(Dispatchers.IO) {
-            for (next in saves) {
-                runCatching { store.saveProfiles(next) }
-            }
-        }
+
+    LaunchedEffect(store, reloadToken) {
+        val (token, editsAtRequest) = gate.beginLoad()
+        val outcome = readAuthoringProfilesOutcome(store)
+        if (gate.shouldPublish(token, editsAtRequest)) publish(outcome)
     }
-    DisposableEffect(store) {
-        onDispose { saves.close() }
+    LaunchedEffect(store, refreshToken) {
+        if (refreshToken == 0) return@LaunchedEffect
+        val (token, editsAtRequest) = gate.beginLoad()
+        val outcome = readAuthoringProfilesOutcome(store)
+        if (gate.shouldPublish(token, editsAtRequest)) publish(outcome)
     }
+
+    val refresh: () -> Unit = { refreshToken += 1 }
+    LifecycleResumeEffect(store) {
+        refresh()
+        onPauseOrDispose { }
+    }
+
     fun apply(next: AuthoringProfilesState) {
         if (profiles != null && !unavailable) {
             profiles = next
-            saves.trySend(next)
+            gate.recordEdit()
+            AuthoringConfigPersistence.submit { store.saveProfiles(next) }
         }
     }
     val update: (LlmProviderConfig) -> Unit = { next ->
@@ -136,7 +205,9 @@ internal fun rememberAuthoringConfig(store: AuthoringConfigStore): AuthoringConf
     }
     val reload: () -> Unit = {
         // Show the loading state while the retry read runs; the effect below
-        // resolves to Healthy or back to Unavailable.
+        // resolves to Healthy or back to Unavailable. Invalidate in-flight
+        // reads now so a late refresh cannot flash stale profiles first.
+        gate.invalidateLoads()
         profiles = null
         unavailable = false
         reloadToken += 1

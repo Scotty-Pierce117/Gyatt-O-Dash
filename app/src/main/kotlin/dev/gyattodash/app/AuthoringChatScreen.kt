@@ -901,6 +901,9 @@ internal fun AuthoringChatScreen(
                 configStore = configStore,
                 skillPrompt = skillPrompt,
                 transport = transport,
+                // Capture the active profile at send so a later switch (or in-
+                // flight menu tap) cannot redirect this run (#171).
+                configSnapshot = authoringConfig,
             ),
         )
         if (started is AuthoringRunStart.Busy) {
@@ -1084,25 +1087,15 @@ internal fun AuthoringChatScreen(
                                     contentDescription = "Authoring actions",
                                 )
                             }
-                            DropdownMenu(
+                            AuthoringActionsMenu(
                                 expanded = chatMenuOpen,
                                 onDismissRequest = { chatMenuOpen = false },
-                            ) {
-                                AuthoringTabModel.items().forEach { item ->
-                                    DropdownMenuItem(
-                                        text = { Text(item.label) },
-                                        leadingIcon = { AuthoringMenuIcon(item.action) },
-                                        onClick = {
-                                            chatMenuOpen = false
-                                            when (item.action) {
-                                                AuthoringMenuAction.SaveSkill -> onSaveSkill()
-                                                AuthoringMenuAction.ShareSkill -> onShareSkill()
-                                                AuthoringMenuAction.PasteDashboard -> onPasteDashboard()
-                                            }
-                                        },
-                                    )
-                                }
-                            }
+                                authoringProfiles = authoringProfiles,
+                                onSelectProfile = { id -> authoringProfileActions.select(id) },
+                                onSaveSkill = onSaveSkill,
+                                onShareSkill = onShareSkill,
+                                onPasteDashboard = onPasteDashboard,
+                            )
                         },
                         colors = TopAppBarDefaults.topAppBarColors(
                             containerColor = MaterialTheme.colorScheme.surface,

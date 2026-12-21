@@ -6,6 +6,7 @@ import android.content.Intent
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -144,7 +145,46 @@ class AuthoringActivity : ComponentActivity() {
                 androidx.compose.runtime.LaunchedEffect(settings.dynamicColor) {
                     applyGyattWindowBackground(settings.dynamicColor)
                 }
-                AuthoringHost(
+                val entryDecision = AuthoringEntryDecision.whenLoaded(
+                    profiles = configBinding.profiles,
+                    unavailable = configBinding.unavailable,
+                )
+                when (entryDecision) {
+                    null -> AuthoringSkillLoading()
+                    is AuthoringEntryDecision.SelectFirstUsable -> {
+                        LaunchedEffect(entryDecision.profileId) {
+                            configBinding.profileActions.select(entryDecision.profileId)
+                        }
+                        AuthoringSkillLoading()
+                    }
+                    AuthoringEntryDecision.ShowSetupPrompt -> {
+                        val closeCancelled = {
+                            setResult(Activity.RESULT_CANCELED)
+                            finish()
+                        }
+                        BackHandler { closeCancelled() }
+                        Surface(
+                            modifier = Modifier.fillMaxSize(),
+                            color = MaterialTheme.colorScheme.background,
+                        ) {
+                            AuthoringSetupPromptDialog(
+                                onOpenAiAuthoring = {
+                                    runCatching {
+                                        startActivity(MainActivity.aiAuthoringIntent(context))
+                                    }.onFailure {
+                                        Toast.makeText(
+                                            context,
+                                            "There is no settings screen to open: ${it.message}",
+                                            Toast.LENGTH_SHORT,
+                                        ).show()
+                                    }
+                                    closeCancelled()
+                                },
+                                onDismiss = closeCancelled,
+                            )
+                        }
+                    }
+                    AuthoringEntryDecision.Open -> AuthoringHost(
                     state = hostState,
                     settings = settings,
                     onSettings = { next ->
@@ -249,7 +289,8 @@ class AuthoringActivity : ComponentActivity() {
                         )
                         finish()
                     },
-                )
+                    )
+                }
             }
         }
     }

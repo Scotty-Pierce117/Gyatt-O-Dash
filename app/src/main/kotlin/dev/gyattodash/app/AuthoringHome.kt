@@ -296,6 +296,10 @@ internal fun AuthoringHomeScreen(
     onSaveSkill: () -> Unit,
     onShareSkill: () -> Unit,
     onPasteDashboard: () -> Unit,
+    /** Saved AI profiles for the Authoring actions Profile section (#171). */
+    authoringProfiles: AuthoringProfilesState? = null,
+    /** Switches the active AI profile immediately and persists it (#171). */
+    onSelectProfile: (String) -> Unit = {},
     /** The conversation whose AI reply is currently running, if any (#158). */
     activeReplyConversationId: () -> String? = { null },
     /** Cancels the running reply because its conversation is being deleted (#158). */
@@ -461,25 +465,15 @@ internal fun AuthoringHomeScreen(
                     IconButton(onClick = { menuOpen = true }) {
                         Icon(Icons.Filled.MoreVert, contentDescription = "Authoring actions")
                     }
-                    DropdownMenu(
+                    AuthoringActionsMenu(
                         expanded = menuOpen,
                         onDismissRequest = { menuOpen = false },
-                    ) {
-                        AuthoringTabModel.items().forEach { item ->
-                            DropdownMenuItem(
-                                text = { Text(item.label) },
-                                leadingIcon = { AuthoringMenuIcon(item.action) },
-                                onClick = {
-                                    menuOpen = false
-                                    when (item.action) {
-                                        AuthoringMenuAction.SaveSkill -> onSaveSkill()
-                                        AuthoringMenuAction.ShareSkill -> onShareSkill()
-                                        AuthoringMenuAction.PasteDashboard -> onPasteDashboard()
-                                    }
-                                },
-                            )
-                        }
-                    }
+                        authoringProfiles = authoringProfiles,
+                        onSelectProfile = onSelectProfile,
+                        onSaveSkill = onSaveSkill,
+                        onShareSkill = onShareSkill,
+                        onPasteDashboard = onPasteDashboard,
+                    )
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = MaterialTheme.colorScheme.surface,

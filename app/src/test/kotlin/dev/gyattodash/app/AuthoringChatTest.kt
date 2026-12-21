@@ -122,6 +122,26 @@ class AuthoringChatTest {
     }
 
     @Test
+    fun `captured config snapshot wins over a later store change`() {
+        val store = configuredStore(provider = "openai", apiKey = "k", model = "gpt-4o")
+        val snapshot = LlmProviderConfig(
+            provider = "compatible",
+            baseUrl = "http://localhost:11434/v1",
+            apiKey = "",
+            model = "llama3.1",
+        )
+        val transport = FakeTransport { chatReply(validGauge) }
+        val chat = AuthoringChat(store, skill, transport, configOverride = snapshot)
+        // Switching the active profile after the send must not change the run.
+        store.config = configuredStore(provider = "openai", apiKey = "other", model = "gpt-5").config
+        expect(chat.send("Make a dial"), AuthoringChat.SendResult.Candidate::class.java)
+        val request = transport.requests.single()
+        assertEquals("http://localhost:11434/v1/chat/completions", request.url)
+        val body = Json.parseToJsonElement(request.body).jsonObject
+        assertEquals("llama3.1", body["model"]!!.jsonPrimitive.content)
+    }
+
+    @Test
     fun `sends the skill as the system prompt and returns a validated candidate without writing`() {
         val store = configuredStore()
         val transport = FakeTransport { chatReply("Here you go:\n```json\n$validGauge\n```\nEnjoy!") }

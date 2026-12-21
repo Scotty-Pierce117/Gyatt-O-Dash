@@ -243,12 +243,30 @@ enum class AuthoringMenuAction { SaveSkill, ShareSkill, PasteDashboard }
 
 data class AuthoringMenuItem(val action: AuthoringMenuAction, val label: String)
 
+/** One saved AI profile row in the AI screen/chat overflow's Profile section (#171). */
+data class AuthoringProfileMenuItem(
+    val id: String,
+    val name: String,
+    val subtitle: String,
+    val active: Boolean,
+)
+
+/** The Authoring actions menu: Profile section first, then the existing tools (#171). */
+data class AuthoringMenuModel(
+    val profileHeader: String,
+    val profiles: List<AuthoringProfileMenuItem>,
+    val actions: List<AuthoringMenuItem>,
+)
+
 /**
  * The AI screen overflow owns the authoring tools that used to live in the
  * Library Author dialog: export the skill (Files or share) and paste a
- * dashboard JSON.
+ * dashboard JSON. Since #171 it opens with the saved **AI profiles** in
+ * creation order (checkmark on the active one), then a divider and these tools.
  */
 object AuthoringTabModel {
+    const val PROFILE_HEADER = "Profile"
+
     val overflowItems: List<AuthoringMenuItem> = listOf(
         AuthoringMenuItem(AuthoringMenuAction.SaveSkill, "Save skill to Files…"),
         AuthoringMenuItem(AuthoringMenuAction.ShareSkill, "Share skill…"),
@@ -256,6 +274,25 @@ object AuthoringTabModel {
     )
 
     fun items(): List<AuthoringMenuItem> = overflowItems
+
+    fun profileItems(state: AuthoringProfilesState?): List<AuthoringProfileMenuItem> {
+        if (state == null) return emptyList()
+        val activeId = state.activeProfile?.id
+        return state.profiles.map { profile ->
+            AuthoringProfileMenuItem(
+                id = profile.id,
+                name = profile.name,
+                subtitle = AuthoringSettingsLogic.profileSubtitle(profile),
+                active = profile.id == activeId,
+            )
+        }
+    }
+
+    fun model(state: AuthoringProfilesState?): AuthoringMenuModel = AuthoringMenuModel(
+        profileHeader = PROFILE_HEADER,
+        profiles = profileItems(state),
+        actions = items(),
+    )
 }
 
 /** Where Back goes while the AI screen is showing: chat → AI home, home → Dashboards home. */
