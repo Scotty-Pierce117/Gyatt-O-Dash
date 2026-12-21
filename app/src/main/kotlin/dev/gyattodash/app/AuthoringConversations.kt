@@ -502,9 +502,8 @@ class AuthoringConversations internal constructor(
     fun purgeDeleted(token: String): Boolean {
         if (!ID_PATTERN.matches(token)) return false
         val slot = trashSlot(token)
-        val existed = slot.exists()
-        if (existed) slot.deleteRecursively()
-        return existed
+        if (!slot.exists()) return false
+        return runCatching { slot.deleteRecursively() }.getOrDefault(false)
     }
 
     /**
