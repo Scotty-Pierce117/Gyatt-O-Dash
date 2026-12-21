@@ -423,8 +423,20 @@ The user's configured LLM endpoint for **in-app authoring**: OpenAI, Anthropic, 
 _Avoid_: AI account, built-in bot, API key setting
 
 **AI authoring page**:
-The Settings subpage, reached from the compact AI authoring row and closed with Back, that holds the **authoring provider** controls (provider, base URL, model, API key and capability toggles). It is separate from the **AI screen**, which hosts **in-app authoring** chats.
+The Settings subpage, reached from the compact AI authoring row and closed with Back, that holds the **AI profile** dropdown (with Save as new, Rename, Delete and Test) and the **authoring provider** controls (provider, base URL, model, API key and capability toggles). It is separate from the **AI screen**, which hosts **in-app authoring** chats.
 _Avoid_: AI settings tab, provider sheet, authoring config screen
+
+**AI profile**:
+One saved **authoring provider** setup: a unique editable name plus provider, base URL, model, API key and capability toggles (Model accepts images, Show thinking). The active **AI profile** supplies the authoring provider for every **in-app authoring** chat; **reasoning effort** is not part of a profile and stays the app-wide chat choice. Profiles persist on-device, cannot share a name, and the last one cannot be deleted.
+_Avoid_: AI account, provider preset, connection, config slot
+
+**AI setup prompt**:
+The Material 3 dialog shown when an AI entry point opens while no saved **AI profile** is usable: Open AI authoring goes to the **AI authoring page** in Settings (closing a standalone authoring window) and Not now returns to the caller. If any profile is usable, the first usable one becomes active instead and the prompt is not shown.
+_Avoid_: onboarding popup, setup wizard, paywall
+
+**Connection test**:
+The Test action beside the **AI profile** dropdown that sends a minimal prompt through the streaming **authoring provider** path with **reasoning effort** off and reports Connected with latency or a scrubbed failure. It uses the active profile's on-screen values, never touches conversations or history, and consumes a few tokens on success.
+_Avoid_: ping, health check, key check
 
 **Base URL catalogue**:
 The on-demand list of provider names and base URLs fetched from `https://models.dev/api.json` by the **AI authoring page**'s **Fetch base URLs** action and shown in a searchable picker. Picking an entry maps its protocol to the matching **authoring provider** (Anthropic-protocol entries to Anthropic, the rest to OpenAI-compatible) and fills that provider's base URL; the catalogue is not stored configuration.
