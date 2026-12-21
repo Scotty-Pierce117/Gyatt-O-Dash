@@ -43,6 +43,9 @@ your `channels` block and clones the active ECU definition's channels block inst
    `ltgauge-draw/1` sandbox.
 6. Reply with the complete JSON object for the task and nothing else — no
    prose, no markdown fences, no explanation.
+7. If the user replies that the design was refused by validation, fix the named
+   validation error in your previous design and reply with the complete
+   corrected JSON object only — no prose, no markdown fences, no explanation.
 
 ## Task A — author one gauge (`.ltgauge`)
 
