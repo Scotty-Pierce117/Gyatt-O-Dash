@@ -654,6 +654,20 @@ class LlmStreamingTest {
         assertEquals("https://api.anthropic.com/v1/models", anthropic.requests.single().url)
         assertEquals("ant-key", anthropic.requests.single().headers["x-api-key"])
 
+        val anthropicV1 = FakeTransport { HttpResponse(200, """{"data":[{"id":"claude"}]}""") }
+        LlmModels.fetch(
+            LlmProviderConfig(
+                provider = "anthropic",
+                baseUrl = "https://api.minimax.io/anthropic/v1/",
+                apiKey = "k",
+            ),
+            anthropicV1,
+        )
+        assertEquals(
+            "https://api.minimax.io/anthropic/v1/models",
+            anthropicV1.requests.single().url,
+        )
+
         val google = FakeTransport {
             HttpResponse(
                 200,
@@ -671,6 +685,22 @@ class LlmStreamingTest {
         assertEquals(
             "https://generativelanguage.googleapis.com/v1beta/models?key=g-key",
             google.requests.single().url,
+        )
+
+        val googleV1Beta = FakeTransport {
+            HttpResponse(200, """{"models":[{"name":"models/gemini-2.5-flash"}]}""")
+        }
+        LlmModels.fetch(
+            LlmProviderConfig(
+                provider = "google",
+                baseUrl = "https://proxy.example/v1beta/",
+                apiKey = "g-key",
+            ),
+            googleV1Beta,
+        )
+        assertEquals(
+            "https://proxy.example/v1beta/models?key=g-key",
+            googleV1Beta.requests.single().url,
         )
 
         val compatible = FakeTransport {

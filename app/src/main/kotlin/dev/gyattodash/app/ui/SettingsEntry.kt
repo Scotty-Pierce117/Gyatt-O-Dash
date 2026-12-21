@@ -3,6 +3,7 @@ package dev.gyattodash.app
 import android.content.Context
 import android.os.Build
 import android.view.WindowManager
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
@@ -34,12 +35,15 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -54,6 +58,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -65,6 +70,7 @@ import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -76,6 +82,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -83,6 +90,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -100,8 +108,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.gyattodash.app.ui.InfoHint
+import dev.gyattodash.decoder.LlmBaseUrlEntry
+import dev.gyattodash.decoder.LlmBaseUrls
+import dev.gyattodash.decoder.LlmBaseUrlsResult
 import dev.gyattodash.decoder.LlmModelsResult
 import dev.gyattodash.decoder.LlmProviderConfig
 import dev.gyattodash.decoder.LlmProviders
@@ -185,6 +197,7 @@ internal fun SettingsScreen(
     var diagnosticsToken by remember { mutableStateOf(0) }
     var clearingCrash by remember { mutableStateOf(false) }
     var diagMessage by remember { mutableStateOf<String?>(null) }
+    var aiAuthoringOpen by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(visible, resumed, refreshToken) {
         if (!visible || !resumed) return@LaunchedEffect
         val token = diagnosticsToken + 1
@@ -205,6 +218,14 @@ internal fun SettingsScreen(
         color = MaterialTheme.colorScheme.surface,
         contentColor = MaterialTheme.colorScheme.onSurface,
     ) {
+        if (aiAuthoringOpen) {
+            AiAuthoringPage(
+                authoringConfig = authoringConfig,
+                onAuthoringConfig = onAuthoringConfig,
+                onBack = { aiAuthoringOpen = false },
+            )
+            return@Surface
+        }
         Scaffold(
             contentWindowInsets = ScaffoldDefaults.contentWindowInsets.union(
                 WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal),
@@ -305,7 +326,7 @@ internal fun SettingsScreen(
                     }
                 }
 
-                SettingsCard(
+                SettingsNavigationCard(
                     title = "AI authoring",
                     icon = {
                         Icon(
@@ -318,315 +339,14 @@ internal fun SettingsScreen(
                         InfoHint(
                             title = "AI authoring",
                             detail = "In-app gauge and dashboard authoring sends prompts and " +
-                                "reference photos only to the provider endpoint you configure.",
+                                "reference photos only to the provider endpoint you configure. " +
+                                "Fetch base URLs reads the public models.dev catalogue on demand.",
                         )
                     },
-                ) authoringSection@ {
-                    if (authoringConfig == null) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(18.dp),
-                                strokeWidth = 2.dp,
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Text(
-                                "Loading AI settings…",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        return@authoringSection
-                    }
-                    val currentProvider = authoringConfig.provider
-                        .trim()
-                        .lowercase()
-                        .ifEmpty { LlmProviders.PROVIDER_OPENAI }
-                    var fetchedModels by remember(currentProvider) {
-                        mutableStateOf<List<String>>(emptyList())
-                    }
-                    var fetchMessage by remember(currentProvider) {
-                        mutableStateOf<String?>(null)
-                    }
-                    var fetchError by remember(currentProvider) { mutableStateOf(false) }
-                    var fetching by remember(currentProvider) { mutableStateOf(false) }
-                    var modelMenuOpen by remember { mutableStateOf(false) }
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                    ) {
-                        for (id in LlmProviders.PROVIDERS) {
-                            SettingsChip(
-                                label = providerLabel(id),
-                                selected = currentProvider == id ||
-                                    (id == LlmProviders.PROVIDER_OPENAI && currentProvider == ""),
-                                onClick = {
-                                    onAuthoringConfig(
-                                        authoringConfig.copy(
-                                            provider = id,
-                                            // A compatible base URL is only meaningful for
-                                            // that provider; clear it when leaving so a hidden
-                                            // value cannot redirect a native provider.
-                                            baseUrl = if (id == LlmProviders.PROVIDER_COMPATIBLE) {
-                                                authoringConfig.baseUrl
-                                            } else {
-                                                ""
-                                            },
-                                        ),
-                                    )
-                                },
-                            )
-                        }
-                    }
-                    AnimatedVisibility(
-                        visible = currentProvider == LlmProviders.PROVIDER_COMPATIBLE,
-                        enter = fadeIn(tween(durationMillis = 180)) + expandVertically(
-                            animationSpec = tween(
-                                durationMillis = 220,
-                                easing = FastOutSlowInEasing,
-                            ),
-                            expandFrom = Alignment.Top,
-                        ),
-                        exit = fadeOut(tween(durationMillis = 120)) + shrinkVertically(
-                            animationSpec = tween(
-                                durationMillis = 180,
-                                easing = FastOutLinearInEasing,
-                            ),
-                            shrinkTowards = Alignment.Top,
-                        ),
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(top = 8.dp),
-                        ) {
-                            LabelWithInfo(
-                                label = "Base URL",
-                                detail = "Required for OpenAI-compatible endpoints, e.g. " +
-                                    "https://api.deepseek.com/v1. Leave blank to use " +
-                                    "the provider's default for OpenAI, Anthropic and Google.",
-                            )
-                            Spacer(Modifier.height(4.dp))
-                            OutlinedTextField(
-                                value = authoringConfig.baseUrl,
-                                onValueChange = {
-                                    onAuthoringConfig(authoringConfig.copy(baseUrl = it))
-                                },
-                                modifier = Modifier.fillMaxWidth(),
-                                singleLine = true,
-                                shape = MaterialTheme.shapes.medium,
-                            )
-                        }
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    val modelOptions = AuthoringSettingsLogic.modelOptions(
-                        currentProvider,
-                        fetchedModels,
-                    )
-                    val modelArrowTint by animateColorAsState(
-                        targetValue = if (modelOptions.isNotEmpty()) {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        } else {
-                            MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
-                        },
-                        animationSpec = tween(durationMillis = 180),
-                        label = "modelArrowTint",
-                    )
-                    LabelWithInfo(
-                        label = "Model",
-                        detail = modelHint(currentProvider),
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    Box(modifier = Modifier.fillMaxWidth()) {
-                        OutlinedTextField(
-                            value = authoringConfig.model,
-                            onValueChange = {
-                                onAuthoringConfig(authoringConfig.copy(model = it))
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                            singleLine = true,
-                            shape = MaterialTheme.shapes.medium,
-                            trailingIcon = {
-                                IconButton(
-                                    onClick = { modelMenuOpen = true },
-                                    // Keep the dropdown affordance permanently
-                                    // present; it is disabled (with animated
-                                    // tint) until models have been fetched.
-                                    enabled = modelOptions.isNotEmpty(),
-                                ) {
-                                    Icon(
-                                        Icons.Filled.ArrowDropDown,
-                                        contentDescription = "Choose from loaded models",
-                                        tint = modelArrowTint,
-                                    )
-                                }
-                            },
-                        )
-                        DropdownMenu(
-                            expanded = modelMenuOpen,
-                            onDismissRequest = { modelMenuOpen = false },
-                        ) {
-                            modelOptions.forEach { id ->
-                                DropdownMenuItem(
-                                    text = { Text(id) },
-                                    leadingIcon = if (id == authoringConfig.model) {
-                                        {
-                                            Icon(
-                                                Icons.Filled.Check,
-                                                contentDescription = null,
-                                                modifier = Modifier.size(18.dp),
-                                            )
-                                        }
-                                    } else {
-                                        null
-                                    },
-                                    onClick = {
-                                        modelMenuOpen = false
-                                        onAuthoringConfig(authoringConfig.copy(model = id))
-                                    },
-                                )
-                            }
-                        }
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    val fetchInteraction = remember { MutableInteractionSource() }
-                    OutlinedButton(
-                        enabled = !fetching,
-                        modifier = Modifier.pressScale(fetchInteraction, enabled = !fetching),
-                        interactionSource = fetchInteraction,
-                        onClick = {
-                            fetching = true
-                            fetchMessage = null
-                            fetchError = false
-                            val config = authoringConfig
-                            scope.launch {
-                                val result = withContext(Dispatchers.IO) {
-                                    runCatching {
-                                        LlmProviders.fetchModels(
-                                            config,
-                                            UrlConnectionTransport(),
-                                        )
-                                    }.getOrElse {
-                                        LlmModelsResult.Failed(
-                                            it.message ?: "Could not fetch models.",
-                                        )
-                                    }
-                                }
-                                fetching = false
-                                when (result) {
-                                    is LlmModelsResult.Ok -> {
-                                        fetchedModels = result.models
-                                        fetchError = false
-                                        fetchMessage = if (result.models.isEmpty()) {
-                                            "The provider returned no models."
-                                        } else {
-                                            "Fetched ${result.models.size} models."
-                                        }
-                                    }
-                                    is LlmModelsResult.Failed -> {
-                                        fetchError = true
-                                        fetchMessage = result.message
-                                    }
-                                }
-                            }
-                        },
-                    ) {
-                        AnimatedContent(
-                            targetState = fetching,
-                            transitionSpec = {
-                                fadeIn(tween(durationMillis = 180)) togetherWith
-                                    fadeOut(tween(durationMillis = 100))
-                            },
-                            label = "fetchModelsButton",
-                        ) { isFetching ->
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                if (isFetching) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(16.dp),
-                                        strokeWidth = 2.dp,
-                                    )
-                                    Spacer(Modifier.width(8.dp))
-                                    Text("Fetching…")
-                                } else {
-                                    Icon(
-                                        Icons.Filled.Refresh,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                    Spacer(Modifier.width(8.dp))
-                                    Text("Fetch models")
-                                }
-                            }
-                        }
-                    }
-                    var lastFetchMessage by remember(currentProvider) {
-                        mutableStateOf<String?>(null)
-                    }
-                    var lastFetchError by remember(currentProvider) { mutableStateOf(false) }
-                    if (fetchMessage != null) {
-                        lastFetchMessage = fetchMessage
-                        lastFetchError = fetchError
-                    }
-                    AnimatedVisibility(
-                        visible = fetchMessage != null,
-                        enter = fadeIn(tween(durationMillis = 160)) + expandVertically(
-                            animationSpec = tween(
-                                durationMillis = 200,
-                                easing = FastOutSlowInEasing,
-                            ),
-                        ),
-                        exit = fadeOut(tween(durationMillis = 100)) + shrinkVertically(
-                            animationSpec = tween(
-                                durationMillis = 160,
-                                easing = FastOutLinearInEasing,
-                            ),
-                        ),
-                    ) {
-                        lastFetchMessage?.let { message ->
-                            FetchMessageCard(text = message, isError = lastFetchError)
-                        }
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    LabelWithInfo(
-                        label = "API key",
-                        detail = "Stored encrypted (Android Keystore); never logged. " +
-                            "Optional for local OpenAI-compatible endpoints.",
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    OutlinedTextField(
-                        value = authoringConfig.apiKey,
-                        onValueChange = {
-                            onAuthoringConfig(authoringConfig.copy(apiKey = it))
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                        singleLine = true,
-                        shape = MaterialTheme.shapes.medium,
-                        visualTransformation = PasswordVisualTransformation(),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    CapabilityToggle(
-                        title = "Model accepts images",
-                        hint = "Assert this model accepts image input; turn off if the endpoint " +
-                            "rejects image content.",
-                        checked = authoringConfig.supportsImages,
-                        onCheckedChange = {
-                            onAuthoringConfig(authoringConfig.copy(supportsImages = it))
-                        },
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    CapabilityToggle(
-                        title = "Show thinking",
-                        hint = "Ask for reasoning summaries when the model supports them; turn off " +
-                            "for endpoints that reject reasoning parameters.",
-                        checked = authoringConfig.supportsThinking,
-                        onCheckedChange = {
-                            onAuthoringConfig(authoringConfig.copy(supportsThinking = it))
-                        },
-                    )
-                }
+                    status = authoringConfig?.let { AuthoringSettingsLogic.providerSummary(it) },
+                    loading = authoringConfig == null,
+                    onClick = { aiAuthoringOpen = true },
+                )
 
                 SettingsCard(
                     title = "Appearance",
@@ -993,12 +713,656 @@ internal fun SettingsScreen(
     }
 }
 
-private fun providerLabel(id: String): String = when (id) {
-    LlmProviders.PROVIDER_OPENAI -> "OpenAI"
-    LlmProviders.PROVIDER_ANTHROPIC -> "Anthropic"
-    LlmProviders.PROVIDER_GOOGLE -> "Google"
-    LlmProviders.PROVIDER_COMPATIBLE -> "OpenAI-compatible"
-    else -> id
+/**
+ * The compact Settings row for the AI authoring page: icon + title + InfoHint
+ * + functional provider/model status + chevron, with no descriptive caption.
+ */
+@Composable
+private fun SettingsNavigationCard(
+    title: String,
+    icon: @Composable () -> Unit,
+    hint: (@Composable () -> Unit)? = null,
+    status: String?,
+    loading: Boolean,
+    onClick: () -> Unit,
+) {
+    Surface(
+        onClick = onClick,
+        modifier = Modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.large,
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Surface(
+                modifier = Modifier.size(32.dp),
+                shape = MaterialTheme.shapes.medium,
+                color = MaterialTheme.colorScheme.primaryContainer,
+                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+            ) {
+                Box(contentAlignment = Alignment.Center) { icon() }
+            }
+            Spacer(Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        title,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    if (hint != null) hint()
+                }
+                Spacer(Modifier.height(2.dp))
+                if (loading) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(14.dp),
+                            strokeWidth = 2.dp,
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            "Loading AI settings…",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                } else if (status != null) {
+                    Text(
+                        status,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            Spacer(Modifier.width(8.dp))
+            Icon(
+                painterResource(R.drawable.ic_chevron_right),
+                contentDescription = null,
+                modifier = Modifier.size(20.dp),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+/**
+ * The full-screen Settings → AI authoring subpage (issue #168): Back arrow and
+ * title, provider controls that still save live through [onAuthoringConfig],
+ * and the models.dev base-URL catalogue picker. Its own BackHandler wins over
+ * both Settings hosts' Back while the page is open.
+ */
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+private fun AiAuthoringPage(
+    authoringConfig: LlmProviderConfig?,
+    onAuthoringConfig: (LlmProviderConfig) -> Unit,
+    onBack: () -> Unit,
+) {
+    BackHandler(onBack = onBack)
+    Scaffold(
+        modifier = Modifier.fillMaxSize(),
+        contentWindowInsets = ScaffoldDefaults.contentWindowInsets.union(
+            WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal),
+        ),
+        topBar = {
+            TopAppBar(
+                windowInsets = TopAppBarDefaults.windowInsets.union(
+                    WindowInsets.displayCutout.only(
+                        WindowInsetsSides.Horizontal + WindowInsetsSides.Top,
+                    ),
+                ),
+                title = {
+                    Text(
+                        "AI authoring",
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                },
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "Back",
+                        )
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.surface,
+                    titleContentColor = MaterialTheme.colorScheme.onSurface,
+                ),
+            )
+        },
+    ) { padding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .consumeWindowInsets(padding)
+                .imePadding()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            if (authoringConfig == null) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = MaterialTheme.shapes.large,
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                ) {
+                    Row(
+                        modifier = Modifier.padding(16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            "Loading AI settings…",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            } else {
+                AuthoringProviderControls(
+                    config = authoringConfig,
+                    onAuthoringConfig = onAuthoringConfig,
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+private fun AuthoringProviderControls(
+    config: LlmProviderConfig,
+    onAuthoringConfig: (LlmProviderConfig) -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    val currentProvider = AuthoringSettingsLogic.normalizeProvider(config.provider)
+    val endpointKey = config.provider.trim().lowercase() to config.baseUrl.trim()
+
+    var fetchedModels by remember { mutableStateOf<List<String>>(emptyList()) }
+    var fetchMessage by remember { mutableStateOf<String?>(null) }
+    var fetchError by remember { mutableStateOf(false) }
+    var fetching by remember { mutableStateOf(false) }
+    var fetchToken by remember { mutableStateOf(0) }
+    var modelMenuOpen by remember { mutableStateOf(false) }
+
+    // Changing the provider or base URL invalidates suggestions fetched from
+    // the previous endpoint; an in-flight fetch for that endpoint is dropped.
+    LaunchedEffect(endpointKey) {
+        fetchedModels = emptyList()
+        fetchMessage = null
+        fetchError = false
+        fetching = false
+        fetchToken += 1
+    }
+
+    var baseUrlEntries by remember { mutableStateOf<List<LlmBaseUrlEntry>>(emptyList()) }
+    var baseFetching by remember { mutableStateOf(false) }
+    var baseFetchMessage by remember { mutableStateOf<String?>(null) }
+    var baseFetchError by remember { mutableStateOf(false) }
+    var baseFetchToken by remember { mutableStateOf(0) }
+    var basePickerOpen by remember { mutableStateOf(false) }
+
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.large,
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+        ) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                for (id in LlmProviders.PROVIDERS) {
+                    SettingsChip(
+                        label = AuthoringSettingsLogic.providerLabel(id),
+                        selected = currentProvider == id,
+                        onClick = {
+                            // A manual provider switch clears the base URL so a
+                            // stale wrong-protocol endpoint cannot redirect it.
+                            fetchedModels = emptyList()
+                            fetchMessage = null
+                            fetchError = false
+                            fetchToken += 1
+                            onAuthoringConfig(AuthoringSettingsLogic.switchProvider(config, id))
+                        },
+                    )
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+            LabelWithInfo(
+                label = "Base URL",
+                detail = "Required for OpenAI-compatible endpoints, e.g. " +
+                    "https://api.deepseek.com/v1. Leave blank to use the provider's default " +
+                    "for OpenAI, Anthropic and Google. Fetch base URLs reads the public " +
+                    "models.dev catalogue on demand.",
+            )
+            Spacer(Modifier.height(4.dp))
+            OutlinedTextField(
+                value = config.baseUrl,
+                onValueChange = {
+                    onAuthoringConfig(config.copy(baseUrl = it))
+                },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                shape = MaterialTheme.shapes.medium,
+            )
+            Spacer(Modifier.height(8.dp))
+            FetchActionButton(
+                label = "Fetch base URLs",
+                fetching = baseFetching,
+                onClick = {
+                    baseFetching = true
+                    baseFetchMessage = null
+                    baseFetchError = false
+                    baseFetchToken += 1
+                    val token = baseFetchToken
+                    scope.launch {
+                        val result = withContext(Dispatchers.IO) {
+                            runCatching {
+                                LlmProviders.fetchBaseUrls(UrlConnectionTransport())
+                            }.getOrElse {
+                                LlmBaseUrlsResult.Failed(
+                                    it.message ?: "Could not fetch base URLs.",
+                                )
+                            }
+                        }
+                        if (baseFetchToken != token) return@launch
+                        baseFetching = false
+                        when (result) {
+                            is LlmBaseUrlsResult.Ok -> {
+                                baseFetchError = false
+                                if (result.entries.isEmpty()) {
+                                    baseFetchMessage = "The catalogue returned no base URLs."
+                                } else {
+                                    baseUrlEntries = result.entries
+                                    baseFetchMessage = "Fetched ${result.entries.size} base URLs."
+                                    basePickerOpen = true
+                                }
+                            }
+                            is LlmBaseUrlsResult.Failed -> {
+                                baseFetchError = true
+                                baseFetchMessage = result.message
+                            }
+                        }
+                    }
+                },
+            )
+            FetchStatus(message = baseFetchMessage, isError = baseFetchError)
+            Spacer(Modifier.height(12.dp))
+            val modelOptions = AuthoringSettingsLogic.modelOptions(
+                currentProvider,
+                fetchedModels,
+            )
+            val modelArrowTint by animateColorAsState(
+                targetValue = if (modelOptions.isNotEmpty()) {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                } else {
+                    MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+                },
+                animationSpec = tween(durationMillis = 180),
+                label = "modelArrowTint",
+            )
+            LabelWithInfo(
+                label = "Model",
+                detail = modelHint(currentProvider),
+            )
+            Spacer(Modifier.height(4.dp))
+            Box(modifier = Modifier.fillMaxWidth()) {
+                OutlinedTextField(
+                    value = config.model,
+                    onValueChange = {
+                        onAuthoringConfig(config.copy(model = it))
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    shape = MaterialTheme.shapes.medium,
+                    trailingIcon = {
+                        IconButton(
+                            onClick = { modelMenuOpen = true },
+                            // Keep the dropdown affordance permanently present;
+                            // it is disabled (with animated tint) until models
+                            // have been fetched.
+                            enabled = modelOptions.isNotEmpty(),
+                        ) {
+                            Icon(
+                                Icons.Filled.ArrowDropDown,
+                                contentDescription = "Choose from loaded models",
+                                tint = modelArrowTint,
+                            )
+                        }
+                    },
+                )
+                DropdownMenu(
+                    expanded = modelMenuOpen,
+                    onDismissRequest = { modelMenuOpen = false },
+                ) {
+                    modelOptions.forEach { id ->
+                        DropdownMenuItem(
+                            text = { Text(id) },
+                            leadingIcon = if (id == config.model) {
+                                {
+                                    Icon(
+                                        Icons.Filled.Check,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            } else {
+                                null
+                            },
+                            onClick = {
+                                modelMenuOpen = false
+                                onAuthoringConfig(config.copy(model = id))
+                            },
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            FetchActionButton(
+                label = "Fetch models",
+                fetching = fetching,
+                onClick = {
+                    fetching = true
+                    fetchMessage = null
+                    fetchError = false
+                    fetchToken += 1
+                    val token = fetchToken
+                    val requestConfig = config
+                    scope.launch {
+                        val result = withContext(Dispatchers.IO) {
+                            runCatching {
+                                LlmProviders.fetchModels(
+                                    requestConfig,
+                                    UrlConnectionTransport(),
+                                )
+                            }.getOrElse {
+                                LlmModelsResult.Failed(
+                                    it.message ?: "Could not fetch models.",
+                                )
+                            }
+                        }
+                        if (fetchToken != token) return@launch
+                        fetching = false
+                        when (result) {
+                            is LlmModelsResult.Ok -> {
+                                fetchedModels = result.models
+                                fetchError = false
+                                fetchMessage = if (result.models.isEmpty()) {
+                                    "The provider returned no models."
+                                } else {
+                                    "Fetched ${result.models.size} models."
+                                }
+                            }
+                            is LlmModelsResult.Failed -> {
+                                fetchError = true
+                                fetchMessage = result.message
+                            }
+                        }
+                    }
+                },
+            )
+            FetchStatus(message = fetchMessage, isError = fetchError)
+            Spacer(Modifier.height(8.dp))
+            LabelWithInfo(
+                label = "API key",
+                detail = "Stored encrypted (Android Keystore); never logged. " +
+                    "Optional for local OpenAI-compatible endpoints.",
+            )
+            Spacer(Modifier.height(4.dp))
+            OutlinedTextField(
+                value = config.apiKey,
+                onValueChange = {
+                    onAuthoringConfig(config.copy(apiKey = it))
+                },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                shape = MaterialTheme.shapes.medium,
+                visualTransformation = PasswordVisualTransformation(),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+            )
+            Spacer(Modifier.height(8.dp))
+            CapabilityToggle(
+                title = "Model accepts images",
+                hint = "Assert this model accepts image input; turn off if the endpoint " +
+                    "rejects image content.",
+                checked = config.supportsImages,
+                onCheckedChange = {
+                    onAuthoringConfig(config.copy(supportsImages = it))
+                },
+            )
+            Spacer(Modifier.height(6.dp))
+            CapabilityToggle(
+                title = "Show thinking",
+                hint = "Ask for reasoning summaries when the model supports them; turn off " +
+                    "for endpoints that reject reasoning parameters.",
+                checked = config.supportsThinking,
+                onCheckedChange = {
+                    onAuthoringConfig(config.copy(supportsThinking = it))
+                },
+            )
+        }
+    }
+
+    if (basePickerOpen) {
+        BaseUrlPickerSheet(
+            entries = baseUrlEntries,
+            onDismiss = { basePickerOpen = false },
+            onPick = { entry ->
+                basePickerOpen = false
+                fetchedModels = emptyList()
+                fetchMessage = null
+                fetchError = false
+                fetchToken += 1
+                onAuthoringConfig(AuthoringSettingsLogic.applyBaseUrlEntry(config, entry))
+            },
+        )
+    }
+}
+
+/** Searchable Material 3 sheet listing the fetched models.dev base URLs. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun BaseUrlPickerSheet(
+    entries: List<LlmBaseUrlEntry>,
+    onDismiss: () -> Unit,
+    onPick: (LlmBaseUrlEntry) -> Unit,
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var query by remember { mutableStateOf("") }
+    val filtered = remember(entries, query) { LlmBaseUrls.search(entries, query) }
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .imePadding()
+                .padding(horizontal = 16.dp),
+        ) {
+            Text("Base URLs", style = MaterialTheme.typography.titleLarge)
+            Spacer(Modifier.height(8.dp))
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                shape = MaterialTheme.shapes.medium,
+                leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                placeholder = { Text("Search providers") },
+            )
+            Spacer(Modifier.height(8.dp))
+            if (filtered.isEmpty()) {
+                Text(
+                    "No matching providers.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(vertical = 24.dp),
+                )
+            } else {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 420.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    items(filtered, key = { it.id }) { entry ->
+                        BaseUrlPickerRow(entry = entry, onClick = { onPick(entry) })
+                    }
+                }
+            }
+            Spacer(Modifier.height(16.dp))
+        }
+    }
+}
+
+@Composable
+private fun BaseUrlPickerRow(entry: LlmBaseUrlEntry, onClick: () -> Unit) {
+    val isAnthropic = entry.protocol == LlmBaseUrls.PROTOCOL_ANTHROPIC
+    Surface(
+        onClick = onClick,
+        modifier = Modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.medium,
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    entry.name,
+                    style = MaterialTheme.typography.titleSmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    entry.baseUrl,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontFamily = FontFamily.Monospace,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Spacer(Modifier.width(8.dp))
+            Surface(
+                shape = MaterialTheme.shapes.small,
+                color = if (isAnthropic) {
+                    MaterialTheme.colorScheme.tertiaryContainer
+                } else {
+                    MaterialTheme.colorScheme.secondaryContainer
+                },
+                contentColor = if (isAnthropic) {
+                    MaterialTheme.colorScheme.onTertiaryContainer
+                } else {
+                    MaterialTheme.colorScheme.onSecondaryContainer
+                },
+            ) {
+                Text(
+                    entry.protocol,
+                    style = MaterialTheme.typography.labelSmall,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                )
+            }
+        }
+    }
+}
+
+/** One OutlinedButton fetch action with its fetching spinner state. */
+@Composable
+private fun FetchActionButton(
+    label: String,
+    fetching: Boolean,
+    onClick: () -> Unit,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    OutlinedButton(
+        enabled = !fetching,
+        modifier = Modifier.pressScale(interaction, enabled = !fetching),
+        interactionSource = interaction,
+        onClick = onClick,
+    ) {
+        AnimatedContent(
+            targetState = fetching,
+            transitionSpec = {
+                fadeIn(tween(durationMillis = 180)) togetherWith
+                    fadeOut(tween(durationMillis = 100))
+            },
+            label = "fetchButton_$label",
+        ) { isFetching ->
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (isFetching) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp,
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text("Fetching…")
+                } else {
+                    Icon(
+                        Icons.Filled.Refresh,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(label)
+                }
+            }
+        }
+    }
+}
+
+/** The animated fetch result/error card shared by both fetch actions. */
+@Composable
+private fun FetchStatus(message: String?, isError: Boolean) {
+    var lastMessage by remember { mutableStateOf<String?>(null) }
+    var lastError by remember { mutableStateOf(false) }
+    if (message != null) {
+        lastMessage = message
+        lastError = isError
+    }
+    AnimatedVisibility(
+        visible = message != null,
+        enter = fadeIn(tween(durationMillis = 160)) + expandVertically(
+            animationSpec = tween(
+                durationMillis = 200,
+                easing = FastOutSlowInEasing,
+            ),
+        ),
+        exit = fadeOut(tween(durationMillis = 100)) + shrinkVertically(
+            animationSpec = tween(
+                durationMillis = 160,
+                easing = FastOutLinearInEasing,
+            ),
+        ),
+    ) {
+        lastMessage?.let { text ->
+            FetchMessageCard(text = text, isError = lastError)
+        }
+    }
 }
 
 private fun modelHint(provider: String): String = when (provider) {

@@ -97,12 +97,12 @@ object LlmModels {
                 if (config.apiKey.isNotEmpty()) headers["Authorization"] = "Bearer ${config.apiKey}"
             }
             LlmProviders.PROVIDER_ANTHROPIC -> {
-                url = "${normalizeBase(config.baseUrl, LlmProviders.DEFAULT_ANTHROPIC_BASE)}/v1/models"
+                url = "${normalizeAnthropicBase(config.baseUrl, LlmProviders.DEFAULT_ANTHROPIC_BASE)}/v1/models"
                 headers["x-api-key"] = config.apiKey
                 headers["anthropic-version"] = ANTHROPIC_MODELS_VERSION
             }
             LlmProviders.PROVIDER_GOOGLE -> {
-                val base = normalizeBase(config.baseUrl, LlmProviders.DEFAULT_GOOGLE_BASE)
+                val base = normalizeGoogleBase(config.baseUrl, LlmProviders.DEFAULT_GOOGLE_BASE)
                 val key = URLEncoder.encode(config.apiKey, "UTF-8")
                 url = "$base/v1beta/models?key=$key"
             }

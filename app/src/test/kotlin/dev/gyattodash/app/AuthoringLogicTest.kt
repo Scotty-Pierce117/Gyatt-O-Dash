@@ -150,6 +150,101 @@ class AuthoringLogicTest {
         assertEquals("low", AuthoringSettingsLogic.normalizeEffort(" LOW "))
     }
 
+    @Test
+    fun `settings provider summary normalizes aliases and shows provider and model or not configured`() {
+        assertEquals(
+            "OpenAI · gpt-5-mini",
+            AuthoringSettingsLogic.providerSummary(
+                dev.gyattodash.decoder.LlmProviderConfig(provider = "", model = " gpt-5-mini "),
+            ),
+        )
+        assertEquals(
+            "OpenAI · gpt-5",
+            AuthoringSettingsLogic.providerSummary(
+                dev.gyattodash.decoder.LlmProviderConfig(provider = "openai", model = "gpt-5"),
+            ),
+        )
+        assertEquals(
+            "Anthropic · claude-sonnet-4-8",
+            AuthoringSettingsLogic.providerSummary(
+                dev.gyattodash.decoder.LlmProviderConfig(provider = "claude", model = "claude-sonnet-4-8"),
+            ),
+        )
+        assertEquals(
+            "Google · gemini-3-pro-preview",
+            AuthoringSettingsLogic.providerSummary(
+                dev.gyattodash.decoder.LlmProviderConfig(provider = "gemini", model = "gemini-3-pro-preview"),
+            ),
+        )
+        assertEquals(
+            "OpenAI-compatible · deepseek-chat",
+            AuthoringSettingsLogic.providerSummary(
+                dev.gyattodash.decoder.LlmProviderConfig(provider = "openai-compatible", model = "deepseek-chat"),
+            ),
+        )
+        assertEquals(
+            "OpenAI-compatible · llama3.1",
+            AuthoringSettingsLogic.providerSummary(
+                dev.gyattodash.decoder.LlmProviderConfig(provider = "compatible", model = "llama3.1"),
+            ),
+        )
+        assertEquals(
+            "Not configured",
+            AuthoringSettingsLogic.providerSummary(
+                dev.gyattodash.decoder.LlmProviderConfig(provider = "openai", model = "   "),
+            ),
+        )
+        assertEquals(
+            "Not configured",
+            AuthoringSettingsLogic.providerSummary(
+                dev.gyattodash.decoder.LlmProviderConfig(provider = "compatible", baseUrl = "http://localhost:11434"),
+            ),
+        )
+    }
+
+    @Test
+    fun `manual provider switch clears base url and catalogue pick sets provider and url atomically`() {
+        val configured = dev.gyattodash.decoder.LlmProviderConfig(
+            provider = "compatible",
+            baseUrl = "https://api.deepseek.com/v1",
+            model = "deepseek-chat",
+        )
+        for (id in listOf("openai", "anthropic", "google")) {
+            val switched = AuthoringSettingsLogic.switchProvider(configured, id)
+            assertEquals(id, switched.provider)
+            assertEquals("", switched.baseUrl)
+            assertEquals(configured.model, switched.model)
+        }
+        val toCompatible = AuthoringSettingsLogic.switchProvider(configured.copy(baseUrl = "https://api.openai.com/v1"), "compatible")
+        assertEquals("compatible", toCompatible.provider)
+        assertEquals("", toCompatible.baseUrl)
+
+        val entry = dev.gyattodash.decoder.LlmBaseUrlEntry(
+            id = "minimax",
+            name = "MiniMax",
+            baseUrl = "https://api.minimax.io/anthropic",
+            provider = "anthropic",
+            protocol = "Anthropic",
+        )
+        val picked = AuthoringSettingsLogic.applyBaseUrlEntry(configured, entry)
+        assertEquals("anthropic", picked.provider)
+        assertEquals("https://api.minimax.io/anthropic", picked.baseUrl)
+        assertEquals("deepseek-chat", picked.model)
+
+        val compatibleEntry = entry.copy(
+            id = "deepseek",
+            baseUrl = "https://api.deepseek.com/v1",
+            provider = "compatible",
+            protocol = "OpenAI-compatible",
+        )
+        val pickedCompatible = AuthoringSettingsLogic.applyBaseUrlEntry(
+            dev.gyattodash.decoder.LlmProviderConfig(provider = "openai", baseUrl = "https://api.openai.com/v1"),
+            compatibleEntry,
+        )
+        assertEquals("compatible", pickedCompatible.provider)
+        assertEquals("https://api.deepseek.com/v1", pickedCompatible.baseUrl)
+    }
+
     private object LlmProvidersIds {
         const val OPENAI = "openai"
         const val COMPATIBLE = "compatible"

@@ -463,6 +463,10 @@ object LlmProviders {
 
     /** Curated, editable fallback model ids for a provider (see [LlmModels]). */
     fun curatedModels(provider: String): List<String> = LlmModels.curatedDefaults(provider)
+
+    /** Fetches the models.dev base-URL catalogue (ADR 0011, see [LlmBaseUrls]). */
+    fun fetchBaseUrls(transport: HttpTransport): LlmBaseUrlsResult =
+        LlmBaseUrls.fetch(transport)
 }
 
 // -- shared JSON/SSE helpers --------------------------------------------------
@@ -500,6 +504,31 @@ private fun JsonObjectBuilder.putIfPresent(key: String, value: Int?) {
 private fun normalizeBase(configured: String, default: String): String {
     val chosen = configured.trim().ifEmpty { default }
     return chosen.trimEnd('/')
+}
+
+/**
+ * Anthropic base normalisation: a user-typed base ending in `/v1` (or a
+ * models.dev catalogue URL that kept it) must not double `/v1/messages` or
+ * `/v1/models` — the adapter appends `/v1` itself.
+ */
+internal fun normalizeAnthropicBase(
+    configured: String,
+    default: String = LlmProviders.DEFAULT_ANTHROPIC_BASE,
+): String {
+    val base = normalizeBase(configured, default)
+    return if (base.endsWith("/v1")) base.removeSuffix("/v1").trimEnd('/') else base
+}
+
+/**
+ * Google base normalisation: tolerates a manually typed trailing `/v1beta`
+ * so the adapter's own `/v1beta/models/...` path is not doubled.
+ */
+internal fun normalizeGoogleBase(
+    configured: String,
+    default: String = LlmProviders.DEFAULT_GOOGLE_BASE,
+): String {
+    val base = normalizeBase(configured, default)
+    return if (base.endsWith("/v1beta")) base.removeSuffix("/v1beta").trimEnd('/') else base
 }
 
 private fun JsonObject.intField(key: String): Int =
@@ -1153,7 +1182,7 @@ private class AnthropicProvider(
 
     override val name: String = LlmProviders.PROVIDER_ANTHROPIC
 
-    private val baseUrl = normalizeBase(baseUrl, defaultBaseUrl)
+    private val baseUrl = normalizeAnthropicBase(baseUrl, defaultBaseUrl)
 
     private val endpoint: String get() = "$baseUrl/v1/messages"
 
@@ -1540,7 +1569,7 @@ private class GoogleProvider(
 
     override val name: String = LlmProviders.PROVIDER_GOOGLE
 
-    private val baseUrl = normalizeBase(baseUrl, defaultBaseUrl)
+    private val baseUrl = normalizeGoogleBase(baseUrl, defaultBaseUrl)
 
     private val encodedKey: String get() = URLEncoder.encode(apiKey, "UTF-8")
 

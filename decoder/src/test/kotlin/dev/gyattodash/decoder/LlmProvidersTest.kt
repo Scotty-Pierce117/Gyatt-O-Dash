@@ -252,7 +252,49 @@ class LlmProvidersTest {
         assertEquals(LlmFinishReason.LENGTH, response.finishReason)
     }
 
+    @Test
+    fun `anthropic base ending in v1 does not double the api version`() {
+        val transport = FakeTransport {
+            HttpResponse(200, """{"content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn"}""")
+        }
+        val provider = LlmProviders.build(
+            LlmProviderConfig(
+                provider = "anthropic",
+                baseUrl = "https://api.minimax.io/anthropic/v1/",
+                apiKey = "k",
+                model = "claude",
+            ),
+            transport,
+        )
+        provider.chat(LlmRequest(conversation()))
+        assertEquals(
+            "https://api.minimax.io/anthropic/v1/messages",
+            transport.requests.single().url,
+        )
+    }
+
     // -- Google --------------------------------------------------------------
+
+    @Test
+    fun `google base ending in v1beta does not double the api version`() {
+        val transport = FakeTransport {
+            HttpResponse(200, """{"candidates":[{"content":{"parts":[{"text":"ok"}]}}]}""")
+        }
+        val provider = LlmProviders.build(
+            LlmProviderConfig(
+                provider = "google",
+                baseUrl = "https://proxy.example/v1beta/",
+                apiKey = "g-key",
+                model = "gemini-1.5-pro",
+            ),
+            transport,
+        )
+        provider.chat(LlmRequest(conversation()))
+        assertEquals(
+            "https://proxy.example/v1beta/models/gemini-1.5-pro:generateContent?key=g-key",
+            transport.requests.single().url,
+        )
+    }
 
     @Test
     fun `google posts generateContent with systemInstruction and parses parts`() {

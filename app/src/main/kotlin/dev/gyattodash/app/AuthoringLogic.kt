@@ -1,7 +1,9 @@
 package dev.gyattodash.app
 
 import dev.gyattodash.decoder.GaugeFiles
+import dev.gyattodash.decoder.LlmBaseUrlEntry
 import dev.gyattodash.decoder.LlmModels
+import dev.gyattodash.decoder.LlmProviderConfig
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -254,6 +256,49 @@ object AuthoringSettingsLogic {
         ReasoningOption("Medium", "medium"),
         ReasoningOption("High", "high"),
     )
+
+    /** Provider id normalized from aliases; blank means OpenAI. */
+    fun normalizeProvider(raw: String): String =
+        when (raw.trim().lowercase()) {
+            "", "openai" -> "openai"
+            "anthropic", "claude" -> "anthropic"
+            "google", "gemini" -> "google"
+            "compatible", "openai-compatible" -> "compatible"
+            else -> raw.trim().lowercase()
+        }
+
+    /** Display label for a provider id or alias. */
+    fun providerLabel(raw: String): String = when (normalizeProvider(raw)) {
+        "openai" -> "OpenAI"
+        "anthropic" -> "Anthropic"
+        "google" -> "Google"
+        "compatible" -> "OpenAI-compatible"
+        else -> raw.trim().ifEmpty { "OpenAI" }
+    }
+
+    /**
+     * The Settings AI authoring row's functional status: `Provider · model`
+     * when a model is configured, else `Not configured`.
+     */
+    fun providerSummary(config: LlmProviderConfig): String {
+        val model = config.model.trim()
+        if (model.isEmpty()) return "Not configured"
+        return "${providerLabel(config.provider)} · $model"
+    }
+
+    /**
+     * A manual provider-chip switch always clears the base URL so a stale
+     * wrong-protocol endpoint cannot redirect the newly chosen provider.
+     */
+    fun switchProvider(config: LlmProviderConfig, providerId: String): LlmProviderConfig =
+        config.copy(provider = providerId, baseUrl = "")
+
+    /**
+     * Picking a base-URL catalogue entry sets provider and base URL together
+     * (not via [switchProvider], which would clear the URL).
+     */
+    fun applyBaseUrlEntry(config: LlmProviderConfig, entry: LlmBaseUrlEntry): LlmProviderConfig =
+        config.copy(provider = entry.provider, baseUrl = entry.baseUrl)
 
     /** Curated defaults for [provider] followed by fetched ids, de-duplicated in order. */
     fun modelOptions(provider: String, fetched: List<String>): List<String> =
