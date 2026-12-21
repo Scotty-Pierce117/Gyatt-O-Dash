@@ -28,6 +28,7 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -80,6 +81,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -98,6 +100,7 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
@@ -105,6 +108,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
@@ -1250,15 +1254,25 @@ internal fun AuthoringChatScreen(
                 animationSpec = tween(durationMillis = 180),
                 label = "attachTint",
             )
-            val composerSizing = authoringComposerSizingFor(chatLayout.compact)
+            val composerInteractionSource = remember { MutableInteractionSource() }
+            val composerFieldColors = TextFieldDefaults.colors(
+                focusedContainerColor = Color.Transparent,
+                unfocusedContainerColor = Color.Transparent,
+                disabledContainerColor = Color.Transparent,
+                errorContainerColor = Color.Transparent,
+                focusedIndicatorColor = Color.Transparent,
+                unfocusedIndicatorColor = Color.Transparent,
+                disabledIndicatorColor = Color.Transparent,
+                errorIndicatorColor = Color.Transparent,
+            )
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(
                         horizontal = if (chatLayout.compact) 8.dp else 12.dp,
-                        vertical = if (chatLayout.compact) 2.dp else 8.dp,
+                        vertical = chatLayout.composerSurfaceVerticalPaddingDp.dp,
                     ),
-                shape = RoundedCornerShape(28.dp),
+                shape = MaterialTheme.shapes.extraLarge,
                 color = composerContainer,
                 tonalElevation = 2.dp,
             ) {
@@ -1266,16 +1280,16 @@ internal fun AuthoringChatScreen(
                     modifier = Modifier.padding(
                         start = 4.dp,
                         end = 6.dp,
-                        top = composerSizing.rowVerticalPaddingDp.dp,
-                        bottom = composerSizing.rowVerticalPaddingDp.dp,
+                        top = chatLayout.composerRowVerticalPaddingDp.dp,
+                        bottom = chatLayout.composerRowVerticalPaddingDp.dp,
                     ),
-                    verticalAlignment = Alignment.Bottom,
+                    verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     IconButton(
                         onClick = { attachMenuOpen = true },
                         enabled = !busy,
-                        modifier = if (chatLayout.compact) Modifier.size(40.dp) else Modifier,
+                        modifier = Modifier.size(48.dp),
                     ) {
                         Icon(
                             painterResource(R.drawable.ic_attach_file),
@@ -1288,34 +1302,34 @@ internal fun AuthoringChatScreen(
                         onValueChange = { input = it },
                         modifier = Modifier
                             .weight(1f)
-                            .heightIn(min = composerSizing.fieldMinHeightDp.dp)
+                            .heightIn(min = chatLayout.composerFieldMinHeightDp.dp)
                             .onFocusChanged { composerFocused = it.isFocused },
                         textStyle = MaterialTheme.typography.bodyLarge.copy(
                             color = MaterialTheme.colorScheme.onSurface,
                         ),
                         maxLines = chatLayout.composerMaxLines,
+                        interactionSource = composerInteractionSource,
                         cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                         decorationBox = { innerTextField ->
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(min = composerSizing.fieldMinHeightDp.dp)
-                                    .padding(
-                                        horizontal = 12.dp,
-                                        vertical = composerSizing.fieldVerticalPaddingDp.dp,
-                                    ),
-                                contentAlignment = Alignment.CenterStart,
-                            ) {
-                                if (input.isEmpty()) {
-                                    Text(
-                                        "Message",
-                                        style = MaterialTheme.typography.bodyLarge,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                    )
-                                }
-                                innerTextField()
-                            }
+                            TextFieldDefaults.DecorationBox(
+                                value = input,
+                                innerTextField = innerTextField,
+                                enabled = true,
+                                singleLine = false,
+                                visualTransformation = VisualTransformation.None,
+                                interactionSource = composerInteractionSource,
+                                placeholder = {
+                                    Text("Message")
+                                },
+                                shape = MaterialTheme.shapes.extraLarge,
+                                colors = composerFieldColors,
+                                contentPadding = PaddingValues(
+                                    start = 12.dp,
+                                    top = chatLayout.composerFieldVerticalPaddingDp.dp,
+                                    end = 12.dp,
+                                    bottom = chatLayout.composerFieldVerticalPaddingDp.dp,
+                                ),
+                            )
                         },
                     )
                     AnimatedContent(
@@ -1340,6 +1354,7 @@ internal fun AuthoringChatScreen(
                         if (streaming) {
                             FilledTonalButton(
                                 onClick = { stopStreaming() },
+                                modifier = Modifier.heightIn(min = 48.dp),
                                 colors = ButtonDefaults.filledTonalButtonColors(
                                     containerColor = MaterialTheme.colorScheme.errorContainer,
                                     contentColor = MaterialTheme.colorScheme.onErrorContainer,
@@ -1357,6 +1372,7 @@ internal fun AuthoringChatScreen(
                         } else {
                             Button(
                                 onClick = { send() },
+                                modifier = Modifier.heightIn(min = 48.dp),
                                 enabled = input.isNotBlank(),
                                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
                             ) {

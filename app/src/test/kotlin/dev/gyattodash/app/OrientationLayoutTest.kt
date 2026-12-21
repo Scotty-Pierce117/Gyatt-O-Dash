@@ -85,16 +85,44 @@ class OrientationLayoutTest {
     }
 
     @Test
-    fun `authoring chat sizes the idle composer pill shorter with tighter padding`() {
-        val normal = authoringComposerSizingFor(compact = false)
-        assertEquals(44, normal.fieldMinHeightDp)
-        assertEquals(8, normal.fieldVerticalPaddingDp)
-        assertEquals(2, normal.rowVerticalPaddingDp)
+    fun `authoring chat composer field keeps a 48 dp touch target below the M3 default`() {
+        val normal = authoringChatLayoutFor(411f, 891f, imeVisible = false)
+        val compact = authoringChatLayoutFor(891f, 411f, imeVisible = true)
 
-        val compact = authoringComposerSizingFor(compact = true)
-        assertEquals(40, compact.fieldMinHeightDp)
-        assertEquals(4, compact.fieldVerticalPaddingDp)
-        assertEquals(0, compact.rowVerticalPaddingDp)
+        // At least the 48 dp minimum touch target, but shorter than the 56 dp
+        // Material 3 TextField default the composer replaces.
+        assertTrue(normal.composerFieldMinHeightDp >= 48)
+        assertTrue(normal.composerFieldMinHeightDp < 56)
+        assertTrue(compact.composerFieldMinHeightDp >= 48)
+        assertTrue(compact.composerFieldMinHeightDp < 56)
+    }
+
+    @Test
+    fun `authoring chat packs the idle composer tighter than the old Material 3 field`() {
+        val normal = authoringChatLayoutFor(411f, 891f, imeVisible = false)
+        val compact = authoringChatLayoutFor(891f, 411f, imeVisible = true)
+
+        // Before the shorter composer: a 56 dp Material 3 field plus a 4 dp
+        // field wrapper on each side (normal only), 4 dp row padding on each
+        // side (normal only), and 8 dp / 2 dp surface padding on each side.
+        val oldNormalIdleHeightDp = 56 + (4 + 4 + 8) * 2
+        val oldCompactIdleHeightDp = 56 + 2 * 2
+        fun idleHeightDp(layout: AuthoringChatLayout): Int =
+            layout.composerFieldMinHeightDp +
+                (layout.composerRowVerticalPaddingDp + layout.composerSurfaceVerticalPaddingDp) * 2
+
+        assertTrue(idleHeightDp(normal) < oldNormalIdleHeightDp)
+        assertTrue(idleHeightDp(compact) < oldCompactIdleHeightDp)
+        assertTrue(idleHeightDp(compact) < idleHeightDp(normal))
+
+        // Field content padding tighter than Material 3's 16 dp default, and
+        // the row/surface chrome trimmed from the old 4/8 dp (normal) values.
+        assertTrue(normal.composerFieldVerticalPaddingDp < 16)
+        assertTrue(compact.composerFieldVerticalPaddingDp < 16)
+        assertTrue(normal.composerRowVerticalPaddingDp < 4)
+        assertTrue(compact.composerRowVerticalPaddingDp <= 0)
+        assertTrue(normal.composerSurfaceVerticalPaddingDp < 8)
+        assertTrue(compact.composerSurfaceVerticalPaddingDp <= 2)
     }
 
     @Test

@@ -50,6 +50,10 @@ internal data class AuthoringChatLayout(
     val composerMaxLines: Int,
     val showTopBar: Boolean,
     val photoChipSizeDp: Int,
+    val composerFieldMinHeightDp: Int,
+    val composerFieldVerticalPaddingDp: Int,
+    val composerRowVerticalPaddingDp: Int,
+    val composerSurfaceVerticalPaddingDp: Int,
 )
 
 internal fun authoringChatLayoutFor(
@@ -63,34 +67,15 @@ internal fun authoringChatLayoutFor(
         composerMaxLines = if (compact) 1 else 4,
         showTopBar = !compact,
         photoChipSizeDp = if (compact) 32 else 64,
+        // The official Material 3 decoration box keeps the 48 dp touch target
+        // (below M3's 56 dp field default) with 12 dp content padding, which
+        // still makes the idle pill shorter than the old field + chrome.
+        composerFieldMinHeightDp = 48,
+        composerFieldVerticalPaddingDp = 12,
+        composerRowVerticalPaddingDp = 0,
+        composerSurfaceVerticalPaddingDp = if (compact) 2 else 4,
     )
 }
-
-/**
- * Vertical sizing for the authoring composer pill (issue #163): the idle
- * single-line field targets ~44-48 dp instead of Material 3's 56 dp default,
- * and the compact layout packs tighter around the 48/40 dp touch targets.
- */
-internal data class AuthoringComposerSizing(
-    val fieldMinHeightDp: Int,
-    val fieldVerticalPaddingDp: Int,
-    val rowVerticalPaddingDp: Int,
-)
-
-internal fun authoringComposerSizingFor(compact: Boolean): AuthoringComposerSizing =
-    if (compact) {
-        AuthoringComposerSizing(
-            fieldMinHeightDp = 40,
-            fieldVerticalPaddingDp = 4,
-            rowVerticalPaddingDp = 0,
-        )
-    } else {
-        AuthoringComposerSizing(
-            fieldMinHeightDp = 44,
-            fieldVerticalPaddingDp = 8,
-            rowVerticalPaddingDp = 2,
-        )
-    }
 
 /**
  * Wizard progress headers are ~100 dp tall, which buries the scroll body on the
