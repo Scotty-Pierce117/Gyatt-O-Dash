@@ -38,16 +38,16 @@ internal sealed interface AuthoringRoute {
 }
 
 /**
- * State and dependencies shared by both authoring hosts: the AI tab embedded
+ * State and dependencies shared by both authoring hosts: the AI screen embedded
  * in the app shell and the standalone [AuthoringActivity] wrapper kept for
  * existing callers (palette "Revise with AI…" and other intents). Both read
  * the same persisted conversation store
  * (`filesDir/authoring_conversations`), config store, library and skill prompt;
  * the injected [transport] keeps tests on a fake transport.
  *
- * The route lives here so switching tabs inside MainActivity keeps the AI
- * tab on the same home/chat destination; chat streaming state itself stays
- * alive because the tab composition is kept alive by the shell.
+ * The route lives here so switching shell destinations inside MainActivity keeps
+ * the AI screen on the same home/chat destination; chat streaming state itself
+ * stays alive because the AI screen composition is kept alive by the shell.
  */
 internal class AuthoringHostState(
     skillPrompt: String?,
@@ -108,7 +108,7 @@ internal class AuthoringHostState(
 }
 
 /**
- * Leading icon for one AI-tab overflow item (shared by the AI home and chat
+ * Leading icon for one AI screen overflow item (shared by the AI home and chat
  * top bars).
  */
 @Composable
@@ -175,7 +175,7 @@ internal fun AuthoringHost(
     onFullScreen: (Boolean) -> Unit = {},
     /** A staged dashboard was accepted: refresh the shell's library entries. */
     onLibraryChanged: () -> Unit = {},
-    /** A staged dashboard was accepted: open the new entry on the Dashboards tab. */
+    /** A staged dashboard was accepted: open the new entry on Dashboards home. */
     onOpenDashboard: (String) -> Unit = {},
     /** Opens Settings → Definitions from a no-active-definition prompt. */
     onOpenDefinitions: () -> Unit = {},

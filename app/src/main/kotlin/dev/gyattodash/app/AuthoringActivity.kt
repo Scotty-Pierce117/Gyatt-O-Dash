@@ -48,7 +48,7 @@ import kotlinx.coroutines.withContext
  * written; the Accept screens carry an editable name. Accepted designs become
  * new library entries and bind the conversation's lineage for later revisions.
  *
- * Overhaul phase 1B embeds the same [AuthoringHost] in MainActivity's AI tab;
+ * Overhaul phase 1B embeds the same [AuthoringHost] in MainActivity's AI screen;
  * this Activity remains the standalone wrapper for existing callers such as
  * the palette window's "Revise with AI…", sharing the persisted conversation
  * store and using the same [AuthoringHostState].

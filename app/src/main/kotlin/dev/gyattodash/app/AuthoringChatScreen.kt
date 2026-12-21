@@ -147,7 +147,7 @@ internal fun AuthoringChatScreen(
     authoringConfig: dev.gyattodash.decoder.LlmProviderConfig?,
     onAuthoringConfig: (dev.gyattodash.decoder.LlmProviderConfig) -> Unit,
     onBack: () -> Unit,
-    /** False while the AI tab is hidden behind another tab. */
+    /** False while the AI screen is hidden behind another shell destination. */
     active: Boolean = true,
     /** Reports a staged-preview DashboardScreen that owns the whole window. */
     onFullScreen: (Boolean) -> Unit = {},
@@ -156,7 +156,7 @@ internal fun AuthoringChatScreen(
     onPasteDashboard: () -> Unit = {},
     /** A staged dashboard was accepted: refresh the shell's library entries. */
     onLibraryChanged: () -> Unit = {},
-    /** A staged dashboard was accepted: open the new entry on the Dashboards tab. */
+    /** A staged dashboard was accepted: open the new entry on Dashboards home. */
     onOpenDashboard: (String) -> Unit = {},
     /** Opens Settings → Definitions from a no-active-definition prompt. */
     onOpenDefinitions: () -> Unit = {},

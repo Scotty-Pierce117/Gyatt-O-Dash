@@ -9,6 +9,7 @@ import dev.gyattodash.decoder.LlmStreamEvent
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -563,6 +564,73 @@ class AuthoringRunManagerTest {
         assertEquals(1, restored.messages.size)
         assertEquals("Earlier prompt", restored.messages.single().content)
         assertEquals(1, host.finished.size)
+    }
+
+    @Test
+    fun `cancellation for deletion cannot slip between the finish write and completion`() {
+        val store = conversations()
+        val existing = store.create(title = "Race")
+        store.appendMessage(existing.id, ConversationRole.USER, "Earlier prompt")
+        val host = RecordingHost()
+        val writeCommitted = CountDownLatch(1)
+        val releaseFinish = CountDownLatch(1)
+        val manager = AuthoringRunManager(
+            conversations = store,
+            host = host,
+            newId = ids(),
+            afterFinishWrite = {
+                writeCommitted.countDown()
+                releaseFinish.await(4, TimeUnit.SECONDS)
+            },
+        )
+        val sender = AuthoringTurnSender { _, _, _, _ ->
+            AuthoringChat.SendResult.Candidate(
+                reply = "Finished reply.",
+                gaugeJson = """{"name":"Late"}""",
+                gaugeName = "Late",
+            )
+        }
+        val started = manager.start(request(conversationId = existing.id, text = "Revise"), sender)
+        assertTrue(started is AuthoringRunStart.Started)
+        assertTrue("finish write should be committed", writeCommitted.await(4, TimeUnit.SECONDS))
+
+        // Race deletion cancellation against the post-write lock: it must block
+        // until the write and Completed transition finish together, then see a
+        // completed run rather than suppressing an already-persisted reply.
+        val cancelAttempted = CountDownLatch(1)
+        val cancelled = AtomicBoolean(true)
+        val platformThread = Thread {
+            cancelAttempted.countDown()
+            cancelled.set(manager.cancelForDeletion(existing.id))
+        }
+        platformThread.start()
+        assertTrue(cancelAttempted.await(4, TimeUnit.SECONDS))
+        val deadline = System.currentTimeMillis() + 2_000
+        while (platformThread.state != Thread.State.BLOCKED && System.currentTimeMillis() < deadline) {
+            Thread.sleep(5)
+        }
+        assertEquals("cancelForDeletion must wait on the finish lock", Thread.State.BLOCKED, platformThread.state)
+        releaseFinish.countDown()
+        platformThread.join(4_000)
+        assertFalse(platformThread.isAlive)
+        assertFalse(
+            "cancellation after the finish write must see the run already completed",
+            cancelled.get(),
+        )
+        assertEquals(AuthoringRunStatus.Completed, manager.run.value?.status)
+        assertEquals(1, host.finished.size)
+        assertNotNull(manager.run.value?.completion?.candidateGauge)
+
+        // Because the reply completed before deletion, the trash round-trip
+        // restores it consistently with the run state.
+        val token = (store.deleteForUndo(existing.id) as ConversationDeleteResult.Ok).token
+        assertTrue(store.restoreDeleted(token) is ConversationRestoreResult.Ok)
+        val restored = store.load(existing.id)!!
+        assertTrue(
+            restored.messages.any {
+                it.role == ConversationRole.ASSISTANT && it.content == "Finished reply."
+            },
+        )
     }
 
     @Test

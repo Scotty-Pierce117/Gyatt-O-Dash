@@ -115,7 +115,7 @@ class MainActivity : ComponentActivity() {
         applyGyattWindowBackground(initialSettings.dynamicColor)
         val authoringConfigStore = EncryptedAuthoringConfigStore(this)
         val authoringRuns = (application as GyattApp).authoringRuns
-        // The embedded AI tab shares its persisted conversation store, skill,
+        // The embedded AI screen shares its persisted conversation store, skill,
         // config and process-lifetime run manager with the standalone wrapper.
         val authoringState = AuthoringHostState(
             skillPrompt = null,
@@ -223,7 +223,7 @@ class MainActivity : ComponentActivity() {
 private fun TabSlot(
     active: Boolean,
     direction: Int,
-    /** A live tab composed lazily (the AI tab) fades in on its first mount. */
+    /** A live destination composed lazily (the AI screen) fades in on its first mount. */
     enterOnFirstMount: Boolean = false,
     content: @Composable () -> Unit,
 ) {
@@ -351,7 +351,7 @@ private fun TabSlot(
  * out while the surface is already composed underneath. The fade is a Compose
  * overlay, never an alpha/scale transform on the dashboard WebView, so the
  * AndroidView keeps painting, measuring and hit-testing exactly as before; the
- * return to the Dashboards tab is the [TabSlot]'s own fade/slide.
+ * return to Dashboards home is the [TabSlot]'s own fade/slide.
  */
 @Composable
 private fun FullScreenReveal(scrim: Color, content: @Composable () -> Unit) {
@@ -450,7 +450,7 @@ internal fun App(
     // Per-entry state so one rendered thumbnail recomposes only its own row;
     // deleted entry keys are pruned when the reloaded index lands (issue #107).
     val thumbnailRevisions = remember { mutableStateMapOf<String, MutableState<Int>>() }
-    // Cold launch lands on the Dashboards tab (issue #46); opening still uses
+    // Cold launch lands on Dashboards home (issue #46); opening still uses
     // the library state switch below rather than a navigation library.
     var openId by rememberSaveable { mutableStateOf<String?>(null) }
     // Dashboard close is a two-step fade-through scrim instead of an alpha or
@@ -1192,7 +1192,9 @@ internal fun App(
                                 WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom,
                             ),
                         )
-                        .padding(bottom = if (showHomeFab) 84.dp else 0.dp),
+                        .padding(
+                            bottom = if (showHomeFab) HOME_SNACKBAR_FAB_CLEARANCE_DP.dp else 0.dp,
+                        ),
                 )
             },
         ) { padding ->

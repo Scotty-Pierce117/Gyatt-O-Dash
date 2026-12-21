@@ -180,6 +180,44 @@ data class ConversationSummary(
     val linkedName: String?,
 )
 
+/** Shared newest-first ordering for saved authoring conversation summaries. */
+internal val conversationSummaryOrder: Comparator<ConversationSummary> =
+    compareByDescending<ConversationSummary> { it.updatedAt }
+        .thenBy { it.createdAt }
+        .thenBy { it.id }
+
+/** File operations behind a trash/restore move; injectable to test partial failures. */
+internal interface ConversationFileOps {
+    fun rename(source: File, target: File): Boolean
+    fun copy(source: File, target: File)
+    fun delete(source: File): Boolean
+}
+
+private object DefaultConversationFileOps : ConversationFileOps {
+    override fun rename(source: File, target: File): Boolean = source.renameTo(target)
+
+    override fun copy(source: File, target: File) {
+        if (source.isDirectory) {
+            source.copyRecursively(target, overwrite = true)
+        } else {
+            source.copyTo(target, overwrite = true)
+        }
+    }
+
+    override fun delete(source: File): Boolean =
+        if (source.isDirectory) source.deleteRecursively() else source.delete()
+}
+
+/**
+ * The fallback copy completed but deleting the source failed partially: the
+ * target holds the complete copy while the source is only a remnant.
+ */
+private class PartialMoveException(
+    val source: File,
+    val target: File,
+    message: String,
+) : IOException(message)
+
 /**
  * Moving one conversation to the temporary Undo trash (#158): the token that
  * names its temporary trash slot, or why nothing moved.
@@ -203,20 +241,20 @@ sealed interface ConversationRestoreResult {
  * Pure JVM with an injected root directory so tests use a temp folder. Each
  * conversation is a folder `<root>/<id>/` holding `conversation.json` (written
  * atomically through [writeAtomically]) and `images/` for the compressed photo
- * attachments referenced by messages. Deleting a conversation through [delete]
- * removes the whole folder, photos included; the home's Undo flow instead moves
- * the folder to an internal `.trash/<token>/<id>/` slot with [deleteForUndo],
- * puts it back with [restoreDeleted], and permanently drops it with
- * [purgeDeleted] or the launch [sweepTrash]. Notice messages are persisted
+ * attachments referenced by messages. Removing a conversation moves the whole
+ * folder, photos included, to an internal `.trash/<token>/<id>/` slot with
+ * [deleteForUndo], puts it back with [restoreDeleted], and permanently drops it
+ * with [purgeDeleted] or the launch [sweepTrash]. Notice messages are persisted
  * transcript entries and are never sent back to the model by [llmHistory].
  */
-class AuthoringConversations(
+class AuthoringConversations internal constructor(
     private val root: File,
     /**
      * Candidate-metadata derivation seam (defaults to [ConversationCandidates.derive]);
      * injected in tests to prove old-conversation hydration happens once.
      */
     private val deriveCandidate: (String) -> ConversationCandidate? = ConversationCandidates::derive,
+    private val fileOps: ConversationFileOps = DefaultConversationFileOps,
     private val now: () -> Long = { System.currentTimeMillis() },
 ) {
     private val json = Json {
@@ -254,11 +292,7 @@ class AuthoringConversations(
                     linkedName = conversation.target.linkedName,
                 )
             }
-        }.sortedWith(
-            compareByDescending<ConversationSummary> { it.updatedAt }
-                .thenBy { it.createdAt }
-                .thenBy { it.id },
-        )
+        }.sortedWith(conversationSummaryOrder)
     }
 
     /** Alias for [list] matching the "list summaries" wording. */
@@ -377,18 +411,6 @@ class AuthoringConversations(
     }
 
     /**
-     * Permanently deletes a conversation folder, including all stored photos
-     * (used by tests and direct permanent removal; the home's Undo flow uses
-     * [deleteForUndo]).
-     */
-    @Synchronized
-    fun delete(id: String): Boolean {
-        val dir = conversationDir(id) ?: return false
-        if (!dir.isDirectory) return false
-        return dir.deleteRecursively()
-    }
-
-    /**
      * Atomically moves conversation [id]'s whole folder (transcript, lineage and
      * `images/` photos) into an internal temporary trash slot
      * `<root>/.trash/<token>/<id>/` for Undo (#158). The conversation disappears
@@ -414,15 +436,16 @@ class AuthoringConversations(
             movePath(dir, target)
             ConversationDeleteResult.Ok(token)
         } catch (e: Exception) {
-            runCatching {
-                if (target.exists()) {
-                    if (dir.exists()) target.deleteRecursively() else movePath(target, dir)
-                }
+            val recovered = recoverFailedMove(dir, target, targetComplete = e is PartialMoveException)
+            if (recovered) runCatching { slot.deleteRecursively() }
+            val reason = e.message ?: "storage failed"
+            val message = if (recovered) {
+                "The conversation could not be deleted: $reason"
+            } else {
+                "The conversation could not be deleted: $reason " +
+                    "The complete copy was kept in the temporary trash."
             }
-            runCatching { slot.deleteRecursively() }
-            ConversationDeleteResult.Failed(
-                "The conversation could not be deleted: ${e.message ?: "storage failed"}",
-            )
+            ConversationDeleteResult.Failed(message)
         }
     }
 
@@ -434,7 +457,7 @@ class AuthoringConversations(
      */
     @Synchronized
     fun restoreDeleted(token: String): ConversationRestoreResult {
-        if (!TRASH_TOKEN_PATTERN.matches(token)) {
+        if (!ID_PATTERN.matches(token)) {
             return ConversationRestoreResult.Failed("That deleted conversation could not be found.")
         }
         val slot = trashSlot(token)
@@ -456,14 +479,19 @@ class AuthoringConversations(
         try {
             movePath(trashed, dir)
         } catch (e: Exception) {
-            runCatching {
-                if (dir.exists()) {
-                    if (trashed.exists()) dir.deleteRecursively() else movePath(dir, trashed)
-                }
-            }
-            return ConversationRestoreResult.Failed(
-                "The conversation could not be restored: ${e.message ?: "storage failed"}",
+            val recovered = recoverFailedMove(
+                trashed,
+                dir,
+                targetComplete = e is PartialMoveException,
             )
+            val reason = e.message ?: "storage failed"
+            val message = if (recovered) {
+                "The conversation could not be restored: $reason"
+            } else {
+                "The conversation could not be restored: $reason " +
+                    "The complete copy was kept in the temporary trash."
+            }
+            return ConversationRestoreResult.Failed(message)
         }
         runCatching { slot.deleteRecursively() }
         return ConversationRestoreResult.Ok(id)
@@ -472,7 +500,7 @@ class AuthoringConversations(
     /** Permanently deletes one temporary trash slot and everything inside it (#158). */
     @Synchronized
     fun purgeDeleted(token: String): Boolean {
-        if (!TRASH_TOKEN_PATTERN.matches(token)) return false
+        if (!ID_PATTERN.matches(token)) return false
         val slot = trashSlot(token)
         val existed = slot.exists()
         if (existed) slot.deleteRecursively()
@@ -589,21 +617,51 @@ class AuthoringConversations(
         if (parent != null && !parent.isDirectory && !parent.mkdirs()) {
             throw IOException("could not create $parent")
         }
-        if (target.exists() && !target.deleteRecursively()) {
+        if (target.exists() && !fileOps.delete(target)) {
             throw IOException("could not replace ${target.name}")
         }
-        if (source.renameTo(target)) return
-        if (source.isDirectory) {
-            source.copyRecursively(target, overwrite = true)
-            if (!source.deleteRecursively()) {
-                throw IOException("could not remove ${source.name}")
-            }
-        } else {
-            source.copyTo(target, overwrite = true)
-            if (!source.delete()) {
-                throw IOException("could not remove ${source.name}")
-            }
+        if (fileOps.rename(source, target)) return
+        try {
+            fileOps.copy(source, target)
+        } catch (e: Exception) {
+            // The source is still complete; discard the incomplete target copy.
+            runCatching { fileOps.delete(target) }
+            throw IOException("could not copy ${source.name}", e)
         }
+        if (!fileOps.delete(source)) {
+            // The copy is complete while the source delete was partial; callers
+            // must restore from the complete copy instead of deleting it.
+            throw PartialMoveException(source, target, "could not remove ${source.name}")
+        }
+    }
+
+    /**
+     * Undoes a failed move without ever deleting the only complete copy.
+     *
+     * When [targetComplete] is true the fallback copy finished but the source
+     * delete was partial: restore the complete target over the partial source
+     * first and drop the target only after that succeeds. Otherwise the source
+     * is still complete and the incomplete target copy can be discarded. Returns
+     * false if the complete copy could not be restored/removed (callers must
+     * keep it intact).
+     */
+    private fun recoverFailedMove(source: File, target: File, targetComplete: Boolean): Boolean {
+        if (!target.exists()) return true
+        if (!source.exists()) {
+            return runCatching {
+                if (!fileOps.rename(target, source)) {
+                    fileOps.copy(target, source)
+                    if (!fileOps.delete(target)) throw IOException("could not remove ${target.name}")
+                }
+            }.isSuccess
+        }
+        if (targetComplete) {
+            val restored = runCatching { fileOps.copy(target, source) }.isSuccess
+            if (restored) runCatching { fileOps.delete(target) }
+            return restored
+        }
+        runCatching { fileOps.delete(target) }
+        return true
     }
 
     /** Derives a missing candidate for an assistant message and marks it checked. */
@@ -798,7 +856,6 @@ class AuthoringConversations(
         private const val TRASH_DIR = ".trash"
 
         private val ID_PATTERN = Regex("^[A-Za-z0-9_-]{1,64}$")
-        private val TRASH_TOKEN_PATTERN = Regex("^[A-Za-z0-9_-]{1,64}$")
         private val FILE_NAME_PATTERN = Regex("^[A-Za-z0-9._-]{1,128}$")
 
         /** Trims and collapses the first user prompt to about 40 characters. */

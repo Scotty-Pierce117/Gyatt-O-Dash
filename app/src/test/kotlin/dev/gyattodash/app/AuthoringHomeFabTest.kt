@@ -19,8 +19,15 @@ class AuthoringHomeFabTest {
     }
 
     @Test
-    fun `author home scrollable history clears the bottom end new chat fab`() {
-        // Small FAB (40 dp) + its 16 dp bottom spacing + a 16 dp gap above it.
+    fun `fab clearances keep content and snackbars above the small plus fab`() {
+        // Worked from Material's small FAB (40 dp) plus the 16 dp edge margin:
+        // 16 dp content gap = 72 dp; 28 dp snackbar gap = 84 dp.
         assertEquals(72, AUTHORING_HOME_FAB_CLEARANCE_DP)
+        assertEquals(84, HOME_SNACKBAR_FAB_CLEARANCE_DP)
+        assertEquals(
+            AUTHORING_HOME_FAB_CLEARANCE_DP,
+            SMALL_FAB_SIZE_DP + FAB_BOTTOM_MARGIN_DP + FAB_CONTENT_GAP_DP,
+        )
+        assertTrue(HOME_SNACKBAR_FAB_CLEARANCE_DP > AUTHORING_HOME_FAB_CLEARANCE_DP)
     }
 }

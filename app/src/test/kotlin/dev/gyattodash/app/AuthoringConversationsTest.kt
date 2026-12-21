@@ -154,13 +154,103 @@ class AuthoringConversationsTest {
 
         val dir = File(root, conversation.id)
         assertTrue(dir.isDirectory)
-        assertTrue(store.delete(conversation.id))
+        val token = present(store.deleteForUndo(conversation.id) as? ConversationDeleteResult.Ok).token
+        assertTrue(store.purgeDeleted(token))
         assertFalse(dir.exists())
         assertFalse(storedFile.exists())
         assertNull(store.load(conversation.id))
         assertTrue(store.list().isEmpty())
-        assertFalse(store.delete(conversation.id))
+        assertFalse(store.purgeDeleted(token))
         assertNull(store.load("../escape"))
+    }
+
+    private class PartialDeleteOps : ConversationFileOps {
+        var failSource: File? = null
+        private var failed = false
+
+        override fun rename(source: File, target: File): Boolean = false
+
+        override fun copy(source: File, target: File) {
+            if (source.isDirectory) {
+                source.copyRecursively(target, overwrite = true)
+            } else {
+                source.copyTo(target, overwrite = true)
+            }
+        }
+
+        override fun delete(source: File): Boolean {
+            if (!failed && failSource == source) {
+                failed = true
+                // Simulate a recursive delete that removed only some children
+                // before failing: both the partial source and complete target exist.
+                File(source, "images").deleteRecursively()
+                return false
+            }
+            return if (source.isDirectory) source.deleteRecursively() else source.delete()
+        }
+    }
+
+    @Test
+    fun `failed fallback trash move restores the complete copy over a partial source`() {
+        val root = tempRoot()
+        val ops = PartialDeleteOps()
+        val store = AuthoringConversations(root, fileOps = ops, now = { 100L })
+        val conversation = store.create(title = "Keep everything")
+        val bytes = byteArrayOf(1, 2, 3)
+        val attachment = present(
+            store.storeImage(conversation.id, bytes, "image/jpeg", fileName = "ref.jpg"),
+        )
+        store.appendMessage(
+            conversation.id,
+            ConversationRole.USER,
+            "Use this",
+            attachments = listOf(attachment),
+        )
+        val liveDir = File(root, conversation.id)
+        ops.failSource = liveDir
+
+        val result = store.deleteForUndo(conversation.id)
+        assertTrue(result is ConversationDeleteResult.Failed)
+        // Rollback restored the complete copy instead of deleting the target.
+        assertTrue(liveDir.isDirectory)
+        val loaded = present(store.load(conversation.id))
+        assertEquals("Keep everything", loaded.title)
+        assertEquals(1, loaded.messages.size)
+        assertEquals(listOf(attachment), loaded.messages.single().attachments)
+        assertArrayEquals(bytes, store.readImage(conversation.id, attachment))
+        assertTrue(File(root, ".trash").listFiles().orEmpty().isEmpty())
+    }
+
+    @Test
+    fun `failed fallback restore leaves the complete copy restorable in the trash`() {
+        val root = tempRoot()
+        val ops = PartialDeleteOps()
+        val store = AuthoringConversations(root, fileOps = ops, now = { 100L })
+        val conversation = store.create(title = "Restore me")
+        val bytes = byteArrayOf(9, 8, 7)
+        val attachment = present(
+            store.storeImage(conversation.id, bytes, "image/png", fileName = "photo.png"),
+        )
+        store.appendMessage(
+            conversation.id,
+            ConversationRole.USER,
+            "Photo prompt",
+            attachments = listOf(attachment),
+        )
+        val token = present(store.deleteForUndo(conversation.id) as? ConversationDeleteResult.Ok).token
+        val trashedDir = File(File(File(root, ".trash"), token), conversation.id)
+        ops.failSource = trashedDir
+
+        assertTrue(store.restoreDeleted(token) is ConversationRestoreResult.Failed)
+        assertNull(store.load(conversation.id))
+        assertTrue(trashedDir.isDirectory)
+
+        // The rollback preserved the complete trash copy, so a retry restores it.
+        assertTrue(store.restoreDeleted(token) is ConversationRestoreResult.Ok)
+        val loaded = present(store.load(conversation.id))
+        assertEquals("Restore me", loaded.title)
+        assertEquals(listOf(attachment), loaded.messages.single().attachments)
+        assertArrayEquals(bytes, store.readImage(conversation.id, attachment))
     }
 
     @Test

@@ -34,7 +34,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Info
@@ -117,13 +116,18 @@ internal fun routeConversationRowAction(
 /** One trashed conversation whose Undo snackbar owns its trash token (#158). */
 internal data class PendingConversationUndo(
     val token: String,
-    val conversationId: String,
     val title: String,
 )
 
 /** The new pending Undo plus any older tokens a replaced snackbar must purge. */
 internal data class ConversationUndoStart(
     val current: PendingConversationUndo,
+    val purgeTokens: List<String>,
+)
+
+/** The current Undo snackbar owner plus any trash tokens to purge now. */
+internal data class ConversationUndoUpdate(
+    val current: PendingConversationUndo?,
     val purgeTokens: List<String>,
 )
 
@@ -161,6 +165,75 @@ internal fun beginConversationUndo(
         current = next,
         purgeTokens = listOfNotNull(older),
     )
+}
+
+/**
+ * Orders rapid conversation deletes by user action rather than IO completion:
+ * a newer delete owns the single Undo snackbar, and any older token is purged
+ * immediately even when its trash move finishes later.
+ */
+internal class ConversationUndoSequencer {
+    private var nextSequence: Long = 0L
+    private var currentSequence: Long = 0L
+    private var current: PendingConversationUndo? = null
+
+    /** Registers one delete action in user-action order. */
+    fun beginDelete(): Long {
+        nextSequence += 1
+        return nextSequence
+    }
+
+    /** Records a successful trash move for [sequence]. */
+    fun completeDelete(sequence: Long, token: String, title: String): ConversationUndoUpdate {
+        val next = PendingConversationUndo(token = token, title = title)
+        if (sequence < currentSequence) {
+            return ConversationUndoUpdate(current = current, purgeTokens = listOf(token))
+        }
+        val started = beginConversationUndo(previous = current, next = next)
+        current = started.current
+        currentSequence = sequence
+        return ConversationUndoUpdate(
+            current = started.current,
+            purgeTokens = started.purgeTokens,
+        )
+    }
+
+    /** Clears the owner once its snackbar ended so a later delete cannot purge it. */
+    fun clearOwner(undo: PendingConversationUndo) {
+        if (current == undo) current = null
+    }
+}
+
+/**
+ * Runs the Undo snackbar's restore or purge outcome in a NonCancellable IO
+ * context so leaving composition cannot skip the durable trash side effect.
+ */
+internal suspend fun applyConversationUndoOutcome(
+    disposition: ConversationUndoDisposition,
+    restore: suspend () -> ConversationRestoreResult,
+    purge: suspend () -> Unit,
+): ConversationRestoreResult? = withContext(NonCancellable + Dispatchers.IO) {
+    when (disposition) {
+        ConversationUndoDisposition.Restore -> runCatching { restore() }.getOrElse {
+            ConversationRestoreResult.Failed(
+                it.message ?: "The conversation could not be restored.",
+            )
+        }
+        ConversationUndoDisposition.Purge -> {
+            runCatching { purge() }
+            null
+        }
+    }
+}
+
+/** Permanently drops one trash slot durably, even if the UI scope is gone. */
+internal suspend fun purgeConversationTrashDurably(
+    conversations: AuthoringConversations,
+    token: String,
+) {
+    withContext(NonCancellable + Dispatchers.IO) {
+        runCatching { conversations.purgeDeleted(token) }
+    }
 }
 
 /** One action behind a chat design card's long-press sheet (Spec #93, Ticket C). */
@@ -211,9 +284,6 @@ internal fun routeDesignCardAction(
 /** The Author home plus FAB stays visible except while the keyboard covers it. */
 internal fun authoringHomeFabVisible(imeVisible: Boolean): Boolean = !imeVisible
 
-/** Bottom scroll clearance for the scrollable history so the FAB never covers a row. */
-internal const val AUTHORING_HOME_FAB_CLEARANCE_DP: Int = 72
-
 /** The global Author home: saved history and the new-chat plus FAB. */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -221,7 +291,7 @@ internal fun AuthoringHomeScreen(
     conversations: AuthoringConversations,
     onNewChat: () -> Unit,
     onOpenConversation: (String) -> Unit,
-    /** Standalone Activity back; null when embedded as the AI tab. */
+    /** Standalone Activity back; null when embedded in the AI screen. */
     onClose: (() -> Unit)?,
     onSaveSkill: () -> Unit,
     onShareSkill: () -> Unit,
@@ -239,6 +309,8 @@ internal fun AuthoringHomeScreen(
     var renameFor by remember { mutableStateOf<ConversationSummary?>(null) }
     var warningDeleteFor by remember { mutableStateOf<ConversationSummary?>(null) }
     var pendingUndo by remember { mutableStateOf<PendingConversationUndo?>(null) }
+    val undoSequencer = remember { ConversationUndoSequencer() }
+    val purgedTokens = remember { mutableSetOf<String>() }
     val snackbarHostState = remember { SnackbarHostState() }
     val imeVisible = WindowInsets.isImeVisible
     val rowGesturesEnabled = !menuOpen &&
@@ -264,6 +336,7 @@ internal fun AuthoringHomeScreen(
      * then show the Undo snackbar. Library entries it produced are untouched.
      */
     fun deleteConversation(target: ConversationSummary) {
+        val sequence = undoSequencer.beginDelete()
         summaries = summaries.filterNot { it.id == target.id }
         scope.launch {
             val result = withContext(Dispatchers.IO) {
@@ -275,29 +348,22 @@ internal fun AuthoringHomeScreen(
             }
             when (result) {
                 is ConversationDeleteResult.Ok -> {
-                    val started = beginConversationUndo(
-                        previous = pendingUndo,
-                        next = PendingConversationUndo(
-                            token = result.token,
-                            conversationId = target.id,
-                            title = target.title,
-                        ),
+                    val update = undoSequencer.completeDelete(
+                        sequence = sequence,
+                        token = result.token,
+                        title = target.title,
                     )
-                    pendingUndo = started.current
-                    started.purgeTokens.forEach { token ->
-                        scope.launch {
-                            withContext(NonCancellable + Dispatchers.IO) {
-                                runCatching { conversations.purgeDeleted(token) }
+                    if (update.current != pendingUndo) pendingUndo = update.current
+                    update.purgeTokens.forEach { token ->
+                        if (purgedTokens.add(token)) {
+                            scope.launch {
+                                purgeConversationTrashDurably(conversations, token)
                             }
                         }
                     }
                 }
                 is ConversationDeleteResult.Failed -> {
-                    summaries = (summaries + target).sortedWith(
-                        compareByDescending<ConversationSummary> { it.updatedAt }
-                            .thenBy { it.createdAt }
-                            .thenBy { it.id },
-                    )
+                    summaries = (summaries + target).sortedWith(conversationSummaryOrder)
                     message = result.message
                     refresh()
                 }
@@ -326,37 +392,33 @@ internal fun AuthoringHomeScreen(
             )
         } catch (e: CancellationException) {
             // A newer delete replaced this snackbar (or the screen left): the
-            // older conversation is no longer restorable, so purge it now.
-            withContext(NonCancellable + Dispatchers.IO) {
-                runCatching { conversations.purgeDeleted(undo.token) }
+            // older conversation is no longer restorable, so purge it durably.
+            undoSequencer.clearOwner(undo)
+            if (purgedTokens.add(undo.token)) {
+                purgeConversationTrashDurably(conversations, undo.token)
             }
             throw e
         }
-        // The snackbar is gone, so this token no longer owns an Undo action;
-        // clearing it now also keeps a newer delete from purging a token that is
-        // about to be restored. The work itself is launched on the composition
-        // scope, not this effect, so it survives this effect's cancellation.
-        if (pendingUndo == undo) pendingUndo = null
-        when (conversationUndoDisposition(result == SnackbarResult.ActionPerformed)) {
-            ConversationUndoDisposition.Restore -> scope.launch {
-                val restored = withContext(NonCancellable + Dispatchers.IO) {
-                    runCatching { conversations.restoreDeleted(undo.token) }.getOrElse {
-                        ConversationRestoreResult.Failed(
-                            it.message ?: "The conversation could not be restored.",
-                        )
-                    }
-                }
-                if (restored is ConversationRestoreResult.Failed) {
-                    message = restored.message
-                }
-                refresh()
-            }
-            ConversationUndoDisposition.Purge -> scope.launch {
-                withContext(NonCancellable + Dispatchers.IO) {
-                    runCatching { conversations.purgeDeleted(undo.token) }
-                }
-            }
+        val disposition = conversationUndoDisposition(result == SnackbarResult.ActionPerformed)
+        // This token no longer owns the Undo action; clearing the sequencer
+        // owner now keeps a newer delete from purging a token about to restore.
+        undoSequencer.clearOwner(undo)
+        val shouldPurge = disposition == ConversationUndoDisposition.Purge &&
+            purgedTokens.add(undo.token)
+        val restored = applyConversationUndoOutcome(
+            disposition = disposition,
+            restore = { conversations.restoreDeleted(undo.token) },
+            purge = {
+                if (shouldPurge) conversations.purgeDeleted(undo.token)
+            },
+        )
+        if (restored is ConversationRestoreResult.Failed) {
+            message = restored.message
         }
+        if (disposition == ConversationUndoDisposition.Restore) {
+            refresh()
+        }
+        if (pendingUndo == undo) pendingUndo = null
     }
 
     Scaffold(
@@ -364,7 +426,7 @@ internal fun AuthoringHomeScreen(
         floatingActionButton = {
             if (authoringHomeFabVisible(imeVisible)) {
                 SmallFloatingActionButton(onClick = onNewChat) {
-                    Icon(Icons.Filled.Add, contentDescription = "New chat")
+                    Icon(painterResource(R.drawable.ic_add), contentDescription = "New chat")
                 }
             }
         },

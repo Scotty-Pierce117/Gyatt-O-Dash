@@ -92,7 +92,7 @@ object AcceptNavigation {
         is AcceptResult.Failed -> AcceptNavigationDecision.StayOnPreview(result.message)
     }
 
-    /** Whether the Dashboards tab should refresh `entries` on this event. */
+    /** Whether Dashboards home should refresh `entries` on this event. */
     fun shouldRefreshEntries(selectedTab: AppTab, resumed: Boolean): Boolean =
         selectedTab == AppTab.Dashboards && resumed
 }

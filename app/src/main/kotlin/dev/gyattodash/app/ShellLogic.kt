@@ -7,16 +7,16 @@ import java.util.Locale
 /**
  * Pure shell logic for the Google-style shell (spec #155): home FAB and
  * speed-dial visibility/actions, Back precedence, Gmail-style dashboard
- * search/metadata, swipe-delete/Undo state, the AI-tab overflow model and
+ * search/metadata, swipe-delete/Undo state, the AI screen overflow model and
  * diagnostics status. Kept free of Compose and Android types so every rule
  * tests on the plain JVM.
  */
 
 /**
  * The three shell destinations, kept in their historical enum order (AI,
- * Dashboards, Settings) so no existing state or test changes. The shell has no
- * bottom navigation bar; [tabTransitionDirection] reads the ordinal for the
- * shared-axis tab slot transition.
+ * Dashboards, Settings) so no existing state or test changes. The shell renders
+ * no navigation bar; [tabTransitionDirection] reads the ordinal for the
+ * shared-axis destination transition.
  */
 enum class AppTab(val label: String) {
     AI("AI"),
@@ -60,9 +60,23 @@ fun homeFabVisible(
 ): Boolean =
     selectedTab == AppTab.Dashboards && storeReady && !fullScreen && !imeVisible
 
+/** Material 3 small FAB size, its bottom edge margin, and content clearances. */
+internal const val SMALL_FAB_SIZE_DP: Int = 40
+internal const val FAB_BOTTOM_MARGIN_DP: Int = 16
+internal const val FAB_CONTENT_GAP_DP: Int = 16
+internal const val SNACKBAR_FAB_GAP_DP: Int = 28
+
+/** Bottom scroll clearance so the Author home FAB never covers a history row. */
+internal const val AUTHORING_HOME_FAB_CLEARANCE_DP: Int =
+    SMALL_FAB_SIZE_DP + FAB_BOTTOM_MARGIN_DP + FAB_CONTENT_GAP_DP
+
+/** Bottom snackbar clearance so the home snackbar sits clear of the home FAB. */
+internal const val HOME_SNACKBAR_FAB_CLEARANCE_DP: Int =
+    SMALL_FAB_SIZE_DP + FAB_BOTTOM_MARGIN_DP + SNACKBAR_FAB_GAP_DP
+
 /**
- * Which way a top-level tab switch moves in the shared-axis transition:
- * +1 when the destination sits later in the bar (slide left), -1 when earlier
+ * Which way a top-level destination switch moves in the shared-axis transition:
+ * +1 when the destination sits later in the order (slide left), -1 when earlier
  * (slide right), and 0 when nothing moved. Pure so the shell's motion direction
  * is reasoned about off the phone.
  */
@@ -174,7 +188,7 @@ fun listAfterRestore(entries: List<LibraryEntry>, entry: LibraryEntry): List<Lib
  * Launch/return refresh policy for the Dashboards library list (issue #107).
  * The first entries read runs unconditionally once launch maintenance finishes,
  * even when a dashboard, paste screen or staged preview was restored into the
- * foreground; returning to the visible Dashboards tab keeps the existing
+ * foreground; returning to the visible Dashboards home keeps the existing
  * resume-refresh semantics.
  */
 object LibraryRefreshPolicy {
@@ -224,13 +238,13 @@ internal data class ShellNavigationSnapshot(
             this.definitionsOpen == definitionsOpen
 }
 
-/** One row in the AI tab's overflow menu. */
+/** One row in the AI screen's overflow menu. */
 enum class AuthoringMenuAction { SaveSkill, ShareSkill, PasteDashboard }
 
 data class AuthoringMenuItem(val action: AuthoringMenuAction, val label: String)
 
 /**
- * The AI tab overflow owns the authoring tools that used to live in the
+ * The AI screen overflow owns the authoring tools that used to live in the
  * Library Author dialog: export the skill (Files or share) and paste a
  * dashboard JSON.
  */
@@ -244,7 +258,7 @@ object AuthoringTabModel {
     fun items(): List<AuthoringMenuItem> = overflowItems
 }
 
-/** Where Back goes while the AI tab is showing: chat → AI home, home → Dashboards. */
+/** Where Back goes while the AI screen is showing: chat → AI home, home → Dashboards home. */
 enum class AiBackStep { ToAiHome, ToDashboardsTab }
 
 fun aiBackStep(inChat: Boolean): AiBackStep =

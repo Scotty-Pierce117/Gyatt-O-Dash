@@ -366,7 +366,7 @@ deletion first warns that the reply will stop.
 _Avoid_: chat thread, AI session, history item
 
 **Diagnostics hub**:
-The Settings tab's **Diagnostics** card: rolling diagnostics log status,
+The **Settings** screen's **Diagnostics** card: rolling diagnostics log status,
 **Share diagnostics**, the last **crash report** viewer and **Clear crash
 log**. The home crash banner stays separate — dismissing an ordinary message
 never clears the crash log — and its Dismiss clears the report.

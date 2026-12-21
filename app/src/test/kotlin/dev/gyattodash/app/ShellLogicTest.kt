@@ -15,8 +15,8 @@ import org.junit.rules.TemporaryFolder
 /**
  * Pure shell rules for the Google-style shell: home FAB and speed-dial
  * visibility/actions, Back target, Dashboards search/metadata, swipe-delete
- * decisions, Undo token replacement, AI-tab overflow model and Diagnostics
- * status. The shell has no bottom navigation bar (spec #155).
+ * decisions, Undo token replacement, AI screen overflow model and Diagnostics
+ * status. The shell renders no navigation bar (spec #155).
  */
 class ShellLogicTest {
 
@@ -242,7 +242,7 @@ class ShellLogicTest {
     }
 
     @Test
-    fun `ai tab overflow carries the three authoring tools`() {
+    fun `ai screen overflow carries the three authoring tools`() {
         val items = AuthoringTabModel.items()
         assertEquals(
             listOf(

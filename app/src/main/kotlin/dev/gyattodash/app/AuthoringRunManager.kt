@@ -175,6 +175,11 @@ internal class AuthoringRunManager(
     private val now: () -> Long = { System.currentTimeMillis() },
     private val newId: () -> String = { UUID.randomUUID().toString() },
     scope: CoroutineScope? = null,
+    /**
+     * Deterministic test hook that runs under the finish lock after persistence
+     * and before the Completed transition; production leaves it null.
+     */
+    private val afterFinishWrite: (() -> Unit)? = null,
 ) {
     private val lock = Any()
     private val scope: CoroutineScope = scope ?: CoroutineScope(SupervisorJob() + dispatcher)
@@ -394,9 +399,20 @@ internal class AuthoringRunManager(
         conversationId: String?,
     ) {
         var resolvedId = conversationId
-        var completion = AuthoringRunCompletion(conversation = null)
         val suppressedAtEntry = synchronized(lock) { runId in suppressedRunIds }
-        if (!suppressedAtEntry) {
+        var finished: AuthoringRun? = null
+        fun notifyFinished() {
+            val done = finished ?: return
+            finished = null
+            // The host stops the foreground service exactly once for this run.
+            runCatching { host.onRunFinished(done) }
+        }
+        if (suppressedAtEntry) {
+            synchronized(lock) {
+                finished = finalizeRunLocked(runId, resolvedId, completion = null, suppressed = true)
+            }
+            notifyFinished()
+        } else {
             val replyText = replyTextOf(finalResult)
             val resultThinking = thinkingOf(finalResult) ?: streamThinking
             val reasoningMeta = reasoningMetaOf(finalResult)
@@ -451,105 +467,121 @@ internal class AuthoringRunManager(
                 else -> notices += "The provider returned an unexpected result."
             }
 
-            var persisted: Conversation? = null
-            var ephemeral: String? = null
-            var suppressedDuringWrite = false
             withContext(NonCancellable + dispatcher) {
                 // Serialize with cancelForDeletion: once deletion marks the run
-                // suppressed, no notice, reply or candidate may be written.
+                // suppressed, no notice, reply or candidate may be written. The
+                // write and the Completed transition share this one critical
+                // section, so a reply can never be persisted while the run is
+                // still cancellable for deletion (and later restored by Undo).
                 synchronized(lock) {
                     if (runId in suppressedRunIds) {
-                        suppressedDuringWrite = true
-                    } else if (replyText != null) {
-                        val conv0 = resolvedId?.let { conversations.load(it) }
-                            ?: conversations.create(target = request.target)
-                        resolvedId = conv0.id
-                        val attachments = request.photos.mapNotNull { photo ->
-                            conversations.storeImage(
+                        finished = finalizeRunLocked(
+                            runId,
+                            resolvedId,
+                            completion = null,
+                            suppressed = true,
+                        )
+                    } else {
+                        var persisted: Conversation? = null
+                        var ephemeral: String? = null
+                        if (replyText != null) {
+                            val conv0 = resolvedId?.let { conversations.load(it) }
+                                ?: conversations.create(target = request.target)
+                            resolvedId = conv0.id
+                            val attachments = request.photos.mapNotNull { photo ->
+                                conversations.storeImage(
+                                    conv0.id,
+                                    photo.bytes,
+                                    photo.mimeType,
+                                    photo.name,
+                                )
+                            }
+                            var conv = conversations.appendMessage(
                                 conv0.id,
-                                photo.bytes,
-                                photo.mimeType,
-                                photo.name,
-                            )
-                        }
-                        var conv = conversations.appendMessage(
-                            conv0.id,
-                            ConversationRole.USER,
-                            request.userText,
-                            attachments = attachments,
-                        ) ?: conv0
-                        conv = conversations.appendMessage(
-                            conv.id,
-                            ConversationRole.ASSISTANT,
-                            replyText,
-                            thinking = resultThinking,
-                            reasoningMeta = reasoningMeta,
-                            candidate = candidateMeta,
-                        ) ?: conv
-                        for (notice in notices) {
+                                ConversationRole.USER,
+                                request.userText,
+                                attachments = attachments,
+                            ) ?: conv0
                             conv = conversations.appendMessage(
                                 conv.id,
-                                ConversationRole.NOTICE,
-                                notice,
+                                ConversationRole.ASSISTANT,
+                                replyText,
+                                thinking = resultThinking,
+                                reasoningMeta = reasoningMeta,
+                                candidate = candidateMeta,
                             ) ?: conv
+                            for (notice in notices) {
+                                conv = conversations.appendMessage(
+                                    conv.id,
+                                    ConversationRole.NOTICE,
+                                    notice,
+                                ) ?: conv
+                            }
+                            persisted = conv
+                        } else {
+                            val notice = notices.firstOrNull()
+                            val existingId = resolvedId
+                            if (existingId != null && notice != null) {
+                                persisted = conversations.appendMessage(
+                                    existingId,
+                                    ConversationRole.NOTICE,
+                                    notice,
+                                )
+                            } else if (notice != null) {
+                                ephemeral = notice
+                            }
                         }
-                        persisted = conv
-                    } else {
-                        val notice = notices.firstOrNull()
-                        val existingId = resolvedId
-                        if (existingId != null && notice != null) {
-                            persisted = conversations.appendMessage(
-                                existingId,
-                                ConversationRole.NOTICE,
-                                notice,
-                            )
-                        } else if (notice != null) {
-                            ephemeral = notice
-                        }
+                        val completion = AuthoringRunCompletion(
+                            conversation = persisted,
+                            ephemeralNotice = ephemeral,
+                            restoreDraft = restoreDraft,
+                            candidateGauge = candidateGauge,
+                            candidateDashboard = candidateDashboard,
+                        )
+                        afterFinishWrite?.invoke()
+                        finished = finalizeRunLocked(
+                            runId,
+                            resolvedId,
+                            completion = completion,
+                            suppressed = false,
+                        )
                     }
                 }
-            }
-            if (!suppressedDuringWrite) {
-                completion = AuthoringRunCompletion(
-                    conversation = persisted,
-                    ephemeralNotice = ephemeral,
-                    restoreDraft = restoreDraft,
-                    candidateGauge = candidateGauge,
-                    candidateDashboard = candidateDashboard,
-                )
+                notifyFinished()
             }
         }
-        val finished: AuthoringRun? = synchronized(lock) {
-            val current = _run.value
-            if (current == null || current.id != runId || current.status != AuthoringRunStatus.Running) {
-                null
+    }
+
+    /** Finishes [runId] under [lock], clearing its active handles exactly once. */
+    private fun finalizeRunLocked(
+        runId: String,
+        resolvedId: String?,
+        completion: AuthoringRunCompletion?,
+        suppressed: Boolean,
+    ): AuthoringRun? {
+        if (suppressed) suppressedRunIds.remove(runId)
+        val current = _run.value
+        if (current == null || current.id != runId || current.status != AuthoringRunStatus.Running) {
+            return null
+        }
+        val done = current.copy(
+            status = AuthoringRunStatus.Completed,
+            conversationId = if (suppressed) null else (resolvedId ?: current.conversationId),
+            streamingText = "",
+            streamingThinking = "",
+            completion = if (suppressed) {
+                AuthoringRunCompletion(conversation = null)
             } else {
-                val suppressed = runId in suppressedRunIds
-                if (suppressed) suppressedRunIds.remove(runId)
-                val done = current.copy(
-                    status = AuthoringRunStatus.Completed,
-                    conversationId = if (suppressed) null else (resolvedId ?: current.conversationId),
-                    streamingText = "",
-                    streamingThinking = "",
-                    completion = if (suppressed) {
-                        AuthoringRunCompletion(conversation = null)
-                    } else {
-                        completion
-                    },
-                )
-                _run.value = done
-                if (activeRunId == runId) {
-                    activeRunId = null
-                    activeCancellation = null
-                    activeJob = null
-                }
-                done
-            }
+                completion ?: AuthoringRunCompletion(conversation = null)
+            },
+        )
+        _run.value = done
+        if (activeRunId == runId) {
+            activeRunId = null
+            activeCancellation = null
+            activeJob = null
         }
-        if (finished != null) {
-            // The host stops the foreground service exactly once for this run.
-            runCatching { host.onRunFinished(finished) }
-        }
+        return done
     }
 }
 

@@ -60,7 +60,7 @@ class DesignPreviewLogicTest {
     }
 
     @Test
-    fun `accepting a staged dashboard opens the new entry on a refreshed Dashboards tab`() {
+    fun `accepting a staged dashboard opens the new entry on refreshed Dashboards home`() {
         val entry = LibraryEntry(
             id = "accepted-1",
             name = "Accepted",

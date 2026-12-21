@@ -272,7 +272,7 @@ fun LibraryScreen(
                             }
                         },
                         singleLine = true,
-                        shape = RoundedCornerShape(28.dp),
+                        shape = MaterialTheme.shapes.extraLarge,
                         colors = TextFieldDefaults.colors(
                             focusedContainerColor = searchContainer,
                             unfocusedContainerColor = searchContainer,
