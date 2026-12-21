@@ -152,7 +152,7 @@ sealed interface StageResult {
          * is a validation refusal carrying **Ask AI to fix**; local/staging
          * failures stay ordinary errors.
          */
-        val reason: RefusalReason = RefusalReason.LocalFailure,
+        val reason: RefusalReason,
     ) : StageResult
 
     /** The classification of a staging refusal (Spec #172). */

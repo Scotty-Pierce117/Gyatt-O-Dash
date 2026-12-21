@@ -67,7 +67,14 @@ data class ConversationCandidate(
 data class ConversationRefusal(
     val error: String,
     val kind: ConversationTargetKind,
-)
+) {
+    init {
+        require(
+            kind == ConversationTargetKind.GAUGE ||
+                kind == ConversationTargetKind.DASHBOARD,
+        ) { "A refusal notice must name a gauge or dashboard." }
+    }
+}
 
 /** The validated design document extracted from one assistant reply. */
 data class ValidatedDesignReply(

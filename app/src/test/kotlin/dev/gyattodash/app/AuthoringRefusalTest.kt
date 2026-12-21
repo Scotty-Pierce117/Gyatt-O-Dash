@@ -58,15 +58,18 @@ class AuthoringRefusalTest {
     }
 
     @Test
-    fun `repair prompt has a plain fallback when the kind is unset`() {
-        assertEquals(
-            "The design was refused by validation: schema_version must be 2\n\n" +
-                "Fix the design and return the complete corrected JSON document only.",
+    fun `refusal notices and repair prompts reject an unset kind`() {
+        val refusal = runCatching {
+            ConversationRefusal("schema_version must be 2", ConversationTargetKind.UNSET)
+        }
+        assertTrue(refusal.isFailure)
+        val prompt = runCatching {
             AuthoringRefusal.repairPrompt(
                 error = "schema_version must be 2",
                 kind = ConversationTargetKind.UNSET,
-            ),
-        )
+            )
+        }
+        assertTrue(prompt.isFailure)
     }
 
     @Test
@@ -178,6 +181,23 @@ class AuthoringRefusalTest {
         assertEquals(AuthoringRefusal.noticeText("bad threshold"), actionable?.content)
         assertEquals(refusal("bad threshold"), actionable?.refusal)
     }
+
+    @Test
+    fun `persistNotice appends the uniform notice with refusal metadata and degrades to null`() =
+        kotlinx.coroutines.runBlocking {
+            val root = java.nio.file.Files.createTempDirectory("persist-refusal").toFile()
+            val store = AuthoringConversations(root) { 10L }
+            val conversation = store.create()
+            val gaugeRefusal = refusal("bad threshold")
+            val updated = AuthoringRefusal.persistNotice(store, conversation.id, gaugeRefusal)
+            assertEquals(AuthoringRefusal.noticeText("bad threshold"), updated?.messages?.last()?.content)
+            assertEquals(gaugeRefusal, updated?.messages?.last()?.refusal)
+            val reloaded = AuthoringConversations(root).load(conversation.id)!!
+            assertEquals(AuthoringRefusal.noticeText("bad threshold"), reloaded.messages.last().content)
+            assertEquals(gaugeRefusal, reloaded.messages.last().refusal)
+            assertNull(AuthoringRefusal.persistNotice(store, null, gaugeRefusal))
+            assertNull(AuthoringRefusal.persistNotice(store, "missing-conversation", gaugeRefusal))
+        }
 
     @Test
     fun `refusalOf classifies only Refused results as validation refusals`() {

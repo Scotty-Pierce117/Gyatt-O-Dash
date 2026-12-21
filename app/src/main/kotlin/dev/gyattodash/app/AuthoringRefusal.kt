@@ -1,5 +1,8 @@
 package dev.gyattodash.app
 
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
 /**
  * Pure helpers for **refusal notices** and the **repair prompt** (Spec #172).
  *
@@ -21,10 +24,35 @@ object AuthoringRefusal {
         val subject = when (kind) {
             ConversationTargetKind.GAUGE -> "The gauge design"
             ConversationTargetKind.DASHBOARD -> "The dashboard design"
-            ConversationTargetKind.UNSET -> "The design"
+            ConversationTargetKind.UNSET ->
+                throw IllegalArgumentException("A repair prompt needs a gauge or dashboard refusal.")
         }
         return "$subject was refused by validation: $error\n\n" +
             "Fix the design and return the complete corrected JSON document only."
+    }
+
+    /**
+     * Persists a **refusal notice** (uniform visible text + structured refusal
+     * metadata) into [conversationId] off the main thread. Returns the updated
+     * conversation, or null when there is no conversation or the write fails
+     * so the caller can show the uniform notice text ephemerally.
+     */
+    suspend fun persistNotice(
+        conversations: AuthoringConversations,
+        conversationId: String?,
+        refusal: ConversationRefusal,
+    ): Conversation? {
+        val id = conversationId ?: return null
+        return withContext(Dispatchers.IO) {
+            runCatching {
+                conversations.appendMessage(
+                    id,
+                    ConversationRole.NOTICE,
+                    noticeText(refusal.error),
+                    refusal = refusal,
+                )
+            }.getOrNull()
+        }
     }
 
     /**

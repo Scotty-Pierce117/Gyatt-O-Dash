@@ -426,16 +426,7 @@ internal fun AuthoringChatScreen(
             return
         }
         scope.launch {
-            val updated = withContext(Dispatchers.IO) {
-                runCatching {
-                    conversations.appendMessage(
-                        id,
-                        ConversationRole.NOTICE,
-                        text,
-                        refusal = refusal,
-                    )
-                }.getOrNull()
-            }
+            val updated = AuthoringRefusal.persistNotice(conversations, id, refusal)
             if (updated != null) {
                 conversation = updated
             } else {
@@ -916,10 +907,10 @@ internal fun AuthoringChatScreen(
     var promptSendRevision by remember { mutableStateOf(0) }
 
     /**
-     * The single send path for a composer send and an **Ask AI to fix** retry.
-     * Normal send clears the composer; retry preserves unsent draft and photos
-     * and sends no attachments. Both reuse the conversation/target/reasoning
-     * snapshot and bump auto-scroll only when the run starts.
+     * The single send path for a composer send and the **Ask AI to fix** action.
+     * Normal send clears the composer; the repair turn preserves unsent draft
+     * and photos and sends no attachments. Both reuse the conversation/target/
+     * reasoning snapshot and bump auto-scroll only when the run starts.
      */
     fun sendTurn(text: String, photos: List<PreparedPhoto>, clearsComposer: Boolean) {
         if (runManager.isRunning()) {
@@ -991,7 +982,7 @@ internal fun AuthoringChatScreen(
     /** **Ask AI to fix**: sends the kind-specific **repair prompt** as a user turn. */
     fun askAiToFix(refusal: ConversationRefusal) {
         if (busy) return
-        val turn = AuthoringRepair.retryTurn(refusal)
+        val turn = AuthoringRepair.repairTurn(refusal)
         sendTurn(turn.text, turn.photos, clearsComposer = false)
     }
 
@@ -2265,19 +2256,10 @@ private fun NoticeBubble(
             }
             action?.let { noticeAction ->
                 Spacer(Modifier.height(8.dp))
-                FilledTonalButton(
+                AskAiToFixButton(
                     onClick = noticeAction.onClick,
                     enabled = noticeAction.enabled,
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                ) {
-                    Icon(
-                        painterResource(R.drawable.ic_auto_awesome),
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp),
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Text(AuthoringRepair.ASK_AI_TO_FIX_LABEL)
-                }
+                )
             }
         }
     }

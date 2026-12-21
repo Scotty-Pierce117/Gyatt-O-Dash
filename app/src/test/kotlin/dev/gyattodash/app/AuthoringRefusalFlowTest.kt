@@ -7,7 +7,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Pure wiring helpers for Spec #172's **Ask AI to fix** (issue #174): retry
+ * Pure wiring helpers for Spec #172's **Ask AI to fix** (issue #174): repair
  * turns and draft preservation, save-sheet classification, staging refusal
  * classification and card re-validation refusal recovery.
  */
@@ -28,9 +28,9 @@ class AuthoringRefusalFlowTest {
     }
 
     @Test
-    fun `retry turn sends the kind-specific repair prompt with no photos and keeps the composer draft`() {
+    fun `repair turn sends the kind-specific repair prompt with no photos and keeps the composer draft`() {
         val draft = AuthoringRepair.Draft(input = "unsent note", photos = listOf(photo))
-        val turn = AuthoringRepair.retryTurn(gaugeRefusal)
+        val turn = AuthoringRepair.repairTurn(gaugeRefusal)
         assertEquals(
             "The gauge design was refused by validation: warn must be <= 100\n\n" +
                 "Fix the design and return the complete corrected JSON document only.",
@@ -38,7 +38,7 @@ class AuthoringRefusalFlowTest {
         )
         assertTrue(turn.photos.isEmpty())
 
-        val dashboardTurn = AuthoringRepair.retryTurn(dashboardRefusal)
+        val dashboardTurn = AuthoringRepair.repairTurn(dashboardRefusal)
         assertEquals(
             "The dashboard design was refused by validation: missing channels\n\n" +
                 "Fix the design and return the complete corrected JSON document only.",
@@ -46,8 +46,8 @@ class AuthoringRefusalFlowTest {
         )
         assertTrue(dashboardTurn.photos.isEmpty())
 
-        // Retry never clears or replaces unsent text/photos, whether the run
-        // starts or the manager reports Busy.
+        // A repair turn never clears or replaces unsent text/photos, whether
+        // the run starts or the manager reports Busy.
         val started = AuthoringRepair.composerAfterStart(
             before = draft,
             turn = turn,
@@ -108,11 +108,21 @@ class AuthoringRefusalFlowTest {
             StageRefusalSurface.DefinitionPrompt(ActiveDefinition.NONE_MESSAGE),
             AuthoringRefusalFlow.classifyStageRefusal(missing),
         )
-        // The exact no-active-definition message keeps the prompt even for a
-        // refusal constructed without an explicit reason.
+        // RefusalReason is the single source of truth: the message string does
+        // not override an explicit Validation or MissingDefinition reason.
         assertEquals(
-            StageRefusalSurface.DefinitionPrompt(ActiveDefinition.NONE_MESSAGE),
-            AuthoringRefusalFlow.classifyStageRefusal(StageResult.Refused(ActiveDefinition.NONE_MESSAGE)),
+            StageRefusalSurface.DefinitionPrompt("custom missing definition"),
+            AuthoringRefusalFlow.classifyStageRefusal(
+                StageResult.Refused("custom missing definition", StageResult.RefusalReason.MissingDefinition),
+            ),
+        )
+        assertEquals(
+            StageRefusalSurface.Refusal(
+                ConversationRefusal(ActiveDefinition.NONE_MESSAGE, ConversationTargetKind.DASHBOARD),
+            ),
+            AuthoringRefusalFlow.classifyStageRefusal(
+                StageResult.Refused(ActiveDefinition.NONE_MESSAGE, StageResult.RefusalReason.Validation),
+            ),
         )
 
         val localStorage = StageResult.Refused(
@@ -151,7 +161,7 @@ class AuthoringRefusalFlowTest {
         // text and clears any earlier refusal.
         val local = DesignSaveSheetLogic.afterFailure(
             DesignSaveSheetLogic.started(failed),
-            DesignSaveSheetLogic.gaugeLocal("The gauge could not be imported: disk full"),
+            DesignSaveFailure.Local("The gauge could not be imported: disk full"),
         )
         assertEquals("The gauge could not be imported: disk full", local.message)
         assertNull(local.refusal)
@@ -188,7 +198,7 @@ class AuthoringRefusalFlowTest {
         // Accept/name failures after validation are local inline errors.
         val acceptFailure = DesignSaveSheetLogic.afterFailure(
             DesignSaveSheetLogic.started(dashboardValidation),
-            DesignSaveSheetLogic.local("Names are limited to 64 characters."),
+            DesignSaveFailure.Local("Names are limited to 64 characters."),
         )
         assertNull(acceptFailure.refusal)
         assertEquals("Names are limited to 64 characters.", acceptFailure.message)

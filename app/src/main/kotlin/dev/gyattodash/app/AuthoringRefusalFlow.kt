@@ -5,10 +5,10 @@ import dev.gyattodash.decoder.GaugeLibrary
 import dev.gyattodash.decoder.PastedDashboards
 
 /**
- * Pure send/retry state helpers for Spec #172's **Ask AI to fix** action
+ * Pure send/repair state helpers for Spec #172's **Ask AI to fix** action
  * (issue #174). One send path serves both a normal composer send and the
- * one-tap **repair prompt** retry: the normal send clears the composer, while
- * the retry preserves unsent text and pending photos and sends no photos.
+ * one-tap **repair prompt**: the normal send clears the composer, while the
+ * repair action preserves unsent text and pending photos and sends no photos.
  */
 object AuthoringRepair {
     /** Visible label of the Material 3 tonal action on a refusal notice. */
@@ -22,7 +22,7 @@ object AuthoringRepair {
     data class Draft(val input: String, val photos: List<PreparedPhoto>)
 
     /** The repair user turn for [refusal]: kind-specific prompt, no photos. */
-    fun retryTurn(refusal: ConversationRefusal): Turn =
+    fun repairTurn(refusal: ConversationRefusal): Turn =
         Turn(
             text = AuthoringRefusal.repairPrompt(refusal.error, refusal.kind),
             photos = emptyList(),
@@ -38,7 +38,7 @@ object AuthoringRepair {
      * Composer after a send attempt:
      * - a normal send clears the composer; a Busy start restores the sent
      *   text/photos when the composer is blank/empty;
-     * - a retry never touches the composer (unsent draft and photos stay).
+     * - a repair turn never touches the composer (unsent draft and photos stay).
      */
     fun composerAfterStart(
         before: Draft,
@@ -54,7 +54,7 @@ object AuthoringRepair {
     /**
      * Completion `restoreDraft` guard: only a blank composer recovers the
      * failed turn's text, and only empty pending photos recover the sent
-     * photos. An existing draft survives retry failure/cancellation.
+     * photos. An existing draft survives repair failure/cancellation.
      */
     fun restoredDraft(
         input: String,
@@ -83,19 +83,18 @@ sealed interface StageRefusalSurface {
 object AuthoringRefusalFlow {
     /**
      * Classifies a staging refusal as the definition prompt, a dashboard
-     * validation refusal, or an ordinary local notice. The exact
-     * [ActiveDefinition.NONE_MESSAGE] always keeps the prompt.
+     * validation refusal, or an ordinary local notice, using
+     * [StageResult.RefusalReason] as the single source of truth.
      */
-    fun classifyStageRefusal(
-        result: StageResult.Refused,
-        kind: ConversationTargetKind = ConversationTargetKind.DASHBOARD,
-    ): StageRefusalSurface = when {
-        result.reason == StageResult.RefusalReason.MissingDefinition ||
-            result.message == ActiveDefinition.NONE_MESSAGE ->
+    fun classifyStageRefusal(result: StageResult.Refused): StageRefusalSurface = when (result.reason) {
+        StageResult.RefusalReason.MissingDefinition ->
             StageRefusalSurface.DefinitionPrompt(result.message)
-        result.reason == StageResult.RefusalReason.Validation ->
-            StageRefusalSurface.Refusal(ConversationRefusal(result.message, kind))
-        else -> StageRefusalSurface.PlainNotice(result.message)
+        StageResult.RefusalReason.Validation ->
+            StageRefusalSurface.Refusal(
+                ConversationRefusal(result.message, ConversationTargetKind.DASHBOARD),
+            )
+        StageResult.RefusalReason.LocalFailure ->
+            StageRefusalSurface.PlainNotice(result.message)
     }
 
     /**
@@ -147,9 +146,6 @@ internal object DesignSaveSheetLogic {
     fun gaugeValidation(message: String): DesignSaveFailure =
         DesignSaveFailure.Validation(ConversationRefusal(message, ConversationTargetKind.GAUGE))
 
-    /** Local gauge import/storage failure after validation succeeded. */
-    fun gaugeLocal(message: String): DesignSaveFailure = DesignSaveFailure.Local(message)
-
     /** Dashboard staging refusal: validation becomes a refusal, everything else is local. */
     fun dashboardStageRefusal(refusal: StageResult.Refused): DesignSaveFailure {
         val surface = AuthoringRefusalFlow.classifyStageRefusal(refusal)
@@ -160,9 +156,6 @@ internal object DesignSaveSheetLogic {
             -> DesignSaveFailure.Local(refusal.message)
         }
     }
-
-    /** Dashboard accept/name/storage failure after staging succeeded. */
-    fun local(message: String): DesignSaveFailure = DesignSaveFailure.Local(message)
 
     /** The message/refusal pair shown inline for [failure]. */
     fun view(failure: DesignSaveFailure): Pair<String, ConversationRefusal?> = when (failure) {

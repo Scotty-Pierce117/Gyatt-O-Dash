@@ -232,17 +232,8 @@ internal class DesignCardController(
      * when no conversation can be written.
      */
     private suspend fun persistRefusalNotice(refusal: ConversationRefusal): Boolean {
-        val id = conversationId() ?: return false
-        val updated = withContext(Dispatchers.IO) {
-            runCatching {
-                conversations.appendMessage(
-                    id,
-                    ConversationRole.NOTICE,
-                    AuthoringRefusal.noticeText(refusal.error),
-                    refusal = refusal,
-                )
-            }.getOrNull()
-        } ?: return false
+        val updated = AuthoringRefusal.persistNotice(conversations, conversationId(), refusal)
+            ?: return false
         onConversationUpdated(updated)
         return true
     }
@@ -406,12 +397,12 @@ internal class DesignCardController(
                             is GaugeLibrary.Outcome.Ok ->
                                 GaugeLibrarySaveOutcome.Accepted(imported.entry)
                             is GaugeLibrary.Outcome.Refused -> GaugeLibrarySaveOutcome.Failed(
-                                DesignSaveSheetLogic.gaugeLocal(imported.message),
+                                DesignSaveFailure.Local(imported.message),
                             )
                         }
                     }.getOrElse { error ->
                         GaugeLibrarySaveOutcome.Failed(
-                            DesignSaveSheetLogic.gaugeLocal(
+                            DesignSaveFailure.Local(
                                 error.message ?: "The gauge could not be added.",
                             ),
                         )
@@ -489,7 +480,7 @@ internal class DesignCardController(
                             is AcceptResult.Failed -> {
                                 runCatching { store.discardStaged(staged.staged) }
                                 DashboardLibrarySaveOutcome.Failed(
-                                    DesignSaveSheetLogic.local(accepted.message),
+                                    DesignSaveFailure.Local(accepted.message),
                                 )
                             }
                             is AcceptResult.Ok -> DashboardLibrarySaveOutcome.Accepted(accepted.entry)

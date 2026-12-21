@@ -8,7 +8,6 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -28,7 +27,6 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
@@ -283,19 +281,10 @@ private fun DesignSaveToLibrarySheet(
             }
             sheet.refusal?.let { refusal ->
                 Spacer(Modifier.height(8.dp))
-                FilledTonalButton(
+                AskAiToFixButton(
                     onClick = { onAskAiToFix(refusal) },
                     enabled = !sheet.busy && askAiToFixEnabled,
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                ) {
-                    Icon(
-                        painterResource(R.drawable.ic_auto_awesome),
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp),
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Text(AuthoringRepair.ASK_AI_TO_FIX_LABEL)
-                }
+                )
             }
             Spacer(Modifier.height(14.dp))
             Row(
@@ -326,8 +315,8 @@ private fun DesignSaveToLibrarySheet(
 @Composable
 internal fun DesignCardOverlays(
     controller: DesignCardController,
-    onAskAiToFix: (ConversationRefusal) -> Unit = {},
-    askAiToFixEnabled: Boolean = true,
+    onAskAiToFix: (ConversationRefusal) -> Unit,
+    askAiToFixEnabled: Boolean,
 ) {
     val deviceSaver = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/json"),

@@ -85,7 +85,7 @@ class AuthoringChat(
             val thinking: String? = null,
             val reasoningMeta: String? = null,
             /** The refused document kind (gauge or dashboard). */
-            val kind: ConversationTargetKind = ConversationTargetKind.UNSET,
+            val kind: ConversationTargetKind,
         ) : SendResult
 
         /** A validated gauge document ready for the preview window. */
