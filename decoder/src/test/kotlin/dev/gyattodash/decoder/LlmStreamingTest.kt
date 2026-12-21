@@ -222,6 +222,24 @@ class LlmStreamingTest {
         assertEquals("high", effortFor(LlmRequest(messages = messages)))
         // A non-empty override wins over config.
         assertEquals("low", effortFor(LlmRequest(messages = messages, reasoningEffort = "low")))
+        // OpenAI Responses primary wire carries the new provider-extras values.
+        assertEquals("max", effortFor(LlmRequest(messages = messages, reasoningEffort = "max")))
+        assertEquals("xhigh", effortFor(LlmRequest(messages = messages, reasoningEffort = "xhigh")))
+
+        // A stored max value sends through the same reasoning.effort field.
+        val maxTransport = FakeTransport { HttpResponse(200, sseBody) }
+        val maxProvider = LlmProviders.build(
+            LlmProviderConfig(
+                provider = "openai",
+                apiKey = "sk-test",
+                model = "gpt-5",
+                reasoningEffort = "max",
+            ),
+            maxTransport,
+        )
+        maxProvider.stream(LlmRequest(messages = messages), onEvent = {})
+        val maxReasoning = jsonBody(maxTransport.requests.single())["reasoning"]!!.jsonObject
+        assertEquals("max", maxReasoning["effort"]!!.jsonPrimitive.content)
     }
 
     // -- OpenAI-compatible ----------------------------------------------------
@@ -494,6 +512,45 @@ class LlmStreamingTest {
         assertTrue(response.reasoningMeta!!.contains("sig-9"))
     }
 
+    @Test
+    fun `anthropic ignores reasoning effort override`() {
+        val sseBody = sse(
+            "event: message_start",
+            data("""{"type":"message_start","message":{"usage":{"input_tokens":1,"output_tokens":0}}}"""),
+            "",
+            "event: content_block_start",
+            data("""{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}"""),
+            "",
+            "event: content_block_delta",
+            data("""{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"ok"}}"""),
+            "",
+            "event: message_delta",
+            data("""{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":1}}"""),
+            "",
+            "event: message_stop",
+            data("""{"type":"message_stop"}"""),
+            "",
+        )
+        val transport = FakeTransport { HttpResponse(200, sseBody) }
+        val provider = LlmProviders.build(
+            LlmProviderConfig(provider = "anthropic", apiKey = "k", model = "claude"),
+            transport,
+        )
+        val messages = listOf(LlmMessage.user("hi"))
+
+        provider.stream(LlmRequest(messages = messages), onEvent = {})
+        val plainBody = jsonBody(transport.requests.last())
+        provider.stream(
+            LlmRequest(messages = messages, reasoningEffort = "max"),
+            onEvent = {},
+        )
+        val overrideBody = jsonBody(transport.requests.last())
+        assertEquals(plainBody, overrideBody)
+        assertNull(overrideBody["reasoning_effort"])
+        assertNull(overrideBody["effort"])
+        assertNull(overrideBody["reasoning"])
+    }
+
     // -- Google ---------------------------------------------------------------
 
     @Test
@@ -673,6 +730,66 @@ class LlmStreamingTest {
         assertEquals(1, parts.size)
         assertEquals("Look", parts[0].jsonObject["text"]!!.jsonPrimitive.content)
         assertNull(body["generationConfig"])
+    }
+
+    @Test
+    fun `supportsThinking false suppresses openai and compatible effort overrides`() {
+        val openAiSse = sse(
+            "event: response.completed",
+            data("""{"type":"response.completed","response":{"status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"ok"}]}]}}"""),
+            "",
+        )
+        val openAiTransport = FakeTransport { HttpResponse(200, openAiSse) }
+        val openAi = LlmProviders.build(
+            LlmProviderConfig(
+                provider = "openai",
+                apiKey = "sk-test",
+                model = "gpt-5",
+                supportsThinking = false,
+                reasoningEffort = "high",
+            ),
+            openAiTransport,
+        )
+        openAi.stream(
+            LlmRequest(
+                messages = listOf(LlmMessage.user("hi")),
+                reasoningEnabled = true,
+                reasoningEffort = "max",
+            ),
+            onEvent = {},
+        )
+        val openAiBody = jsonBody(openAiTransport.requests.single())
+        assertNull(openAiBody["reasoning"])
+        assertNull(openAiBody["reasoning_effort"])
+
+        val compatibleSse = sse(
+            data("""{"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}"""),
+            "",
+            "data: [DONE]",
+            "",
+        )
+        val compatibleTransport = FakeTransport { HttpResponse(200, compatibleSse) }
+        val compatible = LlmProviders.build(
+            LlmProviderConfig(
+                provider = "compatible",
+                baseUrl = "http://localhost/v1",
+                model = "m",
+                supportsThinking = false,
+                reasoningEffort = "high",
+            ),
+            compatibleTransport,
+        )
+        compatible.stream(
+            LlmRequest(
+                messages = listOf(LlmMessage.user("hi")),
+                reasoningEnabled = true,
+                reasoningEffort = "max",
+            ),
+            onEvent = {},
+        )
+        val compatibleBody = jsonBody(compatibleTransport.requests.single())
+        assertNull(compatibleBody["reasoning_effort"])
+        assertNull(compatibleBody["reasoning"])
     }
 
     // -- cancellation/errors --------------------------------------------------

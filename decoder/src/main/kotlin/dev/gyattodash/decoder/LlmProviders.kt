@@ -148,11 +148,12 @@ sealed class LlmError(message: String) : Exception(message) {
  * app never guesses support from a model name (especially for compatible
  * endpoints). When [supportsImages] is false providers omit attachments.
  * When [supportsThinking] is false providers do not request reasoning or
- * summaries. [reasoningEffort] is blank for the provider default; accepted
- * suggestions are `"low"`, `"medium"` and `"high"` (OpenAI Responses also
- * accepts `"minimal"`, and Gemini accepts `"minimal"`/`"xhigh"` where the
- * model supports it). For the compatible provider reasoning request
- * parameters are only sent when this effort is explicitly configured.
+ * summaries. [reasoningEffort] is blank (or `""`, Auto) for the provider
+ * default; accepted values are `"minimal"`, `"low"`, `"medium"`, `"high"`,
+ * `"xhigh"` and `"max"` where the endpoint/model supports them. The app offers
+ * provider-aware options (Google excludes `"max"`, Anthropic has Auto only).
+ * For the compatible provider reasoning request parameters are only sent when
+ * this effort is explicitly configured.
  */
 data class LlmProviderConfig(
     val provider: String,

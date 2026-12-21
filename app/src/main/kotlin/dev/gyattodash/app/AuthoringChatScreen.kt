@@ -873,9 +873,11 @@ internal fun AuthoringChatScreen(
         val activeIdAtSend = activeId
         // The displayed normalized effort is captured at send time so a chip
         // change immediately before Send is honored even before config saves.
-        val reasoningEffort = authoringConfig?.let { config ->
-            AuthoringSettingsLogic.reasoningChipState(config).effectiveEffort
-        }
+        // A still-loading config displays disabled Auto; send explicit Auto so
+        // the request never falls back to the raw stored effort.
+        val reasoningEffort = AuthoringSettingsLogic
+            .reasoningChipState(authoringConfig)
+            .effectiveEffort
         input = ""
         pendingPhotos = emptyList()
         ephemeralNotice = null

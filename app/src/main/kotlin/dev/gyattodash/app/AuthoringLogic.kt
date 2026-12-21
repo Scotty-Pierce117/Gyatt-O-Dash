@@ -269,9 +269,6 @@ object AuthoringSettingsLogic {
     private val COMPATIBLE_OPTIONS = listOf(AUTO, MINIMAL, LOW, MEDIUM, HIGH, XHIGH, MAX)
     private val ANTHROPIC_OPTIONS = listOf(AUTO)
 
-    /** Auto ("") means provider default; the rest map straight to `reasoningEffort`. */
-    val reasoningOptions: List<ReasoningOption> = OPENAI_OPTIONS
-
     /** Curated defaults for [provider] followed by fetched ids, de-duplicated in order. */
     fun modelOptions(provider: String, fetched: List<String>): List<String> =
         (LlmModels.curatedDefaults(provider) + fetched)
@@ -305,9 +302,6 @@ object AuthoringSettingsLogic {
         val value = raw?.trim()?.lowercase().orEmpty()
         return if (reasoningOptionsFor(provider).any { it.value == value }) value else ""
     }
-
-    /** Coerces a stored effort to the legacy OpenAI/default offered values. */
-    fun normalizeEffort(raw: String?): String = normalizeEffortFor(null, raw)
 
     /**
      * Pure state for the composer reasoning-effort chip. Provider and

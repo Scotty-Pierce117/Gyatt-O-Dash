@@ -182,16 +182,38 @@ class AuthoringLogicTest {
         assertEquals("medium", AuthoringSettingsLogic.normalizeEffortFor("google", "medium"))
         assertEquals("high", AuthoringSettingsLogic.normalizeEffortFor("compatible", "high"))
         assertEquals("", AuthoringSettingsLogic.normalizeEffortFor("openai", ""))
+        assertEquals("", AuthoringSettingsLogic.normalizeEffortFor("openai", "bogus"))
+    }
 
-        // Legacy helpers remain compatible until the Settings block is removed.
-        assertEquals(
-            all,
-            AuthoringSettingsLogic.reasoningOptions.map { it.value },
+    @Test
+    fun `unsupported stored effort displays and sends Auto then restores on provider switch back`() {
+        val stored = LlmProviderConfig(
+            provider = "compatible",
+            model = "m",
+            reasoningEffort = "max",
         )
-        assertEquals("", AuthoringSettingsLogic.normalizeEffort(null))
-        assertEquals("minimal", AuthoringSettingsLogic.normalizeEffort("minimal"))
-        assertEquals("low", AuthoringSettingsLogic.normalizeEffort(" LOW "))
-        assertEquals("", AuthoringSettingsLogic.normalizeEffort("bogus"))
+        val onCompatible = AuthoringSettingsLogic.reasoningChipState(stored)
+        assertEquals("Reasoning: Max", onCompatible.label)
+        assertEquals("max", onCompatible.effectiveEffort)
+
+        val onGoogle = AuthoringSettingsLogic.reasoningChipState(stored.copy(provider = "google"))
+        assertEquals("Reasoning: Auto", onGoogle.label)
+        assertEquals("", onGoogle.effectiveEffort)
+        assertTrue(onGoogle.enabled)
+        assertEquals("", AuthoringSettingsLogic.normalizeEffortFor("google", stored.reasoningEffort))
+
+        val onAnthropic = AuthoringSettingsLogic.reasoningChipState(
+            stored.copy(provider = "anthropic"),
+        )
+        assertEquals("Reasoning: Auto", onAnthropic.label)
+        assertEquals("", onAnthropic.effectiveEffort)
+        assertFalse(onAnthropic.enabled)
+
+        // Returning to a provider that accepts max restores the stored choice.
+        val backOnCompatible = AuthoringSettingsLogic.reasoningChipState(stored)
+        assertEquals("Reasoning: Max", backOnCompatible.label)
+        assertEquals("max", backOnCompatible.effectiveEffort)
+        assertEquals("max", stored.reasoningEffort)
     }
 
     @Test
