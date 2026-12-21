@@ -29,6 +29,8 @@ internal data class DesignSaveSheetState(
     val busy: Boolean = false,
     val message: String? = null,
     val messageIsError: Boolean = true,
+    /** Validation refusal for the inline Ask AI to fix action; null for local errors. */
+    val refusal: ConversationRefusal? = null,
 )
 
 /** One pending CreateDocument launch for the card's non-destructive export. */
@@ -57,7 +59,13 @@ private data class CardShare(
 private sealed interface DashboardLibrarySaveOutcome {
     data class Accepted(val entry: LibraryEntry) : DashboardLibrarySaveOutcome
 
-    data class Refused(val message: String) : DashboardLibrarySaveOutcome
+    data class Failed(val failure: DesignSaveFailure) : DashboardLibrarySaveOutcome
+}
+
+private sealed interface GaugeLibrarySaveOutcome {
+    data class Accepted(val entry: GaugeLibrary.Entry) : GaugeLibrarySaveOutcome
+
+    data class Failed(val failure: DesignSaveFailure) : GaugeLibrarySaveOutcome
 }
 
 /**
@@ -141,7 +149,16 @@ internal class DesignCardController(
                     DesignCardDocuments.resolve(message.content, message.candidate)
                 }
                 if (document == null) {
-                    onNotice("This design could not be opened.")
+                    val refusal = withContext(Dispatchers.IO) {
+                        AuthoringRefusalFlow.cardRevalidationRefusal(message)
+                    }
+                    if (refusal != null) {
+                        if (!persistRefusalNotice(refusal)) {
+                            onNotice(AuthoringRefusal.noticeText(refusal.error))
+                        }
+                    } else {
+                        onNotice("This design could not be opened.")
+                    }
                     return@launch
                 }
                 val active = if (document.kind == ConversationTargetKind.DASHBOARD) {
@@ -179,7 +196,10 @@ internal class DesignCardController(
     private suspend fun stageReadOnlyPreview(document: DesignDocument): Boolean {
         val result = withContext(Dispatchers.IO) {
             runCatching { store.stagePasted(document.json, activeDefinitionId()) }.getOrElse { error ->
-                StageResult.Refused(error.message ?: "The dashboard could not be staged.")
+                StageResult.Refused(
+                    error.message ?: "The dashboard could not be staged.",
+                    StageResult.RefusalReason.LocalFailure,
+                )
             }
         }
         return when (result) {
@@ -192,14 +212,39 @@ internal class DesignCardController(
                 true
             }
             is StageResult.Refused -> {
-                if (result.message == ActiveDefinition.NONE_MESSAGE) {
-                    blockedPrompt = result.message
-                } else {
-                    onNotice(result.message)
+                when (val surface = AuthoringRefusalFlow.classifyStageRefusal(result)) {
+                    is StageRefusalSurface.DefinitionPrompt -> blockedPrompt = surface.message
+                    is StageRefusalSurface.Refusal -> {
+                        if (!persistRefusalNotice(surface.refusal)) {
+                            onNotice(AuthoringRefusal.noticeText(surface.refusal.error))
+                        }
+                    }
+                    is StageRefusalSurface.PlainNotice -> onNotice(surface.message)
                 }
                 false
             }
         }
+    }
+
+    /**
+     * Persists a **refusal notice** into the active conversation so **Ask AI
+     * to fix** survives reopening; falls back to the caller's plain notice
+     * when no conversation can be written.
+     */
+    private suspend fun persistRefusalNotice(refusal: ConversationRefusal): Boolean {
+        val id = conversationId() ?: return false
+        val updated = withContext(Dispatchers.IO) {
+            runCatching {
+                conversations.appendMessage(
+                    id,
+                    ConversationRole.NOTICE,
+                    AuthoringRefusal.noticeText(refusal.error),
+                    refusal = refusal,
+                )
+            }.getOrNull()
+        } ?: return false
+        onConversationUpdated(updated)
+        return true
     }
 
     fun discardReadOnlyStaged() {
@@ -322,7 +367,7 @@ internal class DesignCardController(
     fun onSaveSheetNameChange(value: String) {
         val sheet = saveSheet ?: return
         if (sheet.busy) return
-        saveSheet = sheet.copy(enteredName = value, message = null)
+        saveSheet = DesignSaveSheetLogic.nameChanged(sheet, value)
     }
 
     fun dismissSaveSheet() {
@@ -348,24 +393,33 @@ internal class DesignCardController(
         name: String,
     ) {
         val conversationAt = conversationId()
-        saveSheet = sheet.copy(busy = true, message = null, messageIsError = true)
+        saveSheet = DesignSaveSheetLogic.started(sheet)
         scope.launch {
             val outcome = withContext(Dispatchers.IO) {
                 val finalJson = AuthoringAccept.renameGaugeJson(request.document.json, name)
                 when (val checked = GaugeLibrary.validateText(finalJson)) {
-                    is GaugeLibrary.TextCheck.Refused ->
-                        GaugeLibrary.Outcome.Refused(checked.message)
+                    is GaugeLibrary.TextCheck.Refused -> GaugeLibrarySaveOutcome.Failed(
+                        DesignSaveSheetLogic.gaugeValidation(checked.message),
+                    )
                     is GaugeLibrary.TextCheck.Ok -> runCatching {
-                        store.importPaletteGaugeText(finalJson)
+                        when (val imported = store.importPaletteGaugeText(finalJson)) {
+                            is GaugeLibrary.Outcome.Ok ->
+                                GaugeLibrarySaveOutcome.Accepted(imported.entry)
+                            is GaugeLibrary.Outcome.Refused -> GaugeLibrarySaveOutcome.Failed(
+                                DesignSaveSheetLogic.gaugeLocal(imported.message),
+                            )
+                        }
                     }.getOrElse { error ->
-                        GaugeLibrary.Outcome.Refused(
-                            error.message ?: "The gauge could not be added.",
+                        GaugeLibrarySaveOutcome.Failed(
+                            DesignSaveSheetLogic.gaugeLocal(
+                                error.message ?: "The gauge could not be added.",
+                            ),
                         )
                     }
                 }
             }
             when (outcome) {
-                is GaugeLibrary.Outcome.Ok -> {
+                is GaugeLibrarySaveOutcome.Accepted -> {
                     val entry = outcome.entry
                     val updated = withContext(Dispatchers.IO) {
                         bindAcceptedConversation(
@@ -392,12 +446,10 @@ internal class DesignCardController(
                     if (effects.refreshLibrary) onLibraryChanged()
                     effects.openDashboardId?.let(onOpenDashboard)
                 }
-                is GaugeLibrary.Outcome.Refused -> {
-                    saveSheet = saveSheet?.copy(
-                        busy = false,
-                        message = "The gauge was refused: ${outcome.message}",
-                        messageIsError = true,
-                    )
+                is GaugeLibrarySaveOutcome.Failed -> {
+                    saveSheet = saveSheet?.let {
+                        DesignSaveSheetLogic.afterFailure(it, outcome.failure)
+                    }
                 }
             }
         }
@@ -412,20 +464,33 @@ internal class DesignCardController(
             saveSheet = sheet.copy(
                 message = request.blockedMessage,
                 messageIsError = true,
+                refusal = null,
             )
             return
         }
         val conversationAt = conversationId()
-        saveSheet = sheet.copy(busy = true, message = null, messageIsError = true)
+        saveSheet = DesignSaveSheetLogic.started(sheet)
         scope.launch {
             val result = withContext(Dispatchers.IO) {
-                when (val staged = store.stagePasted(request.document.json, activeDefinitionId())) {
-                    is StageResult.Refused -> DashboardLibrarySaveOutcome.Refused(staged.message)
+                val staged = runCatching {
+                    store.stagePasted(request.document.json, activeDefinitionId())
+                }.getOrElse { error ->
+                    StageResult.Refused(
+                        error.message ?: "The dashboard could not be staged.",
+                        StageResult.RefusalReason.LocalFailure,
+                    )
+                }
+                when (staged) {
+                    is StageResult.Refused -> DashboardLibrarySaveOutcome.Failed(
+                        DesignSaveSheetLogic.dashboardStageRefusal(staged),
+                    )
                     is StageResult.Ok -> {
                         when (val accepted = store.acceptStaged(staged.staged, name)) {
                             is AcceptResult.Failed -> {
                                 runCatching { store.discardStaged(staged.staged) }
-                                DashboardLibrarySaveOutcome.Refused(accepted.message)
+                                DashboardLibrarySaveOutcome.Failed(
+                                    DesignSaveSheetLogic.local(accepted.message),
+                                )
                             }
                             is AcceptResult.Ok -> DashboardLibrarySaveOutcome.Accepted(accepted.entry)
                         }
@@ -433,12 +498,10 @@ internal class DesignCardController(
                 }
             }
             when (result) {
-                is DashboardLibrarySaveOutcome.Refused -> {
-                    saveSheet = saveSheet?.copy(
-                        busy = false,
-                        message = result.message,
-                        messageIsError = true,
-                    )
+                is DashboardLibrarySaveOutcome.Failed -> {
+                    saveSheet = saveSheet?.let {
+                        DesignSaveSheetLogic.afterFailure(it, result.failure)
+                    }
                 }
                 is DashboardLibrarySaveOutcome.Accepted -> {
                     val entry = result.entry

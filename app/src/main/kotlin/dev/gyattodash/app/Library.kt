@@ -145,7 +145,27 @@ data class StagedDashboard(
 sealed interface StageResult {
     data class Ok(val staged: StagedDashboard) : StageResult
 
-    data class Refused(val message: String) : StageResult
+    data class Refused(
+        val message: String,
+        /**
+         * Why staging was refused (Spec #172): only [RefusalReason.Validation]
+         * is a validation refusal carrying **Ask AI to fix**; local/staging
+         * failures stay ordinary errors.
+         */
+        val reason: RefusalReason = RefusalReason.LocalFailure,
+    ) : StageResult
+
+    /** The classification of a staging refusal (Spec #172). */
+    enum class RefusalReason {
+        /** Structural validation of the dashboard bundle failed. */
+        Validation,
+
+        /** No active ECU definition is selected; show the definition prompt. */
+        MissingDefinition,
+
+        /** Local storage/staging failure; an ordinary error, not a refusal notice. */
+        LocalFailure,
+    }
 }
 
 /** Accepting a staged dashboard into the library: the new entry, or why not. */
@@ -731,11 +751,17 @@ class LibraryStore(
      */
     fun stagePasted(text: String, activeDefinitionId: String?): StageResult {
         val dashboard = when (val checked = PastedDashboards.validate(text)) {
-            is PastedDashboards.Check.Refused -> return StageResult.Refused(checked.message)
+            is PastedDashboards.Check.Refused -> return StageResult.Refused(
+                checked.message,
+                StageResult.RefusalReason.Validation,
+            )
             is PastedDashboards.Check.Ok -> checked.dashboard
         }
         val definition = activeDefinition(activeDefinitionId)
-            ?: return StageResult.Refused(ActiveDefinition.NONE_MESSAGE)
+            ?: return StageResult.Refused(
+                ActiveDefinition.NONE_MESSAGE,
+                StageResult.RefusalReason.MissingDefinition,
+            )
         val stagedId = documents.newStagedId()
         return try {
             val staged = documents.stagePasted(stagedId, dashboard, definition)
@@ -756,10 +782,16 @@ class LibraryStore(
             StageResult.Ok(StagedDashboard(stagedId, entry, link, warnings))
         } catch (e: BundleException) {
             documents.discardStaged(stagedId)
-            StageResult.Refused(e.message ?: "The dashboard could not be staged.")
+            StageResult.Refused(
+                e.message ?: "The dashboard could not be staged.",
+                StageResult.RefusalReason.LocalFailure,
+            )
         } catch (e: Exception) {
             documents.discardStaged(stagedId)
-            StageResult.Refused("The dashboard could not be staged: ${e.message}")
+            StageResult.Refused(
+                "The dashboard could not be staged: ${e.message}",
+                StageResult.RefusalReason.LocalFailure,
+            )
         }
     }
 

@@ -303,6 +303,7 @@ class DashboardAuthoringStoreTest {
             ActiveDefinition.NONE_MESSAGE,
             (refused as StageResult.Refused).message,
         )
+        assertEquals(StageResult.RefusalReason.MissingDefinition, (refused as StageResult.Refused).reason)
         assertEquals(0, empty.entries().size)
         assertFalse(library.resolve(".staging").exists())
 
@@ -332,8 +333,24 @@ class DashboardAuthoringStoreTest {
         val message = (refused as StageResult.Refused).message
         assertTrue(message, message.contains("Gauge 1 \"Coolant\""))
         assertTrue(message, message.contains("schema_version"))
+        assertEquals(StageResult.RefusalReason.Validation, (refused as StageResult.Refused).reason)
         assertEquals(listOf(source.id), store.entries().map { it.id })
         assertFalse(library.resolve(".staging").exists())
+    }
+
+    @Test
+    fun `a local staging failure is classified as a local failure not a validation refusal`() {
+        val store = newStore()
+        val source = importedSource(store)
+        val activeId = activeDefinitionId(store, source)
+        // Block the staging root with a regular file so writing the staged
+        // documents fails locally after validation succeeded.
+        File(library, ".staging").writeText("not a directory")
+        val refused = store.stagePasted(pastedBundle(), activeId)
+        assertTrue("expected a refusal, got $refused", refused is StageResult.Refused)
+        assertEquals(StageResult.RefusalReason.LocalFailure, (refused as StageResult.Refused).reason)
+        assertFalse((refused.message).isBlank())
+        assertEquals(listOf(source.id), store.entries().map { it.id })
     }
 
     @Test

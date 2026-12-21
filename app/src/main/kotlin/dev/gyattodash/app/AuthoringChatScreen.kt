@@ -413,6 +413,37 @@ internal fun AuthoringChatScreen(
         }
     }
 
+    /**
+     * Persists a **refusal notice** (uniform text + structured refusal data) so
+     * **Ask AI to fix** appears on the latest unresolved refusal and survives
+     * reopening. Falls back to an ephemeral notice when no conversation exists.
+     */
+    fun appendRefusalNotice(refusal: ConversationRefusal) {
+        val text = AuthoringRefusal.noticeText(refusal.error)
+        val id = activeId
+        if (id == null) {
+            showLocalNotice(text)
+            return
+        }
+        scope.launch {
+            val updated = withContext(Dispatchers.IO) {
+                runCatching {
+                    conversations.appendMessage(
+                        id,
+                        ConversationRole.NOTICE,
+                        text,
+                        refusal = refusal,
+                    )
+                }.getOrNull()
+            }
+            if (updated != null) {
+                conversation = updated
+            } else {
+                showLocalNotice(text)
+            }
+        }
+    }
+
     val previewLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult(),
     ) { result ->
@@ -447,7 +478,7 @@ internal fun AuthoringChatScreen(
                     }
                     when (checked) {
                         is GaugeLibrary.TextCheck.Refused ->
-                            appendNotice("The gauge was refused: ${checked.message}")
+                            appendRefusalNotice(ConversationRefusal(checked.message, ConversationTargetKind.GAUGE))
                         is GaugeLibrary.TextCheck.Ok -> {
                             val updated = withContext(Dispatchers.IO) {
                                 val id = conversationAtAccept ?: return@withContext null
@@ -481,49 +512,66 @@ internal fun AuthoringChatScreen(
             }
             AuthoringPreviewOutcome.AddToLibrary -> {
                 scope.launch {
-                    val outcome = withContext(Dispatchers.IO) {
-                        when (val checked = GaugeLibrary.validateText(finalJson)) {
-                            is GaugeLibrary.TextCheck.Refused -> GaugeLibrary.Outcome.Refused(checked.message)
-                            is GaugeLibrary.TextCheck.Ok -> runCatching {
-                                store.importPaletteGaugeText(finalJson)
-                            }.getOrElse {
-                                GaugeLibrary.Outcome.Refused(it.message ?: "The gauge could not be added.")
-                            }
-                        }
+                    val checked = withContext(Dispatchers.IO) {
+                        GaugeLibrary.validateText(finalJson)
                     }
-                    when (outcome) {
-                        is GaugeLibrary.Outcome.Ok -> {
-                            val entry = outcome.entry
-                            val updated = withContext(Dispatchers.IO) {
-                                val id = conversationAtAccept ?: return@withContext null
-                                var conv = conversations.load(id) ?: return@withContext null
-                                conv = conv.copy(
-                                    target = AuthoringLineage.bindAccepted(
-                                        existing = conv.target,
-                                        kind = ConversationTargetKind.GAUGE,
-                                        entryId = entry.id,
-                                        entryName = entry.name,
-                                        designJson = entry.document.toString(),
-                                    ),
-                                )
-                                conversations.save(conv)
-                                conv = conversations.appendMessage(
-                                    id,
-                                    ConversationRole.NOTICE,
-                                    AuthoringReturn.acceptedNotice(entry.name, returnToEditor = false),
-                                ) ?: conv
-                                conv
-                            }
-                            if (updated != null) {
-                                conversation = updated
-                                target = updated.target
-                            } else {
-                                showLocalNotice(AuthoringReturn.acceptedNotice(entry.name, returnToEditor = false))
-                            }
-                            onLibraryChanged()
+                    when (checked) {
+                        is GaugeLibrary.TextCheck.Refused -> {
+                            // Preview re-validation refusal: same persisted refusal
+                            // notice and Ask AI to fix action as the initial reply.
+                            appendRefusalNotice(
+                                ConversationRefusal(checked.message, ConversationTargetKind.GAUGE),
+                            )
                         }
-                        is GaugeLibrary.Outcome.Refused -> {
-                            appendNotice("The gauge was refused: ${outcome.message}")
+                        is GaugeLibrary.TextCheck.Ok -> {
+                            // Validation succeeded: import/storage failures are
+                            // ordinary notices with no refusal action.
+                            val outcome = withContext(Dispatchers.IO) {
+                                runCatching {
+                                    store.importPaletteGaugeText(finalJson)
+                                }.getOrElse {
+                                    GaugeLibrary.Outcome.Refused(
+                                        it.message ?: "The gauge could not be added.",
+                                    )
+                                }
+                            }
+                            when (outcome) {
+                                is GaugeLibrary.Outcome.Ok -> {
+                                    val entry = outcome.entry
+                                    val updated = withContext(Dispatchers.IO) {
+                                        val id = conversationAtAccept ?: return@withContext null
+                                        var conv = conversations.load(id) ?: return@withContext null
+                                        conv = conv.copy(
+                                            target = AuthoringLineage.bindAccepted(
+                                                existing = conv.target,
+                                                kind = ConversationTargetKind.GAUGE,
+                                                entryId = entry.id,
+                                                entryName = entry.name,
+                                                designJson = entry.document.toString(),
+                                            ),
+                                        )
+                                        conversations.save(conv)
+                                        conv = conversations.appendMessage(
+                                            id,
+                                            ConversationRole.NOTICE,
+                                            AuthoringReturn.acceptedNotice(entry.name, returnToEditor = false),
+                                        ) ?: conv
+                                        conv
+                                    }
+                                    if (updated != null) {
+                                        conversation = updated
+                                        target = updated.target
+                                    } else {
+                                        showLocalNotice(
+                                            AuthoringReturn.acceptedNotice(entry.name, returnToEditor = false),
+                                        )
+                                    }
+                                    onLibraryChanged()
+                                }
+                                is GaugeLibrary.Outcome.Refused -> {
+                                    appendNotice(outcome.message)
+                                }
+                            }
                         }
                     }
                 }
@@ -568,12 +616,12 @@ internal fun AuthoringChatScreen(
                     stagedMessageIsError = true
                     pendingStagedSave = null
                 }
-                is StageResult.Refused -> {
-                    if (result.message == ActiveDefinition.NONE_MESSAGE) {
-                        definitionPrompt = result.message
-                    } else {
-                        appendNotice(result.message)
-                    }
+                is StageResult.Refused -> when (
+                    val surface = AuthoringRefusalFlow.classifyStageRefusal(result)
+                ) {
+                    is StageRefusalSurface.DefinitionPrompt -> definitionPrompt = surface.message
+                    is StageRefusalSurface.Refusal -> appendRefusalNotice(surface.refusal)
+                    is StageRefusalSurface.PlainNotice -> appendNotice(surface.message)
                 }
             }
         }
@@ -805,8 +853,14 @@ internal fun AuthoringChatScreen(
         }
         if (done.ephemeralNotice != null) ephemeralNotice = done.ephemeralNotice
         if (done.restoreDraft) {
-            if (input.isBlank()) input = run.userText
-            if (pendingPhotos.isEmpty()) pendingPhotos = run.userPhotos
+            val restored = AuthoringRepair.restoredDraft(
+                input = input,
+                photos = pendingPhotos,
+                sentText = run.userText,
+                sentPhotos = run.userPhotos,
+            )
+            input = restored.input
+            pendingPhotos = restored.photos
         }
     }
 
@@ -861,14 +915,17 @@ internal fun AuthoringChatScreen(
     val listState = rememberLazyListState()
     var promptSendRevision by remember { mutableStateOf(0) }
 
-    fun send() {
-        val text = input.trim()
-        if (text.isEmpty() || busy) return
+    /**
+     * The single send path for a composer send and an **Ask AI to fix** retry.
+     * Normal send clears the composer; retry preserves unsent draft and photos
+     * and sends no attachments. Both reuse the conversation/target/reasoning
+     * snapshot and bump auto-scroll only when the run starts.
+     */
+    fun sendTurn(text: String, photos: List<PreparedPhoto>, clearsComposer: Boolean) {
         if (runManager.isRunning()) {
-            showLocalNotice("AI authoring is already in progress in another chat.")
+            showLocalNotice(AuthoringRepair.BUSY_NOTICE)
             return
         }
-        val sentPhotos = pendingPhotos
         val targetSnapshot = target
         val existingTitle = conversation?.title?.takeUnless {
             it == AuthoringConversations.DEFAULT_TITLE
@@ -881,8 +938,12 @@ internal fun AuthoringChatScreen(
         val reasoningEffort = AuthoringSettingsLogic
             .reasoningChipState(authoringConfig)
             .effectiveEffort
-        input = ""
-        pendingPhotos = emptyList()
+        val before = AuthoringRepair.Draft(input = input, photos = pendingPhotos)
+        val turn = AuthoringRepair.Turn(text = text, photos = photos)
+        if (clearsComposer) {
+            input = ""
+            pendingPhotos = emptyList()
+        }
         ephemeralNotice = null
         thinkingSeconds = 0
         val started = runManager.start(
@@ -893,7 +954,7 @@ internal fun AuthoringChatScreen(
                 target = targetSnapshot,
                 existingTitle = existingTitle,
                 userText = text,
-                photos = sentPhotos,
+                photos = photos,
                 returnToEditor = returnToEditor,
                 reasoningEffort = reasoningEffort,
             ),
@@ -906,13 +967,32 @@ internal fun AuthoringChatScreen(
                 configSnapshot = authoringConfig,
             ),
         )
+        val next = AuthoringRepair.composerAfterStart(
+            before = before,
+            turn = turn,
+            clearsComposer = clearsComposer,
+            started = started !is AuthoringRunStart.Busy,
+        )
+        input = next.input
+        pendingPhotos = next.photos
         if (started is AuthoringRunStart.Busy) {
-            if (input.isBlank()) input = text
-            if (pendingPhotos.isEmpty()) pendingPhotos = sentPhotos
-            showLocalNotice("AI authoring is already in progress in another chat.")
+            showLocalNotice(AuthoringRepair.BUSY_NOTICE)
         } else {
             promptSendRevision += 1
         }
+    }
+
+    fun send() {
+        if (busy) return
+        val turn = AuthoringRepair.normalTurn(input, pendingPhotos) ?: return
+        sendTurn(turn.text, turn.photos, clearsComposer = true)
+    }
+
+    /** **Ask AI to fix**: sends the kind-specific **repair prompt** as a user turn. */
+    fun askAiToFix(refusal: ConversationRefusal) {
+        if (busy) return
+        val turn = AuthoringRepair.retryTurn(refusal)
+        sendTurn(turn.text, turn.photos, clearsComposer = false)
     }
 
     LaunchedEffect(busy, streamingThinking.isNotBlank(), streamingText.isNotBlank()) {
@@ -1171,11 +1251,14 @@ internal fun AuthoringChatScreen(
                             message = message,
                             conversations = conversations,
                             conversationId = activeId ?: "",
+                            busy = busy,
+                            actionableRefusal = AuthoringRefusal.isActionableRefusal(messages, message.id),
                             onRemovePhoto = { attachment ->
                                 removeStoredPhoto(message, attachment)
                             },
                             onDesignCardTap = { designCards.tap(message) },
                             onDesignCardLongPress = { designCards.longPress(message) },
+                            onAskAiToFix = { refusal -> askAiToFix(refusal) },
                         )
                     }
                 }
@@ -1475,7 +1558,11 @@ internal fun AuthoringChatScreen(
         )
     }
 
-    DesignCardOverlays(designCards)
+    DesignCardOverlays(
+        controller = designCards,
+        onAskAiToFix = { refusal -> askAiToFix(refusal) },
+        askAiToFixEnabled = !busy,
+    )
 }
 
 private fun targetSubtitle(target: ConversationTarget): String {
@@ -1777,9 +1864,12 @@ private fun ConversationMessageRow(
     message: ConversationMessage,
     conversations: AuthoringConversations,
     conversationId: String,
+    busy: Boolean,
+    actionableRefusal: Boolean,
     onRemovePhoto: (ConversationAttachment) -> Unit,
     onDesignCardTap: () -> Unit,
     onDesignCardLongPress: () -> Unit,
+    onAskAiToFix: (ConversationRefusal) -> Unit,
 ) {
     val designCard = remember(message.id, message.content, message.candidate) {
         DesignCardMapper.forMessage(message)
@@ -1808,7 +1898,18 @@ private fun ConversationMessageRow(
             onDesignCardTap = onDesignCardTap,
             onDesignCardLongPress = onDesignCardLongPress,
         )
-        ConversationRole.NOTICE -> NoticeBubble(message.content)
+        ConversationRole.NOTICE -> {
+            val refusal = message.refusal
+            val action = if (refusal != null && actionableRefusal) {
+                NoticeAction(
+                    enabled = !busy,
+                    onClick = { onAskAiToFix(refusal) },
+                )
+            } else {
+                null
+            }
+            NoticeBubble(message.content, action)
+        }
     }
 }
 
@@ -2130,29 +2231,54 @@ private fun ThinkingSection(
     }
 }
 
+private data class NoticeAction(
+    val enabled: Boolean,
+    val onClick: () -> Unit,
+)
+
 @Composable
-private fun NoticeBubble(text: String) {
+private fun NoticeBubble(
+    text: String,
+    action: NoticeAction? = null,
+) {
     Surface(
         shape = MaterialTheme.shapes.medium,
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
         contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Row(
+        Column(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Icon(
-                Icons.Filled.Info,
-                contentDescription = null,
-                modifier = Modifier.size(16.dp),
-            )
-            Spacer(Modifier.width(8.dp))
-            Text(
-                text,
-                modifier = Modifier.weight(1f),
-                style = MaterialTheme.typography.bodySmall,
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    Icons.Filled.Info,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp),
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text,
+                    modifier = Modifier.weight(1f),
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+            action?.let { noticeAction ->
+                Spacer(Modifier.height(8.dp))
+                FilledTonalButton(
+                    onClick = noticeAction.onClick,
+                    enabled = noticeAction.enabled,
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                ) {
+                    Icon(
+                        painterResource(R.drawable.ic_auto_awesome),
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(AuthoringRepair.ASK_AI_TO_FIX_LABEL)
+                }
+            }
         }
     }
 }
