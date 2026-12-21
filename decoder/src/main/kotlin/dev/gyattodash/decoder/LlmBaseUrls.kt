@@ -117,9 +117,12 @@ object LlmBaseUrls {
 
     private fun parseEntries(root: JsonObject): List<LlmBaseUrlEntry> {
         val entries = ArrayList<LlmBaseUrlEntry>()
+        val seenIds = HashSet<String>()
         for ((rawId, value) in root) {
             val id = rawId.trim()
-            if (id.isEmpty()) continue
+            // Keys that differ only in surrounding whitespace map to the same
+            // picker id: keep the first one so LazyColumn keys stay unique.
+            if (id.isEmpty() || !seenIds.add(id)) continue
             val obj = value as? JsonObject ?: continue
             val api = stringField(obj["api"])?.trim()
             if (api.isNullOrEmpty()) continue

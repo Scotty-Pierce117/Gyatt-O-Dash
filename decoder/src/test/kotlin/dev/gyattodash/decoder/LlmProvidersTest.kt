@@ -271,6 +271,25 @@ class LlmProvidersTest {
             "https://api.minimax.io/anthropic/v1/messages",
             transport.requests.single().url,
         )
+
+        // A bare `/v1` base (no trailing slash) is stripped the same way.
+        val bareTransport = FakeTransport {
+            HttpResponse(200, """{"content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn"}""")
+        }
+        val bare = LlmProviders.build(
+            LlmProviderConfig(
+                provider = "anthropic",
+                baseUrl = "https://proxy.example/v1",
+                apiKey = "k",
+                model = "claude",
+            ),
+            bareTransport,
+        )
+        bare.chat(LlmRequest(conversation()))
+        assertEquals(
+            "https://proxy.example/v1/messages",
+            bareTransport.requests.single().url,
+        )
     }
 
     // -- Google --------------------------------------------------------------

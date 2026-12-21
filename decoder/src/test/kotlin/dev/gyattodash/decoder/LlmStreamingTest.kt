@@ -891,6 +891,20 @@ class LlmStreamingTest {
             anthropicV1.requests.single().url,
         )
 
+        val anthropicBareV1 = FakeTransport { HttpResponse(200, """{"data":[{"id":"claude"}]}""") }
+        LlmModels.fetch(
+            LlmProviderConfig(
+                provider = "anthropic",
+                baseUrl = "https://proxy.example/v1",
+                apiKey = "k",
+            ),
+            anthropicBareV1,
+        )
+        assertEquals(
+            "https://proxy.example/v1/models",
+            anthropicBareV1.requests.single().url,
+        )
+
         val google = FakeTransport {
             HttpResponse(
                 200,

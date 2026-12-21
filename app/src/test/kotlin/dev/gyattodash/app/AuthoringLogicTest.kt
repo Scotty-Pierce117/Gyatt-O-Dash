@@ -1,7 +1,9 @@
 package dev.gyattodash.app
 
 import dev.gyattodash.decoder.GaugeLibrary
+import dev.gyattodash.decoder.LlmBaseUrlEntry
 import dev.gyattodash.decoder.LlmModels
+import dev.gyattodash.decoder.LlmModelsResult
 import dev.gyattodash.decoder.LlmProviderConfig
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -276,56 +278,127 @@ class AuthoringLogicTest {
         assertEquals(
             "OpenAI · gpt-5-mini",
             AuthoringSettingsLogic.providerSummary(
-                dev.gyattodash.decoder.LlmProviderConfig(provider = "", model = " gpt-5-mini "),
+                LlmProviderConfig(provider = "", model = " gpt-5-mini "),
             ),
         )
         assertEquals(
             "OpenAI · gpt-5",
             AuthoringSettingsLogic.providerSummary(
-                dev.gyattodash.decoder.LlmProviderConfig(provider = "openai", model = "gpt-5"),
+                LlmProviderConfig(provider = "openai", model = "gpt-5"),
             ),
         )
         assertEquals(
             "Anthropic · claude-sonnet-4-8",
             AuthoringSettingsLogic.providerSummary(
-                dev.gyattodash.decoder.LlmProviderConfig(provider = "claude", model = "claude-sonnet-4-8"),
+                LlmProviderConfig(provider = "claude", model = "claude-sonnet-4-8"),
             ),
         )
         assertEquals(
             "Google · gemini-3-pro-preview",
             AuthoringSettingsLogic.providerSummary(
-                dev.gyattodash.decoder.LlmProviderConfig(provider = "gemini", model = "gemini-3-pro-preview"),
+                LlmProviderConfig(provider = "gemini", model = "gemini-3-pro-preview"),
             ),
         )
         assertEquals(
             "OpenAI-compatible · deepseek-chat",
             AuthoringSettingsLogic.providerSummary(
-                dev.gyattodash.decoder.LlmProviderConfig(provider = "openai-compatible", model = "deepseek-chat"),
+                LlmProviderConfig(provider = "openai-compatible", model = "deepseek-chat"),
             ),
         )
         assertEquals(
             "OpenAI-compatible · llama3.1",
             AuthoringSettingsLogic.providerSummary(
-                dev.gyattodash.decoder.LlmProviderConfig(provider = "compatible", model = "llama3.1"),
+                LlmProviderConfig(provider = "compatible", model = "llama3.1"),
             ),
         )
         assertEquals(
             "Not configured",
             AuthoringSettingsLogic.providerSummary(
-                dev.gyattodash.decoder.LlmProviderConfig(provider = "openai", model = "   "),
+                LlmProviderConfig(provider = "openai", model = "   "),
             ),
         )
         assertEquals(
             "Not configured",
             AuthoringSettingsLogic.providerSummary(
-                dev.gyattodash.decoder.LlmProviderConfig(provider = "compatible", baseUrl = "http://localhost:11434"),
+                LlmProviderConfig(provider = "compatible", baseUrl = "http://localhost:11434"),
             ),
+        )
+        // Unknown provider ids keep their name in the label and fall back to
+        // the OpenAI reasoning options.
+        assertEquals("acme", AuthoringSettingsLogic.normalizeProvider(" ACME "))
+        assertEquals("ACME · custom-model", AuthoringSettingsLogic.providerSummary(
+            LlmProviderConfig(provider = "ACME", model = "custom-model"),
+        ))
+        assertEquals(
+            listOf("", "minimal", "low", "medium", "high", "xhigh", "max"),
+            AuthoringSettingsLogic.reasoningOptionsFor("acme").map { it.value },
         )
     }
 
     @Test
+    fun `model fetch invalidation resets fetching and ignores late results even on a no-op endpoint`() {
+        val endpointA = AuthoringSettingsLogic.fetchEndpoint(
+            LlmProviderConfig(provider = "openai", baseUrl = ""),
+        )
+        val endpointB = AuthoringSettingsLogic.fetchEndpoint(
+            LlmProviderConfig(provider = "compatible", baseUrl = "http://localhost:11434/v1"),
+        )
+        assertEquals(endpointA, endpointA)
+        assertTrue(endpointA != endpointB)
+
+        // A fetch in flight: started() bumps the token and shows Fetching….
+        val started = ModelFetchState(endpoint = endpointA).started()
+        assertTrue(started.fetching)
+        assertNull(started.message)
+        assertEquals(1, started.token)
+
+        // A no-op invalidation (same endpoint — tapping the already-selected
+        // chip with a blank Base URL) clears the in-flight flag and bumps token.
+        val invalidated = started.invalidate()
+        assertFalse("button must not stay stuck on Fetching…", invalidated.fetching)
+        assertEquals(started.token + 1, invalidated.token)
+        assertTrue(invalidated.fetchedModels.isEmpty())
+        assertNull(invalidated.message)
+        assertFalse(invalidated.isError)
+
+        // The late result from the invalidated request is dropped entirely.
+        val stale = invalidated.finished(
+            token = started.token,
+            result = LlmModelsResult.Ok(listOf("gpt-5")),
+        )
+        assertEquals(invalidated, stale)
+
+        // A new endpoint invalidates with the new key and drops the old one.
+        val switched = invalidated.invalidate(endpointB)
+        assertEquals(endpointB, switched.endpoint)
+        assertEquals(invalidated.token + 1, switched.token)
+        assertEquals(switched, switched.finished(started.token, LlmModelsResult.Failed("late error")))
+
+        // A fresh fetch for the new endpoint succeeds and populates suggestions.
+        val second = switched.started()
+        assertTrue(second.fetching)
+        val ok = second.finished(second.token, LlmModelsResult.Ok(listOf("llama3.1")))
+        assertFalse(ok.fetching)
+        assertEquals(listOf("llama3.1"), ok.fetchedModels)
+        assertEquals("Fetched 1 models.", ok.message)
+        assertFalse(ok.isError)
+
+        val empty = second.started().finished(second.token + 1, LlmModelsResult.Ok(emptyList()))
+        assertFalse(empty.fetching)
+        assertTrue(empty.fetchedModels.isEmpty())
+        assertEquals("The provider returned no models.", empty.message)
+        assertFalse(empty.isError)
+
+        val failed = second.started().finished(second.token + 1, LlmModelsResult.Failed("boom"))
+        assertFalse(failed.fetching)
+        assertEquals("boom", failed.message)
+        assertTrue(failed.isError)
+        assertTrue(failed.fetchedModels.isEmpty())
+    }
+
+    @Test
     fun `manual provider switch clears base url and catalogue pick sets provider and url atomically`() {
-        val configured = dev.gyattodash.decoder.LlmProviderConfig(
+        val configured = LlmProviderConfig(
             provider = "compatible",
             baseUrl = "https://api.deepseek.com/v1",
             model = "deepseek-chat",
@@ -340,7 +413,7 @@ class AuthoringLogicTest {
         assertEquals("compatible", toCompatible.provider)
         assertEquals("", toCompatible.baseUrl)
 
-        val entry = dev.gyattodash.decoder.LlmBaseUrlEntry(
+        val entry = LlmBaseUrlEntry(
             id = "minimax",
             name = "MiniMax",
             baseUrl = "https://api.minimax.io/anthropic",
@@ -359,7 +432,7 @@ class AuthoringLogicTest {
             protocol = "OpenAI-compatible",
         )
         val pickedCompatible = AuthoringSettingsLogic.applyBaseUrlEntry(
-            dev.gyattodash.decoder.LlmProviderConfig(provider = "openai", baseUrl = "https://api.openai.com/v1"),
+            LlmProviderConfig(provider = "openai", baseUrl = "https://api.openai.com/v1"),
             compatibleEntry,
         )
         assertEquals("compatible", pickedCompatible.provider)

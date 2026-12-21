@@ -889,23 +889,18 @@ private fun AuthoringProviderControls(
 ) {
     val scope = rememberCoroutineScope()
     val currentProvider = AuthoringSettingsLogic.normalizeProvider(config.provider)
-    val endpointKey = config.provider.trim().lowercase() to config.baseUrl.trim()
+    val endpointKey = AuthoringSettingsLogic.fetchEndpoint(config)
 
-    var fetchedModels by remember { mutableStateOf<List<String>>(emptyList()) }
-    var fetchMessage by remember { mutableStateOf<String?>(null) }
-    var fetchError by remember { mutableStateOf(false) }
-    var fetching by remember { mutableStateOf(false) }
-    var fetchToken by remember { mutableStateOf(0) }
+    var modelFetch by remember { mutableStateOf(ModelFetchState(endpoint = endpointKey)) }
     var modelMenuOpen by remember { mutableStateOf(false) }
 
     // Changing the provider or base URL invalidates suggestions fetched from
-    // the previous endpoint; an in-flight fetch for that endpoint is dropped.
+    // the previous endpoint; the pure state also clears any in-flight flag and
+    // bumps the token so a late result is dropped.
     LaunchedEffect(endpointKey) {
-        fetchedModels = emptyList()
-        fetchMessage = null
-        fetchError = false
-        fetching = false
-        fetchToken += 1
+        if (modelFetch.endpoint != endpointKey) {
+            modelFetch = modelFetch.invalidate(endpointKey)
+        }
     }
 
     var baseUrlEntries by remember { mutableStateOf<List<LlmBaseUrlEntry>>(emptyList()) }
@@ -936,10 +931,10 @@ private fun AuthoringProviderControls(
                         onClick = {
                             // A manual provider switch clears the base URL so a
                             // stale wrong-protocol endpoint cannot redirect it.
-                            fetchedModels = emptyList()
-                            fetchMessage = null
-                            fetchError = false
-                            fetchToken += 1
+                            // Invalidate immediately (even when the endpoint
+                            // string is unchanged) so an in-flight Fetch models
+                            // cannot leave the button stuck on "Fetching…".
+                            modelFetch = modelFetch.invalidate()
                             onAuthoringConfig(AuthoringSettingsLogic.switchProvider(config, id))
                         },
                     )
@@ -957,6 +952,7 @@ private fun AuthoringProviderControls(
             OutlinedTextField(
                 value = config.baseUrl,
                 onValueChange = {
+                    modelFetch = modelFetch.invalidate()
                     onAuthoringConfig(config.copy(baseUrl = it))
                 },
                 modifier = Modifier.fillMaxWidth(),
@@ -1008,7 +1004,7 @@ private fun AuthoringProviderControls(
             Spacer(Modifier.height(12.dp))
             val modelOptions = AuthoringSettingsLogic.modelOptions(
                 currentProvider,
-                fetchedModels,
+                modelFetch.fetchedModels,
             )
             val modelArrowTint by animateColorAsState(
                 targetValue = if (modelOptions.isNotEmpty()) {
@@ -1078,13 +1074,11 @@ private fun AuthoringProviderControls(
             Spacer(Modifier.height(8.dp))
             FetchActionButton(
                 label = "Fetch models",
-                fetching = fetching,
+                fetching = modelFetch.fetching,
                 onClick = {
-                    fetching = true
-                    fetchMessage = null
-                    fetchError = false
-                    fetchToken += 1
-                    val token = fetchToken
+                    val started = modelFetch.started()
+                    modelFetch = started
+                    val token = started.token
                     val requestConfig = config
                     scope.launch {
                         val result = withContext(Dispatchers.IO) {
@@ -1099,27 +1093,11 @@ private fun AuthoringProviderControls(
                                 )
                             }
                         }
-                        if (fetchToken != token) return@launch
-                        fetching = false
-                        when (result) {
-                            is LlmModelsResult.Ok -> {
-                                fetchedModels = result.models
-                                fetchError = false
-                                fetchMessage = if (result.models.isEmpty()) {
-                                    "The provider returned no models."
-                                } else {
-                                    "Fetched ${result.models.size} models."
-                                }
-                            }
-                            is LlmModelsResult.Failed -> {
-                                fetchError = true
-                                fetchMessage = result.message
-                            }
-                        }
+                        modelFetch = modelFetch.finished(token, result)
                     }
                 },
             )
-            FetchStatus(message = fetchMessage, isError = fetchError)
+            FetchStatus(message = modelFetch.message, isError = modelFetch.isError)
             Spacer(Modifier.height(8.dp))
             LabelWithInfo(
                 label = "API key",
@@ -1167,10 +1145,7 @@ private fun AuthoringProviderControls(
             onDismiss = { basePickerOpen = false },
             onPick = { entry ->
                 basePickerOpen = false
-                fetchedModels = emptyList()
-                fetchMessage = null
-                fetchError = false
-                fetchToken += 1
+                modelFetch = modelFetch.invalidate()
                 onAuthoringConfig(AuthoringSettingsLogic.applyBaseUrlEntry(config, entry))
             },
         )

@@ -162,19 +162,40 @@ class LlmBaseUrlsTest {
     @Test
     fun `search matches id, name and url case-insensitively and blank returns all`() {
         val entries = listOf(
-            LlmBaseUrlEntry("deepseek", "DeepSeek", "https://api.deepseek.com/v1", "compatible", "OpenAI-compatible"),
-            LlmBaseUrlEntry("minimax", "MiniMax", "https://api.minimax.io/anthropic", "anthropic", "Anthropic"),
-            LlmBaseUrlEntry("local", "Ollama Local", "http://localhost:11434/v1", "compatible", "OpenAI-compatible"),
+            LlmBaseUrlEntry("one-id", "Alpha", "https://u1.example/v1", "compatible", "OpenAI-compatible"),
+            LlmBaseUrlEntry("two-id", "Beta", "https://u2.example/v1", "anthropic", "Anthropic"),
+            LlmBaseUrlEntry("three-id", "Gamma", "https://u3.example/v1", "compatible", "OpenAI-compatible"),
         )
         assertEquals(entries, LlmBaseUrls.search(entries, "  "))
-        assertEquals(listOf("deepseek"), LlmBaseUrls.search(entries, "DEEP").map { it.id })
-        assertEquals(listOf("minimax"), LlmBaseUrls.search(entries, "minimax").map { it.id })
+        // Each query matches exactly one field of one entry.
+        assertEquals(listOf("one-id"), LlmBaseUrls.search(entries, "ONE-ID").map { it.id })
+        assertEquals(listOf("two-id"), LlmBaseUrls.search(entries, "beta").map { it.id })
+        assertEquals(listOf("three-id"), LlmBaseUrls.search(entries, "U3.EXAMPLE").map { it.id })
         // Search covers id, name and URL — not the protocol tag.
         assertEquals(emptyList(), LlmBaseUrls.search(entries, "openai-compatible"))
-        assertEquals(listOf("minimax"), LlmBaseUrls.search(entries, "anthropic").map { it.id })
         assertEquals(emptyList(), LlmBaseUrls.search(entries, "nope"))
-        // An entry matches by base URL too (here only "local" carries localhost).
-        assertEquals(listOf("local"), LlmBaseUrls.search(entries, "11434").map { it.id })
+    }
+
+    @Test
+    fun `trimmed ids are de-duplicated in catalogue order`() {
+        val transport = FakeTransport {
+            HttpResponse(
+                200,
+                """
+                    {
+                      "x": {"name": "First X", "npm": "@ai-sdk/openai", "api": "https://first-x.example/v1"},
+                      " x ": {"name": "Second X", "npm": "@ai-sdk/openai", "api": "https://second-x.example/v1"},
+                      "y": {"name": "Y", "npm": "@ai-sdk/openai", "api": "https://y.example/v1"},
+                      "   ": {"name": "Blank id", "api": "https://blank.example/v1"}
+                    }
+                """.trimIndent(),
+            )
+        }
+        val result = LlmBaseUrls.fetch(transport)
+        assertTrue(result is LlmBaseUrlsResult.Ok)
+        val entries = (result as LlmBaseUrlsResult.Ok).entries
+        assertEquals(listOf("x", "y"), entries.map { it.id })
+        assertEquals("First X", entries.first { it.id == "x" }.name)
     }
 
     @Test
@@ -196,6 +217,28 @@ class LlmBaseUrlsTest {
     }
 
     @Test
+    fun `http auth and rate-limit branches are named and scrubbed`() {
+        val unauthorised = LlmBaseUrls.fetch(
+            FakeTransport { HttpResponse(401, "denied https://models.dev/api.json?key=leak-me") },
+        )
+        assertTrue(unauthorised is LlmBaseUrlsResult.Failed)
+        val authMessage = (unauthorised as LlmBaseUrlsResult.Failed).message
+        assertTrue(authMessage.contains("HTTP 401"), authMessage)
+        assertFalse(authMessage.contains("leak-me"), authMessage)
+        assertTrue(authMessage.contains("[endpoint]"), authMessage)
+
+        val forbidden = LlmBaseUrls.fetch(FakeTransport { HttpResponse(403, "forbidden") })
+        assertTrue(forbidden is LlmBaseUrlsResult.Failed)
+        assertTrue((forbidden as LlmBaseUrlsResult.Failed).message.contains("HTTP 403"))
+
+        val rateLimited = LlmBaseUrls.fetch(FakeTransport { HttpResponse(429, "slow down") })
+        assertTrue(rateLimited is LlmBaseUrlsResult.Failed)
+        val rateMessage = (rateLimited as LlmBaseUrlsResult.Failed).message
+        assertTrue(rateMessage.contains("rate limited"), rateMessage)
+        assertTrue(rateMessage.contains("HTTP 429"), rateMessage)
+    }
+
+    @Test
     fun `network exceptions become scrubbed failures`() {
         val transport = FakeTransport {
             throw LlmError.Network("connect to https://models.dev/api.json?key=abc failed")
@@ -206,6 +249,20 @@ class LlmBaseUrlsTest {
         assertTrue(message.startsWith("network error"), message)
         assertFalse(message.contains("models.dev"), message)
         assertFalse(message.contains("abc"), message)
+    }
+
+    @Test
+    fun `generic exceptions become scrubbed network failures`() {
+        val result = LlmBaseUrls.fetch(
+            FakeTransport {
+                throw IllegalStateException("socket died for https://models.dev/api.json?key=xyz")
+            },
+        )
+        assertTrue(result is LlmBaseUrlsResult.Failed)
+        val message = (result as LlmBaseUrlsResult.Failed).message
+        assertTrue(message.startsWith("network error: "), message)
+        assertFalse(message.contains("models.dev"), message)
+        assertFalse(message.contains("xyz"), message)
     }
 
     @Test
