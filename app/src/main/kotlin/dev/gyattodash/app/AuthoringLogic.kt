@@ -3,6 +3,7 @@ package dev.gyattodash.app
 import dev.gyattodash.decoder.GaugeFiles
 import dev.gyattodash.decoder.LlmBaseUrlEntry
 import dev.gyattodash.decoder.LlmModels
+import dev.gyattodash.decoder.LlmModelsResult
 import dev.gyattodash.decoder.LlmProviderConfig
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -244,30 +245,47 @@ object AuthoringAccept {
     }
 }
 
-/** Model-dropdown and reasoning-effort mapping for Settings → AI authoring. */
+/** Model-dropdown and provider-aware reasoning-effort helpers for in-app authoring. */
 object AuthoringSettingsLogic {
 
     data class ReasoningOption(val label: String, val value: String)
 
-    /** Auto ("") means provider default; the rest map straight to `reasoningEffort`. */
-    val reasoningOptions: List<ReasoningOption> = listOf(
-        ReasoningOption("Auto", ""),
-        ReasoningOption("Low", "low"),
-        ReasoningOption("Medium", "medium"),
-        ReasoningOption("High", "high"),
+    data class ReasoningChipState(
+        val label: String,
+        val availableOptions: List<ReasoningOption>,
+        val enabled: Boolean,
+        val disabledReason: String?,
+        val effectiveEffort: String,
     )
 
-    /** Provider id normalized from aliases; blank means OpenAI. */
-    fun normalizeProvider(raw: String): String =
-        when (raw.trim().lowercase()) {
+    private val AUTO = ReasoningOption("Auto", "")
+    private val MINIMAL = ReasoningOption("Minimal", "minimal")
+    private val LOW = ReasoningOption("Low", "low")
+    private val MEDIUM = ReasoningOption("Medium", "medium")
+    private val HIGH = ReasoningOption("High", "high")
+    private val XHIGH = ReasoningOption("XHigh", "xhigh")
+    private val MAX = ReasoningOption("Max", "max")
+
+    private val OPENAI_OPTIONS = listOf(AUTO, MINIMAL, LOW, MEDIUM, HIGH, XHIGH, MAX)
+    private val GOOGLE_OPTIONS = listOf(AUTO, MINIMAL, LOW, MEDIUM, HIGH, XHIGH)
+    private val COMPATIBLE_OPTIONS = listOf(AUTO, MINIMAL, LOW, MEDIUM, HIGH, XHIGH, MAX)
+    private val ANTHROPIC_OPTIONS = listOf(AUTO)
+
+    /**
+     * Maps provider aliases to the canonical provider ids; blank means OpenAI.
+     * An unknown id is kept (trimmed lowercase) so labels can still show it;
+     * reasoning options fall back to the OpenAI set for unknown providers.
+     */
+    fun normalizeProvider(provider: String?): String =
+        when (val raw = provider?.trim()?.lowercase().orEmpty()) {
             "", "openai" -> "openai"
             "anthropic", "claude" -> "anthropic"
             "google", "gemini" -> "google"
             "compatible", "openai-compatible" -> "compatible"
-            else -> raw.trim().lowercase()
+            else -> raw
         }
 
-    /** Display label for a provider id or alias. */
+    /** Display label for a provider id or alias; unknown ids show as written. */
     fun providerLabel(raw: String): String = when (normalizeProvider(raw)) {
         "openai" -> "OpenAI"
         "anthropic" -> "Anthropic"
@@ -307,10 +325,119 @@ object AuthoringSettingsLogic {
             .filter { it.isNotEmpty() }
             .distinct()
 
-    /** Coerces a stored effort to the one of the four offered values. */
-    fun normalizeEffort(raw: String?): String {
-        val value = raw?.trim()?.lowercase() ?: return ""
-        return if (reasoningOptions.any { it.value == value }) value else ""
+    /** Identity of the endpoint Fetch models targets; changing it invalidates suggestions. */
+    fun fetchEndpoint(config: LlmProviderConfig): String =
+        "${normalizeProvider(config.provider)}|${config.baseUrl.trim()}"
+
+    /** The reasoning-effort choices the active provider accepts, in display order. */
+    fun reasoningOptionsFor(provider: String?): List<ReasoningOption> = when (normalizeProvider(provider)) {
+        "google" -> GOOGLE_OPTIONS
+        "compatible" -> COMPATIBLE_OPTIONS
+        "anthropic" -> ANTHROPIC_OPTIONS
+        else -> OPENAI_OPTIONS
+    }
+
+    /**
+     * Returns [raw] when it is valid for [provider], else Auto (`""`). The
+     * stored raw value is never modified; unsupported values simply display
+     * and send as Auto.
+     */
+    fun normalizeEffortFor(provider: String?, raw: String?): String {
+        val value = raw?.trim()?.lowercase().orEmpty()
+        return if (reasoningOptionsFor(provider).any { it.value == value }) value else ""
+    }
+
+    /**
+     * Pure state for the composer reasoning-effort chip. Provider and
+     * Show-thinking capability decide the menu and whether the chip is usable;
+     * an unsupported stored effort displays as Auto without touching the raw
+     * stored value. A null [config] means the config is still loading.
+     */
+    fun reasoningChipState(config: LlmProviderConfig?): ReasoningChipState {
+        if (config == null) {
+            return ReasoningChipState(
+                label = "Reasoning: Auto",
+                availableOptions = emptyList(),
+                enabled = false,
+                disabledReason = null,
+                effectiveEffort = "",
+            )
+        }
+        val provider = normalizeProvider(config.provider)
+        val options = reasoningOptionsFor(provider)
+        val effective = normalizeEffortFor(provider, config.reasoningEffort)
+        val optionLabel = options.firstOrNull { it.value == effective }?.label
+            ?: AUTO.label
+        val disabledReason = when {
+            !config.supportsThinking ->
+                "Show thinking is off. Turn it on in Settings → AI authoring to choose " +
+                    "reasoning effort."
+            provider == "anthropic" ->
+                "Anthropic uses adaptive thinking without configurable effort."
+            else -> null
+        }
+        return ReasoningChipState(
+            label = "Reasoning: $optionLabel",
+            availableOptions = options,
+            enabled = disabledReason == null,
+            disabledReason = disabledReason,
+            effectiveEffort = effective,
+        )
+    }
+}
+
+/**
+ * Pure state for the AI authoring page's **Fetch models** action (issue #168
+ * follow-up). Any invalidation — a provider chip tap (even the already-selected
+ * chip with a blank base URL), a provider/base-URL change, or picking a
+ * catalogue entry — clears fetched suggestions, messages and [fetching], and
+ * bumps [token] so a late result from the old endpoint is dropped. The UI owns
+ * one instance and never leaves the button stuck on "Fetching…".
+ */
+data class ModelFetchState(
+    val endpoint: String = "",
+    val fetchedModels: List<String> = emptyList(),
+    val message: String? = null,
+    val isError: Boolean = false,
+    val fetching: Boolean = false,
+    val token: Int = 0,
+) {
+    fun invalidate(nextEndpoint: String = endpoint): ModelFetchState = copy(
+        endpoint = nextEndpoint,
+        fetchedModels = emptyList(),
+        message = null,
+        isError = false,
+        fetching = false,
+        token = token + 1,
+    )
+
+    fun started(): ModelFetchState = copy(
+        message = null,
+        isError = false,
+        fetching = true,
+        token = token + 1,
+    )
+
+    /** Applies a result only when it belongs to the current [token]. */
+    fun finished(token: Int, result: LlmModelsResult): ModelFetchState {
+        if (token != this.token) return this
+        return when (result) {
+            is LlmModelsResult.Ok -> copy(
+                fetchedModels = result.models,
+                message = if (result.models.isEmpty()) {
+                    "The provider returned no models."
+                } else {
+                    "Fetched ${result.models.size} models."
+                },
+                isError = false,
+                fetching = false,
+            )
+            is LlmModelsResult.Failed -> copy(
+                message = result.message,
+                isError = true,
+                fetching = false,
+            )
+        }
     }
 }
 

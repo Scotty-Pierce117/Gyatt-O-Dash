@@ -96,7 +96,9 @@ data class LlmRequest(
     val reasoningEnabled: Boolean? = null,
     /**
      * Overrides the config's reasoning effort (for example `"low"`,
-     * `"medium"`, `"high"`), or `""`/`null` for the provider default.
+     * `"medium"`, `"high"`, `"xhigh"`, `"max"`). Tri-state: `null` falls back
+     * to the provider config's effort; `""` is an explicit Auto that suppresses
+     * any configured effort; a non-empty value overrides the config.
      */
     val reasoningEffort: String? = null,
 )
@@ -146,11 +148,12 @@ sealed class LlmError(message: String) : Exception(message) {
  * app never guesses support from a model name (especially for compatible
  * endpoints). When [supportsImages] is false providers omit attachments.
  * When [supportsThinking] is false providers do not request reasoning or
- * summaries. [reasoningEffort] is blank for the provider default; accepted
- * suggestions are `"low"`, `"medium"` and `"high"` (OpenAI Responses also
- * accepts `"minimal"`, and Gemini accepts `"minimal"`/`"xhigh"` where the
- * model supports it). For the compatible provider reasoning request
- * parameters are only sent when this effort is explicitly configured.
+ * summaries. [reasoningEffort] is blank (or `""`, Auto) for the provider
+ * default; accepted values are `"minimal"`, `"low"`, `"medium"`, `"high"`,
+ * `"xhigh"` and `"max"` where the endpoint/model supports them. The app offers
+ * provider-aware options (Google excludes `"max"`, Anthropic has Auto only).
+ * For the compatible provider reasoning request parameters are only sent when
+ * this effort is explicitly configured.
  */
 data class LlmProviderConfig(
     val provider: String,
@@ -694,9 +697,10 @@ private class OpenAiProvider(
         return headers
     }
 
-    private fun effortFor(request: LlmRequest): String? =
-        request.reasoningEffort?.trim()?.takeIf { it.isNotEmpty() }
-            ?: reasoningEffort.trim().takeIf { it.isNotEmpty() }
+    private fun effortFor(request: LlmRequest): String? {
+        val raw = request.reasoningEffort ?: reasoningEffort
+        return raw.trim().takeIf { it.isNotEmpty() }
+    }
 
     private fun chatReasoningEnabled(request: LlmRequest): Boolean =
         supportsThinking && request.reasoningEnabled == true
@@ -1701,10 +1705,12 @@ private class GoogleProvider(
                     "thinkingConfig",
                     buildJsonObject {
                         put("includeThoughts", true)
-                        val effort = request.reasoningEffort?.trim()?.takeIf { it.isNotEmpty() }
-                            ?: reasoningEffort.trim().takeIf { it.isNotEmpty() }
-                        if (effort != null && effort.lowercase() in GOOGLE_THINKING_LEVELS) {
-                            put("thinkingLevel", effort.lowercase())
+                        val effort = (request.reasoningEffort ?: reasoningEffort)
+                            .trim()
+                            .lowercase()
+                            .takeIf { it.isNotEmpty() && it in GOOGLE_THINKING_LEVELS }
+                        if (effort != null) {
+                            put("thinkingLevel", effort)
                         }
                     },
                 )

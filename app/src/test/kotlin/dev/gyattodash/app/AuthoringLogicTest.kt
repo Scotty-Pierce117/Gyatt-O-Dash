@@ -2,11 +2,13 @@ package dev.gyattodash.app
 
 import dev.gyattodash.decoder.GaugeLibrary
 import dev.gyattodash.decoder.LlmModels
+import dev.gyattodash.decoder.LlmProviderConfig
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -130,7 +132,7 @@ class AuthoringLogicTest {
     }
 
     @Test
-    fun `settings model options merge curated and fetched ids and map reasoning effort`() {
+    fun `settings model options merge curated and fetched ids`() {
         val curated = LlmModels.curatedDefaults(LlmProvidersIds.OPENAI)
         val options = AuthoringSettingsLogic.modelOptions(
             LlmProvidersIds.OPENAI,
@@ -141,13 +143,132 @@ class AuthoringLogicTest {
             listOf("local-model"),
             AuthoringSettingsLogic.modelOptions(LlmProvidersIds.COMPATIBLE, listOf("local-model")),
         )
+    }
+
+    @Test
+    fun `reasoning effort options are provider aware with aliases and normalization`() {
+        val all = listOf("", "minimal", "low", "medium", "high", "xhigh", "max")
+        val google = listOf("", "minimal", "low", "medium", "high", "xhigh")
+        for (alias in listOf("", "openai", " OpenAI ")) {
+            assertEquals(all, AuthoringSettingsLogic.reasoningOptionsFor(alias).map { it.value })
+        }
+        for (alias in listOf("compatible", "openai-compatible", "OpenAI-Compatible")) {
+            assertEquals(all, AuthoringSettingsLogic.reasoningOptionsFor(alias).map { it.value })
+        }
+        for (alias in listOf("google", "gemini", " Gemini ")) {
+            assertEquals(google, AuthoringSettingsLogic.reasoningOptionsFor(alias).map { it.value })
+        }
+        for (alias in listOf("anthropic", "claude", " Claude ")) {
+            assertEquals(listOf(""), AuthoringSettingsLogic.reasoningOptionsFor(alias).map { it.value })
+        }
         assertEquals(
-            listOf("", "low", "medium", "high"),
-            AuthoringSettingsLogic.reasoningOptions.map { it.value },
+            listOf("Auto", "Minimal", "Low", "Medium", "High", "XHigh", "Max"),
+            AuthoringSettingsLogic.reasoningOptionsFor("openai").map { it.label },
         )
-        assertEquals("", AuthoringSettingsLogic.normalizeEffort(null))
-        assertEquals("", AuthoringSettingsLogic.normalizeEffort("minimal"))
-        assertEquals("low", AuthoringSettingsLogic.normalizeEffort(" LOW "))
+
+        assertEquals("low", AuthoringSettingsLogic.normalizeEffortFor("openai", " LOW "))
+        assertEquals("minimal", AuthoringSettingsLogic.normalizeEffortFor("openai", "minimal"))
+        assertEquals("xhigh", AuthoringSettingsLogic.normalizeEffortFor("compatible", "XHigh"))
+        assertEquals("max", AuthoringSettingsLogic.normalizeEffortFor("compatible", "max"))
+        assertEquals("max", AuthoringSettingsLogic.normalizeEffortFor("openai", "max"))
+        assertEquals("", AuthoringSettingsLogic.normalizeEffortFor("google", "max"))
+        assertEquals("xhigh", AuthoringSettingsLogic.normalizeEffortFor("google", "xhigh"))
+        assertEquals("", AuthoringSettingsLogic.normalizeEffortFor("anthropic", "high"))
+        assertEquals("", AuthoringSettingsLogic.normalizeEffortFor("openai", "ultra"))
+        assertEquals("", AuthoringSettingsLogic.normalizeEffortFor(null, null))
+
+        // The existing stored four values keep working per provider.
+        assertEquals("low", AuthoringSettingsLogic.normalizeEffortFor("openai", "low"))
+        assertEquals("medium", AuthoringSettingsLogic.normalizeEffortFor("google", "medium"))
+        assertEquals("high", AuthoringSettingsLogic.normalizeEffortFor("compatible", "high"))
+        assertEquals("", AuthoringSettingsLogic.normalizeEffortFor("openai", ""))
+        assertEquals("", AuthoringSettingsLogic.normalizeEffortFor("openai", "bogus"))
+    }
+
+    @Test
+    fun `unsupported stored effort displays and sends Auto then restores on provider switch back`() {
+        val stored = LlmProviderConfig(
+            provider = "compatible",
+            model = "m",
+            reasoningEffort = "max",
+        )
+        val onCompatible = AuthoringSettingsLogic.reasoningChipState(stored)
+        assertEquals("Reasoning: Max", onCompatible.label)
+        assertEquals("max", onCompatible.effectiveEffort)
+
+        val onGoogle = AuthoringSettingsLogic.reasoningChipState(stored.copy(provider = "google"))
+        assertEquals("Reasoning: Auto", onGoogle.label)
+        assertEquals("", onGoogle.effectiveEffort)
+        assertTrue(onGoogle.enabled)
+        assertEquals("", AuthoringSettingsLogic.normalizeEffortFor("google", stored.reasoningEffort))
+
+        val onAnthropic = AuthoringSettingsLogic.reasoningChipState(
+            stored.copy(provider = "anthropic"),
+        )
+        assertEquals("Reasoning: Auto", onAnthropic.label)
+        assertEquals("", onAnthropic.effectiveEffort)
+        assertFalse(onAnthropic.enabled)
+
+        // Returning to a provider that accepts max restores the stored choice.
+        val backOnCompatible = AuthoringSettingsLogic.reasoningChipState(stored)
+        assertEquals("Reasoning: Max", backOnCompatible.label)
+        assertEquals("max", backOnCompatible.effectiveEffort)
+        assertEquals("max", stored.reasoningEffort)
+    }
+
+    @Test
+    fun `reasoning chip state reflects provider capability and stored effort`() {
+        fun config(
+            provider: String,
+            effort: String = "",
+            thinking: Boolean = true,
+        ) = LlmProviderConfig(
+            provider = provider,
+            model = "m",
+            supportsThinking = thinking,
+            reasoningEffort = effort,
+        )
+
+        val openaiHigh = AuthoringSettingsLogic.reasoningChipState(config("openai", "high"))
+        assertEquals("Reasoning: High", openaiHigh.label)
+        assertEquals("high", openaiHigh.effectiveEffort)
+        assertTrue(openaiHigh.enabled)
+        assertNull(openaiHigh.disabledReason)
+        assertEquals(
+            listOf("", "minimal", "low", "medium", "high", "xhigh", "max"),
+            openaiHigh.availableOptions.map { it.value },
+        )
+
+        val googleMax = AuthoringSettingsLogic.reasoningChipState(config("google", "max"))
+        assertEquals("Reasoning: Auto", googleMax.label)
+        assertEquals("", googleMax.effectiveEffort)
+        assertTrue(googleMax.enabled)
+        assertNull(googleMax.disabledReason)
+        assertEquals(
+            listOf("", "minimal", "low", "medium", "high", "xhigh"),
+            googleMax.availableOptions.map { it.value },
+        )
+
+        val thinkingOff = AuthoringSettingsLogic.reasoningChipState(
+            config("compatible", "max", thinking = false),
+        )
+        assertEquals("Reasoning: Max", thinkingOff.label)
+        assertEquals("max", thinkingOff.effectiveEffort)
+        assertFalse(thinkingOff.enabled)
+        assertTrue(thinkingOff.disabledReason!!.contains("Show thinking"))
+
+        val anthropic = AuthoringSettingsLogic.reasoningChipState(config("anthropic", "high"))
+        assertEquals("Reasoning: Auto", anthropic.label)
+        assertEquals("", anthropic.effectiveEffort)
+        assertFalse(anthropic.enabled)
+        assertEquals(listOf(""), anthropic.availableOptions.map { it.value })
+        assertTrue(anthropic.disabledReason!!.contains("Anthropic"))
+
+        val loading = AuthoringSettingsLogic.reasoningChipState(null)
+        assertEquals("Reasoning: Auto", loading.label)
+        assertEquals("", loading.effectiveEffort)
+        assertFalse(loading.enabled)
+        assertNull(loading.disabledReason)
     }
 
     @Test

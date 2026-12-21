@@ -15,6 +15,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -280,6 +281,50 @@ class AuthoringChatStreamingTest {
         // The retried request only carries the successful turn, not cancelled/failed ones.
         val lastBody = requestJson(transport.requests[2])
         assertEquals(2, lastBody["messages"]!!.jsonArray.size)
+    }
+
+    @Test
+    fun `streaming options reasoning effort reaches the request with explicit Auto and config fallback`() {
+        val replies = ArrayDeque(
+            listOf(
+                sse(contentChunk(validGauge), finishChunk()),
+                sse(contentChunk(validGauge), finishChunk()),
+                sse(contentChunk(validGauge), finishChunk()),
+            ),
+        )
+        val transport = FakeTransport { HttpResponse(200, replies.removeFirst()) }
+        val chat = AuthoringChat(
+            compatibleStore(reasoningEffort = "high"),
+            skill,
+            transport,
+        )
+
+        expect(
+            chat.sendStreaming("first", AuthoringChat.StreamOptions(reasoningEffort = "")),
+            AuthoringChat.SendResult.Candidate::class.java,
+        )
+        assertNull(
+            "explicit Auto must suppress the configured effort",
+            requestJson(transport.requests[0])["reasoning_effort"],
+        )
+
+        expect(
+            chat.sendStreaming("second"),
+            AuthoringChat.SendResult.Candidate::class.java,
+        )
+        assertEquals(
+            "high",
+            requestJson(transport.requests[1])["reasoning_effort"]!!.jsonPrimitive.content,
+        )
+
+        expect(
+            chat.sendStreaming("third", AuthoringChat.StreamOptions(reasoningEffort = "low")),
+            AuthoringChat.SendResult.Candidate::class.java,
+        )
+        assertEquals(
+            "low",
+            requestJson(transport.requests[2])["reasoning_effort"]!!.jsonPrimitive.content,
+        )
     }
 
     @Test
