@@ -327,6 +327,18 @@ object AuthoringSettingsLogic {
     }
 
     /**
+     * Delete-profile confirmation facts: names the profile whose key is
+     * removed and the profile authoring switches to, or the last-profile guard.
+     */
+    fun deleteProfileMessage(profileName: String, nextName: String?): String =
+        if (nextName != null) {
+            "AI authoring will switch to \"$nextName\". Deleting \"$profileName\" " +
+                "also removes its saved API key."
+        } else {
+            "The last AI profile cannot be deleted."
+        }
+
+    /**
      * A manual provider-chip switch always clears the base URL so a stale
      * wrong-protocol endpoint cannot redirect the newly chosen provider.
      */

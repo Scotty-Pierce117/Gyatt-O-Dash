@@ -152,6 +152,7 @@ internal fun AuthoringChatScreen(
     authoringConfig: dev.gyattodash.decoder.LlmProviderConfig?,
     onAuthoringConfig: (dev.gyattodash.decoder.LlmProviderConfig) -> Unit,
     authoringProfiles: AuthoringProfilesState?,
+    authoringProfilesUnavailable: Boolean,
     authoringProfileActions: AuthoringProfileActions,
     onBack: () -> Unit,
     /** False while the AI screen is hidden behind another shell destination. */
@@ -990,6 +991,7 @@ internal fun AuthoringChatScreen(
             authoringConfig = authoringConfig,
             onAuthoringConfig = onAuthoringConfig,
             authoringProfiles = authoringProfiles,
+            authoringProfilesUnavailable = authoringProfilesUnavailable,
             authoringProfileActions = authoringProfileActions,
             rawJson = stagedRawJson,
             headerName = previewName,
@@ -1017,6 +1019,7 @@ internal fun AuthoringChatScreen(
             authoringConfig = authoringConfig,
             onAuthoringConfig = onAuthoringConfig,
             authoringProfiles = authoringProfiles,
+            authoringProfilesUnavailable = authoringProfilesUnavailable,
             authoringProfileActions = authoringProfileActions,
             message = designCards.readOnlyMessage,
             messageIsError = designCards.readOnlyMessageIsError,

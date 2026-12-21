@@ -287,6 +287,32 @@ class AuthoringProfilesTest {
     }
 
     @Test
+    fun `save as new profile rejects invalid names exactly like rename`() {
+        val state = AuthoringProfilesState(
+            profiles = listOf(profile("p1", "Work")),
+            activeId = "p1",
+            reasoningEffort = "low",
+        )
+        for (bad in listOf("", "   ", " work ", "WORK", "x".repeat(65))) {
+            assertEquals(
+                "invalid name \"$bad\" must be refused",
+                state,
+                AuthoringProfiles.saveAsNewProfile(state, bad),
+            )
+        }
+        assertEquals(
+            listOf("Work"),
+            state.profiles.map { it.name },
+        )
+        val ok = AuthoringProfiles.saveAsNewProfile(state, "  Work 2  ")
+        assertEquals(listOf("Work", "Work 2"), ok.profiles.map { it.name })
+        assertEquals(listOf("p1", "p2"), ok.profiles.map { it.id })
+        assertEquals("p2", ok.activeId)
+        assertEquals("low", ok.reasoningEffort)
+        assertEquals("key-p1", ok.profiles.last().apiKey)
+    }
+
+    @Test
     fun `select profile switches active and preserves global reasoning effort`() {
         val state = AuthoringProfilesState(
             profiles = listOf(profile("p1", "Work"), profile("p2", "Home")),
@@ -404,6 +430,14 @@ class AuthoringProfilesTest {
             activeId = "p2",
         )
         assertEquals("Home · Not configured", AuthoringSettingsLogic.settingsSummary(state))
+        assertEquals(
+            "AI authoring will switch to \"Home\". Deleting \"Work\" also removes its saved API key.",
+            AuthoringSettingsLogic.deleteProfileMessage("Work", "Home"),
+        )
+        assertEquals(
+            "The last AI profile cannot be deleted.",
+            AuthoringSettingsLogic.deleteProfileMessage("Work", null),
+        )
     }
 
     // -- Readiness ------------------------------------------------------------

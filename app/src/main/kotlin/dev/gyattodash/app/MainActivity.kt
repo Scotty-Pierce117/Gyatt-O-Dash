@@ -149,6 +149,7 @@ class MainActivity : ComponentActivity() {
                     authoringConfig = configBinding.config,
                     onAuthoringConfig = configBinding.update,
                     authoringProfiles = configBinding.profiles,
+                    authoringProfilesUnavailable = configBinding.unavailable,
                     authoringProfileActions = configBinding.profileActions,
                     activity = this,
                     onSettings = { next ->
@@ -436,6 +437,7 @@ internal fun App(
     authoringConfig: LlmProviderConfig?,
     onAuthoringConfig: (LlmProviderConfig) -> Unit,
     authoringProfiles: AuthoringProfilesState?,
+    authoringProfilesUnavailable: Boolean,
     authoringProfileActions: AuthoringProfileActions,
     activity: ComponentActivity,
     onSettings: (Settings) -> Unit,
@@ -1366,6 +1368,7 @@ internal fun App(
                             authoringConfig = authoringConfig,
                             onAuthoringConfig = onAuthoringConfig,
                             authoringProfiles = authoringProfiles,
+                            authoringProfilesUnavailable = authoringProfilesUnavailable,
                             authoringProfileActions = authoringProfileActions,
                             active = selectedTab == AppTab.AI && !externalFullScreen,
                             libraryReady = storeReady,
@@ -1427,6 +1430,7 @@ internal fun App(
                         dynamicColor = settings.dynamicColor,
                         authoringConfig = authoringConfig,
                         authoringProfiles = authoringProfiles,
+                        authoringProfilesUnavailable = authoringProfilesUnavailable,
                         authoringProfileActions = authoringProfileActions,
                         onFrameRate = { onSettings(settings.copy(frameRateFps = it)) },
                         onPollHz = { onSettings(settings.copy(pollHz = it)) },
@@ -1521,6 +1525,7 @@ internal fun App(
                     authoringConfig = authoringConfig,
                     onAuthoringConfig = onAuthoringConfig,
                     authoringProfiles = authoringProfiles,
+                    authoringProfilesUnavailable = authoringProfilesUnavailable,
                     authoringProfileActions = authoringProfileActions,
                     rawJson = pasteText,
                     headerName = activeStaged.entry.name,
@@ -1591,6 +1596,7 @@ internal fun App(
                     authoringConfig = authoringConfig,
                     onAuthoringConfig = onAuthoringConfig,
                     authoringProfiles = authoringProfiles,
+                    authoringProfilesUnavailable = authoringProfilesUnavailable,
                     authoringProfileActions = authoringProfileActions,
                     onBack = {
                         // A repeated Back during the fade-through close is

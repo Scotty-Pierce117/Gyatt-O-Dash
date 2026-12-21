@@ -16,12 +16,15 @@ class AuthoringProfileStoreTest {
         val booleans: MutableMap<String, Boolean> = mutableMapOf(),
     ) : AuthoringProfilePrefs {
         var failReads = false
+        val failReadKeys: MutableSet<String> = mutableSetOf()
         var failWrites = false
         var dropWrites = false
         val log = mutableListOf<String>()
 
         override fun getString(key: String): String? {
-            if (failReads) throw IllegalStateException("preferences unavailable")
+            if (failReads || key in failReadKeys) {
+                throw IllegalStateException("preferences unavailable")
+            }
             return strings[key]
         }
 
@@ -89,6 +92,37 @@ class AuthoringProfileStoreTest {
         strings = mutableMapOf("api_key" to "sk-ant-legacy-secret"),
     )
 
+    private fun expectHealthy(outcome: AuthoringProfilesLoad): AuthoringProfilesState {
+        assertTrue("expected Healthy, got $outcome", outcome is AuthoringProfilesLoad.Healthy)
+        return (outcome as AuthoringProfilesLoad.Healthy).state
+    }
+
+    private fun expectUnavailable(outcome: AuthoringProfilesLoad) {
+        assertTrue("expected Unavailable, got $outcome", outcome is AuthoringProfilesLoad.Unavailable)
+    }
+
+    /** Captures both preference stores so tests can prove a refused write touched nothing. */
+    private fun stateSnapshot(plain: FakePrefs, secrets: FakePrefs): String =
+        buildString {
+            append("plain.strings=").append(plain.strings.toSortedMap()).append('\n')
+            append("plain.booleans=").append(plain.booleans.toSortedMap()).append('\n')
+            append("secrets.strings=").append(secrets.strings.toSortedMap())
+        }
+
+    private class StoredPrefs(val plain: FakePrefs, val secrets: FakePrefs)
+
+    /** A healthy repository with [state] persisted and the initial fresh-install migration done. */
+    private fun storedRepo(state: AuthoringProfilesState = sampleState()): StoredPrefs {
+        val plain = FakePrefs()
+        val secrets = FakePrefs()
+        val repo = AuthoringProfileRepository(plain, secrets)
+        expectHealthy(repo.loadProfilesOutcome())
+        repo.saveProfiles(state)
+        plain.log.clear()
+        secrets.log.clear()
+        return StoredPrefs(plain, secrets)
+    }
+
     // -- Metadata codec -------------------------------------------------------
 
     @Test
@@ -105,10 +139,6 @@ class AuthoringProfileStoreTest {
         )
         assertEquals("p2", decoded.activeId)
         assertEquals("high", decoded.reasoningEffort)
-        assertEquals(
-            state.profiles.map { it.copy(apiKey = "") },
-            decoded.profiles,
-        )
     }
 
     @Test
@@ -119,6 +149,11 @@ class AuthoringProfileStoreTest {
         assertNull(
             AuthoringProfileCodec.decode(
                 """{"profiles":[{"name":"No id","model":"m"}],"active_id":"x"}""",
+            ),
+        )
+        assertNull(
+            AuthoringProfileCodec.decode(
+                """{"profiles":[{"id":"p1","name":"One"},{"id":"p1","name":"One"}],"active_id":"p1"}""",
             ),
         )
         // An unknown active id falls back to the first profile.
@@ -138,7 +173,7 @@ class AuthoringProfileStoreTest {
         val secrets = legacySecrets()
         val repo = AuthoringProfileRepository(plain, secrets)
 
-        val loaded = repo.loadProfiles()
+        val loaded = expectHealthy(repo.loadProfilesOutcome())
         val profile = loaded.profiles.single()
         assertEquals("Anthropic · claude-sonnet-4-8", profile.name)
         assertEquals("anthropic", profile.provider)
@@ -171,29 +206,62 @@ class AuthoringProfileStoreTest {
 
         // Idempotent: repeated reads (and a fresh repository) keep the same
         // profile id, fields and key without duplicating profiles.
-        assertEquals(loaded, repo.loadProfiles())
-        assertEquals(loaded, AuthoringProfileRepository(plain, secrets).loadProfiles())
+        assertEquals(loaded, expectHealthy(repo.loadProfilesOutcome()))
+        assertEquals(
+            loaded,
+            expectHealthy(AuthoringProfileRepository(plain, secrets).loadProfilesOutcome()),
+        )
         assertEquals(1, loaded.profiles.size)
     }
 
     @Test
-    fun `broken secret read during migration does not lose the legacy key or clear legacy data`() {
+    fun `legacy migration still runs when profiles_state is blank and on a fresh install`() {
+        val plain = legacyPlain()
+        plain.strings["profiles_state"] = "   "
+        val secrets = legacySecrets()
+        val migrated = expectHealthy(AuthoringProfileRepository(plain, secrets).loadProfilesOutcome())
+        assertEquals("sk-ant-legacy-secret", migrated.profiles.single().apiKey)
+        assertFalse("api_key" in secrets.strings)
+
+        // Fresh install: neither metadata nor legacy keys.
+        val freshPlain = FakePrefs()
+        val freshSecrets = FakePrefs()
+        val fresh = expectHealthy(
+            AuthoringProfileRepository(freshPlain, freshSecrets).loadProfilesOutcome(),
+        )
+        assertEquals(1, fresh.profiles.size)
+        assertEquals("Profile 1", fresh.profiles.single().name)
+        assertEquals("", fresh.profiles.single().apiKey)
+        assertNotNull(freshPlain.strings["profiles_state"])
+        assertEquals("", freshSecrets.strings["api_key_p1"])
+    }
+
+    @Test
+    fun `broken secret read during migration refuses writes and clears legacy only on recovery`() {
         val plain = legacyPlain()
         val secrets = legacySecrets()
         secrets.failReads = true
         val repo = AuthoringProfileRepository(plain, secrets)
 
-        val degraded = repo.loadProfiles()
-        assertEquals("claude-sonnet-4-8", degraded.profiles.single().model)
-        assertEquals("", degraded.profiles.single().apiKey)
+        expectUnavailable(repo.loadProfilesOutcome())
         // Nothing may be written or cleared while the key could not be read.
+        val before = stateSnapshot(plain, secrets)
+        val plainLog = plain.log.toList()
+        val secretLog = secrets.log.toList()
         assertNull(plain.strings["profiles_state"])
         assertTrue("api_key" in secrets.strings)
         assertEquals("anthropic", plain.strings["provider"])
 
+        // Refused writes touch neither store even when called while degraded.
+        repo.save(LlmProviderConfig(provider = "openai", apiKey = "blank", model = "m"))
+        repo.saveProfiles(sampleState())
+        assertEquals(before, stateSnapshot(plain, secrets))
+        assertEquals(plainLog, plain.log)
+        assertEquals(secretLog, secrets.log)
+
         // Once the Keystore recovers, the real key migrates exactly.
         secrets.failReads = false
-        val migrated = repo.loadProfiles()
+        val migrated = expectHealthy(repo.loadProfilesOutcome())
         assertEquals("sk-ant-legacy-secret", migrated.profiles.single().apiKey)
         assertEquals("sk-ant-legacy-secret", secrets.strings["api_key_p1"])
         assertFalse("api_key" in secrets.strings)
@@ -201,64 +269,173 @@ class AuthoringProfileStoreTest {
     }
 
     @Test
-    fun `broken plain preferences read returns a transient profile without clearing legacy data`() {
+    fun `broken plain preferences read refuses writes and recovers cleanly`() {
         val plain = legacyPlain()
         plain.failReads = true
         val secrets = legacySecrets()
         val repo = AuthoringProfileRepository(plain, secrets)
 
-        val degraded = repo.loadProfiles()
-        assertEquals(1, degraded.profiles.size)
+        expectUnavailable(repo.loadProfilesOutcome())
+        val before = stateSnapshot(plain, secrets)
+        val plainLog = plain.log.toList()
+        val secretLog = secrets.log.toList()
+        repo.save(LlmProviderConfig(provider = "openai", apiKey = "x", model = "m"))
+        repo.saveProfiles(sampleState())
+        assertEquals(before, stateSnapshot(plain, secrets))
+        assertEquals(plainLog, plain.log)
+        assertEquals(secretLog, secrets.log)
         assertTrue("api_key" in secrets.strings)
         assertEquals("anthropic", plain.strings["provider"])
 
         plain.failReads = false
-        val migrated = repo.loadProfiles()
+        val migrated = expectHealthy(repo.loadProfilesOutcome())
         assertEquals("Anthropic · claude-sonnet-4-8", migrated.profiles.single().name)
         assertEquals("sk-ant-legacy-secret", migrated.profiles.single().apiKey)
         assertFalse("api_key" in secrets.strings)
     }
 
     @Test
-    fun `failed migration write keeps legacy keys for a later retry`() {
+    fun `failed migration write stays degraded and keeps legacy keys for a later retry`() {
         val plain = legacyPlain()
         val secrets = legacySecrets()
         plain.dropWrites = true
         val repo = AuthoringProfileRepository(plain, secrets)
 
-        val first = repo.loadProfiles()
-        assertEquals("sk-ant-legacy-secret", first.profiles.single().apiKey)
+        expectUnavailable(repo.loadProfilesOutcome())
         assertTrue("api_key" in secrets.strings)
         assertEquals("anthropic", plain.strings["provider"])
         assertNull(plain.strings["profiles_state"])
 
         plain.dropWrites = false
-        val second = repo.loadProfiles()
+        val second = expectHealthy(repo.loadProfilesOutcome())
         assertEquals("sk-ant-legacy-secret", second.profiles.single().apiKey)
-        assertEquals(second, AuthoringProfileRepository(plain, secrets).loadProfiles())
+        assertEquals(
+            second,
+            expectHealthy(AuthoringProfileRepository(plain, secrets).loadProfilesOutcome()),
+        )
         assertFalse("api_key" in secrets.strings)
     }
 
+    // -- Corrupt metadata / degraded reads (review should-fix 1 & 2) ----------
+
     @Test
-    fun `corrupt metadata falls back to migrating the legacy config`() {
-        val plain = legacyPlain()
-        plain.strings["profiles_state"] = "{not valid json"
-        val secrets = legacySecrets()
+    fun `corrupt metadata stays degraded and never overwrites or removes stored profiles or keys`() {
+        val stored = storedRepo()
+        val plain = stored.plain
+        val secrets = stored.secrets
+        val originalMetadata = plain.strings["profiles_state"]!!
+        val originalKeys = secrets.strings.toMap()
+        assertEquals("sk-work-secret-12345", originalKeys["api_key_p1"])
         val repo = AuthoringProfileRepository(plain, secrets)
 
-        val loaded = repo.loadProfiles()
-        assertEquals("sk-ant-legacy-secret", loaded.profiles.single().apiKey)
-        assertEquals("Anthropic · claude-sonnet-4-8", loaded.profiles.single().name)
-        assertTrue(AuthoringProfileCodec.decode(plain.strings["profiles_state"]!!) != null)
-        assertFalse("api_key" in secrets.strings)
+        val corruptVariants = listOf(
+            "{not valid json",
+            "[]",
+            "{}",
+            """{"profiles":[]}""",
+            """{"profiles":[{"id":"p1","name":"One"},{"id":"p1","name":"Duplicate"}],"active_id":"p1"}""",
+            """{"profiles":[{"name":"Missing id","model":"m"}],"active_id":"x"}""",
+        )
+        for (corrupt in corruptVariants) {
+            plain.strings["profiles_state"] = corrupt
+            expectUnavailable(repo.loadProfilesOutcome())
+            expectUnavailable(repo.loadProfilesOutcome())
+
+            val before = stateSnapshot(plain, secrets)
+            val plainLog = plain.log.toList()
+            val secretLog = secrets.log.toList()
+            repo.save(LlmProviderConfig(provider = "openai", apiKey = "sk-blank", model = "m"))
+            repo.saveProfiles(sampleState())
+            assertEquals("corrupt=$corrupt", before, stateSnapshot(plain, secrets))
+            assertEquals("corrupt=$corrupt", plainLog, plain.log)
+            assertEquals("corrupt=$corrupt", secretLog, secrets.log)
+            assertEquals(corrupt, plain.strings["profiles_state"])
+            assertEquals(originalKeys, secrets.strings)
+            // Legacy migration did not run against corrupt metadata.
+            assertFalse("provider" in plain.strings)
+        }
+
+        // Restoring healthy metadata clears the degraded state and normal saves work.
+        plain.strings["profiles_state"] = originalMetadata
+        assertEquals(sampleState(), expectHealthy(repo.loadProfilesOutcome()))
+        val afterDelete = AuthoringProfiles.deleteActiveProfile(sampleState())
+        repo.saveProfiles(afterDelete)
+        assertEquals(afterDelete, expectHealthy(repo.loadProfilesOutcome()))
+        assertTrue("api_key_p1" in secrets.strings)
+        assertFalse("api_key_p2" in secrets.strings)
+    }
+
+    @Test
+    fun `any profile secret read failure makes the store unavailable and refuses writes`() {
+        val stored = storedRepo()
+        val plain = stored.plain
+        val secrets = stored.secrets
+        secrets.failReadKeys += "api_key_p1"
+        val repo = AuthoringProfileRepository(plain, secrets)
+
+        expectUnavailable(repo.loadProfilesOutcome())
+        val before = stateSnapshot(plain, secrets)
+        val plainLog = plain.log.toList()
+        val secretLog = secrets.log.toList()
+        repo.save(LlmProviderConfig(provider = "openai", apiKey = "", model = "m"))
+        repo.saveProfiles(sampleState())
+        assertEquals(before, stateSnapshot(plain, secrets))
+        assertEquals(plainLog, plain.log)
+        assertEquals(secretLog, secrets.log)
+        assertEquals("sk-work-secret-12345", secrets.strings["api_key_p1"])
+
+        // Recovery clears the degraded state; normal saves persist and clean orphans.
+        secrets.failReadKeys.clear()
+        assertEquals(sampleState(), expectHealthy(repo.loadProfilesOutcome()))
+        val afterDelete = AuthoringProfiles.deleteActiveProfile(sampleState())
+        repo.saveProfiles(afterDelete)
+        assertEquals(afterDelete, expectHealthy(repo.loadProfilesOutcome()))
+        assertFalse("api_key_p2" in secrets.strings)
+    }
+
+    @Test
+    fun `plain metadata read failure on a stored store refuses writes until a healthy load`() {
+        val stored = storedRepo()
+        val plain = stored.plain
+        val secrets = stored.secrets
+        plain.failReads = true
+        val repo = AuthoringProfileRepository(plain, secrets)
+
+        expectUnavailable(repo.loadProfilesOutcome())
+        val before = stateSnapshot(plain, secrets)
+        val plainLog = plain.log.toList()
+        val secretLog = secrets.log.toList()
+        repo.save(LlmProviderConfig(provider = "anthropic", apiKey = "", model = "claude"))
+        repo.saveProfiles(sampleState())
+        assertEquals(before, stateSnapshot(plain, secrets))
+        assertEquals(plainLog, plain.log)
+        assertEquals(secretLog, secrets.log)
+
+        plain.failReads = false
+        assertEquals(sampleState(), expectHealthy(repo.loadProfilesOutcome()))
+    }
+
+    @Test
+    fun `saveProfiles is refused before any healthy hydrated load`() {
+        val plain = FakePrefs()
+        val secrets = FakePrefs()
+        val repo = AuthoringProfileRepository(plain, secrets)
+
+        repo.saveProfiles(sampleState())
+        assertTrue(plain.strings.isEmpty())
+        assertTrue(plain.booleans.isEmpty())
+        assertTrue(secrets.strings.isEmpty())
+        assertTrue(plain.log.isEmpty())
+        assertTrue(secrets.log.isEmpty())
     }
 
     // -- Profile persistence --------------------------------------------------
 
     @Test
     fun `saveProfiles stores per-profile encrypted keys and hydrates them in order`() {
-        val plain = FakePrefs()
-        val secrets = FakePrefs()
+        val stored = storedRepo()
+        val plain = stored.plain
+        val secrets = stored.secrets
         val repo = AuthoringProfileRepository(plain, secrets)
         val state = sampleState()
 
@@ -270,7 +447,7 @@ class AuthoringProfileStoreTest {
         assertFalse(metadata.contains("api_key"))
         assertFalse(plain.strings.values.any { it.contains("sk-work-secret-12345") })
 
-        val loaded = repo.loadProfiles()
+        val loaded = expectHealthy(repo.loadProfilesOutcome())
         assertEquals(state, loaded)
         assertEquals("sk-work-secret-12345", loaded.profiles[0].apiKey)
         assertEquals("p2", loaded.activeId)
@@ -281,24 +458,8 @@ class AuthoringProfileStoreTest {
         repo.saveProfiles(afterDelete)
         assertTrue("api_key_p1" in secrets.strings)
         assertFalse("api_key_p2" in secrets.strings)
-        assertEquals(afterDelete, repo.loadProfiles())
+        assertEquals(afterDelete, expectHealthy(repo.loadProfilesOutcome()))
         assertEquals(listOf("p1"), repo.loadProfiles().profiles.map { it.id })
-    }
-
-    @Test
-    fun `broken secret read on load returns the profiles with blank keys instead of failing`() {
-        val plain = FakePrefs()
-        val secrets = FakePrefs()
-        val repo = AuthoringProfileRepository(plain, secrets)
-        repo.saveProfiles(sampleState())
-        secrets.failReads = true
-
-        val loaded = repo.loadProfiles()
-        assertEquals(2, loaded.profiles.size)
-        assertEquals("Work", loaded.profiles[0].name)
-        assertEquals("", loaded.profiles[0].apiKey)
-        assertEquals("", loaded.profiles[1].apiKey)
-        assertEquals("high", loaded.reasoningEffort)
     }
 
     @Test
@@ -307,7 +468,7 @@ class AuthoringProfileStoreTest {
         val secrets = legacySecrets()
         val repo = AuthoringProfileRepository(plain, secrets)
 
-        val migrated = repo.loadProfiles()
+        val migrated = expectHealthy(repo.loadProfilesOutcome())
         val legacy = repo.load()
         assertEquals("anthropic", legacy.provider)
         assertEquals("sk-ant-legacy-secret", legacy.apiKey)
@@ -328,7 +489,9 @@ class AuthoringProfileStoreTest {
         repo.save(updated)
         assertEquals(updated, repo.load())
 
-        val reloaded = AuthoringProfileRepository(plain, secrets).loadProfiles()
+        val reloaded = expectHealthy(
+            AuthoringProfileRepository(plain, secrets).loadProfilesOutcome(),
+        )
         assertEquals(2, reloaded.profiles.size)
         assertEquals("p2", reloaded.activeId)
         assertEquals("Second", reloaded.profiles[1].name)
@@ -366,7 +529,8 @@ class AuthoringProfileStoreTest {
                 stored = config
             }
         }
-        val migrated = fake.loadProfiles()
+        val outcome = fake.loadProfilesOutcome()
+        val migrated = expectHealthy(outcome)
         assertEquals(1, migrated.profiles.size)
         assertEquals("OpenAI · gpt-5-mini", migrated.profiles.single().name)
         assertEquals("sk-legacy-key", migrated.profiles.single().apiKey)

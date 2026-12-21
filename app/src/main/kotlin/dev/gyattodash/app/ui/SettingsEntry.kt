@@ -155,6 +155,8 @@ internal fun SettingsScreen(
     onAuthoringConfig: (LlmProviderConfig) -> Unit,
     /** Saved AI profiles plus the active profile id; null while loading (issue #170). */
     authoringProfiles: AuthoringProfilesState?,
+    /** True when stored AI settings could not be read; edits are refused (issue #170 review). */
+    authoringProfilesUnavailable: Boolean,
     /** Profile select/save-as-new/rename/delete actions (issue #170). */
     authoringProfileActions: AuthoringProfileActions,
     onBack: (() -> Unit)? = null,
@@ -231,6 +233,7 @@ internal fun SettingsScreen(
             AiAuthoringPage(
                 authoringConfig = authoringConfig,
                 authoringProfiles = authoringProfiles,
+                authoringProfilesUnavailable = authoringProfilesUnavailable,
                 onAuthoringConfig = onAuthoringConfig,
                 authoringProfileActions = authoringProfileActions,
                 onBack = { aiAuthoringOpen = false },
@@ -354,8 +357,14 @@ internal fun SettingsScreen(
                                 "Fetch base URLs reads the public models.dev catalogue on demand.",
                         )
                     },
-                    status = authoringProfiles?.let { AuthoringSettingsLogic.settingsSummary(it) },
-                    loading = authoringConfig == null || authoringProfiles == null,
+                    status = if (authoringProfilesUnavailable) {
+                        "AI settings couldn't be read"
+                    } else {
+                        authoringProfiles?.let { AuthoringSettingsLogic.settingsSummary(it) }
+                    },
+                    loading = !authoringProfilesUnavailable &&
+                        (authoringConfig == null || authoringProfiles == null),
+                    isError = authoringProfilesUnavailable,
                     onClick = { aiAuthoringOpen = true },
                 )
 
@@ -735,6 +744,7 @@ private fun SettingsNavigationCard(
     hint: (@Composable () -> Unit)? = null,
     status: String?,
     loading: Boolean,
+    isError: Boolean = false,
     onClick: () -> Unit,
 ) {
     Surface(
@@ -785,7 +795,11 @@ private fun SettingsNavigationCard(
                     Text(
                         status,
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = if (isError) {
+                            MaterialTheme.colorScheme.error
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -814,6 +828,7 @@ private fun SettingsNavigationCard(
 private fun AiAuthoringPage(
     authoringConfig: LlmProviderConfig?,
     authoringProfiles: AuthoringProfilesState?,
+    authoringProfilesUnavailable: Boolean,
     onAuthoringConfig: (LlmProviderConfig) -> Unit,
     authoringProfileActions: AuthoringProfileActions,
     onBack: () -> Unit,
@@ -863,45 +878,95 @@ private fun AiAuthoringPage(
                 .padding(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            val profiles = authoringProfiles
-            val config = authoringConfig
-            val activeProfile = profiles?.activeProfile
-            if (config == null || profiles == null || activeProfile == null) {
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = MaterialTheme.shapes.large,
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                ) {
-                    Row(
-                        modifier = Modifier.padding(16.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+            if (authoringProfilesUnavailable) {
+                SettingsErrorCard(
+                    message = "AI settings couldn't be read. Stored profiles and keys are unchanged.",
+                    onRetry = authoringProfileActions.reload,
+                )
+            } else {
+                val profiles = authoringProfiles
+                val config = authoringConfig
+                val activeProfile = profiles?.activeProfile
+                if (config == null || profiles == null || activeProfile == null) {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = MaterialTheme.shapes.large,
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
                     ) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(18.dp),
-                            strokeWidth = 2.dp,
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            "Loading AI settings…",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        Row(
+                            modifier = Modifier.padding(16.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                "Loading AI settings…",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                } else {
+                    AuthoringProfileSection(
+                        profiles = profiles,
+                        activeProfile = activeProfile,
+                        actions = authoringProfileActions,
+                    )
+                    // Switching profiles resets transient fetch state in the
+                    // provider controls (fetched models, catalogue pickers, messages).
+                    key(activeProfile.id) {
+                        AuthoringProviderControls(
+                            config = config,
+                            onAuthoringConfig = onAuthoringConfig,
                         )
                     }
                 }
-            } else {
-                AuthoringProfileSection(
-                    profiles = profiles,
-                    activeProfile = activeProfile,
-                    actions = authoringProfileActions,
-                )
-                // Switching profiles resets transient fetch state in the
-                // provider controls (fetched models, catalogue pickers, messages).
-                key(activeProfile.id) {
-                    AuthoringProviderControls(
-                        config = config,
-                        onAuthoringConfig = onAuthoringConfig,
-                    )
-                }
+            }
+        }
+    }
+}
+
+/** Error card shown when stored AI settings cannot be read safely (issue #170 review). */
+@Composable
+private fun SettingsErrorCard(
+    message: String,
+    onRetry: () -> Unit,
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.large,
+        color = MaterialTheme.colorScheme.errorContainer,
+        contentColor = MaterialTheme.colorScheme.onErrorContainer,
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                Icons.Filled.Info,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp),
+            )
+            Spacer(Modifier.width(10.dp))
+            Text(
+                message,
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.weight(1f),
+            )
+            Spacer(Modifier.width(8.dp))
+            TextButton(
+                onClick = onRetry,
+                modifier = Modifier.heightIn(min = 48.dp),
+                colors = ButtonDefaults.textButtonColors(
+                    contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                ),
+            ) {
+                Text("Retry")
             }
         }
     }
@@ -928,14 +993,13 @@ private fun AuthoringProfileSection(
 ) {
     val scope = rememberCoroutineScope()
     val fingerprint = AuthoringConnectionTest.profileFingerprint(activeProfile)
-    var testState by remember { mutableStateOf(ConnectionTestState(fingerprint = fingerprint)) }
-    // Switching profile, renaming it or editing any tested field clears the
-    // result and bumps the token so a late probe result is dropped.
-    LaunchedEffect(fingerprint) {
-        if (testState.fingerprint != fingerprint) {
-            testState = testState.invalidate(fingerprint)
-        }
+    // Keyed by fingerprint so a profile switch, rename or tested-field edit
+    // replaces the cursor before the first recomposition (no stale frame;
+    // any late result from the old snapshot writes the discarded holder).
+    var testState by remember(fingerprint) {
+        mutableStateOf(ConnectionTestState(fingerprint = fingerprint))
     }
+    val liveTestState = testState.forFingerprint(fingerprint)
     var dropdownOpen by remember { mutableStateOf(false) }
     var overflowOpen by remember { mutableStateOf(false) }
     var dialog by remember { mutableStateOf<ProfileDialog?>(null) }
@@ -1076,7 +1140,7 @@ private fun AuthoringProfileSection(
                 OutlinedButton(
                     onClick = {
                         val snapshot = activeProfile
-                        val started = testState.started(fingerprint)
+                        val started = liveTestState.started(fingerprint)
                         testState = started
                         val token = started.token
                         scope.launch {
@@ -1089,14 +1153,14 @@ private fun AuthoringProfileSection(
                             testState = testState.finished(token, result)
                         }
                     },
-                    enabled = testState.canTest,
+                    enabled = liveTestState.canTest,
                     modifier = Modifier.heightIn(min = 48.dp),
                 ) {
                     Text("Test")
                 }
             }
             ConnectionTestStatusCard(
-                state = testState,
+                state = liveTestState,
                 profile = activeProfile,
             )
         }
@@ -1220,11 +1284,10 @@ private fun ProfileDeleteDialog(
         title = { Text("Delete \"${activeProfile.name}\"?") },
         text = {
             Text(
-                if (next != null) {
-                    "AI authoring will switch to \"${next.name}\". Its saved API key is removed."
-                } else {
-                    "The last AI profile cannot be deleted."
-                },
+                AuthoringSettingsLogic.deleteProfileMessage(
+                    profileName = activeProfile.name,
+                    nextName = next?.name,
+                ),
             )
         },
         confirmButton = {

@@ -45,6 +45,18 @@ data class AuthoringProfilesState(
 }
 
 /**
+ * Outcome of loading the persisted AI profiles (issue #170 review): a
+ * [Healthy] state is fully hydrated from an intact store, while [Unavailable]
+ * marks a degraded/unreadable store whose writes must be refused so transient
+ * failures can never overwrite the stored profiles or keys.
+ */
+sealed interface AuthoringProfilesLoad {
+    data class Healthy(val state: AuthoringProfilesState) : AuthoringProfilesLoad
+
+    data class Unavailable(val reason: String) : AuthoringProfilesLoad
+}
+
+/**
  * Pure AI profile naming, validation and state operations (issue #170). Kept
  * out of Compose and Android types so every rule tests on the plain JVM.
  */
@@ -152,10 +164,13 @@ object AuthoringProfiles {
 
     /**
      * Copies the active profile (including its API key and capability toggles)
-     * into a new profile with a stable new id and switches active to it.
+     * into a new profile with a stable new id and switches active to it. The
+     * new profile's name follows the same trimmed/non-blank/<=64/case-insensitive
+     * unique validation as [renameProfile]; an invalid name refuses the copy.
      */
     fun saveAsNewProfile(state: AuthoringProfilesState, name: String): AuthoringProfilesState {
         val active = state.activeProfile ?: return state
+        if (validateName(name, state.profiles) != null) return state
         val newId = nextProfileId(state.profiles)
         val copy = active.copy(id = newId, name = name.trim())
         return state.copy(profiles = state.profiles + copy, activeId = newId)

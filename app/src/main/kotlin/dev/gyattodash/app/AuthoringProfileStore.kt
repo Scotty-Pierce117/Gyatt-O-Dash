@@ -106,47 +106,87 @@ internal interface AuthoringProfilePrefs {
  * profile metadata in plain preferences, per-profile API keys in encrypted
  * preferences, and the one-time idempotent migration from the legacy
  * single-config keys. Every rule is JVM-testable through [AuthoringProfilePrefs].
+ *
+ * Reads are explicit: [loadProfilesOutcome] returns [AuthoringProfilesLoad.Healthy]
+ * only after every metadata/secret read succeeded, and otherwise marks the
+ * store degraded. While degraded (or before the first healthy load) every
+ * write is refused so a transient Keystore/prefs failure can never overwrite
+ * the stored profiles or blank their API keys.
  */
 internal class AuthoringProfileRepository(
     private val plain: AuthoringProfilePrefs,
     private val secrets: AuthoringProfilePrefs,
 ) {
+    /** True only after a healthy, fully hydrated load; guards every write. */
+    @Volatile
+    private var healthy: Boolean = false
+
     @Synchronized
-    fun loadProfiles(): AuthoringProfilesState {
+    fun loadProfilesOutcome(): AuthoringProfilesLoad {
         val metadataRead = runCatching { plain.getString(KEY_PROFILES_STATE) }
         if (metadataRead.isFailure) {
-            // Plain preferences unreadable: stay usable transiently and never
-            // overwrite or clear stored data from a failed read.
-            return AuthoringProfiles.migrate(LlmProviderConfig(provider = ""))
+            return degrade("Stored AI settings could not be read.")
         }
         val metadata = metadataRead.getOrNull()
         if (!metadata.isNullOrBlank()) {
+            // Present-but-corrupt metadata is degraded storage: never fall
+            // through to legacy migration or touch stored keys/orphans.
             val decoded = runCatching { AuthoringProfileCodec.decode(metadata) }.getOrNull()
-            if (decoded != null) return hydrate(decoded)
+                ?: return degrade("Stored AI settings could not be read.")
+            return hydrate(decoded)
         }
+        // profiles_state is genuinely absent/blank: migrate the legacy single
+        // config (or initialize Profile 1 on a fresh install).
         return migrateLegacy()
     }
 
+    /** Compatibility accessor; degraded reads return a safe non-editable fallback. */
+    @Synchronized
+    fun loadProfiles(): AuthoringProfilesState =
+        when (val outcome = loadProfilesOutcome()) {
+            is AuthoringProfilesLoad.Healthy -> outcome.state
+            is AuthoringProfilesLoad.Unavailable ->
+                AuthoringProfiles.migrate(LlmProviderConfig(provider = ""))
+        }
+
     @Synchronized
     fun saveProfiles(state: AuthoringProfilesState) {
+        if (!healthy) return
         if (state.profiles.isEmpty()) return
         val activeId = state.profiles.firstOrNull { it.id == state.activeId }?.id
             ?: state.profiles.first().id
         val normalized = state.copy(activeId = activeId)
-        val previousIds = runCatching {
-            plain.getString(KEY_PROFILES_STATE)
-                ?.let { AuthoringProfileCodec.decode(it) }
-                ?.profiles
-                ?.map { it.id }
-                ?.toSet()
-        }.getOrNull().orEmpty()
+
+        // Re-check the current metadata before writing: if it became unreadable
+        // or corrupt, degrade instead of overwriting it.
+        val previousRead = runCatching { plain.getString(KEY_PROFILES_STATE) }
+        if (previousRead.isFailure) {
+            degrade("Stored AI settings could not be read.")
+            return
+        }
+        val previousJson = previousRead.getOrNull()
+        val previousIds: Set<String> = if (previousJson.isNullOrBlank()) {
+            emptySet()
+        } else {
+            val decoded = AuthoringProfileCodec.decode(previousJson) ?: run {
+                degrade("Stored AI settings could not be read.")
+                return
+            }
+            decoded.profiles.mapTo(HashSet()) { it.id }
+        }
 
         // New/updated secrets and metadata land first; secrets of deleted
         // profiles are removed only after the new metadata is stored.
-        for (profile in normalized.profiles) {
-            secrets.putString(secretKey(profile.id), profile.apiKey)
+        val wrote = runCatching {
+            for (profile in normalized.profiles) {
+                secrets.putString(secretKey(profile.id), profile.apiKey)
+            }
+            plain.putString(KEY_PROFILES_STATE, AuthoringProfileCodec.encode(normalized))
+        }.isSuccess
+        if (!wrote) {
+            degrade("Stored AI settings could not be saved.")
+            return
         }
-        plain.putString(KEY_PROFILES_STATE, AuthoringProfileCodec.encode(normalized))
 
         val liveIds = normalized.profiles.mapTo(HashSet()) { it.id }
         val orphanedKeys = previousIds.filter { it !in liveIds }.map { secretKey(it) }
@@ -158,41 +198,43 @@ internal class AuthoringProfileRepository(
     /** Legacy engine callers read the active profile's combined config. */
     @Synchronized
     fun load(): LlmProviderConfig =
-        AuthoringProfiles.activeConfig(loadProfiles()) ?: LlmProviderConfig(provider = "")
+        when (val outcome = loadProfilesOutcome()) {
+            is AuthoringProfilesLoad.Healthy ->
+                outcome.state.activeConfig ?: LlmProviderConfig(provider = "")
+            is AuthoringProfilesLoad.Unavailable -> LlmProviderConfig(provider = "")
+        }
 
-    /** Legacy engine callers edit the active profile and global reasoning effort. */
+    /** Legacy engine callers edit the active profile; refused while degraded. */
     @Synchronized
     fun save(config: LlmProviderConfig) {
-        val current = loadProfiles()
-        saveProfiles(AuthoringProfiles.updateActiveConfig(current, config))
+        val outcome = loadProfilesOutcome()
+        if (outcome !is AuthoringProfilesLoad.Healthy) return
+        saveProfiles(AuthoringProfiles.updateActiveConfig(outcome.state, config))
     }
 
-    private fun hydrate(state: AuthoringProfilesState): AuthoringProfilesState =
-        state.copy(
-            profiles = state.profiles.map { profile ->
-                profile.copy(apiKey = readSecret(secretKey(profile.id)))
-            },
-        )
+    private fun hydrate(state: AuthoringProfilesState): AuthoringProfilesLoad {
+        val hydrated = ArrayList<AiProfile>(state.profiles.size)
+        for (profile in state.profiles) {
+            val secretRead = runCatching { secrets.getString(secretKey(profile.id)) }
+            if (secretRead.isFailure) {
+                // ANY profile key read failure marks the entire store
+                // unavailable; a partial/blank-key state must never be saved.
+                return degrade("An API key could not be read.")
+            }
+            hydrated += profile.copy(apiKey = secretRead.getOrNull() ?: "")
+        }
+        healthy = true
+        return AuthoringProfilesLoad.Healthy(state.copy(profiles = hydrated))
+    }
 
-    private fun readSecret(key: String): String =
-        runCatching { secrets.getString(key) }.getOrNull() ?: ""
-
-    private data class LegacyRead(
-        val config: LlmProviderConfig,
-        /** False when the encrypted key could not be read; migration must not clear legacy. */
-        val secretsReadable: Boolean,
-        /** False when a plain legacy field could not be read; migration must not clear legacy. */
-        val plainReadable: Boolean,
-    )
-
-    private fun readLegacy(): LegacyRead {
+    private fun migrateLegacy(): AuthoringProfilesLoad {
         val provider = runCatching { plain.getString(KEY_PROVIDER) }
         val baseUrl = runCatching { plain.getString(KEY_BASE_URL) }
         val model = runCatching { plain.getString(KEY_MODEL) }
         val supportsImages = runCatching { plain.getBoolean(KEY_SUPPORTS_IMAGES, true) }
         val supportsThinking = runCatching { plain.getBoolean(KEY_SUPPORTS_THINKING, true) }
         val reasoningEffort = runCatching { plain.getString(KEY_REASONING_EFFORT) }
-        val secretRead = runCatching { secrets.getString(KEY_API_KEY) ?: "" }
+        val secretRead = runCatching { secrets.getString(KEY_API_KEY) }
         val plainReadable = listOf(
             provider,
             baseUrl,
@@ -201,53 +243,51 @@ internal class AuthoringProfileRepository(
             supportsThinking,
             reasoningEffort,
         ).all { it.isSuccess }
+        if (!plainReadable || secretRead.isFailure) {
+            // A broken Keystore/prefs read must not brick the app or destroy the
+            // only copy of the legacy config: degrade with no writes at all.
+            return degrade("Stored AI settings could not be read.")
+        }
         val config = LlmProviderConfig(
             provider = provider.getOrNull() ?: "",
             baseUrl = baseUrl.getOrNull() ?: "",
-            apiKey = secretRead.getOrDefault(""),
+            apiKey = secretRead.getOrNull() ?: "",
             model = model.getOrNull() ?: "",
             supportsImages = supportsImages.getOrDefault(true),
             supportsThinking = supportsThinking.getOrDefault(true),
             reasoningEffort = reasoningEffort.getOrNull() ?: "",
         )
-        return LegacyRead(
-            config = config,
-            secretsReadable = secretRead.isSuccess,
-            plainReadable = plainReadable,
-        )
-    }
-
-    private fun migrateLegacy(): AuthoringProfilesState {
-        val legacy = readLegacy()
-        val state = AuthoringProfiles.migrate(legacy.config)
-        // A broken Keystore/prefs read must not brick the app or destroy the
-        // only copy of the legacy config: return the transient migrated view only.
-        if (!legacy.secretsReadable || !legacy.plainReadable) return state
+        val state = AuthoringProfiles.migrate(config)
         val profile = state.profiles.single()
         val wrote = runCatching {
             secrets.putString(secretKey(profile.id), profile.apiKey)
             plain.putString(KEY_PROFILES_STATE, AuthoringProfileCodec.encode(state))
         }.isSuccess
-        if (!wrote) return state
+        if (!wrote) return degrade("Stored AI settings could not be saved.")
 
         // Prove the new data is readable before deleting the legacy copy.
         val verified = runCatching {
             val decoded = plain.getString(KEY_PROFILES_STATE)
                 ?.let { AuthoringProfileCodec.decode(it) }
-            val key = secrets.getString(secretKey(profile.id)) ?: ""
+            val key = secrets.getString(secretKey(profile.id))
             decoded != null &&
                 decoded.profiles == state.profiles.map { it.copy(apiKey = "") } &&
                 decoded.activeId == state.activeId &&
                 decoded.reasoningEffort == state.reasoningEffort &&
                 key == profile.apiKey
         }.getOrDefault(false)
-        if (verified) {
-            runCatching {
-                plain.remove(LEGACY_PLAIN_KEYS)
-                secrets.remove(listOf(KEY_API_KEY))
-            }
+        if (!verified) return degrade("Stored AI settings could not be verified.")
+        runCatching {
+            plain.remove(LEGACY_PLAIN_KEYS)
+            secrets.remove(listOf(KEY_API_KEY))
         }
-        return state
+        healthy = true
+        return AuthoringProfilesLoad.Healthy(state)
+    }
+
+    private fun degrade(reason: String): AuthoringProfilesLoad {
+        healthy = false
+        return AuthoringProfilesLoad.Unavailable(reason)
     }
 
     companion object {

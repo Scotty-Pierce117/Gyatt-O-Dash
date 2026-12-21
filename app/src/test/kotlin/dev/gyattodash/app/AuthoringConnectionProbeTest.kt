@@ -499,6 +499,9 @@ class AuthoringConnectionProbeTest {
         )
         val fingerprint = AuthoringConnectionTest.profileFingerprint(base)
         assertEquals(fingerprint, AuthoringConnectionTest.profileFingerprint(base.copy()))
+        // The UI state must not retain a second raw copy of the API key.
+        assertFalse("fingerprint leaked the API key", fingerprint.contains("sk-key"))
+        assertFalse(fingerprint.contains(base.apiKey))
         val variants = listOf(
             base.copy(id = "p2"),
             base.copy(name = "Home"),
@@ -523,6 +526,52 @@ class AuthoringConnectionProbeTest {
             AuthoringConnectionTest.profileFingerprint(base),
             AuthoringConnectionTest.profileFingerprint(base.copy()),
         )
+    }
+
+    @Test
+    fun `forFingerprint clears stale result and testing state before rendering a new profile snapshot`() {
+        val success = ConnectionTestState(fingerprint = "fp-a")
+            .started("fp-a")
+            .let { state ->
+                state.finished(state.token, ConnectionTestResult.Success(120, "OK."))
+            }
+        assertEquals(ConnectionTestPhase.Success, success.phase)
+        // The same fingerprint keeps the result visible.
+        assertEquals(success, success.forFingerprint("fp-a"))
+
+        // A profile switch / tested field or name edit clears the stale text
+        // immediately and bumps the token so a late result is discarded.
+        val changed = success.forFingerprint("fp-b")
+        assertEquals(ConnectionTestPhase.Idle, changed.phase)
+        assertEquals("fp-b", changed.fingerprint)
+        assertNull(changed.result)
+        assertFalse(changed.testing)
+        assertEquals(success.token + 1, changed.token)
+        assertEquals(
+            changed,
+            changed.finished(success.token, ConnectionTestResult.Success(1, "late")),
+        )
+
+        // A testing state is also cleared and disables nothing stale.
+        val testing = ConnectionTestState(fingerprint = "fp-a").started("fp-a")
+        val resetTesting = testing.forFingerprint("fp-b")
+        assertEquals(ConnectionTestPhase.Idle, resetTesting.phase)
+        assertFalse(resetTesting.testing)
+        assertTrue(resetTesting.canTest)
+        assertEquals(testing.token + 1, resetTesting.token)
+        // And the state fingerprint itself never holds the raw key.
+        val profile = AiProfile(
+            id = "p1",
+            name = "Work",
+            provider = "openai",
+            apiKey = "sk-raw-secret-12345",
+            model = "gpt-5",
+        )
+        val started = ConnectionTestState().started(
+            AuthoringConnectionTest.profileFingerprint(profile),
+        )
+        assertFalse(started.fingerprint.contains("sk-raw-secret-12345"))
+        assertFalse(started.toString().contains("sk-raw-secret-12345"))
     }
 
     @Test

@@ -6,6 +6,7 @@ import dev.gyattodash.decoder.LlmMessage
 import dev.gyattodash.decoder.LlmProviderConfig
 import dev.gyattodash.decoder.LlmProviders
 import dev.gyattodash.decoder.LlmRequest
+import java.security.MessageDigest
 
 /**
  * Result of the **connection test** probe (issue #170): a non-blank reply
@@ -113,18 +114,33 @@ object AuthoringConnectionTest {
     /**
      * Stable identity of everything the probe sends. The UI invalidates its
      * probe state (and drops late results) whenever this changes: profile
-     * switch, rename or any tested field edit.
+     * switch, rename or any tested field edit. The API key is represented by
+     * its SHA-256 digest so the UI cursor never retains a second raw-key copy.
      */
     fun profileFingerprint(profile: AiProfile): String = listOf(
         profile.id,
         profile.name,
         profile.provider,
         profile.baseUrl,
-        profile.apiKey,
+        apiKeyDigest(profile.apiKey),
         profile.model,
         profile.supportsImages.toString(),
         profile.supportsThinking.toString(),
     ).joinToString("\u0000")
+
+    private fun apiKeyDigest(key: String): String {
+        if (key.isEmpty()) return ""
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest(key.toByteArray(Charsets.UTF_8))
+        val hex = CharArray(digest.size * 2)
+        val alphabet = "0123456789abcdef"
+        for (i in digest.indices) {
+            val value = digest[i].toInt() and 0xff
+            hex[i * 2] = alphabet[value ushr 4]
+            hex[i * 2 + 1] = alphabet[value and 0x0f]
+        }
+        return "sha256:" + String(hex)
+    }
 }
 
 enum class ConnectionTestPhase { Idle, Testing, Success, Failure }
@@ -150,6 +166,15 @@ data class ConnectionTestState(
         }
 
     val canTest: Boolean get() = !testing
+
+    /**
+     * Returns a state valid for [currentFingerprint]: when the stored
+     * fingerprint differs (profile switch, rename or edited tested field), the
+     * prior result/testing flag is cleared synchronously before rendering and
+     * [token] is bumped so a late result from the old snapshot is ignored.
+     */
+    fun forFingerprint(currentFingerprint: String): ConnectionTestState =
+        if (fingerprint == currentFingerprint) this else invalidate(currentFingerprint)
 
     fun invalidate(nextFingerprint: String = fingerprint): ConnectionTestState = copy(
         fingerprint = nextFingerprint,

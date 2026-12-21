@@ -154,6 +154,7 @@ class AuthoringActivity : ComponentActivity() {
                     authoringConfig = configBinding.config,
                     onAuthoringConfig = configBinding.update,
                     authoringProfiles = configBinding.profiles,
+                    authoringProfilesUnavailable = configBinding.unavailable,
                     authoringProfileActions = configBinding.profileActions,
                     active = true,
                     libraryReady = libraryReady,

@@ -52,6 +52,8 @@ class EncryptedAuthoringConfigStore(context: Context) : AuthoringConfigStore {
 
     override fun loadProfiles(): AuthoringProfilesState = repository.loadProfiles()
 
+    override fun loadProfilesOutcome(): AuthoringProfilesLoad = repository.loadProfilesOutcome()
+
     override fun saveProfiles(state: AuthoringProfilesState) = repository.saveProfiles(state)
 
     companion object {
