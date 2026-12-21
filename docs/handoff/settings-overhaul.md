@@ -1,10 +1,15 @@
 # Handoff — settings overhaul
 
-> **Status (2026-12-21): design settled after grilling; implementation starts from the
-> issues below.** Base: `feature/ai-composer-compact` at 0.21.1 (versionCode 78). No
-> version bump has landed yet; the delivery step bumps to 0.22.0 (versionCode 79). The
-> integration branch is `feature/ai-composer-compact`; work happens in per-agent
-> worktrees and merges back here. No push without the driving dev's instruction.
+> **Status (2026-12-21): implemented and delivered in 0.22.0 (versionCode 79), merged to
+> `feature/ai-composer-compact`; issues #167–#169 closed.** Local branch only — not
+> pushed or tagged. The debug APK is delivered to
+> `C:\Users\SPTuner\My Drive\Projects\Gyatt-O-Dash\Gyatt-O-Dash-0.22.0-debug.apk`
+> (13,938,812 bytes, SHA-256
+> `79D2F4CA8C0B110AF7262D8E95E6E0E0B891B1CDC0215C23EBE440E6FC3D0C84`) with its checksum
+> appended to `SHA256SUMS.txt` and `INSTALL.md` updated. The sections below are the
+> settled design, kept as the reference; work happened in per-agent worktrees and merged
+> back here. Final merged-tree gates: decoder 621 tests / app 760 tests, 0 failures; APK
+> build green; `node tools/verify-host.mjs` all pins green.
 
 ## Tracker
 
@@ -12,19 +17,23 @@ Three issues, each worked by its own implementor, code reviewer and tester (pinn
 `opencode-go/deepseek-v4.1-flash`):
 
 - **Issue 1 (#167) — Settings copy sweep + frame-rate control** (also removes the
-  reasoning-effort block from Settings): global description removal with InfoHints
-  retained, frame-rate slider redesign and editable frame-rate box. No blockers.
-- **Issue 2 (#168) — AI authoring page + base-URL catalogue**: extract AI authoring to
-  its own Settings subpage, add Base URL for all providers, add **Fetch base URLs** from
-  models.dev with protocol mapping and a searchable picker. Blocked by #167 (same
-  Settings surface; waits for #167 merge).
-- **Issue 3 (#169) — Reasoning effort in the AI chat composer**: move the control out of
-  Settings (removed by #167) into a composer chip, provider-aware option set and request
-  override. Runs in parallel with #167 (disjoint chat files).
+  reasoning-effort block from Settings): landed `a675929`, review fix `7b6714d`
+  (`Settings.kt` doc 24.., About InfoHint keeps the ECU-safety caveat); code review and
+  tester PASS; merged fast-forward into `feature/ai-composer-compact`.
+- **Issue 2 (#168) — AI authoring page + base-URL catalogue**: landed `26076d0`, merged
+  #167+#169 tip in `175ca6f` (single `normalizeProvider` shared with #169's reasoning
+  helpers), fixed the Fetch-models invalidation/fetching-state defect and trimmed-id
+  dedupe in `868162c`, final nits `d7db26d`; code review and tester PASS on the final
+  head.
+- **Issue 3 (#169) — Reasoning effort in the AI chat composer**: landed `25858cd`, merged
+  #167 tip in `4801af1`, hardened nits/tests in `0b3720c` (legacy helpers removed,
+  loading-config explicit Auto, KDoc + extra decoder tests); code review and tester PASS
+  on the final head.
 
-Each issue carries the full implementor/reviewer/tester handoff in its GitHub body.
-ADR 0011 (`docs/adr/0011-base-url-catalogue-from-models-dev.md`) records the models.dev
-decision.
+Each issue carried its implementor / code reviewer / tester triple on
+`opencode-go/deepseek-v4.1-flash`; comments with commit hashes and evidence are on
+#167, #168 and #169. ADR 0011
+(`docs/adr/0011-base-url-catalogue-from-models-dev.md`) records the models.dev decision.
 
 Read each issue with `gh issue view <n> -R Scotty-Pierce117/Gyatt-O-Dash --comments`.
 
@@ -261,8 +270,23 @@ Keep dynamic/status text such as `Loading AI settings…`, fetch status/error ca
   2856–2859). AI authoring page can be local state/BackHandler inside `SettingsScreen` or a
   shared overlay flow callable from both hosts; make system Back close the page first.
 
+## Delivery record (0.22.0)
+
+- Integration branch `feature/ai-composer-compact`, final source head `d7db26d`; version
+  bump commit `3bc1791` (`versionName 0.22.0`, `versionCode 79`). No push or tag.
+- Final merged-tree forced gates (driving session, `--rerun-tasks`): BUILD SUCCESSFUL
+  (47 tasks), decoder 621 tests / app 760 tests, 0 failures/errors/skipped;
+  `node tools/verify-host.mjs` all pins green.
+- Debug APK delivered to
+  `C:\Users\SPTuner\My Drive\Projects\Gyatt-O-Dash\Gyatt-O-Dash-0.22.0-debug.apk`
+  (13,938,812 bytes, SHA-256
+  `79D2F4CA8C0B110AF7262D8E95E6E0E0B891B1CDC0215C23EBE440E6FC3D0C84`), checksum line
+  appended to `SHA256SUMS.txt`, `INSTALL.md` updated (0.22.0 is the one to install;
+  0.21.1 demoted/superseded). Verified file exists and hash matches.
+
 ## Open questions
 
 None — frontier empty after three grilling rounds (2026-12-21). The driving dev confirmed
 shared understanding and approved opening #167–#169 with implementor/reviewer/tester
-triples on `opencode-go/deepseek-v4.1-flash`; ADR 0011 requested and written.
+triples on `opencode-go/deepseek-v4.1-flash`; ADR 0011 requested and written. All three
+issues implemented, reviewed, tested, merged and delivered in 0.22.0.
