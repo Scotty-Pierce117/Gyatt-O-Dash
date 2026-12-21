@@ -39,9 +39,9 @@ internal sealed interface AuthoringRoute {
 
 /**
  * State and dependencies shared by both authoring hosts: the AI tab embedded
- * in MainActivity's three-tab shell and the standalone [AuthoringActivity]
- * wrapper kept for existing callers (palette "Revise with AI…" and other
- * intents). Both read the same persisted conversation store
+ * in the app shell and the standalone [AuthoringActivity] wrapper kept for
+ * existing callers (palette "Revise with AI…" and other intents). Both read
+ * the same persisted conversation store
  * (`filesDir/authoring_conversations`), config store, library and skill prompt;
  * the injected [transport] keeps tests on a fake transport.
  *
@@ -155,8 +155,8 @@ internal fun authoringInitialRoute(launch: AuthoringLaunch): AuthoringRoute =
 
 /**
  * The reusable in-app authoring surface: Author home, saved conversations and
- * the streaming chat. Owned by [state]; hosted by MainActivity's AI tab (with
- * the bottom bar visible) and by [AuthoringActivity] (standalone window).
+ * the streaming chat. Owned by [state]; hosted by the shell's AI destination
+ * and by [AuthoringActivity] (standalone window).
  */
 @Composable
 internal fun AuthoringHost(
@@ -225,6 +225,8 @@ internal fun AuthoringHost(
                     onSaveSkill = onSaveSkill,
                     onShareSkill = onShareSkill,
                     onPasteDashboard = onPasteDashboard,
+                    activeReplyConversationId = { runManager.activeConversationId() },
+                    cancelReplyForDeletion = { id -> runManager.cancelForDeletion(id) },
                 )
             }
 

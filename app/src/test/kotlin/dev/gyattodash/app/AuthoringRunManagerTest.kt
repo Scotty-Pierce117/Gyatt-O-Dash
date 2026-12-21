@@ -444,6 +444,128 @@ class AuthoringRunManagerTest {
     }
 
     @Test
+    fun `active conversation detection matches only the running reply conversation`() {
+        val store = conversations()
+        val existing = store.create(title = "Running chat")
+        val host = RecordingHost()
+        val manager = AuthoringRunManager(store, host, newId = ids())
+        assertNull(manager.activeConversationId())
+        assertFalse(manager.cancelForDeletion(existing.id))
+
+        val sender = GatedSender(
+            AuthoringChat.SendResult.NoJson(reply = "plain reply", message = "No JSON."),
+        )
+        val started = manager.start(request(conversationId = existing.id, text = "Revise"), sender)
+        assertTrue(started is AuthoringRunStart.Started)
+        assertTrue(sender.started.await(4, TimeUnit.SECONDS))
+        assertEquals(existing.id, manager.activeConversationId())
+        assertFalse(manager.cancelForDeletion("some-other-conversation"))
+        assertTrue(manager.isRunning())
+        assertTrue(manager.cancelForDeletion(existing.id))
+        sender.release.countDown()
+        waitUntil("cancelled-for-deletion run completes") {
+            manager.run.value?.status == AuthoringRunStatus.Completed
+        }
+        assertFalse(manager.isRunning())
+        assertNull(manager.activeConversationId())
+        assertFalse(manager.cancelForDeletion(existing.id))
+        assertEquals(1, host.finished.size)
+    }
+
+    @Test
+    fun `cancelled-for-deletion reply never writes late notice or reply into the restored conversation`() {
+        val store = conversations()
+        val existing = store.create(title = "Keep me")
+        store.appendMessage(existing.id, ConversationRole.USER, "Earlier prompt")
+        store.appendMessage(existing.id, ConversationRole.ASSISTANT, "Earlier reply")
+        val host = RecordingHost()
+        val manager = AuthoringRunManager(store, host, newId = ids())
+        val started = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val sender = AuthoringTurnSender { _, _, _, onEvent ->
+            onEvent(LlmStreamEvent.TextDelta("late reply"))
+            started.countDown()
+            while (release.count > 0L) {
+                try {
+                    release.await(5, TimeUnit.MILLISECONDS)
+                } catch (_: InterruptedException) {
+                    // Simulate a provider that finishes late despite cancellation.
+                }
+            }
+            AuthoringChat.SendResult.Candidate(
+                reply = "Late reply.",
+                gaugeJson = """{"name":"Late"}""",
+                gaugeName = "Late",
+            )
+        }
+        manager.start(request(conversationId = existing.id, text = "Revise it"), sender)
+        assertTrue(started.await(4, TimeUnit.SECONDS))
+        assertTrue(manager.cancelForDeletion(existing.id))
+
+        val token = (store.deleteForUndo(existing.id) as ConversationDeleteResult.Ok).token
+        assertNull(store.load(existing.id))
+        assertTrue(store.restoreDeleted(token) is ConversationRestoreResult.Ok)
+
+        release.countDown()
+        waitUntil("cancelled-for-deletion run completes") {
+            manager.run.value?.status == AuthoringRunStatus.Completed
+        }
+        assertFalse(manager.isRunning())
+        assertEquals(1, host.finished.size)
+        assertNull(manager.run.value?.conversationId)
+        assertNull(manager.run.value?.completion?.conversation)
+        assertNull(manager.run.value?.completion?.candidateGauge)
+
+        val restored = store.load(existing.id)!!
+        assertEquals(2, restored.messages.size)
+        assertEquals("Earlier prompt", restored.messages[0].content)
+        assertEquals("Earlier reply", restored.messages[1].content)
+        assertTrue(restored.messages.none { it.role == ConversationRole.NOTICE })
+    }
+
+    @Test
+    fun `cancelled-for-deletion reply does not write into a trashed conversation or create a new one`() {
+        val store = conversations()
+        val existing = store.create(title = "Trash me")
+        store.appendMessage(existing.id, ConversationRole.USER, "Earlier prompt")
+        val host = RecordingHost()
+        val manager = AuthoringRunManager(store, host, newId = ids())
+        val started = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val sender = AuthoringTurnSender { _, _, options, _ ->
+            started.countDown()
+            // Ignore cancellation and finish late.
+            while (release.count > 0L) {
+                try {
+                    release.await(5, TimeUnit.MILLISECONDS)
+                } catch (_: InterruptedException) {
+                    // keep waiting
+                }
+            }
+            if (options.cancellation?.isCancelled == true) {
+                AuthoringChat.SendResult.Cancelled()
+            } else {
+                AuthoringChat.SendResult.NoJson(reply = "Late reply", message = "No JSON.")
+            }
+        }
+        manager.start(request(conversationId = existing.id, text = "Revise it"), sender)
+        assertTrue(started.await(4, TimeUnit.SECONDS))
+        assertTrue(manager.cancelForDeletion(existing.id))
+        val token = (store.deleteForUndo(existing.id) as ConversationDeleteResult.Ok).token
+        release.countDown()
+        waitUntil("cancelled-for-deletion run completes") {
+            manager.run.value?.status == AuthoringRunStatus.Completed
+        }
+        assertTrue(store.list().isEmpty())
+        assertNull(store.load(existing.id))
+        assertTrue(store.restoreDeleted(token) is ConversationRestoreResult.Ok)
+        val restored = store.load(existing.id)!!
+        assertEquals(1, restored.messages.size)
+        assertEquals("Earlier prompt", restored.messages.single().content)
+        assertEquals(1, host.finished.size)
+    }
+
+    @Test
     fun `production chat sender streams through the manager with persisted history`() {
         val store = conversations()
         val host = RecordingHost()

@@ -2,6 +2,7 @@ package dev.gyattodash.app
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutLinearInEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
@@ -11,6 +12,7 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -51,17 +53,25 @@ import androidx.compose.material3.MenuDefaults
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SmallFloatingActionButton
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
+import androidx.compose.material3.SwipeToDismissBox
+import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -71,7 +81,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.gyattodash.app.ui.InfoHint
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -100,6 +112,55 @@ internal fun routeConversationRowAction(
         ConversationRowAction.Rename -> rename()
         ConversationRowAction.Delete -> delete()
     }
+}
+
+/** One trashed conversation whose Undo snackbar owns its trash token (#158). */
+internal data class PendingConversationUndo(
+    val token: String,
+    val conversationId: String,
+    val title: String,
+)
+
+/** The new pending Undo plus any older tokens a replaced snackbar must purge. */
+internal data class ConversationUndoStart(
+    val current: PendingConversationUndo,
+    val purgeTokens: List<String>,
+)
+
+/** Whether deleting a history row can proceed or must warn about a running reply. */
+internal enum class ConversationDeleteGate { DeleteNow, WarnRunningReply }
+
+internal fun conversationDeleteGate(
+    activeReplyConversationId: String?,
+    targetId: String,
+): ConversationDeleteGate =
+    if (activeReplyConversationId != null && activeReplyConversationId == targetId) {
+        ConversationDeleteGate.WarnRunningReply
+    } else {
+        ConversationDeleteGate.DeleteNow
+    }
+
+internal fun conversationDeletedMessage(title: String): String = "Deleted \"$title\""
+
+/** What a finished Undo snackbar does to its temporary trash slot. */
+internal enum class ConversationUndoDisposition { Restore, Purge }
+
+internal fun conversationUndoDisposition(actionPerformed: Boolean): ConversationUndoDisposition =
+    if (actionPerformed) ConversationUndoDisposition.Restore else ConversationUndoDisposition.Purge
+
+/**
+ * A newer delete replaces the single Undo snackbar; the older conversation's
+ * snackbar is going away, so its token is permanently purged immediately.
+ */
+internal fun beginConversationUndo(
+    previous: PendingConversationUndo?,
+    next: PendingConversationUndo,
+): ConversationUndoStart {
+    val older = previous?.takeIf { it.token != next.token }?.token
+    return ConversationUndoStart(
+        current = next,
+        purgeTokens = listOfNotNull(older),
+    )
 }
 
 /** One action behind a chat design card's long-press sheet (Spec #93, Ticket C). */
@@ -165,14 +226,25 @@ internal fun AuthoringHomeScreen(
     onSaveSkill: () -> Unit,
     onShareSkill: () -> Unit,
     onPasteDashboard: () -> Unit,
+    /** The conversation whose AI reply is currently running, if any (#158). */
+    activeReplyConversationId: () -> String? = { null },
+    /** Cancels the running reply because its conversation is being deleted (#158). */
+    cancelReplyForDeletion: (String) -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
     var menuOpen by remember { mutableStateOf(false) }
+    var openRowMenuId by remember { mutableStateOf<String?>(null) }
     var summaries by remember { mutableStateOf<List<ConversationSummary>>(emptyList()) }
     var message by remember { mutableStateOf<String?>(null) }
     var renameFor by remember { mutableStateOf<ConversationSummary?>(null) }
-    var deleteFor by remember { mutableStateOf<ConversationSummary?>(null) }
+    var warningDeleteFor by remember { mutableStateOf<ConversationSummary?>(null) }
+    var pendingUndo by remember { mutableStateOf<PendingConversationUndo?>(null) }
+    val snackbarHostState = remember { SnackbarHostState() }
     val imeVisible = WindowInsets.isImeVisible
+    val rowGesturesEnabled = !menuOpen &&
+        openRowMenuId == null &&
+        renameFor == null &&
+        warningDeleteFor == null
 
     fun refresh() {
         scope.launch {
@@ -186,9 +258,109 @@ internal fun AuthoringHomeScreen(
         }
     }
 
+    /**
+     * One delete path for both full swipe and the row overflow (#158): remove
+     * the row from the visible history immediately, trash the folder off-main,
+     * then show the Undo snackbar. Library entries it produced are untouched.
+     */
+    fun deleteConversation(target: ConversationSummary) {
+        summaries = summaries.filterNot { it.id == target.id }
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching { conversations.deleteForUndo(target.id) }.getOrElse {
+                    ConversationDeleteResult.Failed(
+                        it.message ?: "The conversation could not be deleted.",
+                    )
+                }
+            }
+            when (result) {
+                is ConversationDeleteResult.Ok -> {
+                    val started = beginConversationUndo(
+                        previous = pendingUndo,
+                        next = PendingConversationUndo(
+                            token = result.token,
+                            conversationId = target.id,
+                            title = target.title,
+                        ),
+                    )
+                    pendingUndo = started.current
+                    started.purgeTokens.forEach { token ->
+                        scope.launch {
+                            withContext(NonCancellable + Dispatchers.IO) {
+                                runCatching { conversations.purgeDeleted(token) }
+                            }
+                        }
+                    }
+                }
+                is ConversationDeleteResult.Failed -> {
+                    summaries = (summaries + target).sortedWith(
+                        compareByDescending<ConversationSummary> { it.updatedAt }
+                            .thenBy { it.createdAt }
+                            .thenBy { it.id },
+                    )
+                    message = result.message
+                    refresh()
+                }
+            }
+        }
+    }
+
+    fun requestDelete(target: ConversationSummary) {
+        openRowMenuId = null
+        when (conversationDeleteGate(activeReplyConversationId(), target.id)) {
+            ConversationDeleteGate.WarnRunningReply -> warningDeleteFor = target
+            ConversationDeleteGate.DeleteNow -> deleteConversation(target)
+        }
+    }
+
     LaunchedEffect(Unit) { refresh() }
 
+    LaunchedEffect(pendingUndo) {
+        val undo = pendingUndo ?: return@LaunchedEffect
+        val result = try {
+            snackbarHostState.showSnackbar(
+                message = conversationDeletedMessage(undo.title),
+                actionLabel = "Undo",
+                withDismissAction = true,
+                duration = SnackbarDuration.Long,
+            )
+        } catch (e: CancellationException) {
+            // A newer delete replaced this snackbar (or the screen left): the
+            // older conversation is no longer restorable, so purge it now.
+            withContext(NonCancellable + Dispatchers.IO) {
+                runCatching { conversations.purgeDeleted(undo.token) }
+            }
+            throw e
+        }
+        // The snackbar is gone, so this token no longer owns an Undo action;
+        // clearing it now also keeps a newer delete from purging a token that is
+        // about to be restored. The work itself is launched on the composition
+        // scope, not this effect, so it survives this effect's cancellation.
+        if (pendingUndo == undo) pendingUndo = null
+        when (conversationUndoDisposition(result == SnackbarResult.ActionPerformed)) {
+            ConversationUndoDisposition.Restore -> scope.launch {
+                val restored = withContext(NonCancellable + Dispatchers.IO) {
+                    runCatching { conversations.restoreDeleted(undo.token) }.getOrElse {
+                        ConversationRestoreResult.Failed(
+                            it.message ?: "The conversation could not be restored.",
+                        )
+                    }
+                }
+                if (restored is ConversationRestoreResult.Failed) {
+                    message = restored.message
+                }
+                refresh()
+            }
+            ConversationUndoDisposition.Purge -> scope.launch {
+                withContext(NonCancellable + Dispatchers.IO) {
+                    runCatching { conversations.purgeDeleted(undo.token) }
+                }
+            }
+        }
+    }
+
     Scaffold(
+        snackbarHost = { SnackbarHost(snackbarHostState) },
         floatingActionButton = {
             if (authoringHomeFabVisible(imeVisible)) {
                 SmallFloatingActionButton(onClick = onNewChat) {
@@ -367,6 +539,15 @@ internal fun AuthoringHomeScreen(
                         items(summaries, key = { it.id }) { summary ->
                             ConversationHistoryCard(
                                 summary = summary,
+                                gesturesEnabled = rowGesturesEnabled,
+                                menuOpen = openRowMenuId == summary.id,
+                                onMenuOpenChange = { open ->
+                                    openRowMenuId = when {
+                                        open -> summary.id
+                                        openRowMenuId == summary.id -> null
+                                        else -> openRowMenuId
+                                    }
+                                },
                                 modifier = Modifier.animateItem(
                                     fadeInSpec = tween(durationMillis = 180),
                                     placementSpec = spring(
@@ -377,7 +558,7 @@ internal fun AuthoringHomeScreen(
                                 ),
                                 onOpen = { onOpenConversation(summary.id) },
                                 onRename = { renameFor = summary },
-                                onDelete = { deleteFor = summary },
+                                onDelete = { requestDelete(summary) },
                             )
                         }
                     }
@@ -400,28 +581,25 @@ internal fun AuthoringHomeScreen(
         )
     }
 
-    deleteFor?.let { target ->
+    warningDeleteFor?.let { target ->
         AlertDialog(
-            onDismissRequest = { deleteFor = null },
+            onDismissRequest = { warningDeleteFor = null },
             title = { Text("Delete \"${target.title}\"?") },
             text = {
                 DialogTextColumn {
                     Text(
-                        "This removes the conversation and its stored photos from this device. " +
-                            "Library gauges and dashboards it produced are not deleted.",
+                        "An AI reply is still running in this conversation. " +
+                            "Delete will stop the reply. Undo brings back the conversation " +
+                            "and its photos, but not the stopped reply.",
                     )
                 }
             },
             confirmButton = {
                 TextButton(
                     onClick = {
-                        deleteFor = null
-                        scope.launch {
-                            withContext(Dispatchers.IO) {
-                                runCatching { conversations.delete(target.id) }
-                            }
-                            refresh()
-                        }
+                        warningDeleteFor = null
+                        cancelReplyForDeletion(target.id)
+                        deleteConversation(target)
                     },
                     colors = ButtonDefaults.textButtonColors(
                         contentColor = MaterialTheme.colorScheme.error,
@@ -429,7 +607,7 @@ internal fun AuthoringHomeScreen(
                 ) { Text("Delete") }
             },
             dismissButton = {
-                TextButton(onClick = { deleteFor = null }) { Text("Cancel") }
+                TextButton(onClick = { warningDeleteFor = null }) { Text("Cancel") }
             },
             shape = MaterialTheme.shapes.extraLarge,
             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -440,88 +618,148 @@ internal fun AuthoringHomeScreen(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ConversationHistoryCard(
     summary: ConversationSummary,
+    gesturesEnabled: Boolean,
+    menuOpen: Boolean,
+    onMenuOpenChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
     onOpen: () -> Unit,
     onRename: () -> Unit,
     onDelete: () -> Unit,
 ) {
-    var rowMenuOpen by remember(summary.id) { mutableStateOf(false) }
-    Card(
-        onClick = onOpen,
+    val latestDelete by rememberUpdatedState(onDelete)
+    val latestGestures by rememberUpdatedState(gesturesEnabled)
+    val dismissState = rememberSwipeToDismissBoxState(
+        confirmValueChange = { target ->
+            val direction = when (target) {
+                SwipeToDismissBoxValue.StartToEnd -> RowSwipeDirection.StartToEnd
+                SwipeToDismissBoxValue.EndToStart -> RowSwipeDirection.EndToStart
+                else -> RowSwipeDirection.Settled
+            }
+            when (swipeDeleteDecision(direction, latestGestures)) {
+                SwipeDecision.Delete -> {
+                    latestDelete()
+                    true
+                }
+                SwipeDecision.Ignore -> direction == RowSwipeDirection.Settled
+            }
+        },
+    )
+    // A row must never stay stuck dismissed (e.g. when the active-reply warning
+    // keeps it in the list); snap back after the swipe once deletion is routed.
+    LaunchedEffect(dismissState.currentValue) {
+        if (dismissState.currentValue != SwipeToDismissBoxValue.Settled) {
+            dismissState.snapTo(SwipeToDismissBoxValue.Settled)
+        }
+    }
+    SwipeToDismissBox(
+        state = dismissState,
         modifier = modifier.fillMaxWidth(),
-        shape = MaterialTheme.shapes.large,
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-        ),
-    ) {
-        Row(
-            modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Surface(
-                modifier = Modifier.size(36.dp),
-                shape = MaterialTheme.shapes.medium,
-                color = MaterialTheme.colorScheme.secondaryContainer,
-                contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+        enableDismissFromStartToEnd = false,
+        enableDismissFromEndToStart = true,
+        gesturesEnabled = gesturesEnabled,
+        backgroundContent = {
+            val backgroundColor by animateColorAsState(
+                targetValue = if (dismissState.dismissDirection == SwipeToDismissBoxValue.EndToStart) {
+                    MaterialTheme.colorScheme.errorContainer
+                } else {
+                    MaterialTheme.colorScheme.errorContainer.copy(alpha = 0f)
+                },
+                animationSpec = tween(durationMillis = 180),
+                label = "conversationSwipeDeleteBackground",
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(backgroundColor),
+                contentAlignment = Alignment.CenterEnd,
             ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        painterResource(R.drawable.ic_auto_awesome),
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
-            }
-            Spacer(Modifier.width(10.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    summary.title,
-                    style = MaterialTheme.typography.titleSmall,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    historyDetail(summary),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                Icon(
+                    Icons.Filled.Delete,
+                    contentDescription = "Delete ${summary.title}",
+                    tint = MaterialTheme.colorScheme.onErrorContainer,
+                    modifier = Modifier.padding(end = 24.dp),
                 )
             }
-            Box {
-                IconButton(onClick = { rowMenuOpen = true }) {
-                    Icon(
-                        Icons.Filled.MoreVert,
-                        contentDescription = "Actions for ${summary.title}",
-                    )
-                }
-                DropdownMenu(
-                    expanded = rowMenuOpen,
-                    onDismissRequest = { rowMenuOpen = false },
+        },
+    ) {
+        Card(
+            onClick = onOpen,
+            modifier = Modifier.fillMaxWidth(),
+            shape = MaterialTheme.shapes.large,
+            colors = CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+            ),
+        ) {
+            Row(
+                modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Surface(
+                    modifier = Modifier.size(36.dp),
+                    shape = MaterialTheme.shapes.medium,
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
                 ) {
-                    ConversationRowMenu.items.forEach { item ->
-                        DropdownMenuItem(
-                            text = { Text(item.label) },
-                            leadingIcon = { ConversationRowMenuIcon(item.action) },
-                            colors = if (item.action == ConversationRowAction.Delete) {
-                                MenuDefaults.itemColors(
-                                    textColor = MaterialTheme.colorScheme.error,
-                                )
-                            } else {
-                                MenuDefaults.itemColors()
-                            },
-                            onClick = {
-                                rowMenuOpen = false
-                                routeConversationRowAction(
-                                    item.action,
-                                    rename = onRename,
-                                    delete = onDelete,
-                                )
-                            },
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            painterResource(R.drawable.ic_auto_awesome),
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
                         )
+                    }
+                }
+                Spacer(Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        summary.title,
+                        style = MaterialTheme.typography.titleSmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        historyDetail(summary),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Box {
+                    IconButton(onClick = { onMenuOpenChange(true) }) {
+                        Icon(
+                            Icons.Filled.MoreVert,
+                            contentDescription = "Actions for ${summary.title}",
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = menuOpen,
+                        onDismissRequest = { onMenuOpenChange(false) },
+                    ) {
+                        ConversationRowMenu.items.forEach { item ->
+                            DropdownMenuItem(
+                                text = { Text(item.label) },
+                                leadingIcon = { ConversationRowMenuIcon(item.action) },
+                                colors = if (item.action == ConversationRowAction.Delete) {
+                                    MenuDefaults.itemColors(
+                                        textColor = MaterialTheme.colorScheme.error,
+                                    )
+                                } else {
+                                    MenuDefaults.itemColors()
+                                },
+                                onClick = {
+                                    onMenuOpenChange(false)
+                                    routeConversationRowAction(
+                                        item.action,
+                                        rename = onRename,
+                                        delete = onDelete,
+                                    )
+                                },
+                            )
+                        }
                     }
                 }
             }

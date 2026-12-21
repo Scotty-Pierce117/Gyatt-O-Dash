@@ -164,7 +164,9 @@ internal fun authoringRunMatchesScreen(
  * at send start, streams into observable immutable snapshots, persists the
  * completed turn/notices exactly once on IO, and invokes the injected
  * [AuthoringRunHost] once on start and once on completion/cancel/failure so the
- * foreground service never leaks.
+ * foreground service never leaks. When a conversation is deleted while its reply
+ * is active (#158), [cancelForDeletion] cancels the run and suppresses all
+ * finish write-back so the trashed or later-restored conversation is untouched.
  */
 internal class AuthoringRunManager(
     val conversations: AuthoringConversations,
@@ -183,7 +185,27 @@ internal class AuthoringRunManager(
     private var activeCancellation: StreamCancellation? = null
     private var activeRunId: String? = null
 
+    /**
+     * Runs cancelled because their conversation is being deleted (#158); their
+     * finish path must not write a cancelled notice, reply or candidate back into
+     * the trashed or later-restored conversation.
+     */
+    private val suppressedRunIds = HashSet<String>()
+
     fun isRunning(): Boolean = _run.value?.status == AuthoringRunStatus.Running
+
+    /**
+     * The conversation id of the reply currently streaming, if any (#158). Used
+     * by the AI home to warn before deleting a conversation with an active reply.
+     */
+    fun activeConversationId(): String? = synchronized(lock) {
+        val current = _run.value
+        if (current != null && current.status == AuthoringRunStatus.Running) {
+            current.conversationId
+        } else {
+            null
+        }
+    }
 
     /** The conversation id a recreated host should reopen to reattach, if any. */
     fun discoverableConversationId(host: String): String? {
@@ -236,6 +258,26 @@ internal class AuthoringRunManager(
         }
         handles.first?.cancel()
         handles.second?.cancel()
+    }
+
+    /**
+     * Cancels the active reply for [conversationId] because its conversation is
+     * being deleted (#158) and suppresses the run's finish write-back entirely, so
+     * no cancelled notice, reply or candidate appears in the trashed or restored
+     * conversation. Returns false when no running reply belongs to that
+     * conversation.
+     */
+    fun cancelForDeletion(conversationId: String): Boolean {
+        val handles: Pair<StreamCancellation?, Job?> = synchronized(lock) {
+            val current = _run.value ?: return false
+            if (current.status != AuthoringRunStatus.Running) return false
+            if (current.conversationId != conversationId) return false
+            suppressedRunIds += current.id
+            activeCancellation to activeJob
+        }
+        handles.first?.cancel()
+        handles.second?.cancel()
+        return true
     }
 
     fun takeGaugeCandidate(runId: String): PendingGauge? = synchronized(lock) {
@@ -351,130 +393,149 @@ internal class AuthoringRunManager(
         streamThinking: String?,
         conversationId: String?,
     ) {
-        val replyText = replyTextOf(finalResult)
-        val resultThinking = thinkingOf(finalResult) ?: streamThinking
-        val reasoningMeta = reasoningMetaOf(finalResult)
-        val notices = mutableListOf<String>()
-        var candidateGauge: PendingGauge? = null
-        var candidateDashboard: PendingDashboard? = null
-        var candidateMeta: ConversationCandidate? = null
-        var restoreDraft = false
-        when (finalResult) {
-            is AuthoringChat.SendResult.NotConfigured -> {
-                notices += finalResult.message
-                restoreDraft = true
-            }
-            is AuthoringChat.SendResult.Failed -> {
-                notices += finalResult.message
-                restoreDraft = true
-            }
-            is AuthoringChat.SendResult.Cancelled -> {
-                notices += finalResult.message
-                restoreDraft = true
-            }
-            is AuthoringChat.SendResult.NoJson -> notices += finalResult.message
-            is AuthoringChat.SendResult.Refused -> notices +=
-                "The design was refused: ${finalResult.message}\n" +
-                "The conversation is still open — ask the model to fix it and send again."
-            is AuthoringChat.SendResult.Candidate -> {
-                val fallbackName = request.target.linkedName ?: request.existingTitle
-                val suggested = AuthoringConversations.suggestedName(
-                    candidateName = finalResult.gaugeName,
-                    fallback = fallbackName,
-                    default = "Gauge",
-                )
-                notices += AuthoringReturn.previewPromptNotice(
-                    gaugeName = finalResult.gaugeName,
-                    returnToEditor = request.returnToEditor,
-                )
-                candidateGauge = PendingGauge(finalResult.gaugeJson, suggested)
-                candidateMeta = ConversationCandidate(ConversationTargetKind.GAUGE, suggested)
-            }
-            is AuthoringChat.SendResult.CandidateDashboard -> {
-                notices += "Validated dashboard \"${finalResult.suggestedName}\". " +
-                    "Opening the preview — Accept to add it, or Discard to cancel."
-                candidateDashboard = PendingDashboard(
-                    dashboardJson = finalResult.dashboardJson,
-                    suggestedName = finalResult.suggestedName,
-                )
-                candidateMeta = ConversationCandidate(
-                    ConversationTargetKind.DASHBOARD,
-                    finalResult.suggestedName,
-                )
-            }
-            else -> notices += "The provider returned an unexpected result."
-        }
-
-        var persisted: Conversation? = null
-        var ephemeral: String? = null
         var resolvedId = conversationId
-        withContext(NonCancellable + dispatcher) {
-            if (replyText != null) {
-                val conv0 = resolvedId?.let { conversations.load(it) }
-                    ?: conversations.create(target = request.target)
-                resolvedId = conv0.id
-                val attachments = request.photos.mapNotNull { photo ->
-                    conversations.storeImage(
-                        conv0.id,
-                        photo.bytes,
-                        photo.mimeType,
-                        photo.name,
+        var completion = AuthoringRunCompletion(conversation = null)
+        val suppressedAtEntry = synchronized(lock) { runId in suppressedRunIds }
+        if (!suppressedAtEntry) {
+            val replyText = replyTextOf(finalResult)
+            val resultThinking = thinkingOf(finalResult) ?: streamThinking
+            val reasoningMeta = reasoningMetaOf(finalResult)
+            val notices = mutableListOf<String>()
+            var candidateGauge: PendingGauge? = null
+            var candidateDashboard: PendingDashboard? = null
+            var candidateMeta: ConversationCandidate? = null
+            var restoreDraft = false
+            when (finalResult) {
+                is AuthoringChat.SendResult.NotConfigured -> {
+                    notices += finalResult.message
+                    restoreDraft = true
+                }
+                is AuthoringChat.SendResult.Failed -> {
+                    notices += finalResult.message
+                    restoreDraft = true
+                }
+                is AuthoringChat.SendResult.Cancelled -> {
+                    notices += finalResult.message
+                    restoreDraft = true
+                }
+                is AuthoringChat.SendResult.NoJson -> notices += finalResult.message
+                is AuthoringChat.SendResult.Refused -> notices +=
+                    "The design was refused: ${finalResult.message}\n" +
+                    "The conversation is still open — ask the model to fix it and send again."
+                is AuthoringChat.SendResult.Candidate -> {
+                    val fallbackName = request.target.linkedName ?: request.existingTitle
+                    val suggested = AuthoringConversations.suggestedName(
+                        candidateName = finalResult.gaugeName,
+                        fallback = fallbackName,
+                        default = "Gauge",
+                    )
+                    notices += AuthoringReturn.previewPromptNotice(
+                        gaugeName = finalResult.gaugeName,
+                        returnToEditor = request.returnToEditor,
+                    )
+                    candidateGauge = PendingGauge(finalResult.gaugeJson, suggested)
+                    candidateMeta = ConversationCandidate(ConversationTargetKind.GAUGE, suggested)
+                }
+                is AuthoringChat.SendResult.CandidateDashboard -> {
+                    notices += "Validated dashboard \"${finalResult.suggestedName}\". " +
+                        "Opening the preview — Accept to add it, or Discard to cancel."
+                    candidateDashboard = PendingDashboard(
+                        dashboardJson = finalResult.dashboardJson,
+                        suggestedName = finalResult.suggestedName,
+                    )
+                    candidateMeta = ConversationCandidate(
+                        ConversationTargetKind.DASHBOARD,
+                        finalResult.suggestedName,
                     )
                 }
-                var conv = conversations.appendMessage(
-                    conv0.id,
-                    ConversationRole.USER,
-                    request.userText,
-                    attachments = attachments,
-                ) ?: conv0
-                conv = conversations.appendMessage(
-                    conv.id,
-                    ConversationRole.ASSISTANT,
-                    replyText,
-                    thinking = resultThinking,
-                    reasoningMeta = reasoningMeta,
-                    candidate = candidateMeta,
-                ) ?: conv
-                for (notice in notices) {
-                    conv = conversations.appendMessage(
-                        conv.id,
-                        ConversationRole.NOTICE,
-                        notice,
-                    ) ?: conv
-                }
-                persisted = conv
-            } else {
-                val notice = notices.firstOrNull()
-                if (resolvedId != null && notice != null) {
-                    persisted = conversations.appendMessage(
-                        resolvedId,
-                        ConversationRole.NOTICE,
-                        notice,
-                    )
-                } else if (notice != null) {
-                    ephemeral = notice
+                else -> notices += "The provider returned an unexpected result."
+            }
+
+            var persisted: Conversation? = null
+            var ephemeral: String? = null
+            var suppressedDuringWrite = false
+            withContext(NonCancellable + dispatcher) {
+                // Serialize with cancelForDeletion: once deletion marks the run
+                // suppressed, no notice, reply or candidate may be written.
+                synchronized(lock) {
+                    if (runId in suppressedRunIds) {
+                        suppressedDuringWrite = true
+                    } else if (replyText != null) {
+                        val conv0 = resolvedId?.let { conversations.load(it) }
+                            ?: conversations.create(target = request.target)
+                        resolvedId = conv0.id
+                        val attachments = request.photos.mapNotNull { photo ->
+                            conversations.storeImage(
+                                conv0.id,
+                                photo.bytes,
+                                photo.mimeType,
+                                photo.name,
+                            )
+                        }
+                        var conv = conversations.appendMessage(
+                            conv0.id,
+                            ConversationRole.USER,
+                            request.userText,
+                            attachments = attachments,
+                        ) ?: conv0
+                        conv = conversations.appendMessage(
+                            conv.id,
+                            ConversationRole.ASSISTANT,
+                            replyText,
+                            thinking = resultThinking,
+                            reasoningMeta = reasoningMeta,
+                            candidate = candidateMeta,
+                        ) ?: conv
+                        for (notice in notices) {
+                            conv = conversations.appendMessage(
+                                conv.id,
+                                ConversationRole.NOTICE,
+                                notice,
+                            ) ?: conv
+                        }
+                        persisted = conv
+                    } else {
+                        val notice = notices.firstOrNull()
+                        val existingId = resolvedId
+                        if (existingId != null && notice != null) {
+                            persisted = conversations.appendMessage(
+                                existingId,
+                                ConversationRole.NOTICE,
+                                notice,
+                            )
+                        } else if (notice != null) {
+                            ephemeral = notice
+                        }
+                    }
                 }
             }
+            if (!suppressedDuringWrite) {
+                completion = AuthoringRunCompletion(
+                    conversation = persisted,
+                    ephemeralNotice = ephemeral,
+                    restoreDraft = restoreDraft,
+                    candidateGauge = candidateGauge,
+                    candidateDashboard = candidateDashboard,
+                )
+            }
         }
-
-        val completion = AuthoringRunCompletion(
-            conversation = persisted,
-            ephemeralNotice = ephemeral,
-            restoreDraft = restoreDraft,
-            candidateGauge = candidateGauge,
-            candidateDashboard = candidateDashboard,
-        )
         val finished: AuthoringRun? = synchronized(lock) {
             val current = _run.value
             if (current == null || current.id != runId || current.status != AuthoringRunStatus.Running) {
                 null
             } else {
+                val suppressed = runId in suppressedRunIds
+                if (suppressed) suppressedRunIds.remove(runId)
                 val done = current.copy(
                     status = AuthoringRunStatus.Completed,
-                    conversationId = resolvedId ?: current.conversationId,
+                    conversationId = if (suppressed) null else (resolvedId ?: current.conversationId),
                     streamingText = "",
                     streamingThinking = "",
-                    completion = completion,
+                    completion = if (suppressed) {
+                        AuthoringRunCompletion(conversation = null)
+                    } else {
+                        completion
+                    },
                 )
                 _run.value = done
                 if (activeRunId == runId) {

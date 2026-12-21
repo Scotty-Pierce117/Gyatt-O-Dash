@@ -164,6 +164,128 @@ class AuthoringConversationsTest {
     }
 
     @Test
+    fun `deleteForUndo hides conversation and photos and restore brings them back`() {
+        val root = tempRoot()
+        val store = AuthoringConversations(root) { 100L }
+        val conversation = store.create(title = "Photos")
+        val bytes = byteArrayOf(7, 8, 9)
+        val attachment = present(
+            store.storeImage(conversation.id, bytes, "image/jpeg", fileName = "ref.jpg"),
+        )
+        store.appendMessage(
+            conversation.id,
+            ConversationRole.USER,
+            "Use this",
+            attachments = listOf(attachment),
+        )
+
+        val deleted = store.deleteForUndo(conversation.id)
+        assertTrue(deleted is ConversationDeleteResult.Ok)
+        val token = (deleted as ConversationDeleteResult.Ok).token
+        assertNull(store.load(conversation.id))
+        assertTrue(store.list().isEmpty())
+        assertFalse(File(root, conversation.id).exists())
+        assertNull(store.readImage(conversation.id, attachment))
+        // A reopened store sees neither the conversation nor its photos.
+        assertNull(AuthoringConversations(root).load(conversation.id))
+        assertTrue(AuthoringConversations(root).list().isEmpty())
+
+        val restored = store.restoreDeleted(token)
+        assertTrue(restored is ConversationRestoreResult.Ok)
+        assertEquals(conversation.id, (restored as ConversationRestoreResult.Ok).id)
+        val loaded = present(store.load(conversation.id))
+        assertEquals("Photos", loaded.title)
+        assertEquals(1, loaded.messages.size)
+        assertEquals(listOf(attachment), loaded.messages.single().attachments)
+        assertArrayEquals(bytes, store.readImage(conversation.id, attachment))
+        assertEquals(listOf(conversation.id), store.list().map { it.id })
+        // The token is consumed by a successful restore.
+        assertTrue(store.restoreDeleted(token) is ConversationRestoreResult.Failed)
+    }
+
+    @Test
+    fun `purge removes the trash folder and photos while sweep clears leftovers and keeps live conversations`() {
+        val root = tempRoot()
+        val store = AuthoringConversations(root) { 100L }
+        val purged = store.create(title = "Purge me")
+        val bytes = byteArrayOf(4, 5, 6)
+        val attachment = present(store.storeImage(purged.id, bytes, "image/png", fileName = "p.png"))
+        val deleted = present(store.deleteForUndo(purged.id) as? ConversationDeleteResult.Ok)
+        val slot = File(File(root, ".trash"), deleted.token)
+        assertTrue(slot.isDirectory)
+        assertTrue(store.purgeDeleted(deleted.token))
+        assertFalse(slot.exists())
+        assertNull(store.load(purged.id))
+        assertNull(store.readImage(purged.id, attachment))
+        assertFalse(store.purgeDeleted(deleted.token))
+        assertTrue(store.restoreDeleted(deleted.token) is ConversationRestoreResult.Failed)
+
+        val leftOne = store.create(title = "Left one")
+        val leftTwo = store.create(title = "Left two")
+        val tokenOne = present(store.deleteForUndo(leftOne.id) as? ConversationDeleteResult.Ok).token
+        val tokenTwo = present(store.deleteForUndo(leftTwo.id) as? ConversationDeleteResult.Ok).token
+        val live = store.create(title = "Still here")
+        assertTrue(store.sweepTrash() >= 2)
+        assertFalse(File(File(root, ".trash"), tokenOne).exists())
+        assertFalse(File(File(root, ".trash"), tokenTwo).exists())
+        assertTrue(store.restoreDeleted(tokenOne) is ConversationRestoreResult.Failed)
+        assertTrue(store.restoreDeleted(tokenTwo) is ConversationRestoreResult.Failed)
+        assertEquals(listOf(live.id), store.list().map { it.id })
+        assertNotNull(store.load(live.id))
+    }
+
+    @Test
+    fun `restore refuses to overwrite a live conversation with the same id and keeps the trash intact`() {
+        val root = tempRoot()
+        val store = AuthoringConversations(root) { 100L }
+        val original = store.create(title = "Original")
+        val originalJson = File(root, "${original.id}/conversation.json").readText()
+        val token = present(store.deleteForUndo(original.id) as? ConversationDeleteResult.Ok).token
+
+        // A newer conversation reuses the id while the older one is in the trash.
+        val collisionDir = File(root, original.id).apply { mkdirs() }
+        File(collisionDir, "conversation.json").writeText(
+            originalJson
+                .replace("\"title\": \"Original\"", "\"title\": \"Newer\"")
+                .replace("\"title\":\"Original\"", "\"title\":\"Newer\""),
+        )
+        assertTrue(store.restoreDeleted(token) is ConversationRestoreResult.Failed)
+        assertEquals("Newer", present(store.load(original.id)).title)
+        assertTrue(File(File(File(root, ".trash"), token), original.id).isDirectory)
+
+        // Once the collision is gone the untouched trash copy still restores.
+        assertTrue(collisionDir.deleteRecursively())
+        assertTrue(store.restoreDeleted(token) is ConversationRestoreResult.Ok)
+        assertEquals("Original", present(store.load(original.id)).title)
+    }
+
+    @Test
+    fun `trash operations reject invalid and missing ids tokens and a failed delete leaves the conversation intact`() {
+        val root = tempRoot()
+        val store = AuthoringConversations(root) { 100L }
+        val conversation = store.create(title = "Safe")
+        assertTrue(store.deleteForUndo("missing") is ConversationDeleteResult.Failed)
+        assertTrue(store.deleteForUndo("../escape") is ConversationDeleteResult.Failed)
+        assertTrue(store.deleteForUndo("") is ConversationDeleteResult.Failed)
+        assertTrue(store.restoreDeleted("../escape") is ConversationRestoreResult.Failed)
+        assertTrue(store.restoreDeleted("missing-token") is ConversationRestoreResult.Failed)
+        assertFalse(store.purgeDeleted("../escape"))
+        assertFalse(store.purgeDeleted("missing-token"))
+        assertEquals(1, store.list().size)
+        assertNotNull(store.load(conversation.id))
+
+        // If the trash root cannot be created the delete fails and rolls back.
+        val blockedRoot = tempRoot()
+        val blockedStore = AuthoringConversations(blockedRoot) { 100L }
+        val kept = blockedStore.create(title = "Kept")
+        File(blockedRoot, ".trash").writeText("not a directory")
+        assertTrue(blockedStore.deleteForUndo(kept.id) is ConversationDeleteResult.Failed)
+        assertEquals("Kept", present(blockedStore.load(kept.id)).title)
+        assertTrue(File(blockedRoot, kept.id).isDirectory)
+        assertEquals(listOf(kept.id), blockedStore.list().map { it.id })
+    }
+
+    @Test
     fun `notices stay in the transcript but are excluded from provider history`() {
         val root = tempRoot()
         val store = AuthoringConversations(root) { 10L }
