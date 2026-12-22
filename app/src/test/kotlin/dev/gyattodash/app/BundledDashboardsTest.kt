@@ -240,7 +240,7 @@ class BundledDashboardsTest {
             "trim" to "#f2f2f2",
             "label" to "#f5f5f5",
             "value" to "#f5f5f5",
-            "warn" to "#b40000",
+            "warn" to "rgba(160,0,0,0.65)",
             "crit" to "#e10600",
             "plate" to "#050505",
             "glow" to "#e10600",
@@ -254,7 +254,7 @@ class BundledDashboardsTest {
         assertEquals(190.0, dial.num("start_deg"), 0.0)
         assertEquals(230.0, dial.num("sweep_deg"), 0.0)
         assertEquals(360.0, dial.num("face_deg"), 0.0)
-        assertEquals(0.015, dial.num("margin"), 0.0)
+        assertEquals(0.01, dial.num("margin"), 0.0)
 
         val face = style.obj("face")
         face.keysExactly("material", "inset")
@@ -299,8 +299,8 @@ class BundledDashboardsTest {
         assertEquals(0.045, ticks.num("minor_length"), 0.0)
         assertEquals(0.014, ticks.num("minor_width"), 0.0)
         assertEquals("#f5f5f5", ticks.text("colour"))
-        assertEquals("#e8e8e8", ticks.text("mid_colour"))
-        assertEquals("#cfcfcf", ticks.text("minor_colour"))
+        assertEquals("#ececec", ticks.text("mid_colour"))
+        assertEquals("#dedede", ticks.text("minor_colour"))
 
         val labels = style.obj("labels")
         labels.keysExactly(
@@ -326,7 +326,7 @@ class BundledDashboardsTest {
         assertEquals("as_is", title.text("transform"))
         assertEquals("top", title.text("position"))
         assertEquals(0.42, title.num("radius"), 0.0)
-        assertEquals(0.075, title.num("size"), 0.0)
+        assertEquals(0.065, title.num("size"), 0.0)
         val titleFont = title.obj("font")
         titleFont.keysExactly("family", "weight", "italic", "tracking")
         assertEquals("sans-serif", titleFont.text("family"))
@@ -351,15 +351,15 @@ class BundledDashboardsTest {
         )
         assertEquals("tapered", needle.text("shape"))
         assertEquals(0.92, needle.num("length"), 0.0)
-        assertEquals(0.022, needle.num("width"), 0.0)
+        assertEquals(0.02, needle.num("width"), 0.0)
         assertEquals(0.8, needle.num("taper"), 0.0)
-        assertEquals(0.05, needle.num("hub_radius"), 0.0)
-        assertEquals(0.25, needle.num("glow"), 0.0)
+        assertEquals(0.042, needle.num("hub_radius"), 0.0)
+        assertEquals(0.2, needle.num("glow"), 0.0)
         assertFalse(needle.flag("shadow"))
         assertEquals("flat", needle.text("hub_finish"))
         val tail = needle.obj("tail")
         tail.keysExactly("length", "width", "taper")
-        assertEquals(0.085, tail.num("length"), 0.0)
+        assertEquals(0.06, tail.num("length"), 0.0)
         assertEquals(0.015, tail.num("width"), 0.0)
         assertEquals(0.8, tail.num("taper"), 0.0)
 
@@ -370,8 +370,9 @@ class BundledDashboardsTest {
         track.keysExactly("visible")
         assertFalse(track.flag("visible"))
         val readout = style.obj("readout")
-        readout.keysExactly("size", "plate", "tabular")
+        readout.keysExactly("size", "radius", "plate", "tabular")
         assertEquals(0.001, readout.num("size"), 0.0)
+        assertEquals(1.25, readout.num("radius"), 0.0)
         assertFalse(readout.flag("plate"))
         assertTrue(readout.flag("tabular"))
 

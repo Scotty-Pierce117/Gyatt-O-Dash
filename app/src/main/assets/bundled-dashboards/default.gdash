@@ -81,7 +81,7 @@
           "trim": "#f2f2f2",
           "label": "#f5f5f5",
           "value": "#f5f5f5",
-          "warn": "#b40000",
+          "warn": "rgba(160,0,0,0.65)",
           "crit": "#e10600",
           "plate": "#050505",
           "glow": "#e10600",
@@ -92,7 +92,7 @@
           "start_deg": 190,
           "sweep_deg": 230,
           "face_deg": 360,
-          "margin": 0.015
+          "margin": 0.01
         },
         "face": {
           "material": "flat",
@@ -127,8 +127,8 @@
           "minor_length": 0.045,
           "minor_width": 0.014,
           "colour": "#f5f5f5",
-          "mid_colour": "#e8e8e8",
-          "minor_colour": "#cfcfcf"
+          "mid_colour": "#ececec",
+          "minor_colour": "#dedede"
         },
         "labels": {
           "every": 1,
@@ -150,7 +150,7 @@
           "transform": "as_is",
           "position": "top",
           "radius": 0.42,
-          "size": 0.075,
+          "size": 0.065,
           "font": {
             "family": "sans-serif",
             "weight": 600,
@@ -170,14 +170,14 @@
         "needle": {
           "shape": "tapered",
           "length": 0.92,
-          "width": 0.022,
+          "width": 0.02,
           "taper": 0.8,
-          "hub_radius": 0.05,
-          "glow": 0.25,
+          "hub_radius": 0.042,
+          "glow": 0.2,
           "shadow": false,
           "hub_finish": "flat",
           "tail": {
-            "length": 0.085,
+            "length": 0.06,
             "width": 0.015,
             "taper": 0.8
           }
@@ -190,6 +190,7 @@
         },
         "readout": {
           "size": 0.001,
+          "radius": 1.25,
           "plate": false,
           "tabular": true
         }
