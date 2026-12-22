@@ -136,7 +136,7 @@ class GaugeEditorSectionsTest {
     }
 
     @Test
-    fun `the five curated circular renderers add geometry face and scale after state colours`() {
+    fun `the five curated circular renderers add all six analog sections after state colours`() {
         val expected = listOf(
             GaugeEditorSection.Binding,
             GaugeEditorSection.GaugeResponse,
@@ -146,6 +146,9 @@ class GaugeEditorSectionsTest {
             GaugeEditorSection.Geometry,
             GaugeEditorSection.FaceAndBezel,
             GaugeEditorSection.ScaleAndTicks,
+            GaugeEditorSection.LabelsAndText,
+            GaugeEditorSection.ZonesAndMarkers,
+            GaugeEditorSection.NeedleAndIndicator,
             GaugeEditorSection.Palette,
         )
         for (id in listOf("analog-dial", "tach", "fuel-meter", "arc-sweep", "round")) {
@@ -153,6 +156,12 @@ class GaugeEditorSectionsTest {
             assertEquals("$id must get the curated analog plan", expected, layout.sections)
             assertFalse(layout.showFactoryNotice)
         }
+        assertEquals("Text", GaugeEditorSection.LabelsAndText.chipTitle)
+        assertEquals("Zones", GaugeEditorSection.ZonesAndMarkers.chipTitle)
+        assertEquals("Needle", GaugeEditorSection.NeedleAndIndicator.chipTitle)
+        assertEquals("Labels & text", GaugeEditorSection.LabelsAndText.title)
+        assertEquals("Zones & markers", GaugeEditorSection.ZonesAndMarkers.title)
+        assertEquals("Needle & indicator", GaugeEditorSection.NeedleAndIndicator.title)
     }
 
     @Test
@@ -162,6 +171,9 @@ class GaugeEditorSectionsTest {
             assertFalse("$id must not get Geometry", GaugeEditorSection.Geometry in sections)
             assertFalse("$id must not get Face", GaugeEditorSection.FaceAndBezel in sections)
             assertFalse("$id must not get Scale", GaugeEditorSection.ScaleAndTicks in sections)
+            assertFalse("$id must not get Labels", GaugeEditorSection.LabelsAndText in sections)
+            assertFalse("$id must not get Zones", GaugeEditorSection.ZonesAndMarkers in sections)
+            assertFalse("$id must not get Needle", GaugeEditorSection.NeedleAndIndicator in sections)
         }
         // The explicit curated id `round` is not a family fallback: a custom
         // renderer that merely mentions a circle keeps the old plan.
@@ -183,6 +195,9 @@ class GaugeEditorSectionsTest {
                 GaugeEditorSection.Geometry,
                 GaugeEditorSection.FaceAndBezel,
                 GaugeEditorSection.ScaleAndTicks,
+                GaugeEditorSection.LabelsAndText,
+                GaugeEditorSection.ZonesAndMarkers,
+                GaugeEditorSection.NeedleAndIndicator,
             ),
             transient,
         )
@@ -198,12 +213,24 @@ class GaugeEditorSectionsTest {
                 GaugeEditorSection.Geometry,
                 GaugeEditorSection.FaceAndBezel,
                 GaugeEditorSection.ScaleAndTicks,
+                GaugeEditorSection.LabelsAndText,
+                GaugeEditorSection.ZonesAndMarkers,
+                GaugeEditorSection.NeedleAndIndicator,
             ),
             factory.sections,
         )
         val transientFactory = GaugeEditorSections.forGauge(tach, readOnly = true, transient = true)
         assertFalse(transientFactory.showFactoryNotice)
-        assertTrue(GaugeEditorSection.Geometry in transientFactory.sections)
+        for (section in listOf(
+            GaugeEditorSection.Geometry,
+            GaugeEditorSection.FaceAndBezel,
+            GaugeEditorSection.ScaleAndTicks,
+            GaugeEditorSection.LabelsAndText,
+            GaugeEditorSection.ZonesAndMarkers,
+            GaugeEditorSection.NeedleAndIndicator,
+        )) {
+            assertTrue(section in transientFactory.sections)
+        }
     }
 
     @Test
@@ -225,6 +252,9 @@ class GaugeEditorSectionsTest {
             GaugeEditorSection.Geometry,
             GaugeEditorSection.FaceAndBezel,
             GaugeEditorSection.ScaleAndTicks,
+            GaugeEditorSection.LabelsAndText,
+            GaugeEditorSection.ZonesAndMarkers,
+            GaugeEditorSection.NeedleAndIndicator,
         )) {
             assertEquals(section, GaugeEditorSections.sectionForKey(layout.sections, "header:${section.name}"))
             assertTrue(section.chipTitle.isNotBlank())

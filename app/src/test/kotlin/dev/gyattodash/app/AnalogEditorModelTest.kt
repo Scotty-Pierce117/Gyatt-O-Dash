@@ -640,7 +640,7 @@ class AnalogEditorModelTest {
     }
 
     @Test
-    fun `resetForSection maps only the three new analog sections`() {
+    fun `resetForSection maps only the six analog sections`() {
         assertEquals(
             AnalogEditorActions.resetGeometry().edit(gauge()),
             AnalogEditorActions.resetForSection(GaugeEditorSection.Geometry)!!.edit(gauge()),
@@ -653,9 +653,23 @@ class AnalogEditorModelTest {
             AnalogEditorActions.resetScaleAndTicks().edit(gauge()),
             AnalogEditorActions.resetForSection(GaugeEditorSection.ScaleAndTicks)!!.edit(gauge()),
         )
+        assertEquals(
+            AnalogEditorActions.resetLabelsAndText().edit(gauge()),
+            AnalogEditorActions.resetForSection(GaugeEditorSection.LabelsAndText)!!.edit(gauge()),
+        )
+        assertEquals(
+            AnalogEditorActions.resetZonesAndMarkers().edit(gauge()),
+            AnalogEditorActions.resetForSection(GaugeEditorSection.ZonesAndMarkers)!!.edit(gauge()),
+        )
+        assertEquals(
+            AnalogEditorActions.resetNeedleAndIndicator().edit(gauge()),
+            AnalogEditorActions.resetForSection(GaugeEditorSection.NeedleAndIndicator)!!.edit(gauge()),
+        )
         assertNull(AnalogEditorActions.resetForSection(GaugeEditorSection.Binding))
         assertNull(AnalogEditorActions.resetForSection(GaugeEditorSection.GaugeResponse))
         assertNull(AnalogEditorActions.resetForSection(GaugeEditorSection.Thresholds))
+        assertNull(AnalogEditorActions.resetForSection(GaugeEditorSection.StateColours))
+        assertNull(AnalogEditorActions.resetForSection(GaugeEditorSection.Typography))
         assertNull(AnalogEditorActions.resetForSection(GaugeEditorSection.Palette))
     }
 
@@ -667,6 +681,12 @@ class AnalogEditorModelTest {
         assertEquals("Bezel accent", paletteTokenLabel("bezel_accent"))
         assertEquals("Trim", paletteTokenLabel("trim"))
         assertEquals("Plate", paletteTokenLabel("plate"))
+        assertEquals("Label", paletteTokenLabel("label"))
+        assertEquals("Value", paletteTokenLabel("value"))
+        assertEquals("Normal", paletteTokenLabel("normal"))
+        assertEquals("Needle", paletteTokenLabel("needle"))
+        assertEquals("Hub", paletteTokenLabel("hub"))
+        assertEquals("Glow", paletteTokenLabel("glow"))
         assertEquals("Top left", humanOptionLabel("top_left"))
         assertEquals("Ease out", humanOptionLabel("ease_out"))
         assertEquals("Default", enumOptions(listOf("linear")).first().first)

@@ -865,48 +865,22 @@ internal fun GaugeEditorSurface(
                                                     },
                                                 )
 
-                                                GaugeEditorSection.Geometry -> {
+                                                GaugeEditorSection.Geometry,
+                                                GaugeEditorSection.FaceAndBezel,
+                                                GaugeEditorSection.ScaleAndTicks,
+                                                GaugeEditorSection.LabelsAndText,
+                                                GaugeEditorSection.ZonesAndMarkers,
+                                                GaugeEditorSection.NeedleAndIndicator -> {
                                                     val facts = workingFacts
                                                     if (facts != null) {
-                                                        GeometrySection(
+                                                        AnalogSectionHost(
+                                                            section = section,
                                                             gaugeId = workingGauge.id,
                                                             facts = facts,
-                                                            message = messageFor(GaugeEditorSection.Geometry),
+                                                            message = messageFor(section),
                                                             writesPaused = writesPaused,
                                                             onEdit = { request ->
-                                                                markMessageSection(GaugeEditorSection.Geometry)
-                                                                onAnalogEdit(request)
-                                                            },
-                                                        )
-                                                    }
-                                                }
-
-                                                GaugeEditorSection.FaceAndBezel -> {
-                                                    val facts = workingFacts
-                                                    if (facts != null) {
-                                                        FaceAndBezelSection(
-                                                            gaugeId = workingGauge.id,
-                                                            facts = facts,
-                                                            message = messageFor(GaugeEditorSection.FaceAndBezel),
-                                                            writesPaused = writesPaused,
-                                                            onEdit = { request ->
-                                                                markMessageSection(GaugeEditorSection.FaceAndBezel)
-                                                                onAnalogEdit(request)
-                                                            },
-                                                        )
-                                                    }
-                                                }
-
-                                                GaugeEditorSection.ScaleAndTicks -> {
-                                                    val facts = workingFacts
-                                                    if (facts != null) {
-                                                        ScaleAndTicksSection(
-                                                            gaugeId = workingGauge.id,
-                                                            facts = facts,
-                                                            message = messageFor(GaugeEditorSection.ScaleAndTicks),
-                                                            writesPaused = writesPaused,
-                                                            onEdit = { request ->
-                                                                markMessageSection(GaugeEditorSection.ScaleAndTicks)
+                                                                markMessageSection(section)
                                                                 onAnalogEdit(request)
                                                             },
                                                         )

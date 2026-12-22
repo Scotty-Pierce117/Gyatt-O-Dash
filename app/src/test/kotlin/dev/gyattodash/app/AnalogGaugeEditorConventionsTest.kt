@@ -28,6 +28,14 @@ class AnalogGaugeEditorConventionsTest {
         "AnalogScaleTicksSection.kt",
         "AnalogTicksTrackControls.kt",
         "AnalogBehaviorSections.kt",
+        "AnalogLabelsTextSection.kt",
+        "AnalogTextControls.kt",
+        "AnalogAssetPicker.kt",
+        "AnalogZonesMarkersSection.kt",
+        "AnalogMarkersControls.kt",
+        "AnalogTelltalesControls.kt",
+        "AnalogNeedleIndicatorSection.kt",
+        "AnalogIndicatorControls.kt",
     )
 
     @Test
@@ -70,6 +78,16 @@ class AnalogGaugeEditorConventionsTest {
         assertTrue(source("AnalogFaceBezelSection.kt").contains("AnalogColourControl("))
         assertTrue(source("AnalogFaceEffects.kt").contains("AnalogColourControl("))
         assertTrue(source("AnalogTicksTrackControls.kt").contains("AnalogColourControl("))
+        for (name in listOf(
+            "AnalogLabelsTextSection.kt",
+            "AnalogZonesMarkersSection.kt",
+            "AnalogMarkersControls.kt",
+            "AnalogTelltalesControls.kt",
+            "AnalogNeedleIndicatorSection.kt",
+            "AnalogIndicatorControls.kt",
+        )) {
+            assertTrue("$name should pick colours through the shared dialog wrapper", source(name).contains("AnalogColourControl("))
+        }
     }
 
     @Test
@@ -80,6 +98,19 @@ class AnalogGaugeEditorConventionsTest {
         assertTrue(source("AnalogFaceBezelSection.kt").contains("resetFaceAndBezel()"))
         assertTrue(source("AnalogScaleTicksSection.kt").contains("AnalogResetFooter("))
         assertTrue(source("AnalogScaleTicksSection.kt").contains("resetScaleAndTicks()"))
+        for ((name, reset) in listOf(
+            "AnalogLabelsTextSection.kt" to "resetLabelsAndText()",
+            "AnalogZonesMarkersSection.kt" to "resetZonesAndMarkers()",
+            "AnalogNeedleIndicatorSection.kt" to "resetNeedleAndIndicator()",
+        )) {
+            var text = source(name)
+            // Reset footer may live in a small helper file; the section must reference it.
+            if (!text.contains("AnalogResetFooter(")) {
+                text += source("AnalogTextControls.kt")
+            }
+            assertTrue("$name should reference $reset", source(name).contains(reset))
+            assertTrue("$name should expose Reset section", text.contains("AnalogResetFooter("))
+        }
         val behavior = source("AnalogBehaviorSections.kt")
         assertTrue(behavior.contains("resetValueTransform()"))
         assertTrue(behavior.contains("resetMotionPrimitives()"))
@@ -91,10 +122,19 @@ class AnalogGaugeEditorConventionsTest {
         assertTrue(face.contains("preparePickedImage("))
         assertTrue(face.contains("PickedImage.Refused"))
         assertTrue(face.contains("PickedImage.Prepared"))
+        val picker = source("AnalogAssetPicker.kt")
+        assertTrue(picker.contains("preparePickedImage("))
+        assertTrue(picker.contains("PickedImage.Refused"))
+        assertTrue(picker.contains("PickedImage.Prepared"))
+        assertTrue(source("AnalogTextControls.kt").contains("AnalogImagePickerControl("))
+        assertTrue(source("AnalogNeedleIndicatorSection.kt").contains("AnalogImagePickerControl("))
         for (name in listOf(
             "AnalogGeometrySection.kt",
             "AnalogFaceBezelSection.kt",
             "AnalogScaleTicksSection.kt",
+            "AnalogLabelsTextSection.kt",
+            "AnalogZonesMarkersSection.kt",
+            "AnalogNeedleIndicatorSection.kt",
         )) {
             assertTrue("$name should gate writes on writesPaused", source(name).contains("writesPaused"))
         }
@@ -104,17 +144,24 @@ class AnalogGaugeEditorConventionsTest {
     fun `analog UI files stay small and split so Compose methods remain under DEX limits`() {
         // Each Compose function stays in a small feature file; splitting the
         // section bodies keeps generated method sizes bounded.
-        val files = sectionFiles + "AnalogEditorControls.kt" + "AnalogGaugeEditorModel.kt"
+        val files = sectionFiles + listOf(
+            "AnalogEditorControls.kt",
+            "AnalogGaugeEditorModel.kt",
+            "AnalogSectionHost.kt",
+        )
         for (name in files) {
             val lines = source(name).lines().size
             assertTrue("$name is $lines lines; split it before it nears a giant Compose method", lines <= 700)
         }
-        // The three new section entry points live in separate files (no single
+        // The six analog section entry points live in separate files (no single
         // giant section composable).
         val entryPoints = listOf(
             "AnalogGeometrySection.kt" to "internal fun GeometrySection(",
             "AnalogFaceBezelSection.kt" to "internal fun FaceAndBezelSection(",
             "AnalogScaleTicksSection.kt" to "internal fun ScaleAndTicksSection(",
+            "AnalogLabelsTextSection.kt" to "internal fun LabelsAndTextSection(",
+            "AnalogZonesMarkersSection.kt" to "internal fun ZonesAndMarkersSection(",
+            "AnalogNeedleIndicatorSection.kt" to "internal fun NeedleAndIndicatorSection(",
         )
         for ((name, entry) in entryPoints) {
             assertTrue("$name must define $entry", source(name).contains(entry))

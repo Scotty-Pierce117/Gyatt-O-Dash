@@ -494,6 +494,12 @@ internal fun paletteTokenLabel(token: String): String = when (token) {
     "plate" -> "Plate"
     "bezel" -> "Bezel"
     "bezel_accent" -> "Bezel accent"
+    "label" -> "Label"
+    "value" -> "Value"
+    "normal" -> "Normal"
+    "needle" -> "Needle"
+    "hub" -> "Hub"
+    "glow" -> "Glow"
     else -> humanOptionLabel(token)
 }
 

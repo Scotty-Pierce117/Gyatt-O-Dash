@@ -2,6 +2,8 @@ package dev.gyattodash.app
 
 import dev.gyattodash.decoder.AnalogEdits
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 
 /**
  * One validated analog-editor document edit (issue #201): the same
@@ -61,6 +63,15 @@ internal object AnalogEditorActions {
 
     val DEFAULT_INSET_RING = AnalogEdits.InsetRing(inset = 0.05, width = 0.02)
     val DEFAULT_INNER_RING = AnalogEdits.InnerRing(width = 0.02)
+    val DEFAULT_NEEDLE_TAIL = AnalogEdits.NeedleTail(length = 0.15)
+    const val DEFAULT_BRANDING_X = 0.0
+    const val DEFAULT_BRANDING_Y = 0.0
+    const val DEFAULT_BRANDING_WIDTH = 0.2
+
+    /** The palette tokens the three later analog sections own. */
+    val LABELS_TEXT_PALETTE_TOKENS = listOf("label", "value")
+    val ZONES_MARKERS_PALETTE_TOKENS = listOf("normal")
+    val NEEDLE_INDICATOR_PALETTE_TOKENS = listOf("needle", "hub", "glow")
 
     // -- geometry -------------------------------------------------------------
 
@@ -262,11 +273,196 @@ internal object AnalogEditorActions {
         edit = { AnalogEdits.resetMotionPrimitives(it) },
     )
 
-    /** The reset request for the three new analog editor sections. */
+    // -- labels, text, numbers, branding (Labels & text) ----------------------
+
+    fun multiplier(value: Double?) = AnalogEditRequest(
+        problem = { gauge ->
+            AnalogEdits.behaviorProblem(gauge, AnalogEdits.Behavior(multiplier = value))
+        },
+        edit = { AnalogEdits.withMultiplier(it, value) },
+    )
+
+    fun dataDigits(digits: Int?) = AnalogEditRequest(
+        problem = { AnalogEdits.digitsProblem(digits) },
+        edit = { AnalogEdits.withDataDigits(it, digits) },
+    )
+
+    fun branding(branding: AnalogEdits.Branding) = AnalogEditRequest(
+        problem = { gauge -> AnalogEdits.brandingProblem(gauge, branding) },
+        edit = { AnalogEdits.withBranding(it, branding) },
+    )
+
+    /**
+     * Fills the required branding placement fields with defaults so a partial
+     * imported block can still be edited without refusing every change.
+     */
+    fun brandingForEdit(current: AnalogEdits.Branding): AnalogEdits.Branding = current.copy(
+        x = current.x ?: DEFAULT_BRANDING_X,
+        y = current.y ?: DEFAULT_BRANDING_Y,
+        width = current.width ?: DEFAULT_BRANDING_WIDTH,
+    )
+
+    /**
+     * Picks (or clears) `style.branding.image`. Picking seeds a complete valid
+     * block with default placement, upserts the asset and prunes the replaced
+     * one when unreferenced; clearing removes the whole branding block and
+     * prunes its asset.
+     */
+    fun brandingImage(asset: JsonObject?, current: AnalogEdits.Branding): AnalogEditRequest {
+        if (asset == null) {
+            return AnalogEditRequest(
+                problem = { null },
+                edit = { gauge ->
+                    AnalogEdits.withBranding(
+                        AnalogEdits.withBrandingImage(gauge, null),
+                        AnalogEdits.Branding(),
+                    )
+                },
+            )
+        }
+        val imageId = (asset["id"] as? JsonPrimitive)?.contentOrNull
+            ?.trim()?.takeIf { it.isNotEmpty() }
+            ?: return AnalogEditRequest(problem = { null }, edit = { it })
+        val seed = brandingForEdit(current).copy(image = imageId)
+        val edit: (JsonObject) -> JsonObject = { gauge ->
+            AnalogEdits.withBranding(AnalogEdits.withBrandingImage(gauge, asset), seed)
+        }
+        return AnalogEditRequest(
+            problem = { gauge -> AnalogEdits.brandingProblem(edit(gauge), seed) },
+            edit = edit,
+        )
+    }
+
+    // -- zones, markers, telltales (Zones & markers) ---------------------------
+
+    fun zones(zones: AnalogEdits.Zones) = AnalogEditRequest(
+        problem = { AnalogEdits.zonesProblem(zones) },
+        edit = { AnalogEdits.withZones(it, zones) },
+    )
+
+    fun addMarker(marker: AnalogEdits.Marker) = AnalogEditRequest(
+        problem = { gauge ->
+            AnalogEdits.markersProblem(gauge, AnalogEdits.facts(gauge).markers + marker)
+        },
+        edit = { AnalogEdits.addMarker(it, marker) },
+    )
+
+    fun updateMarker(index: Int, marker: AnalogEdits.Marker) = AnalogEditRequest(
+        problem = { gauge ->
+            val markers = AnalogEdits.facts(gauge).markers.toMutableList()
+            if (index in markers.indices) {
+                markers[index] = marker
+                AnalogEdits.markersProblem(gauge, markers)
+            } else {
+                null
+            }
+        },
+        edit = { AnalogEdits.updateMarker(it, index, marker) },
+    )
+
+    fun removeMarker(index: Int) = AnalogEditRequest(
+        problem = { gauge ->
+            val markers = AnalogEdits.facts(gauge).markers.toMutableList()
+            if (index in markers.indices) {
+                markers.removeAt(index)
+                AnalogEdits.markersProblem(gauge, markers)
+            } else {
+                null
+            }
+        },
+        edit = { AnalogEdits.removeMarker(it, index) },
+    )
+
+    /** A valid fixed marker at the range midpoint (or 50 for an unusable range). */
+    fun defaultMarker(min: Double?, max: Double?): AnalogEdits.Marker {
+        val low = if (min != null && min.isFinite()) min else 0.0
+        val high = if (max != null && max.isFinite() && max > low) max else low + 100.0
+        return AnalogEdits.Marker(value = low + (high - low) / 2.0)
+    }
+
+    fun markerSource(marker: AnalogEdits.Marker): String =
+        if (marker.input != null) "input" else "value"
+
+    fun markerFixedValue(marker: AnalogEdits.Marker, min: Double?, max: Double?): Double =
+        marker.value ?: defaultMarker(min, max).value ?: 0.0
+
+    /** Named inputs a marker may pick, sorted with an out-of-list current kept visible. */
+    fun markerInputOptions(inputs: Set<String>, current: String?): List<String> {
+        val sorted = inputs.sorted()
+        val trimmed = current?.trim()?.takeIf { it.isNotEmpty() }
+        return if (trimmed != null && trimmed !in inputs) sorted + trimmed else sorted
+    }
+
+    /**
+     * Switches a marker between a fixed value and a named input while keeping
+     * exactly one source populated (and preserving its label/style fields).
+     * Switching to input with no available input names leaves the marker alone.
+     */
+    fun markerWithSource(
+        marker: AnalogEdits.Marker,
+        source: String,
+        inputs: Set<String>,
+        min: Double?,
+        max: Double?,
+    ): AnalogEdits.Marker = if (source == "input") {
+        if (inputs.isEmpty()) marker else {
+            val chosen = marker.input?.takeIf { it in inputs } ?: inputs.sorted().first()
+            marker.copy(value = null, input = chosen)
+        }
+    } else {
+        marker.copy(input = null, value = markerFixedValue(marker, min, max))
+    }
+
+    fun telltaleToggles(peakHold: Boolean?, minHold: Boolean?) = AnalogEditRequest(
+        problem = { null },
+        edit = { AnalogEdits.withTelltaleToggles(it, peakHold, minHold) },
+    )
+
+    fun telltales(telltales: AnalogEdits.Telltales) = AnalogEditRequest(
+        problem = { AnalogEdits.telltalesProblem(telltales) },
+        edit = { AnalogEdits.withTelltales(it, telltales) },
+    )
+
+    // -- needle, indicator (Needle & indicator) -------------------------------
+
+    fun needle(needle: AnalogEdits.Needle) = AnalogEditRequest(
+        problem = { gauge -> AnalogEdits.needleProblem(gauge, needle) },
+        edit = { AnalogEdits.withNeedle(it, needle) },
+    )
+
+    fun needleImage(asset: JsonObject?) = AnalogEditRequest(
+        problem = { null },
+        edit = { AnalogEdits.withNeedleImage(it, asset) },
+    )
+
+    fun indicator(indicator: AnalogEdits.Indicator) = AnalogEditRequest(
+        problem = { AnalogEdits.indicatorProblem(indicator) },
+        edit = { AnalogEdits.withIndicator(it, indicator) },
+    )
+
+    fun resetLabelsAndText() = AnalogEditRequest(
+        problem = { null },
+        edit = { AnalogEdits.resetLabelsAndText(it) },
+    )
+
+    fun resetZonesAndMarkers() = AnalogEditRequest(
+        problem = { null },
+        edit = { AnalogEdits.resetZonesAndMarkers(it) },
+    )
+
+    fun resetNeedleAndIndicator() = AnalogEditRequest(
+        problem = { null },
+        edit = { AnalogEdits.resetNeedleAndIndicator(it) },
+    )
+
+    /** The reset request for the six analog editor sections. */
     fun resetForSection(section: GaugeEditorSection): AnalogEditRequest? = when (section) {
         GaugeEditorSection.Geometry -> resetGeometry()
         GaugeEditorSection.FaceAndBezel -> resetFaceAndBezel()
         GaugeEditorSection.ScaleAndTicks -> resetScaleAndTicks()
+        GaugeEditorSection.LabelsAndText -> resetLabelsAndText()
+        GaugeEditorSection.ZonesAndMarkers -> resetZonesAndMarkers()
+        GaugeEditorSection.NeedleAndIndicator -> resetNeedleAndIndicator()
         else -> null
     }
 

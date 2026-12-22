@@ -14,6 +14,9 @@ internal enum class GaugeEditorSection(val title: String, val chipTitle: String 
     Geometry("Geometry"),
     FaceAndBezel("Face & bezel", "Face"),
     ScaleAndTicks("Scale & ticks", "Scale"),
+    LabelsAndText("Labels & text", "Text"),
+    ZonesAndMarkers("Zones & markers", "Zones"),
+    NeedleAndIndicator("Needle & indicator", "Needle"),
     Typography("Typography"),
     LabelTypography("Label typography", "Label"),
     PictogramArt("Pictogram art", "Pictogram"),
@@ -68,8 +71,9 @@ internal sealed interface GaugeEditorListItem {
  * - `digital-readout` adds value typography; `pictogram` adds its per-state
  *   art. Other renderers stay to binding, response, thresholds, group, state
  *   colours and palette. The five curated circular renderer ids also add
- *   Geometry, Face & bezel and Scale & ticks after State colours; custom and
- *   other renderers never get them (explicit id gate).
+ *   Geometry, Face & bezel, Scale & ticks, Labels & text, Zones & markers and
+ *   Needle & indicator after State colours; custom and other renderers never
+ *   get them (explicit id gate).
  * - A transient pre-place copy hides Group and Palette (nothing is stored in
  *   the dashboard yet) and never shows the factory banner.
  * - A factory gauge hides Palette/Reset because its copy forks on first edit.
@@ -112,6 +116,9 @@ internal object GaugeEditorSections {
                     add(GaugeEditorSection.Geometry)
                     add(GaugeEditorSection.FaceAndBezel)
                     add(GaugeEditorSection.ScaleAndTicks)
+                    add(GaugeEditorSection.LabelsAndText)
+                    add(GaugeEditorSection.ZonesAndMarkers)
+                    add(GaugeEditorSection.NeedleAndIndicator)
                 }
             }
             if (gauge.isReadout) add(GaugeEditorSection.Typography)
