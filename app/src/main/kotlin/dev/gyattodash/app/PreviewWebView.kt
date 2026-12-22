@@ -35,6 +35,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.webkit.WebViewAssetLoader
 import java.io.ByteArrayInputStream
+import kotlinx.coroutines.delay
 
 /**
  * The bridge report `preview.js` sends once the page has built its host and
@@ -43,6 +44,13 @@ import java.io.ByteArrayInputStream
  * or reload, then reset to the page's playing state.
  */
 internal const val PREVIEW_CONTROLS_READY_REPORT = "controls: ready"
+
+/**
+ * Quiet period before a changed preview document reloads the mount: rapid
+ * edits (per-keystroke analog field writes) coalesce into one reload instead
+ * of aborting each other's fetch and flickering the preview.
+ */
+internal const val PREVIEW_RELOAD_SETTLE_MS = 150L
 
 /**
  * Sends the opt-in test-signal control commands to the preview page's
@@ -347,9 +355,12 @@ internal fun PreviewGaugeSurface(
         // A changed working document or group override payload reloads the
         // same mount so preview.js fetches the new documents and restarts its
         // sweep; the deferred gate already serves the latest values before the
-        // first load. Taps wait for the reloaded page's controls-ready
+        // first load. Rapid changes wait for the quiet period so only the last
+        // document reloads; taps wait for the reloaded page's controls-ready
         // handshake, which resets the Compose UI to its playing state.
         LaunchedEffect(gaugeJson, previewGroupJson) {
+            if (gaugeJson == loadedGauge && previewGroupJson == loadedGroup) return@LaunchedEffect
+            delay(PREVIEW_RELOAD_SETTLE_MS)
             if (gaugeJson == loadedGauge && previewGroupJson == loadedGroup) return@LaunchedEffect
             loadedGauge = gaugeJson
             loadedGroup = previewGroupJson

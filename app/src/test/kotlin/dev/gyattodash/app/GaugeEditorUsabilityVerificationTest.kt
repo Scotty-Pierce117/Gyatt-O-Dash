@@ -50,9 +50,9 @@ class GaugeEditorUsabilityVerificationTest {
             GaugeEditorSection.Palette,
         )
         val visible = listOf(
-            "header:Typography" to -300,
+            "content:Typography" to -300,
             "content:Typography" to -240,
-            "header:Palette" to 120,
+            "content:Palette" to 120,
             "content:Palette" to 200,
         )
         assertEquals(
@@ -64,9 +64,9 @@ class GaugeEditorUsabilityVerificationTest {
     @Test
     fun `viewport start offset decides which header has crossed the top`() {
         val visible = listOf(
-            "header:Thresholds" to -50,
+            "content:Thresholds" to -50,
             "content:Thresholds" to 10,
-            "header:Group" to -10,
+            "content:Group" to -10,
         )
         // With a negative viewport start (top content padding), Group has not
         // crossed the viewport top yet.
@@ -90,7 +90,7 @@ class GaugeEditorUsabilityVerificationTest {
         // Every section visible and not scrolled (atEnd false because the list
         // cannot scroll back): the section at the viewport top wins.
         val visible = analogSections.mapIndexed { index, section ->
-            "header:${section.name}" to index * 120
+            "content:${section.name}" to index * 120
         }
         assertEquals(
             GaugeEditorSection.Binding,

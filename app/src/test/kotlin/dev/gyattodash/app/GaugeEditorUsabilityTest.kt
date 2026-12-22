@@ -30,9 +30,9 @@ class GaugeEditorUsabilityTest {
         val active = GaugeEditorSections.activeSection(
             sections = analogSections,
             visibleItems = listOf(
-                "header:Thresholds" to 0,
+                "content:Thresholds" to 0,
                 "content:Thresholds" to 120,
-                "header:Group" to 420,
+                "content:Group" to 420,
             ),
         )
         assertEquals(GaugeEditorSection.Thresholds, active)
@@ -43,8 +43,8 @@ class GaugeEditorUsabilityTest {
         val active = GaugeEditorSections.activeSection(
             sections = analogSections,
             visibleItems = listOf(
-                "header:Thresholds" to -24,
-                "header:Group" to 0,
+                "content:Thresholds" to -24,
+                "content:Group" to 0,
                 "content:Group" to 80,
             ),
         )
@@ -56,7 +56,7 @@ class GaugeEditorUsabilityTest {
         // Palette's header cannot reach the top because the list is clamped at
         // the bottom; the tapped/last visible Palette section must win.
         val trailing = listOf(
-            "header:Palette" to 140,
+            "content:Palette" to 140,
             "content:Palette" to 220,
         )
         assertEquals(
@@ -66,9 +66,9 @@ class GaugeEditorUsabilityTest {
         // The preceding Group header may still sit above the viewport top while
         // the clamped end keeps Palette active.
         val precedingAboveTop = listOf(
-            "header:Group" to -24,
+            "content:Group" to -24,
             "content:Group" to 60,
-            "header:Palette" to 140,
+            "content:Palette" to 140,
             "content:Palette" to 220,
         )
         assertEquals(
@@ -89,7 +89,7 @@ class GaugeEditorUsabilityTest {
                 transient,
                 listOf(
                     "factory-notice" to 0,
-                    "header:Group" to 10,
+                    "content:Group" to 10,
                     "content:Palette" to 40,
                 ),
             ),
@@ -98,10 +98,10 @@ class GaugeEditorUsabilityTest {
             GaugeEditorSection.Thresholds,
             GaugeEditorSections.activeSection(
                 transient,
-                listOf("header:Thresholds" to -4, "header:Group" to 20),
+                listOf("content:Thresholds" to -4, "content:Group" to 20),
             ),
         )
-        assertNull(GaugeEditorSections.activeSection(emptyList(), listOf("header:Binding" to 0)))
+        assertNull(GaugeEditorSections.activeSection(emptyList(), listOf("content:Binding" to 0)))
     }
 
     @Test

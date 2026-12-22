@@ -184,6 +184,27 @@ class DesignPreviewLogicTest {
         )
     }
 
+    @Test
+    fun `a reloaded mount clears a stale error from the previous page's aborted fetch`() {
+        // Reloading the preview aborts the old page's fetch; that error can
+        // arrive after the fresh paint cycle starts. The new page's mount
+        // report resets the gate so its first-painted report wins.
+        val stale = FirstPaintGate.onBridgeMessage(
+            FirstPaintGate.initial(),
+            "error: Failed to fetch",
+        )
+        assertEquals("Failed to fetch", stale.error)
+        val remounted = FirstPaintGate.onBridgeMessage(stale, "info: mounted")
+        assertTrue(remounted.showLoading)
+        assertEquals(null, remounted.error)
+        val painted = FirstPaintGate.onBridgeMessage(
+            remounted,
+            FirstPaintGate.FIRST_PAINT_REPORT,
+        )
+        assertTrue(painted.showContent)
+        assertEquals(null, painted.error)
+    }
+
     private fun activeDefinition() = EcuDefinition(
         id = "speeduino-def",
         family = EcuFamily.SPEEDUINO,

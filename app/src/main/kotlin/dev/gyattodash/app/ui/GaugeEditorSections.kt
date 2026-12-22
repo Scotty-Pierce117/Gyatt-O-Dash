@@ -23,14 +23,50 @@ internal enum class GaugeEditorSection(val title: String, val chipTitle: String 
     Palette("Palette"),
 }
 
+/** The gauge editor's two visibility modes (ADR 0012): Basic opens every time; Advanced reveals look and feel. */
+internal enum class GaugeEditorMode { Basic, Advanced }
+
+/** The top-bar action label that flips to [mode]'s opposite (destination action, ADR 0012). */
+internal fun gaugeEditorModeActionLabel(mode: GaugeEditorMode): String = when (mode) {
+    GaugeEditorMode.Basic -> "Advanced"
+    GaugeEditorMode.Advanced -> "Basic"
+}
+
+/**
+ * The section the editor keeps after a mode switch: [current] when it exists
+ * in [next], otherwise the first section (the top of the list).
+ */
+internal fun modeSwitchLandingSection(
+    current: GaugeEditorSection?,
+    next: List<GaugeEditorSection>,
+): GaugeEditorSection? = current?.takeIf { it in next } ?: next.firstOrNull()
+
+/** The sections Basic mode exposes wherever the gauge type has them (ADR 0012). */
+internal val BASIC_CORE_SECTIONS: Set<GaugeEditorSection> = setOf(
+    GaugeEditorSection.Binding,
+    GaugeEditorSection.GaugeResponse,
+    GaugeEditorSection.Thresholds,
+    GaugeEditorSection.Group,
+)
+
 /**
  * The ordered sections and view-only flags for one gauge-editor opening.
- * Pure so the renderer/factory/transient rule set is testable off the device.
+ * Pure so the renderer/factory/transient/mode rule set is testable off-device.
  */
 internal data class GaugeEditorLayout(
     val sections: List<GaugeEditorSection>,
     /** Show the factory read-only banner (first edit forks a copy). */
     val showFactoryNotice: Boolean,
+    /** The mode this layout was built for. */
+    val mode: GaugeEditorMode = GaugeEditorMode.Advanced,
+    /**
+     * True when Basic has no core section for this gauge type (e.g. a label):
+     * no chips or title bar; the body is the one empty-state note plus any
+     * available Palette actions.
+     */
+    val basicEmpty: Boolean = false,
+    /** True when the Palette save/reset actions are available for this gauge. */
+    val paletteActions: Boolean = false,
 )
 
 /**
@@ -49,8 +85,9 @@ internal sealed interface GaugeEditorListItem {
         override val key = "factory-notice"
     }
 
-    data class Header(val section: GaugeEditorSection) : GaugeEditorListItem {
-        override val key get() = "header:${section.name}"
+    /** Basic mode for a gauge type with no core sections: one note, no section chrome. */
+    object BasicEmptyNote : GaugeEditorListItem {
+        override val key = "basic-empty"
     }
 
     data class Content(val section: GaugeEditorSection) : GaugeEditorListItem {
@@ -79,6 +116,11 @@ internal sealed interface GaugeEditorListItem {
  * - A factory gauge hides Palette/Reset because its copy forks on first edit.
  * - Group membership never removes or makes Thresholds read-only: a member
  *   edits its group's thresholds inline in the editor (issue #146).
+ * - Basic mode (ADR 0012) keeps only the core sections ([BASIC_CORE_SECTIONS])
+ *   plus the Palette actions; every look-and-feel section and the advanced
+ *   Binding/Response controls stay in Advanced mode. A gauge type with no core
+ *   section (a label) yields an empty Basic body with the note and Palette
+ *   actions only.
  */
 /**
  * The five curated circular renderers whose preset documents sheathe the
@@ -103,9 +145,10 @@ internal object GaugeEditorSections {
         gauge: GaugeInfo,
         readOnly: Boolean = false,
         transient: Boolean = false,
+        mode: GaugeEditorMode = GaugeEditorMode.Advanced,
     ): GaugeEditorLayout {
         val curatedCircular = isCuratedCircularRenderer(gauge.rendererId)
-        val sections = buildList {
+        val allSections = buildList {
             if (!gauge.isLabel) {
                 add(GaugeEditorSection.Binding)
                 add(GaugeEditorSection.GaugeResponse)
@@ -126,36 +169,71 @@ internal object GaugeEditorSections {
             if (gauge.isPictogram) add(GaugeEditorSection.PictogramArt)
             if (!readOnly && !transient) add(GaugeEditorSection.Palette)
         }
+        val paletteActions = GaugeEditorSection.Palette in allSections
+        val sections = when (mode) {
+            GaugeEditorMode.Advanced -> allSections
+            GaugeEditorMode.Basic -> {
+                val core = allSections.filter { it in BASIC_CORE_SECTIONS }
+                if (core.isEmpty()) {
+                    emptyList()
+                } else {
+                    core + if (paletteActions) listOf(GaugeEditorSection.Palette) else emptyList()
+                }
+            }
+        }
         return GaugeEditorLayout(
             sections = sections,
             showFactoryNotice = readOnly && !transient,
+            mode = mode,
+            basicEmpty = mode == GaugeEditorMode.Basic && sections.isEmpty(),
+            paletteActions = paletteActions,
         )
     }
 
     /**
      * The complete ordered LazyColumn item plan for one gauge-editor opening.
-     * Pure so every variant's item keys can be pinned unique off-device: the
-     * bottom filler is a single trailing entry, never emitted inside the
-     * per-section loop (duplicate Compose keys crash the editor on scroll).
+     * Every section is one scrolling content item; the current section title
+     * is a pinned bar outside the list (never a Compose `stickyHeader`, whose
+     * pinned-header choice picks a focused, pinned item's section and shows
+     * the wrong title after a jump). Pure so every variant's item keys can be
+     * pinned unique off-device: the bottom filler is a single trailing entry,
+     * never emitted inside the per-section loop (duplicate Compose keys crash
+     * the editor on scroll).
      */
     fun listItems(
         sections: List<GaugeEditorSection>,
         hasMissingDocument: Boolean,
         showFactoryNotice: Boolean,
+        basicEmpty: Boolean = false,
     ): List<GaugeEditorListItem> = buildList {
         if (hasMissingDocument) add(GaugeEditorListItem.MissingDocument)
         if (showFactoryNotice) add(GaugeEditorListItem.FactoryNotice)
-        sections.forEach { section ->
-            add(GaugeEditorListItem.Header(section))
-            add(GaugeEditorListItem.Content(section))
-        }
+        if (basicEmpty) add(GaugeEditorListItem.BasicEmptyNote)
+        sections.forEach { section -> add(GaugeEditorListItem.Content(section)) }
         add(GaugeEditorListItem.BottomFiller)
     }
 
     /**
-     * Maps a list item key (`header:<Section>` / `content:<Section>`) back to
-     * the section it belongs to. Unknown keys (e.g. the factory notice) return
-     * null so the caller can keep the nearest/current section highlighted.
+     * The list index of [section]'s scrolling content item, or null when the
+     * section is not shown for this gauge. The jump chips and section menu
+     * scroll to this index; shared with [listItems] so the two cannot drift.
+     */
+    fun itemIndexForSection(
+        sections: List<GaugeEditorSection>,
+        hasMissingDocument: Boolean,
+        showFactoryNotice: Boolean,
+        section: GaugeEditorSection,
+    ): Int? {
+        val position = sections.indexOf(section)
+        if (position < 0) return null
+        val leading = (if (hasMissingDocument) 1 else 0) + (if (showFactoryNotice) 1 else 0)
+        return leading + position
+    }
+
+    /**
+     * Maps a list item key (`content:<Section>`, and legacy `header:<Section>`)
+     * back to the section it belongs to. Unknown keys (e.g. the factory notice)
+     * return null so the caller can keep the nearest/current section highlighted.
      */
     fun sectionForKey(
         sections: List<GaugeEditorSection>,

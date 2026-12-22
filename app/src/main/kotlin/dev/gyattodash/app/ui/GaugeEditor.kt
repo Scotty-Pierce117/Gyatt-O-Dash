@@ -980,7 +980,10 @@ internal fun GroupSection(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 48.dp)
-            .clickable { picking = true }
+            .clickable {
+                focusManager.clearFocus()
+                picking = true
+            }
             .padding(vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -1129,13 +1132,17 @@ internal fun StateColoursSection(
     }
     Spacer(Modifier.height(8.dp))
     var picking by rememberSaveable { mutableStateOf<String?>(null) }
+    val focusManager = LocalFocusManager.current
     for (token in StateColours.TOKENS) {
         val current = group?.stateColours?.get(token) ?: palette[token]
         StateColourRow(
             token = token,
             colour = current,
             enabled = !writesPaused,
-            onClick = { picking = token },
+            onClick = {
+                focusManager.clearFocus()
+                picking = token
+            },
         )
     }
     EditorMessage(text = message)

@@ -66,7 +66,7 @@ class GaugeEditorLivePreviewTest {
     // -- adaptive layout breakpoints ------------------------------------------
 
     @Test
-    fun `portrait pins the preview above the sections with inline AI on a phone`() {
+    fun `portrait pins the preview above the sections and moves the top-bar actions to overflow on a phone`() {
         val layout = gaugeEditorLayoutFor(
             widthDp = 411f,
             heightDp = 800f,
@@ -85,7 +85,10 @@ class GaugeEditorLivePreviewTest {
         assertEquals(GAUGE_EDITOR_SPLIT_PREVIEW_WEIGHT, layout.previewWeight, 0f)
         assertEquals(456f, layout.sectionsAreaHeightDp, 0f)
         assertTrue(layout.sectionsAreaHeightDp >= GAUGE_EDITOR_SECTIONS_MIN_USABLE_HEIGHT_DP)
-        assertFalse(layout.editWithAiInOverflow)
+        assertTrue(
+            "Edit with AI and the Basic/Advanced toggle share the top-bar overflow on a 411 dp phone",
+            layout.editWithAiInOverflow,
+        )
     }
 
     @Test
@@ -478,6 +481,23 @@ class GaugeEditorLivePreviewTest {
         assertFalse(tap.ui.playing)
         assertTrue(previewControlTap(ready, PreviewControlAction.Restart)!!.ui.playing)
         assertFalse(previewControlTap(ready, PreviewControlAction.Step)!!.ui.playing)
+    }
+
+    @Test
+    fun `analog field edits settle before writing`() {
+        // Typed numbers/text wait for a quiet period so one edit writes once
+        // (one undo step, one preview reload) rather than once per keystroke.
+        assertTrue(ANALOG_EDIT_SETTLE_MS in 300L..1200L)
+    }
+
+    @Test
+    fun `preview reloads coalesce rapid document changes behind a short quiet period`() {
+        // Per-keystroke analog edits must not reload the preview WebView once
+        // per keystroke; the settle delay coalesces them into one reload.
+        assertTrue(
+            "preview reload settle should stay short but cover rapid typing",
+            PREVIEW_RELOAD_SETTLE_MS in 100L..500L,
+        )
     }
 
     @Test

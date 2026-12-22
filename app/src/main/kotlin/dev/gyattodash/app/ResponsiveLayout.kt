@@ -284,11 +284,15 @@ internal const val GAUGE_EDITOR_PREVIEW_OUTER_VERTICAL_DP = 8f
 internal const val GAUGE_EDITOR_SPLIT_OUTER_HORIZONTAL_DP = 20f
 internal const val GAUGE_EDITOR_SPLIT_OUTER_VERTICAL_DP = 16f
 
-/** Inline Edit with AI needs this much window width and no larger font scale. */
-internal const val GAUGE_EDITOR_AI_INLINE_MIN_WIDTH_DP = 360f
+/**
+ * Inline Edit with AI and the Basic/Advanced mode action need this much window
+ * width with no larger font scale; below it both move into the top-bar
+ * overflow menu so the gauge title keeps room to read (ADR 0012).
+ */
+internal const val GAUGE_EDITOR_AI_INLINE_MIN_WIDTH_DP = 480f
 internal const val GAUGE_EDITOR_AI_INLINE_MAX_FONT_SCALE = 1.3f
 
-/** Whether Edit with AI must move from the top bar into the overflow menu. */
+/** Whether Edit with AI and the mode toggle must move from the top bar into the overflow menu. */
 internal fun gaugeEditorEditWithAiOverflowFor(widthDp: Float, fontScale: Float): Boolean =
     widthDp < GAUGE_EDITOR_AI_INLINE_MIN_WIDTH_DP ||
         fontScale > GAUGE_EDITOR_AI_INLINE_MAX_FONT_SCALE

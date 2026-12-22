@@ -19,6 +19,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.gyattodash.decoder.AnalogEdits
@@ -163,6 +164,7 @@ private fun FaceImageControl(
     onEdit: (AnalogEditRequest) -> Unit,
 ) {
     val context = LocalContext.current
+    val focusManager = LocalFocusManager.current
     val scope = rememberCoroutineScope()
     var notice by rememberSaveable(gaugeId) { mutableStateOf<String?>(null) }
     var error by rememberSaveable(gaugeId) { mutableStateOf<String?>(null) }
@@ -203,6 +205,7 @@ private fun FaceImageControl(
                 enabled = enabled,
                 onClick = {
                     error = null
+                    focusManager.clearFocus()
                     picker.launch(arrayOf("image/*", "image/svg+xml"))
                 },
             )

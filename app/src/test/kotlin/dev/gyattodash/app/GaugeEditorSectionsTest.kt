@@ -256,19 +256,18 @@ class GaugeEditorSectionsTest {
             GaugeEditorSection.ZonesAndMarkers,
             GaugeEditorSection.NeedleAndIndicator,
         )) {
-            assertEquals(section, GaugeEditorSections.sectionForKey(layout.sections, "header:${section.name}"))
+            assertEquals(section, GaugeEditorSections.sectionForKey(layout.sections, "content:${section.name}"))
             assertTrue(section.chipTitle.isNotBlank())
             assertTrue(section.chipTitle.length <= section.title.length)
         }
         assertEquals(
-            GaugeEditorSection.FaceAndBezel,
+            GaugeEditorSection.Geometry,
             GaugeEditorSections.activeSection(
                 layout.sections,
                 listOf(
-                    "header:Geometry" to -20,
+                    "content:Geometry" to -20,
                     "sample:content" to 0,
-                    "content:Geometry" to 20,
-                    "header:FaceAndBezel" to 0,
+                    "content:FaceAndBezel" to 20,
                 ),
             ),
         )
@@ -287,10 +286,6 @@ class GaugeEditorSectionsTest {
         for (section in sections) {
             assertEquals(
                 section,
-                GaugeEditorSections.sectionForKey(sections, "header:${section.name}"),
-            )
-            assertEquals(
-                section,
                 GaugeEditorSections.sectionForKey(sections, "content:${section.name}"),
             )
         }
@@ -302,11 +297,11 @@ class GaugeEditorSectionsTest {
     @Test
     fun `a hidden section key is ignored so the chip stays on a visible section`() {
         val transient = GaugeEditorSections.forGauge(analog, transient = true).sections
-        assertNull(GaugeEditorSections.sectionForKey(transient, "header:Group"))
+        assertNull(GaugeEditorSections.sectionForKey(transient, "content:Group"))
         assertNull(GaugeEditorSections.sectionForKey(transient, "content:Palette"))
         assertEquals(
             GaugeEditorSection.Thresholds,
-            GaugeEditorSections.sectionForKey(transient, "header:Thresholds"),
+            GaugeEditorSections.sectionForKey(transient, "content:Thresholds"),
         )
     }
 
@@ -330,8 +325,13 @@ class GaugeEditorSectionsTest {
             assertEquals(1, keys.count { it == "bottom-filler" })
             assertEquals(GaugeEditorListItem.BottomFiller, items.last())
             assertEquals(
-                (if (missing) 1 else 0) + (if (factory) 1 else 0) + sections.size * 2 + 1,
+                (if (missing) 1 else 0) + (if (factory) 1 else 0) + sections.size + 1,
                 items.size,
+            )
+            assertEquals(
+                "only content items scroll; the current-section title bar is pinned outside the list",
+                sections,
+                items.filterIsInstance<GaugeEditorListItem.Content>().map { it.section },
             )
         }
 
@@ -344,13 +344,182 @@ class GaugeEditorSectionsTest {
             listOf(
                 "missing-document",
                 "factory-notice",
-                "header:Binding",
                 "content:Binding",
-                "header:Palette",
                 "content:Palette",
                 "bottom-filler",
             ),
             ordered.map { it.key },
         )
+    }
+
+    @Test
+    fun `section jump indices point at each section's content item in the list plan`() {
+        val variants = listOf(
+            Triple(GaugeEditorSections.forGauge(analog).sections, true, false),
+            Triple(GaugeEditorSections.forGauge(analog).sections, false, false),
+            Triple(GaugeEditorSections.forGauge(readout, readOnly = true).sections, false, true),
+            Triple(GaugeEditorSections.forGauge(label, transient = true).sections, true, false),
+        )
+        for ((sections, missing, factory) in variants) {
+            val items = GaugeEditorSections.listItems(sections, missing, factory)
+            for (section in sections) {
+                val index = GaugeEditorSections.itemIndexForSection(
+                    sections = sections,
+                    hasMissingDocument = missing,
+                    showFactoryNotice = factory,
+                    section = section,
+                )
+                assertEquals(section, (items[requireNotNull(index)] as GaugeEditorListItem.Content).section)
+            }
+            val hidden = GaugeEditorSection.entries.first { it !in sections }
+            assertNull(
+                GaugeEditorSections.itemIndexForSection(
+                    sections = sections,
+                    hasMissingDocument = missing,
+                    showFactoryNotice = factory,
+                    section = hidden,
+                ),
+            )
+        }
+    }
+
+    @Test
+    fun `current section title bar is pinned outside the lazy list instead of compose sticky headers`() {
+        // Compose 1.7.5's stickyHeader chooses its header from the first
+        // composed item, which includes a focused, pinned item scrolled out of
+        // view; after a chip jump the wrong section title stays pinned. The
+        // editor therefore pins its own title bar from activeSection.
+        val surface = java.io.File(
+            System.getProperty("user.dir"),
+            "src/main/kotlin/dev/gyattodash/app/ui/GaugeEditorSurface.kt",
+        )
+        assertTrue("missing GaugeEditorSurface.kt", surface.isFile)
+        val source = surface.readText()
+        assertFalse("never return to Compose stickyHeader", source.contains("stickyHeader("))
+        assertTrue(source.contains("GaugeEditorSectionHeader("))
+        assertTrue(source.contains("title = activeSection?.title"))
+    }
+
+    // -- Basic / Advanced modes (ADR 0012) ------------------------------------
+
+    @Test
+    fun `basic mode shows core sections plus palette and hides every look-and-feel section`() {
+        val tach = gauge("tach")
+        val basic = GaugeEditorSections.forGauge(tach, mode = GaugeEditorMode.Basic)
+        assertEquals(
+            listOf(
+                GaugeEditorSection.Binding,
+                GaugeEditorSection.GaugeResponse,
+                GaugeEditorSection.Thresholds,
+                GaugeEditorSection.Group,
+                GaugeEditorSection.Palette,
+            ),
+            basic.sections,
+        )
+        assertEquals(GaugeEditorMode.Basic, basic.mode)
+        assertFalse(basic.basicEmpty)
+        assertTrue(basic.paletteActions)
+        val readoutBasic = GaugeEditorSections.forGauge(readout, mode = GaugeEditorMode.Basic).sections
+        assertFalse(GaugeEditorSection.Typography in readoutBasic)
+        val pictogramBasic = GaugeEditorSections.forGauge(pictogram, mode = GaugeEditorMode.Basic).sections
+        assertFalse(GaugeEditorSection.PictogramArt in pictogramBasic)
+        assertEquals(basic.sections, pictogramBasic)
+    }
+
+    @Test
+    fun `advanced mode keeps the full section set`() {
+        val tach = gauge("tach")
+        val advanced = GaugeEditorSections.forGauge(tach, mode = GaugeEditorMode.Advanced)
+        assertEquals(GaugeEditorSections.forGauge(tach).sections, advanced.sections)
+        assertTrue(GaugeEditorSection.Geometry in advanced.sections)
+        assertTrue(GaugeEditorSection.FaceAndBezel in advanced.sections)
+        assertTrue(GaugeEditorSection.ScaleAndTicks in advanced.sections)
+        assertTrue(GaugeEditorSection.LabelsAndText in advanced.sections)
+        assertTrue(GaugeEditorSection.ZonesAndMarkers in advanced.sections)
+        assertTrue(GaugeEditorSection.NeedleAndIndicator in advanced.sections)
+        assertFalse(advanced.basicEmpty)
+    }
+
+    @Test
+    fun `basic mode transient and factory variants keep their existing hidden sections`() {
+        val transient = GaugeEditorSections.forGauge(analog, transient = true, mode = GaugeEditorMode.Basic)
+        assertEquals(
+            listOf(
+                GaugeEditorSection.Binding,
+                GaugeEditorSection.GaugeResponse,
+                GaugeEditorSection.Thresholds,
+            ),
+            transient.sections,
+        )
+        assertFalse(transient.paletteActions)
+        val factory = GaugeEditorSections.forGauge(analog, readOnly = true, mode = GaugeEditorMode.Basic)
+        assertEquals(
+            listOf(
+                GaugeEditorSection.Binding,
+                GaugeEditorSection.GaugeResponse,
+                GaugeEditorSection.Thresholds,
+                GaugeEditorSection.Group,
+            ),
+            factory.sections,
+        )
+        assertTrue(factory.showFactoryNotice)
+        assertFalse(factory.paletteActions)
+    }
+
+    @Test
+    fun `a label has an empty basic body with the note and palette actions only`() {
+        val basic = GaugeEditorSections.forGauge(label, mode = GaugeEditorMode.Basic)
+        assertTrue(basic.sections.isEmpty())
+        assertTrue(basic.basicEmpty)
+        assertTrue(basic.paletteActions)
+        val items = GaugeEditorSections.listItems(
+            sections = basic.sections,
+            hasMissingDocument = false,
+            showFactoryNotice = basic.showFactoryNotice,
+            basicEmpty = basic.basicEmpty,
+        )
+        assertEquals(
+            listOf("basic-empty", "bottom-filler"),
+            items.map { it.key },
+        )
+        val advanced = GaugeEditorSections.forGauge(label, mode = GaugeEditorMode.Advanced)
+        assertEquals(
+            listOf(GaugeEditorSection.LabelTypography, GaugeEditorSection.Palette),
+            advanced.sections,
+        )
+        assertFalse(advanced.basicEmpty)
+    }
+
+    @Test
+    fun `a transient or factory label in basic has the empty note and no palette actions`() {
+        for (layout in listOf(
+            GaugeEditorSections.forGauge(label, transient = true, mode = GaugeEditorMode.Basic),
+            GaugeEditorSections.forGauge(label, readOnly = true, mode = GaugeEditorMode.Basic),
+        )) {
+            assertTrue(layout.basicEmpty)
+            assertFalse(layout.paletteActions)
+            assertTrue(layout.sections.isEmpty())
+        }
+    }
+
+    @Test
+    fun `mode action label names the destination mode`() {
+        assertEquals("Advanced", gaugeEditorModeActionLabel(GaugeEditorMode.Basic))
+        assertEquals("Basic", gaugeEditorModeActionLabel(GaugeEditorMode.Advanced))
+    }
+
+    @Test
+    fun `mode switch keeps a surviving section and otherwise lands on top`() {
+        val basic = GaugeEditorSections.forGauge(gauge("tach"), mode = GaugeEditorMode.Basic).sections
+        assertEquals(
+            GaugeEditorSection.Thresholds,
+            modeSwitchLandingSection(GaugeEditorSection.Thresholds, basic),
+        )
+        assertEquals(
+            GaugeEditorSection.Binding,
+            modeSwitchLandingSection(GaugeEditorSection.Geometry, basic),
+        )
+        assertNull(modeSwitchLandingSection(GaugeEditorSection.Binding, emptyList()))
+        assertNull(modeSwitchLandingSection(null, emptyList()))
     }
 }

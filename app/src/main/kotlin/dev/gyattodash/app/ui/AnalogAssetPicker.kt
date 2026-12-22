@@ -16,6 +16,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.style.TextOverflow
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
@@ -37,6 +38,7 @@ internal fun AnalogImagePickerControl(
     onPick: (JsonObject?) -> Unit,
 ) {
     val context = LocalContext.current
+    val focusManager = LocalFocusManager.current
     val scope = rememberCoroutineScope()
     val key = "$gaugeId/$stateKey/image"
     var notice by rememberSaveable(key) { mutableStateOf<String?>(null) }
@@ -73,6 +75,7 @@ internal fun AnalogImagePickerControl(
                 enabled = enabled,
                 onClick = {
                     error = null
+                    focusManager.clearFocus()
                     picker.launch(arrayOf("image/*", "image/svg+xml"))
                 },
             )

@@ -5,8 +5,9 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -28,6 +29,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -66,8 +68,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -79,6 +83,7 @@ import dev.gyattodash.decoder.GaugeEdits
 import dev.gyattodash.decoder.GaugeLibrary
 import dev.gyattodash.decoder.GroupEdits
 import dev.gyattodash.decoder.Thresholds
+import kotlin.math.abs
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
@@ -97,7 +102,12 @@ import kotlinx.serialization.json.jsonObject
  * the dialog's dismiss request (discarding any pending AI draft before exit).
  *
  * The top bar carries Back, the gauge title, **Edit with AI** (kept inline
- * when it fits, otherwise an overflow menu item with the same label) and Done.
+ * when it fits, otherwise an overflow menu item with the same label), the
+ * **Advanced mode** / **Basic mode** toggle (labelled with the destination
+ * mode, sharing the overflow when it cannot fit) and Done. The editor always
+ * opens in **Basic mode** (ADR 0012): only the core sections show and the
+ * advanced Binding/Response controls stay hidden; switching to Advanced
+ * reveals the full section set and keeps a surviving section or lands on top.
  * A persistent live preview pane renders the one effective working gauge
  * document - placement channel override, placement Gauge response preset
  * override, group thresholds/fade and per-placement state colours folded in
@@ -120,7 +130,7 @@ import kotlinx.serialization.json.jsonObject
  * palette transient draft), Discard drops it, top-bar Done commits then exits,
  * and Back discards then exits without applying.
  */
-@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun GaugeEditorSurface(
     gauge: GaugeInfo,
@@ -256,14 +266,19 @@ internal fun GaugeEditorSurface(
     } else {
         preset
     }
-    val layout = remember(workingGauge, readOnly, transient) {
+    // Every opening starts in Basic mode (ADR 0012); the choice lives for this
+    // editor visit only and is never persisted.
+    var mode by rememberSaveable { mutableStateOf(GaugeEditorMode.Basic) }
+    val layout = remember(workingGauge, readOnly, transient, mode) {
         GaugeEditorSections.forGauge(
             gauge = workingGauge,
             readOnly = readOnly,
             transient = transient,
+            mode = mode,
         )
     }
     val context = LocalContext.current
+    val focusManager = LocalFocusManager.current
     val authoringLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult(),
     ) { result ->
@@ -307,6 +322,7 @@ internal fun GaugeEditorSurface(
         return error
     }
     fun discardAndExit() {
+        focusManager.clearFocus()
         when (pendingExitPlan(pending, done = false)) {
             is PendingExitPlan.DiscardThenExit -> clearPending()
             PendingExitPlan.ExitImmediately -> Unit
@@ -315,6 +331,7 @@ internal fun GaugeEditorSurface(
         onDismiss()
     }
     fun commitAndExit() {
+        focusManager.clearFocus()
         when (pendingExitPlan(pending, done = true)) {
             PendingExitPlan.ExitImmediately -> onDismiss()
             is PendingExitPlan.DiscardThenExit -> {
@@ -332,7 +349,16 @@ internal fun GaugeEditorSurface(
     val chipListState = rememberLazyListState()
     val scope = rememberCoroutineScope()
     val sectionState = rememberSaveableStateHolder()
-    val leadingItems = (if (layout.showFactoryNotice) 1 else 0) + (if (workingFacts == null) 1 else 0)
+    val hasMissingDocument = workingFacts == null
+    fun jumpToSection(section: GaugeEditorSection) {
+        val target = GaugeEditorSections.itemIndexForSection(
+            sections = layout.sections,
+            hasMissingDocument = hasMissingDocument,
+            showFactoryNotice = layout.showFactoryNotice,
+            section = section,
+        ) ?: return
+        scope.launch { listState.animateScrollToItem(target) }
+    }
     val activeSection by remember(layout.sections, listState) {
         derivedStateOf {
             GaugeEditorSections.activeSection(
@@ -341,6 +367,32 @@ internal fun GaugeEditorSurface(
                 viewportStartOffset = listState.layoutInfo.viewportStartOffset,
                 atEnd = !listState.canScrollForward && listState.canScrollBackward,
             ) ?: layout.sections.firstOrNull()
+        }
+    }
+    // Mode switches keep the current section when the new mode still shows
+    // it, otherwise the list lands on the top item (ADR 0012).
+    var landOnTop by remember { mutableStateOf(false) }
+    fun toggleMode() {
+        focusManager.clearFocus()
+        val next = if (mode == GaugeEditorMode.Basic) {
+            GaugeEditorMode.Advanced
+        } else {
+            GaugeEditorMode.Basic
+        }
+        val nextSections = GaugeEditorSections.forGauge(
+            gauge = workingGauge,
+            readOnly = readOnly,
+            transient = transient,
+            mode = next,
+        ).sections
+        val landing = modeSwitchLandingSection(activeSection, nextSections)
+        mode = next
+        landOnTop = landing != activeSection
+    }
+    LaunchedEffect(mode, layout.sections) {
+        if (landOnTop) {
+            listState.scrollToItem(0)
+            landOnTop = false
         }
     }
     var minText by rememberSaveable(workingFacts) { mutableStateOf(numberText(workingFacts?.min)) }
@@ -367,6 +419,20 @@ internal fun GaugeEditorSurface(
     var paletteNameOpen by rememberSaveable { mutableStateOf(false) }
     var resetConfirm by rememberSaveable { mutableStateOf(false) }
     var sectionMenuOpen by remember { mutableStateOf(false) }
+    fun openPaletteSave() {
+        // Drop editing focus before a dialog opens so dismissing it never
+        // restores focus to an off-screen field and scrolls the list back.
+        focusManager.clearFocus()
+        if (paletteOrigin != null) {
+            paletteChoice = true
+        } else {
+            paletteNameOpen = true
+        }
+    }
+    fun openResetConfirm() {
+        focusManager.clearFocus()
+        resetConfirm = true
+    }
 
     fun apply() {
         val min = EditTransform.parse(minText)
@@ -487,15 +553,12 @@ internal fun GaugeEditorSurface(
                             expanded = sectionMenuOpen,
                             onDismissRequest = { sectionMenuOpen = false },
                         ) {
-                            layout.sections.forEachIndexed { index, section ->
+                            layout.sections.forEach { section ->
                                 DropdownMenuItem(
                                     text = { Text(section.title) },
                                     onClick = {
                                         sectionMenuOpen = false
-                                        val headerIndex = leadingItems + index * 2
-                                        scope.launch {
-                                            listState.animateScrollToItem(headerIndex)
-                                        }
+                                        jumpToSection(section)
                                     },
                                     modifier = Modifier.heightIn(min = 48.dp),
                                 )
@@ -537,7 +600,7 @@ internal fun GaugeEditorSurface(
                 )
             }
             val chipsAndSections: @Composable (Modifier) -> Unit = { paneModifier ->
-                Column(modifier = paneModifier) {
+                Column(modifier = paneModifier.verticalDragScrollsList(listState)) {
                     if (!sectionNavInPreview &&
                         navMode == SectionNavMode.Chips &&
                         layout.sections.isNotEmpty()
@@ -569,16 +632,11 @@ internal fun GaugeEditorSurface(
                                 contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                layout.sections.forEachIndexed { index, section ->
+                                layout.sections.forEach { section ->
                                     item(key = "chip:${section.name}") {
                                         FilterChip(
                                             selected = activeSection == section,
-                                            onClick = {
-                                                val headerIndex = leadingItems + index * 2
-                                                scope.launch {
-                                                    listState.animateScrollToItem(headerIndex)
-                                                }
-                                            },
+                                            onClick = { jumpToSection(section) },
                                             label = { Text(section.chipTitle) },
                                         )
                                     }
@@ -600,10 +658,23 @@ internal fun GaugeEditorSurface(
                         }
                     }
                     HorizontalDivider()
+                    if (layout.sections.isNotEmpty()) {
+                        // The pinned current-section title bar lives outside the
+                        // LazyColumn: Compose's stickyHeader mis-selects the header
+                        // from a focused, pinned item and shows a stale title after
+                        // section jumps; activeSection drives this bar directly.
+                        GaugeEditorSectionHeader(
+                            title = activeSection?.title
+                                ?: layout.sections.firstOrNull()?.title
+                                ?: "Sections",
+                            active = true,
+                        )
+                    }
                     val listPlan = GaugeEditorSections.listItems(
                         sections = layout.sections,
-                        hasMissingDocument = workingFacts == null,
+                        hasMissingDocument = hasMissingDocument,
                         showFactoryNotice = layout.showFactoryNotice,
+                        basicEmpty = layout.basicEmpty,
                     )
                     LazyColumn(
                         state = listState,
@@ -622,10 +693,16 @@ internal fun GaugeEditorSurface(
                                     FactoryGaugeNotice()
                                 }
 
-                                is GaugeEditorListItem.Header -> stickyHeader(key = entry.key) {
-                                    GaugeEditorSectionHeader(
-                                        title = entry.section.title,
-                                        active = activeSection == entry.section,
+                                GaugeEditorListItem.BasicEmptyNote -> item(key = entry.key) {
+                                    BasicEmptyBody(
+                                        paletteActions = layout.paletteActions,
+                                        paletteOrigin = paletteOrigin,
+                                        paletteMessage = paletteMessage,
+                                        paletteEnabled = !writesPaused && workingFacts != null,
+                                        canReset = canReset,
+                                        resetEnabled = !writesPaused,
+                                        onRequestSave = ::openPaletteSave,
+                                        onReset = ::openResetConfirm,
                                     )
                                 }
 
@@ -644,6 +721,7 @@ internal fun GaugeEditorSurface(
                                                         onClick = {
                                                             if (!writesPaused) {
                                                                 markMessageSection(GaugeEditorSection.Binding)
+                                                                focusManager.clearFocus()
                                                                 onPickChannel()
                                                             }
                                                         },
@@ -748,16 +826,19 @@ internal fun GaugeEditorSurface(
                                                             }
                                                         }
 
-                                                        BindingValueTransformControls(
-                                                            gaugeId = workingGauge.id,
-                                                            behavior = workingFacts.analog.behavior,
-                                                            enabled = !writesPaused,
-                                                            onInvalid = { localError = it },
-                                                            onEdit = { request ->
-                                                                markMessageSection(GaugeEditorSection.Binding)
-                                                                onAnalogEdit(request)
-                                                            },
-                                                        )
+                                                        // Value transform is an Advanced control (ADR 0012).
+                                                        if (mode == GaugeEditorMode.Advanced) {
+                                                            BindingValueTransformControls(
+                                                                gaugeId = workingGauge.id,
+                                                                behavior = workingFacts.analog.behavior,
+                                                                enabled = !writesPaused,
+                                                                onInvalid = { localError = it },
+                                                                onEdit = { request ->
+                                                                    markMessageSection(GaugeEditorSection.Binding)
+                                                                    onAnalogEdit(request)
+                                                                },
+                                                            )
+                                                        }
 
                                                         EditorMessage(
                                                             text = localError ?: messageFor(GaugeEditorSection.Binding),
@@ -799,17 +880,20 @@ internal fun GaugeEditorSurface(
                                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                         )
                                                     }
-                                                    workingFacts?.let { facts ->
-                                                        GaugeResponsePrimitivesControls(
-                                                            gaugeId = workingGauge.id,
-                                                            motion = facts.analog.motion,
-                                                            enabled = !writesPaused,
-                                                            onInvalid = { responseLocalError = it },
-                                                            onEdit = { request ->
-                                                                markMessageSection(GaugeEditorSection.GaugeResponse)
-                                                                onAnalogEdit(request)
-                                                            },
-                                                        )
+                                                    // Motion primitives are Advanced controls (ADR 0012).
+                                                    if (mode == GaugeEditorMode.Advanced) {
+                                                        workingFacts?.let { facts ->
+                                                            GaugeResponsePrimitivesControls(
+                                                                gaugeId = workingGauge.id,
+                                                                motion = facts.analog.motion,
+                                                                enabled = !writesPaused,
+                                                                onInvalid = { responseLocalError = it },
+                                                                onEdit = { request ->
+                                                                    markMessageSection(GaugeEditorSection.GaugeResponse)
+                                                                    onAnalogEdit(request)
+                                                                },
+                                                            )
+                                                        }
                                                     }
                                                     EditorMessage(
                                                         text = responseLocalError ?: messageFor(GaugeEditorSection.GaugeResponse),
@@ -918,43 +1002,15 @@ internal fun GaugeEditorSurface(
                                                 )
 
                                                 GaugeEditorSection.Palette -> {
-                                                    CaptionWithInfo(
-                                                        text = "Saves this tuned gauge to Your gauges.",
-                                                        title = "Save to palette",
-                                                        detail = "Stores thresholds, art, typography and " +
-                                                            "colours as a palette entry, ready to add to " +
-                                                            "any dashboard.",
+                                                    PaletteActions(
+                                                        paletteOrigin = paletteOrigin,
+                                                        paletteMessage = paletteMessage,
+                                                        paletteEnabled = !writesPaused && workingFacts != null,
+                                                        canReset = canReset,
+                                                        resetEnabled = !writesPaused,
+                                                        onSave = ::openPaletteSave,
+                                                        onReset = ::openResetConfirm,
                                                     )
-                                                    Spacer(Modifier.height(4.dp))
-                                                    Button(
-                                                        onClick = {
-                                                            if (paletteOrigin != null) {
-                                                                paletteChoice = true
-                                                            } else {
-                                                                paletteNameOpen = true
-                                                            }
-                                                        },
-                                                        enabled = !writesPaused && workingFacts != null,
-                                                        modifier = Modifier.heightIn(min = 48.dp),
-                                                    ) { Text("Save to palette") }
-                                                    paletteMessage?.let {
-                                                        Spacer(Modifier.height(4.dp))
-                                                        Text(
-                                                            it,
-                                                            style = MaterialTheme.typography.bodySmall,
-                                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                        )
-                                                    }
-                                                    if (canReset) {
-                                                        Spacer(Modifier.height(12.dp))
-                                                        TextButton(
-                                                            onClick = { resetConfirm = true },
-                                                            enabled = !writesPaused,
-                                                            modifier = Modifier.heightIn(min = 48.dp),
-                                                        ) {
-                                                            Text("Reset this placement to the Baseline")
-                                                        }
-                                                    }
                                                 }
                                             }
                                         }
@@ -983,6 +1039,8 @@ internal fun GaugeEditorSurface(
                     compact = compactChrome,
                     editWithAiInOverflow = editorLayout.editWithAiInOverflow,
                     editWithAiEnabled = effectiveDocument != null,
+                    mode = mode,
+                    onToggleMode = { toggleMode() },
                     onBack = { discardAndExit() },
                     onEditWithAi = { launchEditWithAi() },
                     onDone = { commitAndExit() },
@@ -1132,6 +1190,127 @@ internal fun GaugeEditorSurface(
     }
 }
 
+/**
+ * Lets a vertical drag that starts on a pinned strip (chips row, section
+ * title bar) scroll the section list below it. Horizontal drags stay with the
+ * chip strip, taps stay with its chips, and drags a child already consumed
+ * (the list itself, a scrollable control group) are left alone.
+ */
+private fun Modifier.verticalDragScrollsList(state: LazyListState): Modifier =
+    pointerInput(state) {
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false)
+            val pointerId = down.id
+            var totalY = 0f
+            var totalX = 0f
+            var dragging = false
+            while (true) {
+                val event = awaitPointerEvent(PointerEventPass.Main)
+                val change = event.changes.firstOrNull { it.id == pointerId } ?: break
+                if (!change.pressed) break
+                val delta = change.positionChange()
+                if (!dragging) {
+                    if (change.isConsumed) break
+                    totalY += delta.y
+                    totalX += delta.x
+                    if (abs(totalY) > viewConfiguration.touchSlop && abs(totalY) > abs(totalX)) {
+                        dragging = true
+                        state.dispatchRawDelta(-totalY)
+                        change.consume()
+                    }
+                } else {
+                    state.dispatchRawDelta(-delta.y)
+                    change.consume()
+                }
+            }
+        }
+    }
+
+@Composable
+private fun PaletteActions(
+    paletteOrigin: GaugeLibrary.Entry?,
+    paletteMessage: String?,
+    paletteEnabled: Boolean,
+    canReset: Boolean,
+    resetEnabled: Boolean,
+    onSave: () -> Unit,
+    onReset: () -> Unit,
+) {
+    CaptionWithInfo(
+        text = "Saves this tuned gauge to Your gauges.",
+        title = "Save to palette",
+        detail = "Stores thresholds, art, typography and " +
+            "colours as a palette entry, ready to add to " +
+            "any dashboard.",
+    )
+    Spacer(Modifier.height(4.dp))
+    Button(
+        onClick = onSave,
+        enabled = paletteEnabled,
+        modifier = Modifier.heightIn(min = 48.dp),
+    ) { Text("Save to palette") }
+    paletteMessage?.let {
+        Spacer(Modifier.height(4.dp))
+        Text(
+            it,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+    if (canReset) {
+        Spacer(Modifier.height(12.dp))
+        TextButton(
+            onClick = onReset,
+            enabled = resetEnabled,
+            modifier = Modifier.heightIn(min = 48.dp),
+        ) {
+            Text("Reset this placement to the Baseline")
+        }
+    }
+}
+
+/**
+ * Basic mode for a gauge type with no core sections (a label): one concise
+ * note and the Palette actions when available, with no section chips or title
+ * bar (ADR 0012).
+ */
+@Composable
+private fun BasicEmptyBody(
+    paletteActions: Boolean,
+    paletteOrigin: GaugeLibrary.Entry?,
+    paletteMessage: String?,
+    paletteEnabled: Boolean,
+    canReset: Boolean,
+    resetEnabled: Boolean,
+    onRequestSave: () -> Unit,
+    onReset: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp)
+            .padding(top = 12.dp, bottom = 20.dp),
+    ) {
+        Text(
+            "No basic settings for this gauge. Look and feel is in Advanced.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        if (paletteActions) {
+            Spacer(Modifier.height(16.dp))
+            PaletteActions(
+                paletteOrigin = paletteOrigin,
+                paletteMessage = paletteMessage,
+                paletteEnabled = paletteEnabled,
+                canReset = canReset,
+                resetEnabled = resetEnabled,
+                onSave = onRequestSave,
+                onReset = onReset,
+            )
+        }
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun GaugeEditorTopBar(
@@ -1143,6 +1322,8 @@ private fun GaugeEditorTopBar(
     compact: Boolean,
     editWithAiInOverflow: Boolean,
     editWithAiEnabled: Boolean,
+    mode: GaugeEditorMode,
+    onToggleMode: () -> Unit,
     onBack: () -> Unit,
     onEditWithAi: () -> Unit,
     onDone: () -> Unit,
@@ -1203,7 +1384,6 @@ private fun GaugeEditorTopBar(
             Box {
                 IconButton(
                     onClick = { overflowOpen = true },
-                    enabled = editWithAiEnabled,
                     modifier = Modifier.size(48.dp),
                 ) {
                     Icon(
@@ -1230,6 +1410,14 @@ private fun GaugeEditorTopBar(
                             onEditWithAi()
                         },
                     )
+                    DropdownMenuItem(
+                        text = { Text(gaugeEditorModeActionLabel(mode)) },
+                        modifier = Modifier.heightIn(min = 48.dp),
+                        onClick = {
+                            overflowOpen = false
+                            onToggleMode()
+                        },
+                    )
                 }
             }
         } else {
@@ -1245,6 +1433,12 @@ private fun GaugeEditorTopBar(
                 )
                 Spacer(Modifier.width(4.dp))
                 Text("Edit with AI")
+            }
+            TextButton(
+                onClick = onToggleMode,
+                modifier = Modifier.heightIn(min = 48.dp),
+            ) {
+                Text(gaugeEditorModeActionLabel(mode))
             }
         }
         TextButton(

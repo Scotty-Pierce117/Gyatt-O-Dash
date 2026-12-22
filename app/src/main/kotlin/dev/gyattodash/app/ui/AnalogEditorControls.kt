@@ -39,15 +39,20 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
@@ -55,9 +60,17 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.gyattodash.app.ui.InfoHint
 import dev.gyattodash.decoder.StateColours
+import kotlinx.coroutines.delay
 
 /** The minimum touch target for every analog editor control. */
 internal const val ANALOG_TOUCH_TARGET_DP = 48
+
+/**
+ * Quiet period after the last valid keystroke before a typed analog field
+ * writes its value: one document write (one undo step, one preview reload)
+ * per edit instead of one per character.
+ */
+internal const val ANALOG_EDIT_SETTLE_MS = 500L
 
 /** A local field draft that preserves in-progress text while valid writes refresh facts. */
 internal class AnalogDraft(
@@ -102,6 +115,56 @@ internal fun rememberAnalogTextDraft(stateKey: String, external: String?): Analo
     return AnalogDraft(text) { value -> text = value }
 }
 
+/**
+ * Buffers valid in-progress typed edits until the quiet period elapses; focus
+ * loss, IME completion or leaving composition flushes immediately so no value
+ * is lost when the user navigates or closes the editor.
+ */
+private class AnalogEditSettler(
+    private val submitEdit: (AnalogEditRequest) -> Unit,
+    private val cancelEdit: () -> Unit,
+    private val flushEdit: () -> Unit,
+) {
+    fun submit(request: AnalogEditRequest) = submitEdit(request)
+
+    fun cancel() = cancelEdit()
+
+    fun flush() = flushEdit()
+}
+
+@Composable
+private fun rememberAnalogEditSettler(
+    onEdit: (AnalogEditRequest) -> Unit,
+): AnalogEditSettler {
+    var pending by remember { mutableStateOf<AnalogEditRequest?>(null) }
+    val latestOnEdit = rememberUpdatedState(onEdit)
+    val settler = remember {
+        AnalogEditSettler(
+            submitEdit = { pending = it },
+            cancelEdit = { pending = null },
+            flushEdit = {
+                val request = pending
+                if (request != null) {
+                    pending = null
+                    latestOnEdit.value(request)
+                }
+            },
+        )
+    }
+    LaunchedEffect(pending) {
+        val request = pending ?: return@LaunchedEffect
+        delay(ANALOG_EDIT_SETTLE_MS)
+        if (pending === request) {
+            pending = null
+            latestOnEdit.value(request)
+        }
+    }
+    DisposableEffect(settler) {
+        onDispose { settler.flush() }
+    }
+    return settler
+}
+
 /** A numeric override field: blank clears the override; invalid text writes nothing. */
 @Composable
 internal fun AnalogNumberField(
@@ -119,23 +182,30 @@ internal fun AnalogNumberField(
     keyboardType: KeyboardType = KeyboardType.Decimal,
 ) {
     val draft = rememberAnalogNumberDraft(stateKey, external)
+    val settler = rememberAnalogEditSettler(onEdit)
     NumericField(
         value = draft.text,
         onValueChange = { newText ->
             draft.onChange(newText)
             if (enabled) {
                 when (val parsed = parseOptionalNumberDraft(newText)) {
-                    is AnalogDraftParse.Invalid ->
+                    is AnalogDraftParse.Invalid -> {
+                        settler.cancel()
                         onInvalid("$label must be a number (comma or dot), or blank for default.")
+                    }
                     is AnalogDraftParse.Ok -> {
                         onInvalid(null)
-                        if (parsed.value != external) onEdit(request(parsed.value))
+                        if (parsed.value != external) {
+                            settler.submit(request(parsed.value))
+                        } else {
+                            settler.cancel()
+                        }
                     }
                 }
             }
         },
         label = label,
-        modifier = modifier,
+        modifier = modifier.onFocusChanged { if (!it.isFocused) settler.flush() },
         supportingText = supportingText,
         placeholder = placeholder,
         allowNegative = allowNegative,
@@ -159,23 +229,30 @@ internal fun AnalogIntField(
     placeholder: String? = null,
 ) {
     val draft = rememberAnalogIntDraft(stateKey, external)
+    val settler = rememberAnalogEditSettler(onEdit)
     NumericField(
         value = draft.text,
         onValueChange = { newText ->
             draft.onChange(newText)
             if (enabled) {
                 when (val parsed = parseOptionalIntDraft(newText)) {
-                    is AnalogDraftParse.Invalid ->
+                    is AnalogDraftParse.Invalid -> {
+                        settler.cancel()
                         onInvalid("$label must be a whole number, or blank for default.")
+                    }
                     is AnalogDraftParse.Ok -> {
                         onInvalid(null)
-                        if (parsed.value != external) onEdit(request(parsed.value))
+                        if (parsed.value != external) {
+                            settler.submit(request(parsed.value))
+                        } else {
+                            settler.cancel()
+                        }
                     }
                 }
             }
         },
         label = label,
-        modifier = modifier,
+        modifier = modifier.onFocusChanged { if (!it.isFocused) settler.flush() },
         supportingText = supportingText,
         placeholder = placeholder,
         keyboardType = KeyboardType.Number,
@@ -197,27 +274,35 @@ internal fun AnalogRequiredNumberField(
     supportingText: String? = null,
 ) {
     val draft = rememberAnalogNumberDraft(stateKey, external)
+    val settler = rememberAnalogEditSettler(onEdit)
     NumericField(
         value = draft.text,
         onValueChange = { newText ->
             draft.onChange(newText)
             if (enabled) {
                 when (val parsed = parseOptionalNumberDraft(newText)) {
-                    is AnalogDraftParse.Invalid ->
+                    is AnalogDraftParse.Invalid -> {
+                        settler.cancel()
                         onInvalid("$label must be a number (comma or dot).")
+                    }
                     is AnalogDraftParse.Ok -> {
                         if (parsed.value == null) {
+                            settler.cancel()
                             onInvalid("$label is required.")
                         } else {
                             onInvalid(null)
-                            if (parsed.value != external) onEdit(request(parsed.value))
+                            if (parsed.value != external) {
+                                settler.submit(request(parsed.value))
+                            } else {
+                                settler.cancel()
+                            }
                         }
                     }
                 }
             }
         },
         label = label,
-        modifier = modifier,
+        modifier = modifier.onFocusChanged { if (!it.isFocused) settler.flush() },
         supportingText = supportingText,
         enabled = enabled,
     )
@@ -238,6 +323,7 @@ internal fun AnalogTextOverrideField(
     supportingText: String? = null,
 ) {
     val draft = rememberAnalogTextDraft(stateKey, external)
+    val settler = rememberAnalogEditSettler(onEdit)
     androidx.compose.material3.OutlinedTextField(
         value = draft.text,
         onValueChange = { newText ->
@@ -245,10 +331,14 @@ internal fun AnalogTextOverrideField(
             if (enabled) {
                 onInvalid(null)
                 val value = newText.trim().ifEmpty { null }
-                if (value != external) onEdit(request(value))
+                if (value != external) {
+                    settler.submit(request(value))
+                } else {
+                    settler.cancel()
+                }
             }
         },
-        modifier = modifier,
+        modifier = modifier.onFocusChanged { if (!it.isFocused) settler.flush() },
         enabled = enabled,
         singleLine = true,
         label = { Text(label) },
@@ -402,6 +492,7 @@ internal fun AnalogColourControl(
     detail: String? = null,
 ) {
     var open by rememberSaveable(label) { mutableStateOf(false) }
+    val focusManager = LocalFocusManager.current
     val swatchColour by animateColorAsState(
         targetValue = parseColour(colour) ?: MaterialTheme.colorScheme.surfaceVariant,
         animationSpec = tween(durationMillis = 200),
@@ -412,7 +503,10 @@ internal fun AnalogColourControl(
         modifier = modifier
             .fillMaxWidth()
             .heightIn(min = ANALOG_TOUCH_TARGET_DP.dp)
-            .clickable(enabled = enabled) { open = true }
+            .clickable(enabled = enabled) {
+                focusManager.clearFocus()
+                open = true
+            }
             .semantics { contentDescription = "$label: $valueLabel" }
             .padding(vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,

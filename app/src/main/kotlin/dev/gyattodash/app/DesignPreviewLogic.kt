@@ -232,6 +232,13 @@ object FirstPaintGate {
      */
     fun onBridgeMessage(state: FirstPaintState, message: String): FirstPaintState {
         val text = message.trim()
+        if (text == "info: mounted") {
+            // A document mount starts a fresh paint cycle: forgetting a stale
+            // error (an aborted fetch from the page a reload just replaced)
+            // lets the new page's first-painted report win. A painted page
+            // with no error keeps its state (ordinary later mounts are no-ops).
+            return if (state.error == null) state else initial()
+        }
         if (text.startsWith("error:")) {
             val error = text.removePrefix("error:").trim().ifEmpty { "Preview failed." }
             return state.copy(error = error)
