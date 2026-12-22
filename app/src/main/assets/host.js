@@ -33,7 +33,11 @@
  *     downward swipe,
  *   - `GyattHost.setSafeInset(top)` pushes the top system inset in CSS pixels
  *     (issue #67): a swipe originating inside that Android-owned region never
- *     opens app chrome; a canvas-origin swipe behaves as before.
+ *     opens app chrome; a canvas-origin swipe behaves as before,
+ *   - `GyattHost.clearValues()` drops retained ECU values on link loss and
+ *     `GyattHost.setDataStale(stale)` drives the engine's stale contract on
+ *     every host (including hosts rebuilt later); `GyattHost.resetTelltales()`
+ *     clears every live host's volatile peak/min telltales.
  *
  * Everything under `window.GyattHost` is the seam #9 uses to push channel values
  * instead of the test signal.
@@ -69,6 +73,7 @@
     deviceValues: {},         // lowercased channel name -> number (phone sensors)
     mode: 'test',
     testSignal: false,        // user toggle; off at start, ignored while Live
+    dataStale: false,         // link/watchdog stale flag pushed into every GaugeHost
     aspect: DEFAULT_ASPECT,   // the page frame's width / height (ADR 0005)
     aspectPinned: false,      // Kotlin pushed the entry's decoded frame aspect
     editMode: false,
@@ -738,55 +743,44 @@
       // gauge's document would never rebuild the instance that names it
       // (issue #65).
       if (!gauge) return 'absent';
-      var data = gauge.data;
-      if (!data) return 'present';
-      // Everything a host is constructed from on the gauge side: the scale and
-      // units (the static layer), the standalone thresholds and their zone
-      // hysteresis/fade (the state layer), the base state palette the colour
-      // pickers write, and the readout's typography (style.readout) with the
-      // digit count the readout formats with (data.digits). A push that moves
-      // any of them must rebuild.
-      var motion = gauge.motion && gauge.motion.elements && gauge.motion.elements.zone;
-      var palette = gauge.style && gauge.style.palette;
-      var readout = gauge.style && gauge.style.readout;
-      var label = gauge.style && gauge.style.label;
-      var pictogram = gauge.style && gauge.style.pictogram;
-      var lamp = gauge.style && gauge.style.lamp;
-      var images = gauge.assets && gauge.assets.images;
+      // Every gauge-document fact the engine resolves in the constructor is a
+      // rebuild fact: renderer, data (range, units, thresholds, gain/offset,
+      // scale, multiplier, telltale holds, inputs, on_when), motion (presets,
+      // primitives, refresh_hz, startup_sweep, zone jitter/fade), the whole
+      // style tree (palette, geometry, surround, scale, labels, zones,
+      // markers, telltales, indicators, branding, stale, range, effects) and
+      // embedded image assets. A push that moves any of them must rebuild.
       return JSON.stringify([
         'present',
-        data.range || null,
-        data.units == null ? '' : data.units,
-        data.low_crit == null ? null : data.low_crit,
-        data.low_warn == null ? null : data.low_warn,
-        data.warn == null ? null : data.warn,
-        data.crit == null ? null : data.crit,
-        data.digits == null ? null : data.digits,
-        motion && motion.jitter != null ? motion.jitter : null,
-        motion && motion.fade_ms != null ? motion.fade_ms : null,
-        palette ? [
-          palette.warn == null ? null : palette.warn,
-          palette.crit == null ? null : palette.crit,
-          palette.low_warn == null ? null : palette.low_warn,
-          palette.low_crit == null ? null : palette.low_crit,
-        ] : null,
-        readout ? JSON.stringify(readout) : null,
-        label ? JSON.stringify(label) : null,
-        pictogram ? JSON.stringify(pictogram) : null,
-        lamp ? JSON.stringify(lamp) : null,
-        images ? JSON.stringify(images) : null,
+        gauge.name == null ? '' : gauge.name,
+        gauge.renderer || null,
+        gauge.data || null,
+        gauge.motion || null,
+        gauge.style || null,
+        gauge.assets ? (gauge.assets.images || null) : null,
       ]);
     }
-    var out = [['groups', dash && dash.groups ? JSON.stringify(dash.groups) : '']];
+    function itemFacts(item) {
+      // Placement facts are every instance field except geometry and draw
+      // order, which are applied in place without reconstructing hosts:
+      // channel/motion/style overrides, state_style, group membership.
+      var out = {};
+      Object.keys(item || {}).sort().forEach(function (key) {
+        if (key === 'layout' || key === 'z') return;
+        out[key] = item[key];
+      });
+      return JSON.stringify(out);
+    }
+    var out = [
+      ['groups', dash && dash.groups ? JSON.stringify(dash.groups) : ''],
+      ['defaults', dash && dash.defaults ? JSON.stringify(dash.defaults) : ''],
+    ];
     pages.forEach(function (page) {
       (page && page.items || []).forEach(function (item) {
         out.push([
           page.id,
           item.gauge_ref,
-          typeof item.channel_override === 'string' ? item.channel_override : '',
-          item.motion_overrides ? JSON.stringify(item.motion_overrides) : '',
-          item.state_style ? JSON.stringify(item.state_style) : '',
-          typeof item.group === 'string' ? item.group : '',
+          itemFacts(item),
           gaugeFacts(item.gauge_ref),
         ]);
       });
@@ -1262,6 +1256,7 @@
           pageId: page.id,
           gaugeRef: item.gauge_ref,
           z: z,
+          lastRenderAt: 0,
         };
 
         if (!gauge) {
@@ -1298,6 +1293,9 @@
               return c;
             },
           });
+          if (state.dataStale && typeof host.setDataStale === 'function') {
+            host.setDataStale(true);
+          }
           entry.host = host;
           items.push(entry);
         } catch (e) {
@@ -1338,6 +1336,19 @@
     return nowMs - lastMs >= 1000 / fps - 1;
   }
 
+  /**
+   * Per-gauge draw-rate gate under the global frame cap. A gauge whose
+   * resolved `motion.refresh_hz` is set draws at most that many times a second;
+   * unset/invalid follows every frame the global cap lets through.
+   */
+  function gaugeFrameDue(entry, nowMs) {
+    var hz = entry.host && entry.host.refreshHz;
+    if (typeof hz !== 'number' || !isFinite(hz) || hz <= 0) return true;
+    if (!entry.lastRenderAt) return true;
+    if (nowMs <= entry.lastRenderAt) return true;
+    return nowMs - entry.lastRenderAt >= 1000 / hz - 1;
+  }
+
   function frame(now) {
     if (!frameGate(now, state.lastFrameAt, state.frameRate)) {
       window.requestAnimationFrame(frame);
@@ -1351,6 +1362,8 @@
     var page = state.pages[state.page];
     if (page) {
       page.items.forEach(function (entry) {
+        if (!gaugeFrameDue(entry, now)) return;
+        entry.lastRenderAt = now;
         try { entry.host.render(state.clock); } catch (e) { report('error', 'render: ' + e.message); }
       });
       if (!state.firstPainted) {
@@ -1597,6 +1610,44 @@
           state.values[String(k).toLowerCase()] = values[k];
         });
       }
+    },
+    /** Drop retained ECU values (link loss / disconnect) so none look live. */
+    clearValues: function () {
+      state.values = {};
+    },
+    /**
+     * Link/watchdog stale flag pushed into every GaugeHost (and applied to
+     * hosts built later). While stale, motion freezes, lamps fail safe off,
+     * thresholds/peak/min do not advance and the gauge draws its stale look;
+     * false resumes live treatment from the frozen state.
+     */
+    setDataStale: function (stale) {
+      var next = !!stale;
+      state.dataStale = next;
+      state.pages.forEach(function (page) {
+        page.items.forEach(function (entry) {
+          if (entry.host && typeof entry.host.setDataStale === 'function') {
+            entry.host.setDataStale(next);
+          }
+        });
+      });
+      return next;
+    },
+    /**
+     * Reset every live host's volatile peak/min telltales. Returns the number
+     * of hosts cleared; the markers re-seed from the next live sample.
+     */
+    resetTelltales: function () {
+      var count = 0;
+      state.pages.forEach(function (page) {
+        page.items.forEach(function (entry) {
+          if (entry.host && typeof entry.host.resetTelltales === 'function') {
+            entry.host.resetTelltales();
+            count += 1;
+          }
+        });
+      });
+      return count;
     },
     /**
      * Device-sensor channels (compass bearing, G-meter). Kept apart from the

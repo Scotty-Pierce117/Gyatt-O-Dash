@@ -670,6 +670,23 @@ fun DashboardScreen(
         view.evaluateJavascript("window.GyattHost && GyattHost.setMode('$mode')", null)
     }
 
+    // Retained ECU values must not look live after link loss/disconnect:
+    // drop them outside Live and drive the engine's stale contract from the
+    // link/watchdog state, resuming on Live (and clearing stale for the test
+    // sweep or parked dashboard).
+    val valuePolicy = liveValuePolicy(linkState, testSignalOn)
+    LaunchedEffect(valuePolicy, surfaceReady, webViewRef.value) {
+        val view = webViewRef.value ?: return@LaunchedEffect
+        if (!surfaceReady) return@LaunchedEffect
+        if (valuePolicy.clearValues) {
+            view.evaluateJavascript("window.GyattHost && GyattHost.clearValues()", null)
+        }
+        view.evaluateJavascript(
+            "window.GyattHost && GyattHost.setDataStale(${valuePolicy.stale})",
+            null,
+        )
+    }
+
     // Settings are live: the poll target reaches the running link on its next
     // cycle, and the frame cap reaches the rAF loop, without a reconnect.
     LaunchedEffect(settings.pollHz) {
@@ -1078,6 +1095,13 @@ fun DashboardScreen(
             },
             onAspect = { aspectOpen = true },
             onToggleTestSignal = { testSignalOn = !testSignalOn },
+            showResetTelltales = resetTelltalesAvailable(editMode, preview != null),
+            onResetTelltales = {
+                webViewRef.value?.evaluateJavascript(
+                    "window.GyattHost && GyattHost.resetTelltales()",
+                    null,
+                )
+            },
             onEdit = { enterEdit() },
             onSettings = { session = session.copy(settingsOpen = true) },
             onConnect = {
@@ -2672,6 +2696,8 @@ private fun BoxScope.DashboardChromeHost(
     onOrientation: () -> Unit,
     onAspect: () -> Unit,
     onToggleTestSignal: () -> Unit,
+    showResetTelltales: Boolean,
+    onResetTelltales: () -> Unit,
     onEdit: () -> Unit,
     onSettings: () -> Unit,
     onConnect: () -> Unit,
@@ -2720,6 +2746,8 @@ private fun BoxScope.DashboardChromeHost(
             onOrientation = onOrientation,
             onAspect = onAspect,
             onToggleTestSignal = onToggleTestSignal,
+            showResetTelltales = showResetTelltales,
+            onResetTelltales = onResetTelltales,
             onEdit = onEdit,
             onSettings = onSettings,
             onConnect = onConnect,

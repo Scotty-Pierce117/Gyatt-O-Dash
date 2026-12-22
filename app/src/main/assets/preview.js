@@ -62,6 +62,7 @@
     plan: null,
     clock: 0,
     startedAt: 0,
+    lastRenderAt: 0,
     ready: false,
     sized: false,
     sizeReported: false,
@@ -418,9 +419,19 @@
     state.clock = state.controls.signalClock;
   }
 
+  /** Per-gauge draw-rate gate: `motion.refresh_hz` sets the preview cap too. */
+  function previewFrameDue(nowMs) {
+    var hz = state.host && state.host.refreshHz;
+    if (typeof hz !== 'number' || !isFinite(hz) || hz <= 0) return true;
+    if (!state.lastRenderAt) return true;
+    if (nowMs <= state.lastRenderAt) return true;
+    return nowMs - state.lastRenderAt >= 1000 / hz - 1;
+  }
+
   function frame(now) {
     advanceClock(now);
-    if (state.host) {
+    if (state.host && previewFrameDue(now)) {
+      state.lastRenderAt = now;
       var renderTime = state.controls ? state.controls.renderClock : state.clock;
       try {
         state.host.render(renderTime);

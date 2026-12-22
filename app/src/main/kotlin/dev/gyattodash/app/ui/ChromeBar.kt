@@ -113,6 +113,8 @@ internal fun ChromeBar(
     onOrientation: () -> Unit,
     onAspect: () -> Unit,
     onToggleTestSignal: () -> Unit,
+    showResetTelltales: Boolean = true,
+    onResetTelltales: () -> Unit = {},
     onEdit: () -> Unit,
     onSettings: () -> Unit,
     onConnect: () -> Unit,
@@ -251,6 +253,8 @@ internal fun ChromeBar(
                 onOrientation = onOrientation,
                 onAspect = onAspect,
                 onToggleTestSignal = onToggleTestSignal,
+                showResetTelltales = showResetTelltales,
+                onResetTelltales = onResetTelltales,
                 onSettings = onSettings,
                 onConnect = onConnect,
                 onBluetooth = onBluetooth,
@@ -284,6 +288,8 @@ private fun MoreSheetContent(
     onOrientation: () -> Unit,
     onAspect: () -> Unit,
     onToggleTestSignal: () -> Unit,
+    showResetTelltales: Boolean,
+    onResetTelltales: () -> Unit,
     onSettings: () -> Unit,
     onConnect: () -> Unit,
     onBluetooth: () -> Unit,
@@ -370,6 +376,16 @@ private fun MoreSheetContent(
             icon = { Icon(Icons.Filled.PlayArrow, contentDescription = null) },
             onCheckedChange = { onToggleTestSignal() },
         )
+        if (showResetTelltales) {
+            MoreActionRow(
+                title = RESET_TELLTALES_TITLE,
+                supporting = RESET_TELLTALES_SUPPORT,
+                icon = {
+                    Icon(painterResource(R.drawable.ic_reset), contentDescription = null)
+                },
+                onClick = navigate(onResetTelltales),
+            )
+        }
         MoreActionRow(
             title = frameAspectRowTitle(layoutOrientation),
             supporting = frameAspectRowSupport(

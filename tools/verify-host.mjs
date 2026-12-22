@@ -274,6 +274,10 @@ async function loadHost(bundle, options = {}) {
     constructor(options) {
       this.options = options;
       this.gauge = options.gauge;
+      this.refreshHz = options.gauge?.motion?.refresh_hz ??
+        options.instance?.motion_overrides?.refresh_hz ?? null;
+      this.stale = false;
+      this.telltaleResets = 0;
       hosts.push(this);
       // The first paint follows host construction: the static layer is drawn
       // through `resize`, and its ops are recorded here in order.
@@ -285,6 +289,14 @@ async function loadHost(bundle, options = {}) {
     render() {
       // The frame gate is asserted by counting these against a fake clock.
       events.push({ type: 'render', id: this.gauge?.id });
+    }
+    setDataStale(stale) {
+      this.stale = !!stale;
+      events.push({ type: 'stale', id: this.gauge?.id, stale: this.stale });
+    }
+    resetTelltales() {
+      this.telltaleResets += 1;
+      events.push({ type: 'reset-telltales', id: this.gauge?.id });
     }
     dispose() {}
     invalidateStatic() {
@@ -450,6 +462,7 @@ async function loadPreview(gauge, options = {}) {
     constructor(options) {
       this.options = options;
       this.gauge = options.gauge;
+      this.refreshHz = options.gauge?.motion?.refresh_hz ?? null;
       hosts.push(this);
       events.push({ type: 'host', id: this.gauge?.id });
     }
@@ -2203,9 +2216,26 @@ async function verifyStoreAuthoredGroup() {
 
 // --- label & pictogram (issue #64 / #44) ------------------------------------
 
-/** A canvas that records embedded-image draws and the alpha each was drawn at. */
+/**
+ * A canvas that records embedded-image draws and the alpha each was drawn at,
+ * plus the text, paint styles, shadows and fill/stroke calls the circular
+ * renderers emit. Existing pins only read `draws`; the analog pins read the
+ * rest to prove a token reached the canvas.
+ */
 function makeImageCanvas() {
-  const canvas = { width: 0, height: 0, draws: [] };
+  const canvas = {
+    width: 0,
+    height: 0,
+    draws: [],
+    texts: [],
+    strokeTexts: [],
+    fills: [],
+    strokes: [],
+    fonts: [],
+    shadowBlurs: [],
+    alphaSets: [],
+    arcs: [],
+  };
   let alpha = 1;
   const alphas = [];
   const ctx = new Proxy(
@@ -2225,10 +2255,59 @@ function makeImageCanvas() {
             return 5;
           };
         }
+        if (prop === 'fillText') {
+          return (text, x, y) => {
+            canvas.texts.push({
+              text: String(text),
+              x,
+              y,
+              alpha,
+              fillStyle: target.fillStyle,
+            });
+            return 3;
+          };
+        }
+        if (prop === 'strokeText') {
+          return (text, x, y) => {
+            canvas.strokeTexts.push({
+              text: String(text),
+              x,
+              y,
+              alpha,
+              strokeStyle: target.strokeStyle,
+            });
+            return 3;
+          };
+        }
+        if (prop === 'arc') {
+          return (...args) => {
+            canvas.arcs.push(args.map((value) => Number(value)));
+            return args.length;
+          };
+        }
+        if (prop === 'fill') {
+          return (...args) => {
+            canvas.fills.push({ fillStyle: target.fillStyle, alpha });
+            return args.length;
+          };
+        }
+        if (prop === 'stroke') {
+          return (...args) => {
+            canvas.strokes.push({ strokeStyle: target.strokeStyle, alpha });
+            return args.length;
+          };
+        }
         return (...args) => args.length;
       },
       set(target, prop, value) {
-        if (prop === 'globalAlpha') alpha = Number(value);
+        if (prop === 'globalAlpha') {
+          alpha = Number(value);
+          canvas.alphaSets.push(alpha);
+        }
+        if (prop === 'font') canvas.fonts.push(String(value));
+        if (prop === 'shadowBlur') {
+          canvas.shadowBlurs.push({ blur: Number(value), colour: target.shadowColor });
+        }
         target[prop] = value;
         return true;
       },
@@ -2252,6 +2331,7 @@ function drawnAssetIds(canvas, gauge) {
 
 function makeRealHost(gauge, { values = {}, valueProvider, groups, instance, pageId } = {}) {
   const canvas = makeImageCanvas();
+  const statics = [];
   const host = new GaugeCore.GaugeHost({
     canvas,
     gauge,
@@ -2264,14 +2344,15 @@ function makeRealHost(gauge, { values = {}, valueProvider, groups, instance, pag
     channelSource: { getValue: (name) => values[String(name)] },
     createSandboxRunner,
     createStaticCanvas: (w, h) => {
-      const c = makeCanvas();
+      const c = makeImageCanvas();
       c.width = w;
       c.height = h;
+      statics.push(c);
       return c;
     },
   });
   host.resize(160, 160, 1);
-  return { host, canvas };
+  return { host, canvas, statics };
 }
 
 /** Drives the five threshold states and returns the art drawn for each. */
@@ -3221,6 +3302,880 @@ async function verifyThumbnailPose(bundle) {
   return { id: displayHost.gauge.id, value: firstValue, range: [range.min, range.max] };
 }
 
+// --- analog document facts, host runtime, stale and telltales (#200) ---------
+
+/**
+ * Every new analog document fact is a host-construction fact: a gauge push
+ * that moves any field must rebuild the GaugeHost, carry the new document, and
+ * an unchanged push must not. Placement style_overrides and dashboard defaults
+ * are cascade layers the engine resolves in the constructor too.
+ */
+async function verifyAnalogBindingFacts(bundle) {
+  const gaugeById = Object.fromEntries((bundle.gauges ?? []).map((g) => [g.id, g]));
+  let item = null;
+  for (const page of bundle.dash?.pages ?? []) {
+    for (const entry of page.items ?? []) {
+      const gauge = gaugeById[entry.gauge_ref];
+      if (gauge?.data?.range && gauge.renderer) {
+        item = entry;
+        break;
+      }
+    }
+    if (item) break;
+  }
+  if (!item) throw new Error('fixture has no placed gauge for the analog fact pin');
+  const base = JSON.parse(JSON.stringify(gaugeById[item.gauge_ref]));
+  const edit = (mutate) => {
+    const next = JSON.parse(JSON.stringify(base));
+    next.style = next.style ?? {};
+    next.motion = next.motion ?? {};
+    next.assets = next.assets ?? {};
+    mutate(next);
+    return next;
+  };
+  const style = (key, value) => edit((g) => { g.style[key] = value; });
+  const mergeStyle = (key, value) => edit((g) => {
+    g.style[key] = { ...(g.style[key] ?? {}), ...value };
+  });
+  const palette = (key, value = '#123456') => edit((g) => {
+    g.style.palette = { ...(g.style.palette ?? {}), [key]: value };
+  });
+
+  const cases = [
+    ['name', edit((g) => { g.name = 'Renamed analog'; })],
+    ['renderer', edit((g) => { g.renderer = { id: 'round' }; })],
+    ['data.value_scale', edit((g) => { g.data.value_scale = 2; })],
+    ['data.value_offset', edit((g) => { g.data.value_offset = 10; })],
+    ['data.multiplier', edit((g) => { g.data.multiplier = 0.5; })],
+    ['data.min_hold', edit((g) => { g.data.min_hold = true; })],
+    ['data.peak_hold', edit((g) => { g.data.peak_hold = true; })],
+    ['data.scale', edit((g) => { g.data.scale = { type: 'linear' }; })],
+    ['data.on_when', edit((g) => { g.data.on_when = { op: 'gt', value: 10 }; })],
+    ['data.digits', edit((g) => { g.data.digits = 2; })],
+    ['motion.refresh_hz', edit((g) => { g.motion.refresh_hz = 12; })],
+    ['motion.startup_sweep', edit((g) => { g.motion.startup_sweep = { duration_ms: 800, easing: 'linear' }; })],
+    ['motion.tau_ms', edit((g) => { g.motion.tau_ms = 90; })],
+    ['motion.max_slew', edit((g) => { g.motion.max_slew = 2; })],
+    ['motion.deadband', edit((g) => { g.motion.deadband = 0.02; })],
+    ['style.dial.shape', mergeStyle('dial', { shape: 'square' })],
+    ['style.dial.face_deg', mergeStyle('dial', { face_deg: 180 })],
+    ['style.dial.start_deg', mergeStyle('dial', { start_deg: 120 })],
+    ['style.dial.sweep_deg', mergeStyle('dial', { sweep_deg: 180 })],
+    ['style.dial.counter_clockwise', mergeStyle('dial', { counter_clockwise: true })],
+    ['style.dial.center_x', mergeStyle('dial', { center_x: 0.1 })],
+    ['style.dial.center_y', mergeStyle('dial', { center_y: -0.1 })],
+    ['style.dial.margin', mergeStyle('dial', { margin: 0.05 })],
+    ['style.face.material', mergeStyle('face', { material: 'matte' })],
+    ['style.face.radius', mergeStyle('face', { radius: 0.2 })],
+    ['style.face.inset', mergeStyle('face', { inset: 0.05 })],
+    ['style.face.image', mergeStyle('face', { image: 'pin-img' })],
+    ['style.face.image_fit', mergeStyle('face', { image_fit: 'cover' })],
+    ['style.face.image_align', mergeStyle('face', { image_align: 'top_left' })],
+    ['style.face.inset_rings', mergeStyle('face', { inset_rings: [{ inset: 0.1, width: 0.02 }] })],
+    ['style.bezel.style', mergeStyle('bezel', { style: 'double' })],
+    ['style.bezel.width', mergeStyle('bezel', { width: 0.08 })],
+    ['style.bezel.highlight', mergeStyle('bezel', { highlight: false })],
+    ['style.bezel.profile', mergeStyle('bezel', { profile: 'rounded' })],
+    ['style.bezel.finish', mergeStyle('bezel', { finish: 'brushed' })],
+    ['style.bezel.inner_ring', mergeStyle('bezel', { inner_ring: { width: 0.02 } })],
+    ['style.ticks.major', mergeStyle('ticks', { major: 11 })],
+    ['style.ticks.major_step', mergeStyle('ticks', { major_step: 500 })],
+    ['style.ticks.mid_step', mergeStyle('ticks', { mid_step: 250 })],
+    ['style.ticks.minor_step', mergeStyle('ticks', { minor_step: 100 })],
+    ['style.ticks.mid_per_major', mergeStyle('ticks', { mid_per_major: 2 })],
+    ['style.ticks.mid_length', mergeStyle('ticks', { mid_length: 0.06 })],
+    ['style.ticks.mid_width', mergeStyle('ticks', { mid_width: 0.015 })],
+    ['style.ticks.mid_colour', mergeStyle('ticks', { mid_colour: '#123456' })],
+    ['style.ticks.minor_length', mergeStyle('ticks', { minor_length: 0.03 })],
+    ['style.ticks.minor_width', mergeStyle('ticks', { minor_width: 0.01 })],
+    ['style.ticks.minor_colour', mergeStyle('ticks', { minor_colour: '#234567' })],
+    ['style.ticks.colour', mergeStyle('ticks', { colour: '#345678' })],
+    ['style.ticks.shape', mergeStyle('ticks', { shape: 'dot' })],
+    ['style.ticks.radius', mergeStyle('ticks', { radius: 0.9 })],
+    ['style.ticks.placement', mergeStyle('ticks', { placement: 'outside' })],
+    ['style.ticks.skip_small', mergeStyle('ticks', { skip_small: true })],
+    ['style.ticks.zone_colours', mergeStyle('ticks', { zone_colours: true })],
+    ['style.labels.every', mergeStyle('labels', { every: 2 })],
+    ['style.labels.radius', mergeStyle('labels', { radius: 0.7 })],
+    ['style.labels.colour', mergeStyle('labels', { colour: '#abcdef' })],
+    ['style.labels.orientation', mergeStyle('labels', { orientation: 'tangential' })],
+    ['style.labels.rotation', mergeStyle('labels', { rotation: 12 })],
+    ['style.labels.digits', mergeStyle('labels', { digits: 2 })],
+    ['style.labels.zone_colours', mergeStyle('labels', { zone_colours: true })],
+    ['style.needle.shape', mergeStyle('needle', { shape: 'sword' })],
+    ['style.needle.length', mergeStyle('needle', { length: 0.9 })],
+    ['style.needle.width', mergeStyle('needle', { width: 0.05 })],
+    ['style.needle.taper', mergeStyle('needle', { taper: 0.4 })],
+    ['style.needle.hub_radius', mergeStyle('needle', { hub_radius: 0.08 })],
+    ['style.needle.glow', mergeStyle('needle', { glow: 0.5 })],
+    ['style.needle.shadow', mergeStyle('needle', { shadow: true })],
+    ['style.needle.image', mergeStyle('needle', { image: 'pin-img' })],
+    ['style.needle.tail', mergeStyle('needle', { tail: { length: 0.15 } })],
+    ['style.needle.hub_finish', mergeStyle('needle', { hub_finish: 'metallic' })],
+    ['style.readout.size', mergeStyle('readout', { size: 0.2 })],
+    ['style.readout.tabular', mergeStyle('readout', { tabular: true })],
+    ['style.readout.plate', mergeStyle('readout', { plate: true })],
+    ['style.readout.plate_radius', mergeStyle('readout', { plate_radius: 0.2 })],
+    ['style.readout.unit_inline', mergeStyle('readout', { unit_inline: true })],
+    ['style.readout.align', mergeStyle('readout', { align: 'left' })],
+    ['style.readout.radius', mergeStyle('readout', { radius: 0.5 })],
+    ['style.title.text', mergeStyle('title', { text: 'PIN' })],
+    ['style.title.position', mergeStyle('title', { position: 'bottom' })],
+    ['style.title.radius', mergeStyle('title', { radius: 0.4 })],
+    ['style.title.transform', mergeStyle('title', { transform: 'upper' })],
+    ['style.zones.width', mergeStyle('zones', { width: 0.06 })],
+    ['style.zones.inset', mergeStyle('zones', { inset: 0.04 })],
+    ['style.zones.opacity', mergeStyle('zones', { opacity: 0.6 })],
+    ['style.zones.rounded_caps', mergeStyle('zones', { rounded_caps: true })],
+    ['style.zones.normal', mergeStyle('zones', { normal: true })],
+    ['style.zones.redline', mergeStyle('zones', { redline: false })],
+    ['style.zones.redline_width', mergeStyle('zones', { redline_width: 0.05 })],
+    ['style.track.visible', mergeStyle('track', { visible: true })],
+    ['style.track.width', mergeStyle('track', { width: 0.05 })],
+    ['style.track.colour', mergeStyle('track', { colour: '#111111' })],
+    ['style.track.opacity', mergeStyle('track', { opacity: 0.5 })],
+    ['style.track.radius', mergeStyle('track', { radius: 0.8 })],
+    ['style.track.caps', mergeStyle('track', { caps: 'round' })],
+    ['style.markers', style('markers', [{ value: 3000, label: 'X', colour: '#ff00ff', shape: 'triangle' }])],
+    ['style.telltales', style('telltales', { peak: { shape: 'dot' }, min: { shape: 'triangle' } })],
+    ['style.indicator.type', mergeStyle('indicator', { type: 'arc_fill' })],
+    ['style.indicator.arc_fill', mergeStyle('indicator', { arc_fill: { width: 0.05, inset: 0.1 } })],
+    ['style.indicator.orbit', mergeStyle('indicator', { orbit: { radius: 0.8, shape: 'triangle' } })],
+    ['style.indicator.segments', mergeStyle('indicator', { segments: { count: 12, gap: 0.1 } })],
+    ['style.branding', style('branding', { image: 'pin-img', x: 0.1, y: 0.1, width: 0.2, opacity: 0.8 })],
+    ['style.stale.opacity', mergeStyle('stale', { opacity: 0.5 })],
+    ['style.stale.show_label', mergeStyle('stale', { show_label: false })],
+    ['style.stale.label', mergeStyle('stale', { label: 'NO LINK' })],
+    ['style.stale.colour', mergeStyle('stale', { colour: '#999999' })],
+    ['style.range.readout', mergeStyle('range', { readout: 'clamp' })],
+    ['style.range.indicator', mergeStyle('range', { indicator: 'marker' })],
+    ['style.range.over_colour', mergeStyle('range', { over_colour: '#ff0000' })],
+    ['style.range.under_colour', mergeStyle('range', { under_colour: '#0000ff' })],
+    ['style.effects.outer_shadow', mergeStyle('effects', { outer_shadow: 0.5 })],
+    ['style.effects.reflection', mergeStyle('effects', { reflection: true })],
+    ['style.effects.vignette', mergeStyle('effects', { vignette: true })],
+    ['style.effects.text_shadow', mergeStyle('effects', { text_shadow: true })],
+    ['style.effects.text_outline', mergeStyle('effects', { text_outline: true })],
+    ['style.effects.inner_shadow', mergeStyle('effects', { inner_shadow: 0.3 })],
+    ['assets.images', edit((g) => {
+      g.assets.images = [{ id: 'pin-img', kind: 'svg', data: '<svg/>' }];
+    })],
+  ];
+  for (const token of [
+    'face', 'face_accent', 'needle', 'hub', 'trim', 'label', 'value',
+    'warn', 'crit', 'low_warn', 'low_crit', 'plate', 'glow', 'bezel',
+    'bezel_accent', 'normal',
+  ]) {
+    cases.push([`style.palette.${token}`, palette(token)]);
+  }
+
+  const harness = await loadHost(bundle);
+  let checked = 0;
+  for (const [name, edited] of cases) {
+    harness.host.setGauges([base]);
+    const before = harness.hosts.length;
+    const rebuilt = harness.host.setGauges([edited]);
+    if (!rebuilt) throw new Error(`${name}: a gauge-document edit through setGauges reported no rebuild`);
+    if (harness.hosts.length <= before) {
+      throw new Error(`${name}: a gauge-document edit did not rebuild the GaugeHost`);
+    }
+    const options = hostFor(harness.hosts, item.gauge_ref).options;
+    if (JSON.stringify(options.gauge) !== JSON.stringify(edited)) {
+      throw new Error(`${name}: the rebuilt host does not carry the edited gauge document`);
+    }
+    const settled = harness.hosts.length;
+    harness.host.setGauges([edited]);
+    if (harness.hosts.length !== settled) {
+      throw new Error(`${name}: an unchanged push rebuilt the GaugeHost`);
+    }
+    checked += 1;
+  }
+
+  // Placement style_overrides and dashboard defaults are cascade layers too.
+  harness.host.setGauges([base]);
+  const withOverrides = JSON.parse(JSON.stringify(bundle.dash));
+  let targetItem = null;
+  for (const page of withOverrides.pages ?? []) {
+    for (const entry of page.items ?? []) {
+      if (entry.gauge_ref === item.gauge_ref) targetItem = entry;
+    }
+  }
+  if (!targetItem) throw new Error('fixture item vanished while checking style_overrides');
+  targetItem.style_overrides = { palette: { needle: '#ff00ff' } };
+  const overridesBefore = harness.hosts.length;
+  harness.host.setDash(JSON.stringify(withOverrides));
+  if (harness.hosts.length <= overridesBefore) {
+    throw new Error('an instance style_overrides push did not rebuild the GaugeHost');
+  }
+  if (hostFor(harness.hosts, item.gauge_ref).options.instance?.style_overrides?.palette?.needle !==
+      '#ff00ff') {
+    throw new Error('the rebuilt host does not carry the instance style_overrides');
+  }
+  const withDefaults = JSON.parse(JSON.stringify(withOverrides));
+  withDefaults.defaults = { style: { palette: { needle: '#00ff00' } } };
+  const defaultsBefore = harness.hosts.length;
+  harness.host.setDash(JSON.stringify(withDefaults));
+  if (harness.hosts.length <= defaultsBefore) {
+    throw new Error('a dash.defaults change did not rebuild the GaugeHost');
+  }
+  if (hostFor(harness.hosts, item.gauge_ref).options.dashboardDefaults?.style?.palette?.needle !==
+      '#00ff00') {
+    throw new Error('the rebuilt host does not carry the changed dashboard defaults');
+  }
+  checked += 2;
+
+  return { gauge: item.gauge_ref, facts: checked };
+}
+
+/** Per-gauge `motion.refresh_hz` gates drawing under host.js's global frame cap. */
+async function verifyRefreshHz(bundle) {
+  const targetId = (bundle.dash?.pages ?? [])
+    .flatMap((page) => page.items ?? [])
+    .map((entry) => entry.gauge_ref)
+    .find((ref) => (bundle.gauges ?? []).some((g) => g.id === ref));
+  if (!targetId) throw new Error('fixture has no placed gauge for refresh_hz');
+
+  const throttled = JSON.parse(JSON.stringify(bundle));
+  const targetGauge = throttled.gauges.find((gauge) => gauge.id === targetId);
+  targetGauge.motion = { ...(targetGauge.motion ?? {}), refresh_hz: 10 };
+  const harness = await loadHost(throttled);
+  const renders = (id) =>
+    harness.events.filter((event) => event.type === 'render' && event.id === id).length;
+
+  const targetBefore = renders(targetId);
+  harness.frameAt(0);
+  if (renders(targetId) !== targetBefore + 1) {
+    throw new Error('the first frame did not draw the refresh_hz gauge');
+  }
+  harness.frameAt(16);
+  harness.frameAt(50);
+  if (renders(targetId) !== targetBefore + 1) {
+    throw new Error('a 10 Hz gauge drew again inside its 100 ms period');
+  }
+  harness.frameAt(100);
+  if (renders(targetId) !== targetBefore + 2) {
+    throw new Error('a 10 Hz gauge did not draw at its next period');
+  }
+  const unthrottled = harness.hosts.find((host) => host.gauge?.id !== targetId);
+  if (unthrottled) {
+    const otherRenders = harness.events.filter(
+      (event) => event.type === 'render' && event.id === unthrottled.gauge.id,
+    ).length;
+    if (otherRenders < 3) {
+      throw new Error('an unthrottled gauge was skipped while a 10 Hz gauge was held');
+    }
+  }
+
+  // A gauge faster than the global cap still obeys the cap; the cap reaches it.
+  const fast = JSON.parse(JSON.stringify(bundle));
+  fast.gauges.find((gauge) => gauge.id === targetId).motion = { refresh_hz: 60 };
+  const capped = await loadHost(fast);
+  capped.host.setFrameRate(30);
+  const before = capped.events.filter(
+    (event) => event.type === 'render' && event.id === targetId,
+  ).length;
+  capped.frameAt(0);
+  capped.frameAt(16); // skipped by the 30 fps cap
+  const afterFirst = capped.events.filter(
+    (event) => event.type === 'render' && event.id === targetId,
+  ).length;
+  if (afterFirst !== before + 1) {
+    throw new Error('the 30 fps cap did not hold a 60 Hz gauge at the display cadence');
+  }
+  capped.frameAt(50);
+  const afterDue = capped.events.filter(
+    (event) => event.type === 'render' && event.id === targetId,
+  ).length;
+  if (afterDue !== afterFirst + 1) {
+    throw new Error('the global frame cap prevented the next due gauge frame');
+  }
+
+  return { gauge: targetId, hz: 10, cappedFps: 30 };
+}
+
+/** Preview mount also honours a gauge's own `motion.refresh_hz`. */
+async function verifyPreviewRefreshHz() {
+  const fixture = JSON.parse(readFileSync(bundlePath, 'utf8'));
+  const gauge = JSON.parse(JSON.stringify((fixture.gauges ?? []).find(
+    (entry) => entry.renderer?.id !== 'led' && entry.data?.range,
+  )));
+  if (!gauge) throw new Error('fixture has no gauge for preview refresh_hz');
+  gauge.motion = { ...(gauge.motion ?? {}), refresh_hz: 10 };
+  const harness = await loadPreview(gauge, { controls: false });
+  const renders = () => harness.events.filter((event) => event.type === 'render').length;
+  const base = renders();
+  harness.frameAt(0);
+  if (renders() !== base + 1) throw new Error('the preview did not draw its first frame');
+  harness.frameAt(16);
+  harness.frameAt(50);
+  if (renders() !== base + 1) {
+    throw new Error('the preview drew inside a 10 Hz gauge period');
+  }
+  harness.frameAt(100);
+  if (renders() !== base + 2) {
+    throw new Error('the preview did not draw at the next 10 Hz period');
+  }
+  return { gauge: gauge.id, hz: 10 };
+}
+
+/**
+ * Phone runtime contract: clearValues stops retained values looking live while
+ * keeping device sensors, setDataStale reaches every current and later-built
+ * GaugeHost across rebuilds, resetTelltales reaches every live host. The real
+ * engine pin proves a stale host freezes values/thresholds/peak-min, dims to
+ * stale opacity and draws the stale caption, then resumes on live; peak/min
+ * reset re-seeds; startup_sweep is a one-shot self-test; gain/offset is applied
+ * before motion/thresholds; range clamps readout and draws its indicator.
+ */
+async function verifyStaleAndTelltales(bundle) {
+  // --- host.js bridge methods on the recording host ---
+  const harness = await loadHost(bundle);
+  const hosts = harness.hosts.slice();
+  if (harness.host.setDataStale(true) !== true) {
+    throw new Error('setDataStale did not report the stale state');
+  }
+  if (!hosts.every((host) => host.stale === true)) {
+    throw new Error('setDataStale(true) did not reach every built GaugeHost');
+  }
+  const builtBefore = harness.hosts.length;
+  harness.host.setMode('channels');
+  const rebuilt = harness.hosts.slice(builtBefore);
+  if (rebuilt.length === 0) throw new Error('setMode did not rebuild hosts for the stale rebuild pin');
+  if (!rebuilt.every((host) => host.stale === true)) {
+    throw new Error('a GaugeHost built while stale did not receive the stale flag');
+  }
+  harness.host.setDataStale(false);
+  const currentHosts = harness.hosts.slice(builtBefore);
+  if (!currentHosts.every((host) => host.stale === false)) {
+    throw new Error('setDataStale(false) did not resume every GaugeHost');
+  }
+
+  const resetCount = harness.host.resetTelltales();
+  if (resetCount !== currentHosts.length ||
+      !currentHosts.every((host) => host.telltaleResets === 1)) {
+    throw new Error(`resetTelltales reached ${resetCount}/${currentHosts.length} hosts`);
+  }
+
+  harness.host.pushValues({ rpm: 3000 });
+  harness.host.setDeviceValues({ compass: 90 });
+  const placedId = harness.hosts[0].gauge?.id;
+  const channelSource = hostFor(harness.hosts, placedId).options.channelSource;
+  if (channelSource.getValue('rpm') !== 3000) throw new Error('pushValues did not land');
+  harness.host.clearValues();
+  if (channelSource.getValue('rpm') !== undefined) {
+    throw new Error('clearValues left retained ECU values looking live');
+  }
+  if (channelSource.getValue('compass') !== 90) {
+    throw new Error('clearValues dropped device sensor values');
+  }
+
+  // --- real engine: stale look / freeze / resume + peak/min reset ---
+  const sourceGauge = JSON.parse(JSON.stringify(
+    (bundle.gauges ?? []).find((entry) => entry.renderer?.id === 'analog-dial'),
+  ));
+  let liveValue = 100;
+  const engineGauge = JSON.parse(JSON.stringify(sourceGauge));
+  engineGauge.id = 'analog-stale-pin';
+  engineGauge.name = 'Stale Pin';
+  engineGauge.data = {
+    channel: 'rpm',
+    units: 'rpm',
+    range: { min: 0, max: 1000 },
+    low_crit: 100,
+    low_warn: 200,
+    warn: 800,
+    crit: 900,
+    peak_hold: true,
+    min_hold: true,
+    digits: 0,
+  };
+  engineGauge.renderer = { id: 'analog-dial' };
+  engineGauge.style = {
+    palette: { glow: '#00ffff' },
+    stale: { opacity: 0.35, show_label: true, label: 'NO LINK', colour: '#ff2222' },
+    telltales: { peak: { shape: 'dot', colour: '#00ffff' }, min: { shape: 'triangle', colour: '#ffff00' } },
+    zones: { width: 0.06, inset: 0.05, opacity: 1 },
+  };
+  engineGauge.motion = undefined;
+  const real = makeRealHost(engineGauge, { valueProvider: () => liveValue });
+  let now = 1000;
+  real.host.render(now); // 100
+  liveValue = 400;
+  real.host.render((now += 16));
+  liveValue = 50;
+  real.host.render((now += 16));
+  if (real.host.peakValue !== 400 || real.host.minValue !== 50) {
+    throw new Error(`peak/min tracked ${real.host.peakValue}/${real.host.minValue}, expected 400/50`);
+  }
+  real.host.resetTelltales();
+  if (real.host.peakValue !== null || real.host.minValue !== null) {
+    throw new Error('resetTelltales did not clear peak/min');
+  }
+  liveValue = 200;
+  real.host.render((now += 16));
+  if (real.host.peakValue !== 200 || real.host.minValue !== 200) {
+    throw new Error('peak/min did not re-seed from the next live sample after reset');
+  }
+  const frozenDisplay = real.host.displayValue;
+  const frozenZone = real.host.zoneLevel;
+  real.host.setDataStale(true);
+  if (real.host.dataStale !== true) throw new Error('dataStale did not report true');
+  real.canvas.texts.length = 0;
+  real.canvas.alphaSets.length = 0;
+  liveValue = 900;
+  real.host.render((now += 16));
+  if (real.host.displayValue !== frozenDisplay) {
+    throw new Error('stale data still moved the needle/readout');
+  }
+  if (real.host.peakValue !== 200 || real.host.minValue !== 200) {
+    throw new Error('stale data advanced peak/min or thresholds');
+  }
+  if (real.host.zoneLevel !== frozenZone) {
+    throw new Error(`stale data changed threshold zone from ${frozenZone} to ${real.host.zoneLevel}`);
+  }
+  const staleCaption = real.canvas.texts.find((entry) => entry.text === 'NO LINK');
+  if (!staleCaption) {
+    throw new Error(`stale look drew no caption (saw ${JSON.stringify(real.canvas.texts.map((t) => t.text))})`);
+  }
+  if (!real.canvas.alphaSets.some((alpha) => Math.abs(alpha - 0.35) < 1e-9)) {
+    throw new Error('stale look did not dim to style.stale.opacity (0.35)');
+  }
+  real.host.setDataStale(false);
+  real.canvas.texts.length = 0;
+  real.canvas.alphaSets.length = 0;
+  for (let i = 0; i < 12; i += 1) real.host.render((now += 16));
+  if (real.canvas.texts.some((entry) => entry.text === 'NO LINK')) {
+    throw new Error('stale caption remained after returning live');
+  }
+  if (real.host.peakValue !== 900) {
+    throw new Error(`peak did not resume after stale (${real.host.peakValue})`);
+  }
+  real.host.dispose?.();
+
+  // --- one-shot startup sweep (including unbound range-min handover) ---
+  const sweepGauge = JSON.parse(JSON.stringify(engineGauge));
+  sweepGauge.id = 'analog-sweep-pin';
+  sweepGauge.data = { channel: '', range: { min: 0, max: 1000 }, digits: 0 };
+  sweepGauge.motion = { startup_sweep: { duration_ms: 1000, easing: 'linear' } };
+  const unbound = makeRealHost(sweepGauge, { valueProvider: () => undefined });
+  unbound.host.render(2000);
+  if (!unbound.host.startupSweepActive) throw new Error('startup sweep did not start');
+  if (Math.abs(unbound.host.displayValue - 0) > 1e-6) {
+    throw new Error(`startup sweep started at ${unbound.host.displayValue}, expected min 0`);
+  }
+  unbound.host.render(2500);
+  if (Math.abs(unbound.host.displayValue - 1000) > 1e-6) {
+    throw new Error(`startup sweep midpoint is ${unbound.host.displayValue}, expected max 1000`);
+  }
+  unbound.host.render(3000);
+  if (unbound.host.startupSweepActive) throw new Error('startup sweep did not finish');
+  if (Math.abs(unbound.host.displayValue - 0) > 1e-6) {
+    throw new Error(`unbound startup sweep handed over to ${unbound.host.displayValue}, expected range min`);
+  }
+  unbound.host.render(3500);
+  if (unbound.host.startupSweepActive) throw new Error('startup sweep repeated');
+  unbound.host.dispose?.();
+
+  // --- gain/offset order of operations and range handling ---
+  const scaledGauge = JSON.parse(JSON.stringify(engineGauge));
+  scaledGauge.id = 'analog-scale-pin';
+  scaledGauge.data = {
+    channel: 'rpm',
+    range: { min: 0, max: 1000 },
+    value_scale: 2,
+    value_offset: 100,
+    warn: 450,
+    crit: 480,
+    digits: 0,
+  };
+  scaledGauge.style = {
+    range: { readout: 'clamp', indicator: 'label', over_colour: '#ee1111' },
+  };
+  const scaled = makeRealHost(scaledGauge, { valueProvider: () => 200 });
+  for (let i = 0; i < 80; i += 1) scaled.host.render((now += 16));
+  if (Math.abs(scaled.host.displayValue - 500) > 1.5) {
+    throw new Error(`value_scale/offset gave ${scaled.host.displayValue}, expected 200*2+100=500`);
+  }
+  if (scaled.host.zoneLevel !== 'crit') {
+    throw new Error(`transformed value judged ${scaled.host.zoneLevel}, expected crit`);
+  }
+  scaled.host.dispose?.();
+
+  const ranged = makeRealHost(scaledGauge, { valueProvider: () => 1200 });
+  for (let i = 0; i < 100; i += 1) ranged.host.render((now += 16));
+  if (Math.abs(ranged.host.displayValue - 2500) > 5) {
+    throw new Error(`ranged gauge display ${ranged.host.displayValue}, expected 1200*2+100`);
+  }
+  const readoutTexts = ranged.canvas.texts.map((entry) => entry.text);
+  const over = ranged.canvas.texts.find((entry) => entry.text === 'OVER');
+  if (!over) {
+    throw new Error(`range indicator did not draw OVER (saw ${JSON.stringify(readoutTexts)})`);
+  }
+  if (over.fillStyle !== '#ee1111') {
+    throw new Error(`over-range indicator painted ${over.fillStyle}, expected #ee1111`);
+  }
+  if (!readoutTexts.includes('1000')) {
+    throw new Error(`clamped readout did not print 1000 (saw ${JSON.stringify(readoutTexts)})`);
+  }
+  ranged.host.dispose?.();
+
+  return { hosts: harness.hosts.length, resets: resetCount, staleLabel: 'NO LINK' };
+}
+
+/**
+ * Rendering pins for the re-vendored analog appearance tokens and foundation
+ * fixes through host.js's pushed document and the shipped engine.
+ */
+async function verifyAnalogAppearance(bundle) {
+  const gauge = JSON.parse(JSON.stringify(
+    (bundle.gauges ?? []).find((entry) => entry.renderer?.id === 'analog-dial'),
+  ));
+  gauge.id = 'fixture-tach';
+  gauge.name = 'Analog Pin';
+  gauge.data = {
+    channel: 'RPMValue',
+    units: 'rpm',
+    range: { min: 0, max: 8000 },
+    low_crit: 1000,
+    low_warn: 2000,
+    warn: 6000,
+    crit: 7000,
+    peak_hold: true,
+    min_hold: true,
+    multiplier: 0.5,
+    digits: 1,
+    inputs: { aux: { channel: 'oil', range: { min: 0, max: 100 } } },
+  };
+  gauge.renderer = { id: 'analog-dial' };
+  gauge.assets = {
+    images: [
+      { id: 'pin-face', kind: 'svg', data: 'face-data' },
+      { id: 'pin-needle', kind: 'svg', data: 'needle-data' },
+      { id: 'pin-brand', kind: 'svg', data: 'brand-data' },
+    ],
+  };
+  gauge.style = {
+    palette: {
+      face: '#101010',
+      face_accent: '#202020',
+      needle: '#00ff00',
+      hub: '#888888',
+      trim: '#cccccc',
+      label: '#eeeeee',
+      value: '#ffffff',
+      warn: '#ffaa00',
+      crit: '#ff0000',
+      low_warn: '#203040',
+      low_crit: '#102030',
+      plate: '#050505',
+      glow: '#00ffff',
+      bezel: '#abcdef',
+      bezel_accent: '#fedcba',
+      normal: '#0a0b0c',
+    },
+    dial: {
+      start_deg: 200,
+      sweep_deg: 300,
+      counter_clockwise: true,
+      shape: 'partial',
+      face_deg: 320,
+      center_x: 0.02,
+      center_y: -0.02,
+      margin: 0.04,
+    },
+    face: {
+      material: 'matte',
+      radius: 0.15,
+      inset: 0.04,
+      image: 'pin-face',
+      image_fit: 'cover',
+      image_align: 'top_left',
+      inset_rings: [{ inset: 0.12, width: 0.02, colour: '#abcdef', opacity: 0.8 }],
+    },
+    bezel: {
+      style: 'double',
+      width: 0.08,
+      highlight: true,
+      profile: 'rounded',
+      finish: 'brushed',
+      inner_ring: { width: 0.02, colour: '#fedcba', inset: 0.03 },
+    },
+    ticks: {
+      major: 9,
+      major_step: 1000,
+      mid_per_major: 2,
+      mid_step: 500,
+      minor_step: 100,
+      length: 0.1,
+      width: 0.02,
+      mid_length: 0.06,
+      mid_width: 0.015,
+      mid_colour: '#123456',
+      minor_length: 0.03,
+      minor_width: 0.01,
+      minor_colour: '#234567',
+      colour: '#888888',
+      shape: 'dot',
+      radius: 0.9,
+      placement: 'outside',
+      zone_colours: true,
+    },
+    labels: {
+      every: 1,
+      radius: 0.7,
+      colour: '#dddddd',
+      orientation: 'tangential',
+      rotation: 5,
+      digits: 0,
+      zone_colours: true,
+    },
+    needle: {
+      shape: 'tapered',
+      length: 0.85,
+      width: 0.06,
+      taper: 0.5,
+      hub_radius: 0.09,
+      glow: 0.8,
+      shadow: true,
+      image: 'pin-needle',
+      tail: { length: 0.15, width: 0.04, taper: 0.3 },
+      hub_finish: 'metallic',
+    },
+    readout: {
+      size: 0.2,
+      tabular: true,
+      plate: true,
+      plate_radius: 0.2,
+      unit_inline: true,
+      align: 'left',
+      radius: 0.5,
+    },
+    title: {
+      text: 'PIN TITLE',
+      position: 'bottom',
+      radius: 0.45,
+      transform: 'upper',
+    },
+    zones: {
+      width: 0.07,
+      inset: 0.04,
+      opacity: 0.8,
+      rounded_caps: true,
+      normal: true,
+      redline: false,
+      redline_width: 0.05,
+    },
+    track: {
+      visible: true,
+      width: 0.05,
+      colour: '#101010',
+      opacity: 0.6,
+      radius: 0.8,
+      caps: 'round',
+    },
+    markers: [{ value: 3000, label: 'SHIFT', colour: '#ff00ff', shape: 'triangle' }],
+    telltales: {
+      peak: { shape: 'dot', colour: '#00ffff', size: 0.06, radius: 0.9 },
+      min: { shape: 'triangle', colour: '#ffff00', size: 0.05, radius: 0.85 },
+    },
+    indicator: { type: 'needle' },
+    branding: { image: 'pin-brand', x: 0.1, y: 0.1, width: 0.2, opacity: 0.8 },
+    stale: { opacity: 0.35, show_label: true, label: 'NO LINK', colour: '#ff2222' },
+    range: { readout: 'clamp', indicator: 'label', over_colour: '#ee1111', under_colour: '#2222ee' },
+    effects: {
+      outer_shadow: 0.5,
+      reflection: true,
+      vignette: true,
+      text_shadow: true,
+      text_outline: true,
+      inner_shadow: 0.3,
+    },
+  };
+  gauge.motion = { refresh_hz: 12, startup_sweep: { duration_ms: 900, easing: 'ease_in_out' } };
+
+  // Host.js passes the full analog document through its gauge-document seam.
+  const miniBundle = JSON.parse(JSON.stringify(bundle));
+  miniBundle.gauges = miniBundle.gauges.map((entry) =>
+    entry.id === gauge.id ? JSON.parse(JSON.stringify(gauge)) : entry);
+  const harness = await loadHost(miniBundle);
+  const options = hostFor(harness.hosts, gauge.id).options;
+  if (JSON.stringify(options.gauge) !== JSON.stringify(gauge)) {
+    throw new Error('host.js did not pass the analog gauge document to GaugeHost');
+  }
+
+  let liveValue = 5000;
+  const real = makeRealHost(options.gauge, {
+    valueProvider: () => liveValue,
+    instance: options.instance,
+  });
+  let now = 2000;
+  for (let i = 0; i < 80; i += 1) real.host.render((now += 16));
+  const resolved = real.host.resolvedStyle;
+  if (!resolved) throw new Error('analog gauge resolved no style');
+  const expect = (condition, message) => {
+    if (!condition) throw new Error(message);
+  };
+  expect(resolved.dial.startDeg === 200 && resolved.dial.sweepDeg === 300 &&
+    resolved.dial.counterClockwise === true && resolved.dial.shape === 'partial' &&
+    resolved.dial.faceDeg === 320 && resolved.dial.centerX === 0.02 &&
+    resolved.dial.centerY === -0.02 && resolved.dial.margin === 0.04,
+    `dial tokens resolved ${JSON.stringify(resolved.dial)}`);
+  expect(resolved.face.image === 'pin-face' && resolved.face.imageFit === 'cover' &&
+    resolved.face.imageAlign === 'top_left' && resolved.face.insetRings.length === 1,
+    `face tokens resolved ${JSON.stringify(resolved.face)}`);
+  expect(resolved.bezel.style === 'double' && resolved.bezel.profile === 'rounded' &&
+    resolved.bezel.finish === 'brushed' && resolved.bezel.innerRing?.colour === '#fedcba',
+    `bezel tokens resolved ${JSON.stringify(resolved.bezel)}`);
+  expect(resolved.ticks.majorStep === 1000 && resolved.ticks.midStep === 500 &&
+    resolved.ticks.minorStep === 100 && resolved.ticks.shape === 'dot' &&
+    resolved.ticks.zoneColours === true && resolved.ticks.placement === 'outside' &&
+    resolved.ticks.colour === '#888888',
+    `ticks tokens resolved ${JSON.stringify(resolved.ticks)}`);
+  expect(resolved.labels.every === 1 && resolved.labels.orientation === 'tangential' &&
+    resolved.labels.zoneColours === true && resolved.labels.rotation === 5,
+    `labels tokens resolved ${JSON.stringify(resolved.labels)}`);
+  expect(resolved.needle.tail?.length === 0.15 && resolved.needle.hubFinish === 'metallic' &&
+    resolved.needle.glow === 0.8 && resolved.needle.shadow === true &&
+    resolved.needle.image === 'pin-needle',
+    `needle tokens resolved ${JSON.stringify(resolved.needle)}`);
+  expect(resolved.title.text === 'PIN TITLE' && resolved.title.position === 'bottom' &&
+    resolved.title.radius === 0.45,
+    `title tokens resolved ${JSON.stringify(resolved.title)}`);
+  expect(resolved.readout.unitInline === true && resolved.readout.tabular === true &&
+    resolved.readout.align === 'left' && resolved.readout.plate === true &&
+    resolved.readout.radius === 0.5,
+    `readout tokens resolved ${JSON.stringify(resolved.readout)}`);
+  expect(resolved.zones.normal === true && resolved.zones.redline === false &&
+    resolved.zones.redlineWidth === 0.05,
+    `zones tokens resolved ${JSON.stringify(resolved.zones)}`);
+  expect(resolved.track.visible === true && resolved.track.colour === '#101010' &&
+    resolved.track.caps === 'round',
+    `track tokens resolved ${JSON.stringify(resolved.track)}`);
+  expect(resolved.markers.length === 1 && resolved.markers[0].label === 'SHIFT' &&
+    resolved.markers[0].shape === 'triangle',
+    `markers resolved ${JSON.stringify(resolved.markers)}`);
+  expect(resolved.telltales.peak?.shape === 'dot' && resolved.telltales.min?.shape === 'triangle',
+    `telltales resolved ${JSON.stringify(resolved.telltales)}`);
+  expect(resolved.branding?.image === 'pin-brand' && resolved.stale.opacity === 0.35 &&
+    resolved.stale.label === 'NO LINK' && resolved.range.readout === 'clamp' &&
+    resolved.range.indicator === 'label' && resolved.range.overColour === '#ee1111',
+    'branding/stale/range tokens did not resolve');
+  expect(resolved.effects.outerShadow === 0.5 && resolved.effects.reflection === true &&
+    resolved.effects.vignette === true && resolved.effects.textShadow === true &&
+    resolved.effects.textOutline === true && resolved.effects.innerShadow === 0.3,
+    `effects resolved ${JSON.stringify(resolved.effects)}`);
+  expect(resolved.palette.bezel === '#abcdef' && resolved.palette.bezelAccent === '#fedcba' &&
+    resolved.palette.normal === '#0a0b0c',
+    'new palette tokens did not resolve');
+
+  const statics = real.statics;
+  const staticCanvas = statics[0];
+  if (!staticCanvas) throw new Error('analog gauge drew no static layer');
+  const staticStrokes = staticCanvas.strokes.map((entry) => entry.strokeStyle);
+  const staticTexts = staticCanvas.texts.map((entry) => entry.text);
+  const staticDraws = drawnAssetIds(staticCanvas, gauge);
+  expect(staticCanvas.texts.some((entry) => entry.text === 'PIN TITLE'),
+    `title override not painted (saw ${JSON.stringify(staticTexts)})`);
+  expect(staticCanvas.strokeTexts.some((entry) => entry.text === 'PIN TITLE'),
+    'effects.text_outline did not stroke the title');
+  expect(staticCanvas.shadowBlurs.some((entry) => entry.blur > 2),
+    'effects.outer_shadow/text_shadow did not reach the canvas');
+  expect(staticCanvas.texts.some((entry) => entry.fillStyle === '#ff0000'),
+    'labels.zone_colours did not colour a crit-zone tick label');
+  expect(staticDraws.includes('pin-brand'),
+    `branding overlay did not draw its asset (drew ${JSON.stringify(staticDraws)})`);
+  for (const colour of ['#102030', '#203040', '#0a0b0c', '#ffaa00', '#ff0000']) {
+    expect(staticStrokes.includes(colour),
+      `zone band/low-side zone colour ${colour} was not stroked (saw ${JSON.stringify(staticStrokes.slice(-12))})`);
+  }
+  expect(staticStrokes.includes('#101010'), 'track stroke colour did not draw');
+  expect(staticStrokes.includes('#abcdef'), 'face inset ring colour did not draw');
+  expect(staticStrokes.includes('#fedcba'), 'bezel inner ring colour did not draw');
+
+  const mainDraws = drawnAssetIds(real.canvas, gauge);
+  expect(mainDraws.includes('pin-face'), 'face image did not draw');
+  expect(mainDraws.filter((id) => id === 'pin-needle').length >= 2,
+    'needle.image did not draw through both glow + shadow passes');
+  expect(real.canvas.shadowBlurs.some((entry) => entry.colour === '#00ffff' && entry.blur > 4),
+    'needle.glow shadow did not apply');
+  expect(real.canvas.shadowBlurs.some((entry) => entry.colour === 'rgba(0, 0, 0, 0.45)'),
+    'needle.shadow drop shadow did not apply alongside glow');
+  expect(real.canvas.texts.some((entry) => entry.text === 'SHIFT'),
+    'markers[].label did not paint');
+  const mainFills = real.canvas.fills.map((entry) => entry.fillStyle);
+  expect(mainFills.includes('#ff00ff'), 'marker colour did not paint');
+  expect(mainFills.includes('#00ffff') && mainFills.includes('#ffff00'),
+    'peak/min telltale colours did not paint');
+  const readout = real.canvas.texts.find((entry) => entry.text === '2500.0 rpm');
+  expect(!!readout, `readout did not draw 5000 * 0.5 with inline units (saw ` +
+    `${JSON.stringify(real.canvas.texts.map((entry) => entry.text))})`);
+  expect(readout.x < 80, `left-aligned analog readout drew at x=${readout.x}`);
+  expect(real.canvas.alphaSets.some((alpha) => Math.abs(alpha - 0.35) < 1e-9),
+    'effects.vignette did not set its alpha');
+  real.host.dispose?.();
+
+  // Bezel `double` is visually distinct from `flat` (extra groove stroke).
+  const flatGauge = JSON.parse(JSON.stringify(gauge));
+  flatGauge.style.bezel.style = 'flat';
+  const flat = makeRealHost(flatGauge, { valueProvider: () => 5000 });
+  flat.host.render(1000);
+  const doubleStrokes = staticCanvas.strokes.length;
+  const flatStrokes = flat.statics[0]?.strokes.length ?? 0;
+  if (!(doubleStrokes > flatStrokes)) {
+    throw new Error(`bezel double drew ${doubleStrokes} strokes, flat ${flatStrokes}`);
+  }
+  flat.host.dispose?.();
+
+  // `style.dial` is routed through arc-sweep and round too (not only dials).
+  for (const rendererId of ['arc-sweep', 'round', 'tach', 'fuel-meter']) {
+    const dialed = JSON.parse(JSON.stringify(gauge));
+    dialed.renderer = { id: rendererId };
+    dialed.style = {
+      dial: { start_deg: 270, sweep_deg: 120, counter_clockwise: true },
+      palette: gauge.style.palette,
+    };
+    const undialed = JSON.parse(JSON.stringify(dialed));
+    delete undialed.style.dial;
+    const withDial = makeRealHost(dialed, { valueProvider: () => 5000 });
+    withDial.host.render(1000);
+    const withoutDial = makeRealHost(undialed, { valueProvider: () => 5000 });
+    withoutDial.host.render(1000);
+    const a = JSON.stringify(withDial.statics[0]?.arcs ?? []);
+    const b = JSON.stringify(withoutDial.statics[0]?.arcs ?? []);
+    if (a === b) {
+      throw new Error(`${rendererId} ignored style.dial (arcs identical)`);
+    }
+    withDial.host.dispose?.();
+    withoutDial.host.dispose?.();
+  }
+
+  // Title position moves the drawn title between top and bottom.
+  const titleTop = JSON.parse(JSON.stringify(gauge));
+  titleTop.style.title.position = 'top';
+  const top = makeRealHost(titleTop, { valueProvider: () => 5000 });
+  top.host.render(1000);
+  const topTitle = top.statics[0]?.texts.find((entry) => entry.text === 'PIN TITLE');
+  const bottomTitle = staticCanvas.texts.find((entry) => entry.text === 'PIN TITLE');
+  if (!topTitle || !bottomTitle || !(topTitle.y < 80 && bottomTitle.y > 80)) {
+    throw new Error(`title.position did not move the title (top ${topTitle?.y}, bottom ${bottomTitle?.y})`);
+  }
+  top.host.dispose?.();
+
+  // Over-range clamp + indicator on the animated gauge as well.
+  liveValue = 9000;
+  const rangedGauge = JSON.parse(JSON.stringify(gauge));
+  const rangedHost = makeRealHost(rangedGauge, { valueProvider: () => 9000 });
+  let rangeNow = 3000;
+  for (let i = 0; i < 100; i += 1) rangedHost.host.render((rangeNow += 16));
+  const rangedTexts = rangedHost.canvas.texts.map((entry) => entry.text);
+  if (!rangedTexts.includes('4000.0 rpm') || !rangedTexts.includes('OVER')) {
+    throw new Error(`range clamp/indicator did not paint (saw ${JSON.stringify(rangedTexts)})`);
+  }
+  rangedHost.host.dispose?.();
+
+  return { gauge: gauge.id, renderer: 'analog-dial' };
+}
+
 // --- drive the bundle the way host.js does ----------------------------------
 
 const bundle = JSON.parse(readFileSync(bundlePath, 'utf8'));
@@ -3295,6 +4250,11 @@ const gestureZones = await verifyGestureZones(bundle);
 const groups = await verifyGroups();
 const authoredGroup = await verifyStoreAuthoredGroup();
 const labelPictogram = await verifyLabelPictogram();
+const analogFacts = await verifyAnalogBindingFacts(bundle);
+const refreshHz = await verifyRefreshHz(bundle);
+const previewRefreshHz = await verifyPreviewRefreshHz();
+const staleTelltales = await verifyStaleAndTelltales(bundle);
+const analogAppearance = await verifyAnalogAppearance(bundle);
 const preview = await verifyPreview();
 const previewControls = await verifyPreviewControls();
 const previewGroups = await verifyPreviewGroupOverrides();
@@ -3337,6 +4297,10 @@ console.log(`    authored group: ${authoredGroup.member} sweeps ` +
 console.log(`    label & pictogram: ${labelPictogram.label} draws "${labelPictogram.text}" in ` +
   `${labelPictogram.font}; ${labelPictogram.pictogram} picks five state arts ` +
   `(fallbacks + group member pinned)`);
+console.log(`    analog facts: ${analogFacts.gauge} rebuilt for ${analogFacts.facts} document/placement/default facts`);
+console.log(`    refresh_hz: ${refreshHz.gauge} holds ${refreshHz.hz} Hz under the ${refreshHz.cappedFps} fps cap; preview holds ${previewRefreshHz.hz} Hz`);
+console.log(`    stale/telltales: ${staleTelltales.hosts} hosts stale/reset/clear reached, caption "${staleTelltales.staleLabel}", peak/min re-seed, startup sweep, gain/offset, range clamp`);
+console.log(`    analog appearance: ${analogAppearance.gauge} ${analogAppearance.renderer} resolves and paints tokens/foundation fixes`);
 console.log(`    preview: ${preview.gauge} sweeps ${preview.sweep.join(' -> ')} ` +
   `(range ${preview.range.join('..')}), lamp toggles ${preview.lamp.join(' -> ')}; ` +
   `lifecycle reports mounted/fetch/stage+gauge, 0x0 retry resizes ` +

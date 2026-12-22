@@ -43,12 +43,11 @@ esbuild <gauge-core>/src/index.ts \
 Regenerate with `tools/build-gauge-core.ps1`; verify what shipped with
 `node tools/verify-host.mjs`.
 
-**Vendored at:** LibreTune `a5cd054` (the groups-consumption fixes: the desktop
-renders group state, members survive duplicate/import/remove, group margins and
-hysteresis resolved per group and boundary, member needle/readout/lamp fed by
-the group channel, the fade no longer churns the static layer, instance presets
-resolve above gauge presets, `ZONE_STATES` gated between Rust and TS — on top of
-the earlier groups engine and the `label` + `pictogram` renderers), 244,813 bytes.
+**Vendored at:** LibreTune `c1dbec1` (`feature/analog-customization-core`: the
+analog style foundation fixes and validation bounds, behavior fields — gain/
+offset, min telltale and reset API, startup sweep, stale look, range handling —
+and the analog appearance tokens across the five circular renderers, on top of
+the earlier groups engine and the `label` + `pictogram` renderers), 273,592 bytes.
 
 **Licence:** gauge-core is GPL-2.0-only, as is this repository. The engine is
 vendored unchanged — no patches are applied to the bundle, and a phone that needs
