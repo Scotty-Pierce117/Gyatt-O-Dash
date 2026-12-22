@@ -43,8 +43,9 @@ internal fun ScaleAndTicksSection(
         text = "Scale mapping, range handling, track and ticks.",
         title = "Scale & ticks",
         detail = "Overrides the renderer preset. Blank fields and Default remove " +
-            "overrides; Reset section clears data.scale, ticks, track and range " +
-            "handling in one undoable step without touching range or thresholds.",
+            "overrides; Reset section clears data.scale, ticks, track, range " +
+            "handling and the trim palette token in one undoable step without " +
+            "touching range or thresholds.",
     )
     Spacer(Modifier.height(8.dp))
 
@@ -73,12 +74,6 @@ internal fun ScaleAndTicksSection(
             onInvalid = onInvalid,
             onEdit = onEdit,
         )
-    } else {
-        Text(
-            "Custom breakpoints appear when Scale type is Custom.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
     }
 
     RangeHandlingControls(
@@ -94,6 +89,15 @@ internal fun ScaleAndTicksSection(
         enabled = enabled,
         onInvalid = onInvalid,
         onEdit = onEdit,
+    )
+    AnalogColourControl(
+        label = "Trim colour",
+        colour = analog.palette["trim"],
+        enabled = enabled,
+        dialogTitle = "Trim colour",
+        validate = { value -> AnalogEdits.paletteColourProblem("trim", value) },
+        onColour = { onEdit(AnalogEditorActions.palette("trim", it)) },
+        detail = "Default tick and structural trim colour; blank restores the palette default.",
     )
 
     Spacer(Modifier.height(4.dp))
@@ -232,16 +236,18 @@ private fun ScaleBreakpointRows(
                 onEdit(AnalogEditorActions.scale(scale.copy(breakpoints = next)))
             },
         )
-        Text(
-            when {
-                points.size >= AnalogEdits.MAX_BREAKPOINTS ->
-                    "Maximum ${AnalogEdits.MAX_BREAKPOINTS} breakpoints."
-                nextPoints == null ->
-                    "Add a wider segment before adding another point."
-                else -> "Add splits the last segment."
-            },
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+        if (points.size >= AnalogEdits.MAX_BREAKPOINTS) {
+            Text(
+                "Maximum ${AnalogEdits.MAX_BREAKPOINTS} breakpoints.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        } else if (nextPoints == null) {
+            Text(
+                "Add a wider segment before adding another point.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
     }
 }

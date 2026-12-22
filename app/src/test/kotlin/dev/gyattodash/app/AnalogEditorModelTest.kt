@@ -62,10 +62,6 @@ class AnalogEditorModelTest {
         assertEquals(AnalogDraftParse.Ok(12), parseOptionalIntDraft("12"))
         assertEquals(AnalogDraftParse.Ok(null), parseOptionalIntDraft(""))
         assertEquals(AnalogDraftParse.Invalid, parseOptionalIntDraft("1.5"))
-        assertEquals(AnalogDraftParse.Invalid, parseRequiredNumberDraft(""))
-        assertEquals(AnalogDraftParse.Ok(2.5), parseRequiredNumberDraft("2,5"))
-        assertEquals(AnalogDraftParse.Ok(4), parseRequiredIntDraft("4"))
-        assertEquals(AnalogDraftParse.Invalid, parseRequiredIntDraft(" "))
     }
 
     // -- geometry --------------------------------------------------------------
@@ -187,7 +183,7 @@ class AnalogEditorModelTest {
                 .contains("style.face.image"),
         )
         assertTrue(
-            refusedMessage(gauge(), AnalogEditorActions.face(AnalogEdits.Face(insetRings = listOf(ring.copy(width = 0.0)))))
+            refusedMessage(gauge(), AnalogEditorActions.face(AnalogEdits.Face(insetRings = listOf(ring.copy(width = 0.6)))))
                 .contains("style.face.inset_rings[0].width"),
         )
 
@@ -226,15 +222,18 @@ class AnalogEditorModelTest {
                 .contains("style.bezel.style"),
         )
         assertTrue(
-            refusedMessage(gauge(), AnalogEditorActions.bezel(AnalogEdits.Bezel(innerRing = AnalogEdits.InnerRing(width = 0.0))))
+            refusedMessage(gauge(), AnalogEditorActions.bezel(AnalogEdits.Bezel(innerRing = AnalogEdits.InnerRing(width = 0.6))))
                 .contains("style.bezel.inner_ring.width"),
         )
 
         var palette = gauge()
-        for (token in AnalogEditorActions.FACE_BEZEL_PALETTE_TOKENS) {
+        val ownedTokens = AnalogEditorActions.FACE_BEZEL_PALETTE_TOKENS +
+            AnalogEditorActions.SCALE_TICKS_PALETTE_TOKENS +
+            AnalogEditorActions.LABELS_TEXT_PALETTE_TOKENS
+        for (token in ownedTokens) {
             palette = written(palette, AnalogEditorActions.palette(token, "#123456"))
         }
-        for (token in AnalogEditorActions.FACE_BEZEL_PALETTE_TOKENS) {
+        for (token in ownedTokens) {
             assertEquals(token, "#123456", AnalogEdits.facts(palette).palette[token])
         }
         assertTrue(refusedMessage(gauge(), AnalogEditorActions.palette("face", "nope")).contains("style.palette.face"))
@@ -258,14 +257,13 @@ class AnalogEditorModelTest {
         val stale = AnalogEdits.Stale(opacity = 0.5, showLabel = false, label = "OFFLINE", colour = "#ffffff")
         val withStale = written(gauge(), AnalogEditorActions.stale(stale))
         assertEquals(stale, AnalogEdits.facts(withStale).stale)
+        // Blank stale label clears the override (falls back to STALE).
         assertTrue(
             refusedMessage(gauge(), AnalogEditorActions.stale(AnalogEdits.Stale(opacity = 0.1)))
                 .contains("style.stale.opacity"),
         )
-        assertTrue(
-            refusedMessage(gauge(), AnalogEditorActions.stale(AnalogEdits.Stale(label = "  ")))
-                .contains("style.stale.label"),
-        )
+        val blankStale = written(gauge(), AnalogEditorActions.stale(AnalogEdits.Stale(label = "  ")))
+        assertNull(AnalogEdits.facts(blankStale).stale.label)
     }
 
     @Test
@@ -292,8 +290,8 @@ class AnalogEditorModelTest {
             }
             """.trimIndent(),
         )
-        val next = written(doc, AnalogEditorActions.resetFaceAndBezel())
-        val facts = AnalogEdits.facts(next)
+        val reset = written(doc, AnalogEditorActions.resetFaceAndBezel())
+        val facts = AnalogEdits.facts(reset)
         assertEquals(AnalogEdits.Face(), facts.face)
         assertEquals(AnalogEdits.Bezel(), facts.bezel)
         assertEquals(AnalogEdits.Effects(), facts.effects)
@@ -303,12 +301,15 @@ class AnalogEditorModelTest {
         for (token in AnalogEditorActions.FACE_BEZEL_PALETTE_TOKENS) {
             assertNull("$token should be cleared", facts.palette[token])
         }
+        // trim belongs to Scale & ticks and plate to Labels & text: preserved by this reset.
+        assertEquals("#333333", facts.palette["trim"])
+        assertEquals("#444444", facts.palette["plate"])
         assertEquals("#ff0000", facts.palette["warn"])
         assertEquals("#ffffff", facts.palette["needle"])
         assertEquals("#cccccc", facts.palette["label"])
         assertEquals("#00ff00", facts.palette["normal"])
-        assertEquals("80", at(next, "data.warn"))
-        assertEquals("rpm", at(next, "data.units"))
+        assertEquals("80", at(reset, "data.warn"))
+        assertEquals("rpm", at(reset, "data.units"))
     }
 
     // -- scale / ticks / track / range -----------------------------------------
@@ -435,7 +436,7 @@ class AnalogEditorModelTest {
         )
         assertEquals(track, AnalogEdits.facts(written(gauge(), AnalogEditorActions.track(track))).track)
         assertTrue(
-            refusedMessage(gauge(), AnalogEditorActions.track(AnalogEdits.Track(width = 0.0)))
+            refusedMessage(gauge(), AnalogEditorActions.track(AnalogEdits.Track(width = 0.6)))
                 .contains("style.track.width"),
         )
         assertTrue(
@@ -500,7 +501,7 @@ class AnalogEditorModelTest {
               "style": {
                 "dial": { "shape": "round" },
                 "ticks": { "major": 10 }, "track": { "visible": true },
-                "range": { "readout": "clamp" }, "palette": { "needle": "#ff0000" }
+                "range": { "readout": "clamp" }, "palette": { "needle": "#ff0000", "trim": "#123456" }
               }
             }
             """.trimIndent(),
@@ -513,6 +514,7 @@ class AnalogEditorModelTest {
         assertEquals(AnalogEdits.RangeStyle(), facts.range)
         assertEquals("round", facts.dial.shape)
         assertEquals("#ff0000", facts.palette["needle"])
+        assertNull(facts.palette["trim"])
         assertEquals(2.0, facts.behavior.valueScale!!, 0.0)
         assertEquals(10.0, facts.behavior.multiplier!!, 0.0)
         assertEquals(true, facts.behavior.peakHold)
@@ -537,7 +539,9 @@ class AnalogEditorModelTest {
         assertEquals(true, behavior.minHold)
         assertEquals("2", at(transformed, "data.digits"))
 
-        assertTrue(refusedMessage(doc, AnalogEditorActions.valueTransform(0.0, null)).contains("data.value_scale"))
+        // Desktop accepts value_scale 0 (finite constant transform).
+        val zeroScale = written(doc, AnalogEditorActions.valueTransform(0.0, null))
+        assertEquals(0.0, AnalogEdits.facts(zeroScale).behavior.valueScale!!, 0.0)
         assertTrue(
             refusedMessage(doc, AnalogEditorActions.valueTransform(Double.NaN, null))
                 .contains("data.value_scale"),
@@ -637,40 +641,6 @@ class AnalogEditorModelTest {
         assertEquals("analog", at(reset, "motion.preset"))
         assertEquals("2.0", at(reset, "motion.jitter"))
         assertEquals("250", at(reset, "motion.elements.zone.fade_ms"))
-    }
-
-    @Test
-    fun `resetForSection maps only the six analog sections`() {
-        assertEquals(
-            AnalogEditorActions.resetGeometry().edit(gauge()),
-            AnalogEditorActions.resetForSection(GaugeEditorSection.Geometry)!!.edit(gauge()),
-        )
-        assertEquals(
-            AnalogEditorActions.resetFaceAndBezel().edit(gauge()),
-            AnalogEditorActions.resetForSection(GaugeEditorSection.FaceAndBezel)!!.edit(gauge()),
-        )
-        assertEquals(
-            AnalogEditorActions.resetScaleAndTicks().edit(gauge()),
-            AnalogEditorActions.resetForSection(GaugeEditorSection.ScaleAndTicks)!!.edit(gauge()),
-        )
-        assertEquals(
-            AnalogEditorActions.resetLabelsAndText().edit(gauge()),
-            AnalogEditorActions.resetForSection(GaugeEditorSection.LabelsAndText)!!.edit(gauge()),
-        )
-        assertEquals(
-            AnalogEditorActions.resetZonesAndMarkers().edit(gauge()),
-            AnalogEditorActions.resetForSection(GaugeEditorSection.ZonesAndMarkers)!!.edit(gauge()),
-        )
-        assertEquals(
-            AnalogEditorActions.resetNeedleAndIndicator().edit(gauge()),
-            AnalogEditorActions.resetForSection(GaugeEditorSection.NeedleAndIndicator)!!.edit(gauge()),
-        )
-        assertNull(AnalogEditorActions.resetForSection(GaugeEditorSection.Binding))
-        assertNull(AnalogEditorActions.resetForSection(GaugeEditorSection.GaugeResponse))
-        assertNull(AnalogEditorActions.resetForSection(GaugeEditorSection.Thresholds))
-        assertNull(AnalogEditorActions.resetForSection(GaugeEditorSection.StateColours))
-        assertNull(AnalogEditorActions.resetForSection(GaugeEditorSection.Typography))
-        assertNull(AnalogEditorActions.resetForSection(GaugeEditorSection.Palette))
     }
 
     @Test

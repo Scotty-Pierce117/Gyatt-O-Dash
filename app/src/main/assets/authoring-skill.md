@@ -147,10 +147,14 @@ Compact schema:
 - `range` is the display range, not the sensor limits. Thresholds, zones and
   motion stay in channel units (post `value_scale`/`value_offset`).
 - `value_scale` (default `1`) and `value_offset` (default `0`) are finite
-  transforms applied to the decoded value in the order
+  transforms applied to the decoded primary channel value in the order
   `raw * value_scale + value_offset`, **before** motion, thresholds/zones and
   readout; they stack on the ECU definition's own scaling. Thresholds and
-  `range` are expressed in transformed units.
+  `range` are expressed in transformed units. `value_scale` may be `0` (a
+  finite constant transform); `value_offset` is finite. They apply **only** to
+  the gauge's primary channel value: named `data.inputs` channels keep their
+  own range/units and are never transformed, and input-driven markers use the
+  untransformed input value.
 - `scale` is the **mapping descriptor** from channel value to arc percentage
   (linear, log or custom breakpoints) — it is not a value gain. It maps ticks,
   labels, zone bands, needle/indicator, telltales and markers through one
@@ -178,7 +182,8 @@ Compact schema:
   each input a valid `range` with `min < max`: the host resolves and smooths it
   like a primary channel, preview sweeps it with its own input plan (a missing
   or invalid range becomes a constant), and each named input is its own bind
-  (primary channel plus `fallbacks`) for unresolved-channel warnings.
+  (primary channel plus `fallbacks`) for unresolved-channel warnings. The
+  gauge's `value_scale`/`value_offset` never transform named inputs.
 - An unbound primary channel is `undefined`; renderers hide what needs it
   rather than inventing a value.
 
@@ -405,7 +410,8 @@ track when set.
 | `title.size` | fraction of faceRadius | family default | Title size |
 | `title.transform` | `upper` / `as_is` | family default | Title casing |
 | `title.position` | `auto` / `top` / `bottom` | `auto` | Title placement override |
-| `title.text` | string | gauge `name` | Optional title override; a non-empty value replaces the displayed title, absent/empty falls back to the gauge `name` |
+| `title.radius` | fraction of faceRadius | current formula | Title ring radius |
+| `title.text` | string | gauge `name` | Optional title override; a non-empty value replaces the displayed title; absent/empty/blank input clears the override and falls back to the gauge `name` (blank is never a validation error) |
 | `branding.image` | asset id | unset | Embedded logo/mark asset; must exist in this gauge's `assets.images`; drawn in the static layer |
 | `branding.x` | 0..1 | `0` | Normalized top-left x |
 | `branding.y` | 0..1 | `0` | Normalized top-left y |
@@ -413,11 +419,12 @@ track when set.
 | `branding.opacity` | 0..1 | `1` | Branding opacity |
 | `readout.font` | `FontRef` | family default | Readout font |
 | `readout.size` | fraction of faceRadius / short edge | family default | Readout size |
-| `readout.tabular` | boolean | family default | Tabular figures |
+| `readout.tabular` | boolean | family default | Tabular figures — capability limitation: DrawSink text specs carry no `font-feature` / `font-variant-numeric` control, so built-in renderers draw with the resolved font as-is (the default mono readout font is already tabular) and never fake it; custom painters still see the resolved flag |
 | `readout.plate` | boolean | family default | Backing plate |
 | `readout.plate_radius` | number | family default | Plate corner rounding |
 | `readout.unit_inline` | boolean | family default | Units inline after the value (honoured on circular dials too) |
 | `readout.align` | `left` / `center` / `right` | family default | Readout alignment |
+| `readout.radius` | fraction of faceRadius | current formula | Readout ring/position radius |
 
 `data.units` remains the display suffix; unit conversion stays definition-owned.
 `style.branding` overlays one embedded asset on the static layer; never
@@ -475,7 +482,7 @@ current peak wedge/dot look when `telltales.peak` is unset.
 | `indicator.type` | `needle` / `arc_fill` / `orbit` / `segments` | renderer preset | Any type is overridable on any of the five circular ids |
 | `indicator.arc_fill` | `{ width?, inset?, caps?, colour? }` | renderer preset | Arc-fill indicator config; `caps` is `butt` / `round` |
 | `indicator.orbit` | `{ radius?, shape?, size?, colour? }` | renderer preset | Orbit marker; `shape` is `dot` / `triangle` / `line` |
-| `indicator.segments` | `{ count?, gap?, start_deg?, symmetric?, width?, radius?, lit_colour?, unlit_colour? }` | renderer preset | Segmented/LED-style indicator ring |
+| `indicator.segments` | `{ count?, gap?, start_deg?, symmetric?, width?, radius?, lit_colour?, unlit_colour? }` | renderer preset | Segmented/LED-style indicator ring; `gap` is a fraction of each segment's slot, 0..1 (not degrees) |
 
 Indicator type chooses the moving element: `needle` (needle dial), `arc_fill`
 (filled progress arc), `orbit` (marker orbiting the scale) or `segments`
@@ -492,14 +499,22 @@ documented with their renderers under Renderer-specific rules; the default
   refusal with the offending path); unknown enum values, unknown
   `renderer.id` without `source`, and `markers[].input` names absent from
   `data.inputs` are errors too. Never invent fields to approximate a look.
-- Numeric bounds: `face.radius` 0..0.5; `dial.start_deg` 0..360; `dial.sweep_deg`
-  30..360; `start_deg + sweep_deg <= 720`; `dial.face_deg` 30..360;
-  `dial.center_x`/`center_y` -0.5..0.5; `dial.margin` 0..0.5; `labels.every`
-  integer >= 1; `labels.digits`/`data.digits` 0..6; opacities 0..1;
-  `stale.opacity` 0.15..1; `effects.inner_shadow` 0..1; `major_step`/
-  `mid_step`/`minor_step` finite > 0; `multiplier` finite non-zero;
-  `value_scale`/`value_offset` finite; thresholds finite and strictly
-  ascending; startup sweep duration 100..10000 ms.
+- Numeric bounds: `face.radius` 0..0.5; `face.inset` 0..0.45; `dial.start_deg`
+  0..<360; `dial.sweep_deg` 30..360; `start_deg + sweep_deg <= 720`;
+  `dial.face_deg` 30..360; `dial.center_x`/`center_y` -0.5..0.5;
+  `dial.margin` 0..0.5; `labels.every` integer >= 1; `labels.digits`/`data.digits`
+  0..6; opacities 0..1; `stale.opacity` 0.15..1; `effects.outer_shadow`/
+  `effects.inner_shadow` 0..1; `major_step`/`mid_step`/`minor_step` finite > 0;
+  `multiplier` finite non-zero; `value_scale`/`value_offset` finite
+  (`value_scale` may be 0); thresholds finite and strictly ascending; startup
+  sweep duration 100..10000 ms; `indicator.segments.count` 1..360 and `gap`
+  0..1; `branding.width` greater than 0 and at most 1; `ticks.major` 0..120,
+  `ticks.minor_per_major`/`mid_per_major` 0..24; labels/title/readout sizes
+  0..2; `ticks.radius`/`labels.radius`/`title.radius`/`readout.radius`/
+  `track.radius`/marker/telltale radii 0..1.5; widths (tracks, zones, bezel,
+  ticks, markers, telltales, indicators) 0..0.5; rotation -360..360.
+- Blank/empty `title.text` (and `stale.label`) clears the override and falls
+  back to the default; it is accepted, not an error.
 - `data.scale.type: "log"` requires a positive range domain; `type: "custom"`
   requires strictly increasing breakpoint `value`s and `pct`s spanning `0..1`.
 - Every asset id (`face.image`, `needle.image`, `branding.image`,
@@ -555,10 +570,12 @@ document/AI-authored.
 
 ## Behavior fields and lifecycle
 
-- **Value pipeline order.** Decoded value -> `raw * value_scale + value_offset`
+- **Value pipeline order.** Decoded primary value -> `raw * value_scale + value_offset`
   -> motion -> thresholds/zone/peak tracking -> readout. `range`, thresholds,
   zones, motion, telltales and markers all live in the transformed channel
-  units. `data.scale` (linear/log/custom breakpoints) only maps a value to arc
+  units. Named `data.inputs` channels keep their own range/units and are not
+  transformed; input-driven markers use the untransformed input value.
+  `data.scale` (linear/log/custom breakpoints) only maps a value to arc
   percentage for drawing; `data.multiplier` only scales displayed numbers
   (readout + tick labels) and never moves a threshold, zone or motion target.
 - **Motion and draw rate.** The six feel presets and primitives above drive
@@ -682,14 +699,22 @@ Both receive `ctx`, an object with:
   ctx.style                  resolved style tokens (every group below, camelCase)
   ctx.style.label            { text, font, size, align } — authored text of the label renderer
   ctx.style.pictogram        { images: { lowCrit, lowWarn, normal, warn, crit } } — per-state asset ids
-  ctx.data                   { channel, range, warn, crit, low_warn, low_crit, digits, units, on_when, inputs,
-                               scale, multiplier, value_scale, value_offset, peak_hold, min_hold }
+  ctx.data                   { channel, fallbacks, range, warn, crit, low_warn, low_crit,
+                               on_when, inputs, digits, units, peak_hold, min_hold,
+                               scale, multiplier, value_scale, value_offset,
+                               enabled_condition }
   ctx.name                   gauge name (title text)
   ctx.values                 { needle, value, bar, zone } — host-smoothed
   ctx.inputs                 { [name]: { raw, value, range } } — named secondary inputs
   ctx.peakValue              number | null — runtime max when data.peak_hold
   ctx.minValue               number | null — runtime min when data.min_hold
   ctx.stale                  boolean — host stale flag (link loss/watchdog)
+  ctx.liveValue              number | null — raw primary value this frame
+                             (after value_scale/value_offset, before motion)
+  ctx.motion                 resolved motion: model, tauMs, stiffness, dampingRatio,
+                             riseScale, fallScale, maxSlew, deadband, jitter, fadeMs,
+                             spike, blink, refreshHz, startupSweep,
+                             elements { needle, value, bar, zone }
   ctx.history                number[] (oldest → newest)
   ctx.zone                   'low_crit' | 'low_warn' | 'normal' | 'warn' | 'crit'
   ctx.spikeActive            boolean
@@ -729,6 +754,11 @@ Rules:
   - Secondary inputs are declared in `data.inputs`; read `ctx.inputs.<name>.raw`
     for an unsmoothed value and `.value` for the host-smoothed one. A missing
     input is `undefined` — hide the element that needs it instead of drawing 0.
+    Named inputs are never transformed by `data.value_scale`/`value_offset`.
+  - `ctx.style.readout.tabular` is exposed for custom painters, but DrawSink text
+    has no font-feature / `font-variant-numeric` control, so built-in renderers
+    cannot toggle tabular figures for an arbitrary font; draw the resolved font
+    as-is and do not fake it.
   - No fetch/WebSocket/storage/timers/globalThis/Function/eval/Image/Blob/URL —
     they are rejected before the code is stored and stripped at runtime.
   - Keep to 2000 ops per frame and 250 ms per render.
@@ -745,29 +775,30 @@ Resolved `ctx.style` tokens (camelCase; file fields are snake_case):
   palette      face, faceAccent, needle, hub, trim, label, value, warn, crit,
                lowWarn, lowCrit, plate, glow, bezel, bezelAccent, normal
   dial         shape, faceDeg, counterClockwise, startDeg, sweepDeg, centerX,
-               centerY, margin
-  face         material, radius, inset, image, imageFit, imageAlign,
-               insetRings [{ inset, width, colour, opacity }]
-  bezel        style, width, highlight, profile, finish,
-               innerRing { width, colour, inset }
-  effects      outerShadow, reflection, vignette, textShadow, textOutline,
-               innerShadow
+               centerY, margin, marginAuthored
+  face         material, radius, inset, insetAuthored, image, imageFit,
+               imageAlign, insetRings [{ inset, width, colour, opacity }]
+  bezel        style, width, highlight, profile, finish, configured, visible,
+               innerRing { width, colour, inset } | null
+  effects      outerShadow, outerShadowAuthored, reflection, vignette,
+               textShadow, textOutline, innerShadow
   ticks        major, minorPerMajor, majorStep, midStep, minorStep,
                midPerMajor, length, width, midLength, midWidth, midColour,
                minorLength, minorWidth, minorColour, colour, shape, radius,
                placement, skipSmall, zoneColours
-  track        visible, width, colour, opacity, radius, caps
+  track        visible, width, colour, opacity, radius, caps, configured
   labels       font, size, rotation, every, radius, colour, orientation,
                digits, zoneColours
-  needle       shape, length, width, taper, hubRadius, glow, shadow, image,
-               tail { length, width, taper }, hubFinish
-  readout      font, size, tabular, plate, plateRadius, unitInline, align
-  title        font, size, transform, position, text
+  needle       shape, length, width, taper, hubRadius, glow, shadow,
+               shadowAuthored, image, tail { length, width, taper }, hubFinish
+  readout      font, size, tabular, plate, plateRadius, unitInline, align, radius
+  title        font, size, transform, position, text, radius
   zones        width, inset, opacity, roundedCaps, normal, redline,
-               redlineWidth
+               redlineWidth, configured
   markers      [{ value, input, label, colour, shape, radius, width, opacity }]
-  telltales    { peak, min } each { shape, colour, size, radius, width, opacity }
-  indicator    type, arcFill { width, inset, caps, colour },
+  telltales    { peak, min } each { shape, colour, zoneColour, size, radius,
+               width, opacity }
+  indicator    type, arcFill { width, inset, caps, colour, zoneAware },
                orbit { radius, shape, size, colour },
                segments { count, gap, startDeg, symmetric, width, radius,
                           litColour, unlitColour }
@@ -778,8 +809,21 @@ Resolved `ctx.style` tokens (camelCase; file fields are snake_case):
   label        text, font, size, align
   pictogram    images { lowCrit, lowWarn, normal, warn, crit }
 
+`title.radius` and `readout.radius` (with `ticks.radius`, `labels.radius`,
+`track.radius`) are resolved concrete radius fractions in those groups;
+`ctx.minValue`, `ctx.liveValue` and `ctx.stale` are host facts and
+`ctx.motion` is the resolved motion object.
+
 The custom-painter contract is strict: unknown resolved tokens are
 `undefined`, so use `||` defaults; do not expect undocumented fields.
+All resolved values are concrete (no fallbacks in renderers); `face.inset`
+(0.02), circular `needle.shadow` (true) and `effects.outerShadow` (0.5
+circular) keep their legacy family defaults for custom painters, while their
+`*Authored` flags tell renderers whether the author explicitly set them.
+Palette ownership in the editor: Face & bezel owns `face`, `face_accent`,
+`bezel`, `bezel_accent`; Scale & ticks owns `trim`; Labels & text owns `label`,
+`value`, `plate`; Zones & markers owns `normal`; Needle & indicator owns
+`needle`, `hub`, `glow`. Each section's Reset clears only its owned tokens.
 
 ## Real-world photo → components method
 

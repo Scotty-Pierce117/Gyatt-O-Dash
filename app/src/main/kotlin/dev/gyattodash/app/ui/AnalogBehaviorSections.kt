@@ -183,10 +183,6 @@ internal fun GaugeResponsePrimitivesControls(
             request = { AnalogEditorActions.refreshHz(it) },
         )
 
-        Text(
-            "Startup sweep",
-            style = MaterialTheme.typography.titleSmall,
-        )
         AnalogChoiceField(
             label = "Startup sweep",
             options = listOf("Off" to false, "On" to true),

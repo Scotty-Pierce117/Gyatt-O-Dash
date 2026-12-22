@@ -606,9 +606,27 @@ class AuthoringPackTest {
             "unitInline", "hubRadius", "hubFinish", "litColour",
             "unlitColour", "showLabel", "overColour", "underColour",
             "onImage", "offImage", "offDim", "textOnly", "minValue", "peakValue",
+            "liveValue", "motion", "marginAuthored", "insetAuthored",
+            "shadowAuthored", "outerShadowAuthored", "zoneColour", "zoneAware",
+            "radius", "readout.radius", "title.radius",
         )
         for (token in resolved) {
             assertTrue("the API reference names the resolved token $token", api.contains(token))
+        }
+        // Fix follow-ups pinned in the skill and API reference.
+        for (phrase in listOf(
+            "font-variant-numeric",
+            "do not fake it",
+            "Named inputs are never transformed by `data.value_scale`/`value_offset`",
+            "fraction of each segment's slot, 0..1",
+            "blank is never a validation error",
+            "Scale & ticks owns `trim`",
+            "Labels & text owns `label`,",
+            "title.radius` and `readout.radius`",
+            "ctx.liveValue",
+            "ctx.motion",
+        )) {
+            assertTrue("the skill pins the review fix: $phrase", flat.contains(phrase))
         }
         assertTrue(api.contains("ctx.style") && api.contains("Resolved `ctx.style` tokens (camelCase"))
         // Drift corrections pinned.

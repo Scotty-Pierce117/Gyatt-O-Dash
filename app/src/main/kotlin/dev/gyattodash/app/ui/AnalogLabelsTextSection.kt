@@ -40,7 +40,7 @@ internal fun LabelsAndTextSection(
         title = "Labels & text",
         detail = "Overrides the renderer preset. Blank fields and Default remove " +
             "overrides; Reset section clears labels, title, readout, branding, the " +
-            "label/value palette tokens and data multiplier/digits in one undoable step.",
+            "label/value/plate palette tokens and data multiplier/digits in one undoable step.",
     )
     Spacer(Modifier.height(8.dp))
 
@@ -162,7 +162,7 @@ internal fun LabelsAndTextSection(
 
     CollapsibleSubGroup(
         title = "Palette",
-        detail = "Tick-label and readout value colours. Blank resets a token to the " +
+        detail = "Tick-label, readout value and readout plate colours. Blank resets a token to the " +
             "renderer default; state colours stay in State colours.",
     ) {
         AnalogEditorActions.LABELS_TEXT_PALETTE_TOKENS.forEach { token ->

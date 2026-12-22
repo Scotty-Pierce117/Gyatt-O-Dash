@@ -166,11 +166,6 @@ internal fun GeometrySection(
             onEdit = onEdit,
             request = { AnalogEditorActions.readout(analog.readout.copy(radius = it)) },
         )
-        Text(
-            "Blank fields restore the renderer defaults.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
     }
 
     EditorMessage(text = localError ?: message)

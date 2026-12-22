@@ -726,7 +726,8 @@
    *
    * The label's authored text + typography (`style.label`) and a pictogram's
    * per-state artwork map (`style.pictogram.images`), lamp placement
-   * (`style.lamp`) and embedded `assets.images` are constructor inputs too
+   * (`style.lamp`) and embedded `assets` (images and fonts — the host decodes
+   * and registers both before painting) are constructor inputs too
    * (issues #64 / #44): the style and artwork resolve once, so editing them
    * must rebuild the same way.
    */
@@ -757,7 +758,7 @@
         gauge.data || null,
         gauge.motion || null,
         gauge.style || null,
-        gauge.assets ? (gauge.assets.images || null) : null,
+        gauge.assets || null,
       ]);
     }
     function itemFacts(item) {

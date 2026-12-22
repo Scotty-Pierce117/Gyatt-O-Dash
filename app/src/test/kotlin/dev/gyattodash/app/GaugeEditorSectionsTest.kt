@@ -178,8 +178,8 @@ class GaugeEditorSectionsTest {
         // The explicit curated id `round` is not a family fallback: a custom
         // renderer that merely mentions a circle keeps the old plan.
         val custom = gauge("custom")
-        assertFalse(custom.isCuratedCircular)
-        assertTrue(gauge("analog-dial").isCuratedCircular)
+        assertFalse(isCuratedCircularRenderer(custom.rendererId))
+        assertTrue(isCuratedCircularRenderer("analog-dial"))
     }
 
     @Test

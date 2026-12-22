@@ -36,29 +36,15 @@ internal fun parseOptionalIntDraft(text: String): AnalogDraftParse<Int?> {
     return AnalogDraftParse.Ok(value)
 }
 
-/** Parse a required whole-number draft (list rows cannot be blank). */
-internal fun parseRequiredIntDraft(text: String): AnalogDraftParse<Int> {
-    if (text.isBlank()) return AnalogDraftParse.Invalid
-    val value = text.trim().toIntOrNull() ?: return AnalogDraftParse.Invalid
-    return AnalogDraftParse.Ok(value)
-}
-
-/** Parse a required decimal draft (breakpoint values/percents cannot be blank). */
-internal fun parseRequiredNumberDraft(text: String): AnalogDraftParse<Double> {
-    if (text.isBlank()) return AnalogDraftParse.Invalid
-    val value = EditTransform.parse(text) ?: return AnalogDraftParse.Invalid
-    return AnalogDraftParse.Ok(value)
-}
-
 /**
  * The pure control -> #197 helper/validator mapping for the analog editor
  * sections and the behavior controls (issue #201).
  */
 internal object AnalogEditorActions {
 
-    /** The six palette tokens Face & bezel owns (also cleared by its reset). */
+    /** The four palette tokens Face & bezel owns (also cleared by its reset). */
     val FACE_BEZEL_PALETTE_TOKENS = listOf(
-        "face", "face_accent", "trim", "plate", "bezel", "bezel_accent",
+        "face", "face_accent", "bezel", "bezel_accent",
     )
 
     val DEFAULT_INSET_RING = AnalogEdits.InsetRing(inset = 0.05, width = 0.02)
@@ -68,8 +54,9 @@ internal object AnalogEditorActions {
     const val DEFAULT_BRANDING_Y = 0.0
     const val DEFAULT_BRANDING_WIDTH = 0.2
 
-    /** The palette tokens the three later analog sections own. */
-    val LABELS_TEXT_PALETTE_TOKENS = listOf("label", "value")
+    /** The palette tokens the later analog sections own. */
+    val SCALE_TICKS_PALETTE_TOKENS = listOf("trim")
+    val LABELS_TEXT_PALETTE_TOKENS = listOf("label", "value", "plate")
     val ZONES_MARKERS_PALETTE_TOKENS = listOf("normal")
     val NEEDLE_INDICATOR_PALETTE_TOKENS = listOf("needle", "hub", "glow")
 
@@ -454,17 +441,6 @@ internal object AnalogEditorActions {
         problem = { null },
         edit = { AnalogEdits.resetNeedleAndIndicator(it) },
     )
-
-    /** The reset request for the six analog editor sections. */
-    fun resetForSection(section: GaugeEditorSection): AnalogEditRequest? = when (section) {
-        GaugeEditorSection.Geometry -> resetGeometry()
-        GaugeEditorSection.FaceAndBezel -> resetFaceAndBezel()
-        GaugeEditorSection.ScaleAndTicks -> resetScaleAndTicks()
-        GaugeEditorSection.LabelsAndText -> resetLabelsAndText()
-        GaugeEditorSection.ZonesAndMarkers -> resetZonesAndMarkers()
-        GaugeEditorSection.NeedleAndIndicator -> resetNeedleAndIndicator()
-        else -> null
-    }
 
     // -- scale list ergonomics (pure, tested) ---------------------------------
 

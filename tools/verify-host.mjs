@@ -3460,6 +3460,11 @@ async function verifyAnalogBindingFacts(bundle) {
     ['assets.images', edit((g) => {
       g.assets.images = [{ id: 'pin-img', kind: 'svg', data: '<svg/>' }];
     })],
+    ['assets.fonts', edit((g) => {
+      g.assets.fonts = [
+        { family: 'Pin Sans', weight: 400, italic: false, data: 'AAECAwQFBgc=' },
+      ];
+    })],
   ];
   for (const token of [
     'face', 'face_accent', 'needle', 'hub', 'trim', 'label', 'value',

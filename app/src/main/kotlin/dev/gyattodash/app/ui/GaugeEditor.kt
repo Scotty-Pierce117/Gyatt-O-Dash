@@ -106,9 +106,6 @@ internal data class GaugeInfo(
 
     /** A `pictogram` is the five-state threshold-art instrument (issue #64). */
     val isPictogram: Boolean get() = rendererId == "pictogram"
-
-    /** The five curated circular renderer presets get the analog editor sections. */
-    val isCuratedCircular: Boolean get() = isCuratedCircularRenderer(rendererId)
 }
 
 private val gaugeJson = Json { ignoreUnknownKeys = true }

@@ -113,10 +113,10 @@ class AnalogSectionsModelTest {
             refusedMessage(gauge(), AnalogEditorActions.title(AnalogEdits.Title(transform = "titlecase")))
                 .contains("style.title.transform"),
         )
-        assertTrue(
-            refusedMessage(gauge(), AnalogEditorActions.title(AnalogEdits.Title(text = "  ")))
-                .contains("style.title.text"),
-        )
+        // Blank title text is accepted and clears the override (falls back to gauge name).
+        val clearedTitle = written(gauge(), AnalogEditorActions.title(AnalogEdits.Title(text = "  ")))
+        assertNull(AnalogEdits.facts(clearedTitle).title.text)
+        assertNull(at(clearedTitle, "style.title.text"))
 
         val readout = AnalogEdits.Readout(
             font = font,
@@ -261,7 +261,7 @@ class AnalogSectionsModelTest {
         val withZones = written(gauge(), AnalogEditorActions.zones(zones))
         assertEquals(zones, AnalogEdits.facts(withZones).zones)
         assertTrue(
-            refusedMessage(gauge(), AnalogEditorActions.zones(AnalogEdits.Zones(width = 0.0)))
+            refusedMessage(gauge(), AnalogEditorActions.zones(AnalogEdits.Zones(width = 0.6)))
                 .contains("style.zones.width"),
         )
         assertTrue(
@@ -520,7 +520,7 @@ class AnalogSectionsModelTest {
             orbit = AnalogEdits.Orbit(radius = 0.8, shape = "triangle", size = 0.04, colour = "#00ff00"),
             segments = AnalogEdits.Segments(
                 count = 24,
-                gap = 5.0,
+                gap = 0.2,
                 startDeg = 90.0,
                 symmetric = true,
                 width = 0.05,
@@ -534,19 +534,19 @@ class AnalogSectionsModelTest {
 
         for ((bad, path) in listOf(
             AnalogEdits.Indicator(type = "clock") to "style.indicator.type",
-            AnalogEdits.Indicator(arcFill = AnalogEdits.ArcFill(width = 0.0)) to "style.indicator.arc_fill.width",
+            AnalogEdits.Indicator(arcFill = AnalogEdits.ArcFill(width = 0.6)) to "style.indicator.arc_fill.width",
             AnalogEdits.Indicator(arcFill = AnalogEdits.ArcFill(inset = 1.5)) to "style.indicator.arc_fill.inset",
             AnalogEdits.Indicator(arcFill = AnalogEdits.ArcFill(caps = "square")) to "style.indicator.arc_fill.caps",
-            AnalogEdits.Indicator(orbit = AnalogEdits.Orbit(radius = 0.0)) to "style.indicator.orbit.radius",
+            AnalogEdits.Indicator(orbit = AnalogEdits.Orbit(radius = 1.6)) to "style.indicator.orbit.radius",
             AnalogEdits.Indicator(orbit = AnalogEdits.Orbit(shape = "square")) to "style.indicator.orbit.shape",
-            AnalogEdits.Indicator(orbit = AnalogEdits.Orbit(size = 0.0)) to "style.indicator.orbit.size",
+            AnalogEdits.Indicator(orbit = AnalogEdits.Orbit(size = 0.6)) to "style.indicator.orbit.size",
             AnalogEdits.Indicator(orbit = AnalogEdits.Orbit(colour = "green")) to "style.indicator.orbit.colour",
             AnalogEdits.Indicator(segments = AnalogEdits.Segments(count = 0)) to "style.indicator.segments.count",
             AnalogEdits.Indicator(segments = AnalogEdits.Segments(count = 361)) to "style.indicator.segments.count",
-            AnalogEdits.Indicator(segments = AnalogEdits.Segments(gap = 400.0)) to "style.indicator.segments.gap",
+            AnalogEdits.Indicator(segments = AnalogEdits.Segments(gap = 1.5)) to "style.indicator.segments.gap",
             AnalogEdits.Indicator(segments = AnalogEdits.Segments(startDeg = 400.0)) to "style.indicator.segments.start_deg",
-            AnalogEdits.Indicator(segments = AnalogEdits.Segments(width = 0.0)) to "style.indicator.segments.width",
-            AnalogEdits.Indicator(segments = AnalogEdits.Segments(radius = 0.0)) to "style.indicator.segments.radius",
+            AnalogEdits.Indicator(segments = AnalogEdits.Segments(width = 0.6)) to "style.indicator.segments.width",
+            AnalogEdits.Indicator(segments = AnalogEdits.Segments(radius = 1.6)) to "style.indicator.segments.radius",
             AnalogEdits.Indicator(segments = AnalogEdits.Segments(litColour = "red")) to "style.indicator.segments.lit_colour",
             AnalogEdits.Indicator(segments = AnalogEdits.Segments(unlitColour = "blue")) to "style.indicator.segments.unlit_colour",
         )) {
@@ -591,7 +591,8 @@ class AnalogSectionsModelTest {
                 "ticks": { "major": 10 },
                 "palette": {
                   "warn": "#ff0000", "crit": "#ff00ff",
-                  "label": "#111111", "value": "#222222",
+                  "label": "#111111", "value": "#222222", "plate": "#123123",
+                  "trim": "#321321",
                   "normal": "#00ff00",
                   "needle": "#333333", "hub": "#444444", "glow": "#555555",
                   "face": "#666666"
@@ -610,6 +611,8 @@ class AnalogSectionsModelTest {
         assertEquals(AnalogEdits.Branding(), labelsFacts.branding)
         assertNull(labelsFacts.palette["label"])
         assertNull(labelsFacts.palette["value"])
+        assertNull(labelsFacts.palette["plate"])
+        assertEquals("#321321", labelsFacts.palette["trim"])
         assertEquals("#00ff00", labelsFacts.palette["normal"])
         assertEquals("#333333", labelsFacts.palette["needle"])
         assertEquals("#ff0000", labelsFacts.palette["warn"])
@@ -653,5 +656,12 @@ class AnalogSectionsModelTest {
         assertEquals(10.0, needleFacts.behavior.multiplier!!, 0.0)
         assertEquals(true, needleFacts.behavior.peakHold)
         assertTrue("logo" in AnalogEdits.imageIds(needleReset))
+
+        // Scale & ticks owns palette.trim and clears only its own tokens.
+        val scaleReset = written(doc, AnalogEditorActions.resetScaleAndTicks())
+        val scaleFacts = AnalogEdits.facts(scaleReset)
+        assertNull(scaleFacts.palette["trim"])
+        assertEquals("#111111", scaleFacts.palette["label"])
+        assertEquals("#123123", scaleFacts.palette["plate"])
     }
 }

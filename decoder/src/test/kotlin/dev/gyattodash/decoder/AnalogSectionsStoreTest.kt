@@ -160,7 +160,7 @@ class AnalogSectionsStoreTest {
         assertEquals(indicator, AnalogEdits.facts(withIndicator.draft.document).indicator)
 
         val beforeRefusal = withIndicator.draft.document.toString()
-        val badZones = AnalogEdits.Zones(width = 0.0)
+        val badZones = AnalogEdits.Zones(width = 0.6)
         val refused = withIndicator.draft.withAnalogEdit(
             problem = { AnalogEdits.zonesProblem(badZones) },
             edit = { AnalogEdits.withZones(it, badZones) },

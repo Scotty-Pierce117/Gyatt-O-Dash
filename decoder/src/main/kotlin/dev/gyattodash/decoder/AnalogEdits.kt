@@ -793,7 +793,12 @@ object AnalogEdits {
     fun dialProblem(dial: Dial): String? {
         enumProblem(dial.shape, "style.dial.shape", DIAL_SHAPES)?.let { return it }
         rangeProblem(dial.faceDeg, "style.dial.face_deg", 30.0, 360.0)?.let { return it }
-        rangeProblem(dial.startDeg, "style.dial.start_deg", 0.0, 360.0)?.let { return it }
+        dial.startDeg?.let { start ->
+            if (!start.isFinite()) return "style.dial.start_deg must be a finite number."
+            if (start < 0.0 || start >= 360.0) {
+                return "style.dial.start_deg must be within 0..360."
+            }
+        }
         rangeProblem(dial.sweepDeg, "style.dial.sweep_deg", 30.0, 360.0)?.let { return it }
         val start = dial.startDeg
         val sweep = dial.sweepDeg
@@ -881,29 +886,14 @@ object AnalogEdits {
      * a picked asset and pruning only the replaced asset when nothing else
      * references it (the [GaugeEdits.withPictogramImage] convention).
      */
-    fun withFaceImage(gauge: JsonObject, asset: JsonObject?): JsonObject {
-        val assetId = asset?.str("id")
-        if (asset != null && assetId == null) return gauge
-        val previousId = facts(gauge).face.image
-        var next = writeStyleBlock(
-            gauge,
-            "face",
-            mapOf("image" to assetId?.let(::JsonPrimitive)),
-        )
-        if (asset != null && assetId != null) {
-            next = Backgrounds.withImageAsset(next, asset)
-        }
-        if (previousId != null && previousId != assetId && !referencesAsset(next, previousId)) {
-            next = Backgrounds.withoutImageAsset(next, previousId)
-        }
-        return next
-    }
+    fun withFaceImage(gauge: JsonObject, asset: JsonObject?): JsonObject =
+        withImageSlot(gauge, asset, "face", { it.face.image })
 
     /** Why [face] cannot be written against [gauge], or null when it can. */
     fun faceProblem(gauge: JsonObject, face: Face): String? {
         enumProblem(face.material, "style.face.material", FACE_MATERIALS)?.let { return it }
         rangeProblem(face.radius, "style.face.radius", 0.0, 0.5)?.let { return it }
-        rangeProblem(face.inset, "style.face.inset", 0.0, 0.5)?.let { return it }
+        rangeProblem(face.inset, "style.face.inset", 0.0, 0.45)?.let { return it }
         face.image?.let { id ->
             if (id.isBlank()) return "style.face.image must not be empty (omit it instead)."
             if (id.trim() !in imageIds(gauge)) {
@@ -918,7 +908,7 @@ object AnalogEdits {
         face.insetRings.forEachIndexed { index, ring ->
             val base = "style.face.inset_rings[$index]"
             rangeProblem(ring.inset, "$base.inset", 0.0, 1.0)?.let { return it }
-            positiveProblem(ring.width, "$base.width")?.let { return it }
+            rangeProblem(ring.width, "$base.width", 0.0, 0.5)?.let { return it }
             colourProblem(ring.colour, "$base.colour")?.let { return it }
             rangeProblem(ring.opacity, "$base.opacity", 0.0, 1.0)?.let { return it }
         }
@@ -953,11 +943,11 @@ object AnalogEdits {
         enumProblem(bezel.style, "style.bezel.style", BEZEL_STYLES)?.let { return it }
         enumProblem(bezel.profile, "style.bezel.profile", BEZEL_PROFILES)?.let { return it }
         enumProblem(bezel.finish, "style.bezel.finish", BEZEL_FINISHES)?.let { return it }
-        nonNegativeProblem(bezel.width, "style.bezel.width")?.let { return it }
+        rangeProblem(bezel.width, "style.bezel.width", 0.0, 0.5)?.let { return it }
         bezel.innerRing?.let { ring ->
-            positiveProblem(ring.width, "style.bezel.inner_ring.width")?.let { return it }
+            rangeProblem(ring.width, "style.bezel.inner_ring.width", 0.0, 0.5)?.let { return it }
             colourProblem(ring.colour, "style.bezel.inner_ring.colour")?.let { return it }
-            nonNegativeProblem(ring.inset, "style.bezel.inner_ring.inset")?.let { return it }
+            rangeProblem(ring.inset, "style.bezel.inner_ring.inset", 0.0, 1.0)?.let { return it }
         }
         return null
     }
@@ -1023,12 +1013,9 @@ object AnalogEdits {
         return writeStyleBlock(gauge, "stale", fields)
     }
 
-    /** Why [stale] cannot be written, or null when it can. */
+    /** Why [stale] cannot be written, or null when it can. Blank label clears the override. */
     fun staleProblem(stale: Stale): String? {
         rangeProblem(stale.opacity, "style.stale.opacity", 0.15, 1.0)?.let { return it }
-        stale.label?.let { text ->
-            if (text.trim().isEmpty()) return "style.stale.label must not be blank (omit it for the default)."
-        }
         colourProblem(stale.colour, "style.stale.colour")?.let { return it }
         return null
     }
@@ -1058,14 +1045,15 @@ object AnalogEdits {
     /**
      * Section reset for Face & bezel: clears `style.face`, `style.bezel`,
      * `style.effects`, `style.stale` and the palette tokens that section owns
-     * (`face`, `face_accent`, `trim`, `plate`, `bezel`, `bezel_accent`). State
-     * colours, other palette tokens, other style blocks and all data stay.
+     * (`face`, `face_accent`, `bezel`, `bezel_accent`). `trim` belongs to
+     * Scale & ticks and `plate` to Labels & text; state colours, other palette
+     * tokens, other style blocks and all data stay.
      */
     fun resetFaceAndBezel(gauge: JsonObject): JsonObject {
         val cleared = withoutStyleBlocks(gauge, "face", "bezel", "effects", "stale")
         return withoutPaletteTokens(
             cleared,
-            setOf("face", "face_accent", "trim", "plate", "bezel", "bezel_accent"),
+            setOf("face", "face_accent", "bezel", "bezel_accent"),
         )
     }
 
@@ -1123,9 +1111,7 @@ object AnalogEdits {
     @Suppress("UNUSED_PARAMETER")
     fun behaviorProblem(gauge: JsonObject, behavior: Behavior): String? {
         behavior.valueScale?.let { value ->
-            if (!value.isFinite() || value == 0.0) {
-                return "data.value_scale must be a non-zero finite number."
-            }
+            if (!value.isFinite()) return "data.value_scale must be a finite number."
         }
         behavior.valueOffset?.let { value ->
             if (!value.isFinite()) return "data.value_offset must be a finite number."
@@ -1278,19 +1264,19 @@ object AnalogEdits {
 
     /** Why [ticks] cannot be written, or null when it can. */
     fun ticksProblem(ticks: Ticks): String? {
-        countProblem(ticks.major, "style.ticks.major")?.let { return it }
-        countProblem(ticks.minorPerMajor, "style.ticks.minor_per_major")?.let { return it }
-        countProblem(ticks.midPerMajor, "style.ticks.mid_per_major")?.let { return it }
+        intRangeProblem(ticks.major, "style.ticks.major", 0, 120)?.let { return it }
+        intRangeProblem(ticks.minorPerMajor, "style.ticks.minor_per_major", 0, 24)?.let { return it }
+        intRangeProblem(ticks.midPerMajor, "style.ticks.mid_per_major", 0, 24)?.let { return it }
         positiveProblem(ticks.majorStep, "style.ticks.major_step")?.let { return it }
         positiveProblem(ticks.midStep, "style.ticks.mid_step")?.let { return it }
         positiveProblem(ticks.minorStep, "style.ticks.minor_step")?.let { return it }
-        positiveProblem(ticks.length, "style.ticks.length")?.let { return it }
-        positiveProblem(ticks.width, "style.ticks.width")?.let { return it }
-        positiveProblem(ticks.midLength, "style.ticks.mid_length")?.let { return it }
-        positiveProblem(ticks.midWidth, "style.ticks.mid_width")?.let { return it }
-        positiveProblem(ticks.minorLength, "style.ticks.minor_length")?.let { return it }
-        positiveProblem(ticks.minorWidth, "style.ticks.minor_width")?.let { return it }
-        positiveProblem(ticks.radius, "style.ticks.radius")?.let { return it }
+        rangeProblem(ticks.length, "style.ticks.length", 0.0, 1.0)?.let { return it }
+        rangeProblem(ticks.width, "style.ticks.width", 0.0, 0.5)?.let { return it }
+        rangeProblem(ticks.midLength, "style.ticks.mid_length", 0.0, 1.0)?.let { return it }
+        rangeProblem(ticks.midWidth, "style.ticks.mid_width", 0.0, 0.5)?.let { return it }
+        rangeProblem(ticks.minorLength, "style.ticks.minor_length", 0.0, 1.0)?.let { return it }
+        rangeProblem(ticks.minorWidth, "style.ticks.minor_width", 0.0, 0.5)?.let { return it }
+        rangeProblem(ticks.radius, "style.ticks.radius", 0.0, 1.5)?.let { return it }
         enumProblem(ticks.placement, "style.ticks.placement", TICK_PLACEMENTS)?.let { return it }
         enumProblem(ticks.shape, "style.ticks.shape", TICK_SHAPES)?.let { return it }
         colourProblem(ticks.midColour, "style.ticks.mid_colour")?.let { return it }
@@ -1314,18 +1300,19 @@ object AnalogEdits {
 
     /** Why [track] cannot be written, or null when it can. */
     fun trackProblem(track: Track): String? {
-        positiveProblem(track.width, "style.track.width")?.let { return it }
+        rangeProblem(track.width, "style.track.width", 0.0, 0.5)?.let { return it }
         colourProblem(track.colour, "style.track.colour")?.let { return it }
         rangeProblem(track.opacity, "style.track.opacity", 0.0, 1.0)?.let { return it }
-        positiveProblem(track.radius, "style.track.radius")?.let { return it }
+        rangeProblem(track.radius, "style.track.radius", 0.0, 1.5)?.let { return it }
         enumProblem(track.caps, "style.track.caps", LINE_CAPS)?.let { return it }
         return null
     }
 
-    /** Section reset for Scale & ticks: clears `data.scale`, `style.ticks`, `style.track` and `style.range`. */
+    /** Section reset for Scale & ticks: clears `data.scale`, `style.ticks`, `style.track`, `style.range` and `palette.trim`. */
     fun resetScaleAndTicks(gauge: JsonObject): JsonObject {
         val cleared = withoutDataKeys(gauge, "scale")
-        return withoutStyleBlocks(cleared, "ticks", "track", "range")
+        val withoutBlocks = withoutStyleBlocks(cleared, "ticks", "track", "range")
+        return withoutPaletteTokens(withoutBlocks, setOf("trim"))
     }
 
     // -- motion primitives, refresh rate, startup sweep (Spec #190) -------------
@@ -1421,12 +1408,12 @@ object AnalogEdits {
     /** Why [labels] cannot be written, or null when it can. */
     fun labelsProblem(labels: Labels): String? {
         fontProblem(labels.font, "style.labels.font")?.let { return it }
-        positiveProblem(labels.size, "style.labels.size")?.let { return it }
-        finiteProblem(labels.rotation, "style.labels.rotation")?.let { return it }
+        rangeProblem(labels.size, "style.labels.size", 0.0, 2.0)?.let { return it }
+        rangeProblem(labels.rotation, "style.labels.rotation", -360.0, 360.0)?.let { return it }
         labels.every?.let { every ->
             if (every < 1) return "style.labels.every must be a whole number of at least 1."
         }
-        positiveProblem(labels.radius, "style.labels.radius")?.let { return it }
+        rangeProblem(labels.radius, "style.labels.radius", 0.0, 1.5)?.let { return it }
         colourProblem(labels.colour, "style.labels.colour")?.let { return it }
         enumProblem(labels.orientation, "style.labels.orientation", LABEL_ORIENTATIONS)?.let { return it }
         labels.digits?.let { digits ->
@@ -1450,18 +1437,17 @@ object AnalogEdits {
         return writeStyleBlock(gauge, "title", fields)
     }
 
-    /** Why [title] cannot be written, or null when it can. */
+    /**
+     * Why [title] cannot be written, or null when it can. Blank `title.text`
+     * is valid and clears the override (the renderer falls back to the gauge
+     * name, matching the desktop model/validator).
+     */
     fun titleProblem(title: Title): String? {
-        title.text?.let { text ->
-            if (text.trim().isEmpty()) {
-                return "style.title.text must not be blank (omit it to use the gauge name)."
-            }
-        }
         fontProblem(title.font, "style.title.font")?.let { return it }
-        positiveProblem(title.size, "style.title.size")?.let { return it }
+        rangeProblem(title.size, "style.title.size", 0.0, 2.0)?.let { return it }
         enumProblem(title.transform, "style.title.transform", TITLE_TRANSFORMS)?.let { return it }
         enumProblem(title.position, "style.title.position", TITLE_POSITIONS)?.let { return it }
-        positiveProblem(title.radius, "style.title.radius")?.let { return it }
+        rangeProblem(title.radius, "style.title.radius", 0.0, 1.5)?.let { return it }
         return null
     }
 
@@ -1485,10 +1471,10 @@ object AnalogEdits {
     /** Why [readout] cannot be written, or null when it can. */
     fun readoutProblem(readout: Readout): String? {
         fontProblem(readout.font, "style.readout.font")?.let { return it }
-        positiveProblem(readout.size, "style.readout.size")?.let { return it }
-        rangeProblem(readout.plateRadius, "style.readout.plate_radius", 0.0, 1.0)?.let { return it }
+        rangeProblem(readout.size, "style.readout.size", 0.0, 2.0)?.let { return it }
+        rangeProblem(readout.plateRadius, "style.readout.plate_radius", 0.0, 0.5)?.let { return it }
         enumProblem(readout.align, "style.readout.align", TEXT_ALIGNS)?.let { return it }
-        positiveProblem(readout.radius, "style.readout.radius")?.let { return it }
+        rangeProblem(readout.radius, "style.readout.radius", 0.0, 1.5)?.let { return it }
         return null
     }
 
@@ -1510,23 +1496,8 @@ object AnalogEdits {
      * The gauge document with `style.branding.image` replaced or removed, upserting
      * a picked asset and pruning only the replaced asset when unreferenced.
      */
-    fun withBrandingImage(gauge: JsonObject, asset: JsonObject?): JsonObject {
-        val assetId = asset?.str("id")
-        if (asset != null && assetId == null) return gauge
-        val previousId = facts(gauge).branding.image
-        var next = writeStyleBlock(
-            gauge,
-            "branding",
-            mapOf("image" to assetId?.let(::JsonPrimitive)),
-        )
-        if (asset != null && assetId != null) {
-            next = Backgrounds.withImageAsset(next, asset)
-        }
-        if (previousId != null && previousId != assetId && !referencesAsset(next, previousId)) {
-            next = Backgrounds.withoutImageAsset(next, previousId)
-        }
-        return next
-    }
+    fun withBrandingImage(gauge: JsonObject, asset: JsonObject?): JsonObject =
+        withImageSlot(gauge, asset, "branding", { it.branding.image })
 
     /** Why [branding] cannot be written against [gauge], or null when it can. */
     fun brandingProblem(gauge: JsonObject, branding: Branding): String? {
@@ -1544,14 +1515,17 @@ object AnalogEdits {
         rangeProblem(branding.y, "style.branding.y", 0.0, 1.0)?.let { return it }
         if (branding.width == null) return "style.branding.width is required."
         positiveProblem(branding.width, "style.branding.width")?.let { return it }
+        if (branding.width > 1.0) {
+            return "style.branding.width must be within 0..1 (fraction of the short edge)."
+        }
         rangeProblem(branding.opacity, "style.branding.opacity", 0.0, 1.0)?.let { return it }
         return null
     }
 
-    /** Section reset for Labels & text. */
+    /** Section reset for Labels & text (owns `palette.label`, `value` and `plate`). */
     fun resetLabelsAndText(gauge: JsonObject): JsonObject {
         val cleared = withoutStyleBlocks(gauge, "labels", "title", "readout", "branding")
-        val withoutPalette = withoutPaletteTokens(cleared, setOf("label", "value"))
+        val withoutPalette = withoutPaletteTokens(cleared, setOf("label", "value", "plate"))
         return withoutDataKeys(withoutPalette, "multiplier", "digits")
     }
 
@@ -1573,10 +1547,10 @@ object AnalogEdits {
 
     /** Why [zones] cannot be written, or null when it can. */
     fun zonesProblem(zones: Zones): String? {
-        positiveProblem(zones.width, "style.zones.width")?.let { return it }
+        rangeProblem(zones.width, "style.zones.width", 0.0, 0.5)?.let { return it }
         rangeProblem(zones.inset, "style.zones.inset", 0.0, 1.0)?.let { return it }
         rangeProblem(zones.opacity, "style.zones.opacity", 0.0, 1.0)?.let { return it }
-        positiveProblem(zones.redlineWidth, "style.zones.redline_width")?.let { return it }
+        rangeProblem(zones.redlineWidth, "style.zones.redline_width", 0.0, 0.5)?.let { return it }
         return null
     }
 
@@ -1640,13 +1614,10 @@ object AnalogEdits {
                 return "$base.input \"$name\" is not one of data.inputs."
             }
         }
-        marker.label?.let { label ->
-            if (label.trim().isEmpty()) return "$base.label must not be blank (omit it instead)."
-        }
         colourProblem(marker.colour, "$base.colour")?.let { return it }
         enumProblem(marker.shape, "$base.shape", MARKER_SHAPES)?.let { return it }
-        positiveProblem(marker.radius, "$base.radius")?.let { return it }
-        positiveProblem(marker.width, "$base.width")?.let { return it }
+        rangeProblem(marker.radius, "$base.radius", 0.0, 1.5)?.let { return it }
+        rangeProblem(marker.width, "$base.width", 0.0, 0.5)?.let { return it }
         rangeProblem(marker.opacity, "$base.opacity", 0.0, 1.0)?.let { return it }
         return null
     }
@@ -1692,9 +1663,9 @@ object AnalogEdits {
     private fun telltaleProblem(spec: Telltale, base: String): String? {
         enumProblem(spec.shape, "$base.shape", MARKER_SHAPES)?.let { return it }
         colourProblem(spec.colour, "$base.colour")?.let { return it }
-        positiveProblem(spec.size, "$base.size")?.let { return it }
-        positiveProblem(spec.radius, "$base.radius")?.let { return it }
-        positiveProblem(spec.width, "$base.width")?.let { return it }
+        rangeProblem(spec.size, "$base.size", 0.0, 1.0)?.let { return it }
+        rangeProblem(spec.radius, "$base.radius", 0.0, 1.5)?.let { return it }
+        rangeProblem(spec.width, "$base.width", 0.0, 0.5)?.let { return it }
         rangeProblem(spec.opacity, "$base.opacity", 0.0, 1.0)?.let { return it }
         return null
     }
@@ -1737,29 +1708,14 @@ object AnalogEdits {
      * The gauge document with `style.needle.image` replaced or removed, upserting
      * a picked asset and pruning only the replaced asset when unreferenced.
      */
-    fun withNeedleImage(gauge: JsonObject, asset: JsonObject?): JsonObject {
-        val assetId = asset?.str("id")
-        if (asset != null && assetId == null) return gauge
-        val previousId = facts(gauge).needle.image
-        var next = writeStyleBlock(
-            gauge,
-            "needle",
-            mapOf("image" to assetId?.let(::JsonPrimitive)),
-        )
-        if (asset != null && assetId != null) {
-            next = Backgrounds.withImageAsset(next, asset)
-        }
-        if (previousId != null && previousId != assetId && !referencesAsset(next, previousId)) {
-            next = Backgrounds.withoutImageAsset(next, previousId)
-        }
-        return next
-    }
+    fun withNeedleImage(gauge: JsonObject, asset: JsonObject?): JsonObject =
+        withImageSlot(gauge, asset, "needle", { it.needle.image })
 
     /** Why [needle] cannot be written against [gauge], or null when it can. */
     fun needleProblem(gauge: JsonObject, needle: Needle): String? {
         enumProblem(needle.shape, "style.needle.shape", NEEDLE_SHAPES)?.let { return it }
-        positiveProblem(needle.length, "style.needle.length")?.let { return it }
-        positiveProblem(needle.width, "style.needle.width")?.let { return it }
+        rangeProblem(needle.length, "style.needle.length", 0.05, 1.4)?.let { return it }
+        rangeProblem(needle.width, "style.needle.width", 0.002, 0.3)?.let { return it }
         rangeProblem(needle.taper, "style.needle.taper", 0.0, 1.0)?.let { return it }
         needle.image?.let { id ->
             if (id.isBlank()) return "style.needle.image must not be empty (omit it instead)."
@@ -1768,11 +1724,11 @@ object AnalogEdits {
             }
         }
         rangeProblem(needle.glow, "style.needle.glow", 0.0, 1.0)?.let { return it }
-        nonNegativeProblem(needle.hubRadius, "style.needle.hub_radius")?.let { return it }
+        rangeProblem(needle.hubRadius, "style.needle.hub_radius", 0.0, 0.3)?.let { return it }
         enumProblem(needle.hubFinish, "style.needle.hub_finish", HUB_FINISHES)?.let { return it }
         needle.tail?.let { tail ->
-            nonNegativeProblem(tail.length, "style.needle.tail.length")?.let { return it }
-            positiveProblem(tail.width, "style.needle.tail.width")?.let { return it }
+            rangeProblem(tail.length, "style.needle.tail.length", 0.0, 1.4)?.let { return it }
+            rangeProblem(tail.width, "style.needle.tail.width", 0.002, 0.3)?.let { return it }
             rangeProblem(tail.taper, "style.needle.tail.taper", 0.0, 1.0)?.let { return it }
         }
         return null
@@ -1829,15 +1785,15 @@ object AnalogEdits {
     fun indicatorProblem(indicator: Indicator): String? {
         enumProblem(indicator.type, "style.indicator.type", INDICATOR_TYPES)?.let { return it }
         indicator.arcFill?.let { fill ->
-            positiveProblem(fill.width, "style.indicator.arc_fill.width")?.let { return it }
+            rangeProblem(fill.width, "style.indicator.arc_fill.width", 0.0, 0.5)?.let { return it }
             rangeProblem(fill.inset, "style.indicator.arc_fill.inset", 0.0, 1.0)?.let { return it }
             enumProblem(fill.caps, "style.indicator.arc_fill.caps", LINE_CAPS)?.let { return it }
             colourProblem(fill.colour, "style.indicator.arc_fill.colour")?.let { return it }
         }
         indicator.orbit?.let { orbit ->
-            positiveProblem(orbit.radius, "style.indicator.orbit.radius")?.let { return it }
+            rangeProblem(orbit.radius, "style.indicator.orbit.radius", 0.0, 1.5)?.let { return it }
             enumProblem(orbit.shape, "style.indicator.orbit.shape", ORBIT_SHAPES)?.let { return it }
-            positiveProblem(orbit.size, "style.indicator.orbit.size")?.let { return it }
+            rangeProblem(orbit.size, "style.indicator.orbit.size", 0.0, 0.5)?.let { return it }
             colourProblem(orbit.colour, "style.indicator.orbit.colour")?.let { return it }
         }
         indicator.segments?.let { segments ->
@@ -1846,10 +1802,10 @@ object AnalogEdits {
                     return "style.indicator.segments.count must be a whole number from 1 to $MAX_SEGMENTS."
                 }
             }
-            rangeProblem(segments.gap, "style.indicator.segments.gap", 0.0, 360.0)?.let { return it }
+            rangeProblem(segments.gap, "style.indicator.segments.gap", 0.0, 1.0)?.let { return it }
             rangeProblem(segments.startDeg, "style.indicator.segments.start_deg", 0.0, 360.0)?.let { return it }
-            positiveProblem(segments.width, "style.indicator.segments.width")?.let { return it }
-            positiveProblem(segments.radius, "style.indicator.segments.radius")?.let { return it }
+            rangeProblem(segments.width, "style.indicator.segments.width", 0.0, 0.5)?.let { return it }
+            rangeProblem(segments.radius, "style.indicator.segments.radius", 0.0, 1.5)?.let { return it }
             colourProblem(segments.litColour, "style.indicator.segments.lit_colour")?.let { return it }
             colourProblem(segments.unlitColour, "style.indicator.segments.unlit_colour")?.let { return it }
         }
@@ -1901,6 +1857,41 @@ object AnalogEdits {
 
     // -- generic helpers --------------------------------------------------------
 
+    /**
+     * The one image-slot writer shared by face, branding and needle artwork:
+     * upserts the picked asset, writes/removes the slot's asset id, prunes the
+     * replaced asset only when nothing else references it, and leaves the
+     * document untouched for a malformed asset (no string id).
+     */
+    private fun withImageSlot(
+        gauge: JsonObject,
+        asset: JsonObject?,
+        block: String,
+        currentId: (AnalogFacts) -> String?,
+    ): JsonObject {
+        val assetId = asset?.str("id")
+        if (asset != null && assetId == null) return gauge
+        val previousId = currentId(facts(gauge))
+        var next = writeStyleBlock(gauge, block, mapOf("image" to assetId?.let(::JsonPrimitive)))
+        if (asset != null && assetId != null) {
+            next = Backgrounds.withImageAsset(next, asset)
+        }
+        if (previousId != null && previousId != assetId && !referencesAsset(next, previousId)) {
+            next = Backgrounds.withoutImageAsset(next, previousId)
+        }
+        return next
+    }
+
+    /** Applies null-as-remove field writes to a JSON object in order. */
+    private fun JsonObject.withFields(fields: Map<String, JsonElement?>): JsonObject {
+        var next = this
+        for ((key, value) in fields) {
+            next = if (value == null) JsonObject(next - key)
+            else JsonObject(next + (key to value))
+        }
+        return next
+    }
+
     private fun writeStyleBlock(
         gauge: JsonObject,
         block: String,
@@ -1908,11 +1899,7 @@ object AnalogEdits {
     ): JsonObject {
         val style = gauge.obj("style") ?: JsonObject(emptyMap())
         val existing = style.obj(block) ?: JsonObject(emptyMap())
-        var next = existing
-        for ((key, value) in fields) {
-            next = if (value == null) JsonObject(next - key)
-            else JsonObject(next + (key to value))
-        }
+        val next = existing.withFields(fields)
         val nextStyle = if (next.isEmpty()) JsonObject(style - block)
         else JsonObject(style + (block to next))
         return styleDocument(gauge, nextStyle)
@@ -1925,14 +1912,7 @@ object AnalogEdits {
     private fun writeDataFields(
         gauge: JsonObject,
         fields: Map<String, JsonElement?>,
-    ): JsonObject = withData(gauge) { data ->
-        var next = data
-        for ((key, value) in fields) {
-            next = if (value == null) JsonObject(next - key)
-            else JsonObject(next + (key to value))
-        }
-        next
-    }
+    ): JsonObject = withData(gauge) { data -> data.withFields(fields) }
 
     private fun writeDataBlock(
         gauge: JsonObject,
@@ -1940,11 +1920,7 @@ object AnalogEdits {
         fields: Map<String, JsonElement?>,
     ): JsonObject = withData(gauge) { data ->
         val existing = data.obj(block) ?: JsonObject(emptyMap())
-        var next = existing
-        for ((key, value) in fields) {
-            next = if (value == null) JsonObject(next - key)
-            else JsonObject(next + (key to value))
-        }
+        val next = existing.withFields(fields)
         if (next.isEmpty()) JsonObject(data - block)
         else JsonObject(data + (block to next))
     }
@@ -1961,11 +1937,7 @@ object AnalogEdits {
         fields: Map<String, JsonElement?>,
     ): JsonObject {
         val motion = gauge.obj("motion") ?: JsonObject(emptyMap())
-        var next = motion
-        for ((key, value) in fields) {
-            next = if (value == null) JsonObject(next - key)
-            else JsonObject(next + (key to value))
-        }
+        val next = motion.withFields(fields)
         return if (next.isEmpty()) JsonObject(gauge - "motion")
         else JsonObject(gauge + ("motion" to next))
     }
@@ -1976,11 +1948,6 @@ object AnalogEdits {
         for (key in keys) next = JsonObject(next - key)
         return if (next.isEmpty()) JsonObject(gauge - "motion")
         else JsonObject(gauge + ("motion" to next))
-    }
-
-    private fun countProblem(value: Int?, path: String): String? {
-        if (value != null && value < 0) return "$path must be a whole number that is 0 or greater."
-        return null
     }
 
     private fun withoutStyleBlocks(gauge: JsonObject, vararg blocks: String): JsonObject {
@@ -2054,13 +2021,6 @@ object AnalogEdits {
         return null
     }
 
-    private fun nonNegativeProblem(value: Double?, path: String): String? {
-        if (value == null) return null
-        if (!value.isFinite()) return "$path must be a finite number."
-        if (value < 0.0) return "$path must not be negative."
-        return null
-    }
-
     /** Image ids present in the gauge's own `assets.images` list. */
     fun imageIds(gauge: JsonObject): Set<String> {
         val images = gauge.obj("assets")?.arr("images") ?: return emptySet()
@@ -2116,9 +2076,11 @@ object AnalogEdits {
         return null
     }
 
-    private fun finiteProblem(value: Double?, path: String): String? {
+    private fun intRangeProblem(value: Int?, path: String, min: Int, max: Int): String? {
         if (value == null) return null
-        if (!value.isFinite()) return "$path must be a finite number."
+        if (value < min || value > max) {
+            return "$path must be a whole number within $min..$max."
+        }
         return null
     }
 

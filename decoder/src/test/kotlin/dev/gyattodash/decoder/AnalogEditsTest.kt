@@ -135,6 +135,7 @@ class AnalogEditsTest {
             AnalogEdits.Dial(faceDeg = 361.0) to "style.dial.face_deg",
             AnalogEdits.Dial(faceDeg = Double.NaN) to "style.dial.face_deg",
             AnalogEdits.Dial(startDeg = -0.1) to "style.dial.start_deg",
+            AnalogEdits.Dial(startDeg = 360.0) to "style.dial.start_deg",
             AnalogEdits.Dial(startDeg = 360.1) to "style.dial.start_deg",
             AnalogEdits.Dial(sweepDeg = 29.9) to "style.dial.sweep_deg",
             AnalogEdits.Dial(sweepDeg = 361.0) to "style.dial.sweep_deg",
@@ -155,7 +156,7 @@ class AnalogEditsTest {
                 AnalogEdits.Dial(
                     shape = "round",
                     faceDeg = 360.0,
-                    startDeg = 360.0,
+                    startDeg = 359.0,
                     sweepDeg = 360.0,
                     counterClockwise = false,
                     centerX = -0.5,
@@ -372,14 +373,17 @@ class AnalogEditsTest {
             AnalogEdits.Face(radius = 0.51) to "style.face.radius",
             AnalogEdits.Face(radius = -0.1) to "style.face.radius",
             AnalogEdits.Face(inset = -0.1) to "style.face.inset",
+            AnalogEdits.Face(inset = 0.46) to "style.face.inset",
             AnalogEdits.Face(imageFit = "stretch") to "style.face.image_fit",
             AnalogEdits.Face(imageAlign = "middle") to "style.face.image_align",
             AnalogEdits.Face(image = "missing") to "style.face.image",
             AnalogEdits.Face(
+                insetRings = listOf(AnalogEdits.InsetRing(0.1, 0.6)),
+            ) to "style.face.inset_rings[0].width",
+            AnalogEdits.Face(
                 insetRings = List(AnalogEdits.MAX_INSET_RINGS + 1) { AnalogEdits.InsetRing(0.1, 0.02) },
             ) to "style.face.inset_rings",
             AnalogEdits.Face(insetRings = listOf(AnalogEdits.InsetRing(-0.1, 0.02))) to "inset_rings[0].inset",
-            AnalogEdits.Face(insetRings = listOf(AnalogEdits.InsetRing(0.1, 0.0))) to "inset_rings[0].width",
             AnalogEdits.Face(
                 insetRings = listOf(AnalogEdits.InsetRing(0.1, 0.02, colour = "red")),
             ) to "inset_rings[0].colour",
@@ -443,10 +447,12 @@ class AnalogEditsTest {
             AnalogEdits.Bezel(profile = "pointy") to "style.bezel.profile",
             AnalogEdits.Bezel(finish = "matte") to "style.bezel.finish",
             AnalogEdits.Bezel(width = -0.1) to "style.bezel.width",
+            AnalogEdits.Bezel(width = 0.51) to "style.bezel.width",
             AnalogEdits.Bezel(width = Double.NaN) to "style.bezel.width",
-            AnalogEdits.Bezel(innerRing = AnalogEdits.InnerRing(0.0)) to "inner_ring.width",
+            AnalogEdits.Bezel(innerRing = AnalogEdits.InnerRing(0.6)) to "style.bezel.inner_ring.width",
             AnalogEdits.Bezel(innerRing = AnalogEdits.InnerRing(0.02, colour = "red")) to "inner_ring.colour",
             AnalogEdits.Bezel(innerRing = AnalogEdits.InnerRing(0.02, inset = -0.1)) to "inner_ring.inset",
+            AnalogEdits.Bezel(innerRing = AnalogEdits.InnerRing(0.02, inset = 1.1)) to "inner_ring.inset",
         )
         for ((bezel, path) in cases) {
             val message = AnalogEdits.bezelProblem(bezel)
@@ -555,7 +561,6 @@ class AnalogEditsTest {
             AnalogEdits.Stale(opacity = 0.14) to "style.stale.opacity",
             AnalogEdits.Stale(opacity = 1.01) to "style.stale.opacity",
             AnalogEdits.Stale(opacity = Double.NaN) to "style.stale.opacity",
-            AnalogEdits.Stale(label = "  ") to "style.stale.label",
             AnalogEdits.Stale(colour = "red") to "style.stale.colour",
         )
         for ((stale, path) in staleCases) {
@@ -617,10 +622,10 @@ class AnalogEditsTest {
         assertEquals("round", at(next, "style.dial.shape")?.content)
         assertEquals("10", at(next, "style.ticks.major")?.content)
         val palette = AnalogEdits.facts(next).palette
-        for (token in listOf("face", "face_accent", "trim", "plate", "bezel", "bezel_accent")) {
+        for (token in listOf("face", "face_accent", "bezel", "bezel_accent")) {
             assertTrue(token !in palette, "$token should be cleared")
         }
-        for (token in listOf("warn", "crit", "low_warn", "low_crit", "needle", "hub", "label", "value", "glow", "normal")) {
+        for (token in listOf("warn", "crit", "low_warn", "low_crit", "needle", "hub", "label", "value", "glow", "normal", "trim", "plate")) {
             assertEquals(start["style"]!!.jsonObject["palette"]!!.jsonObject[token]!!.jsonPrimitive.content, palette[token])
         }
         assertEquals("RPM", at(next, "data.channel")?.content)
@@ -714,9 +719,8 @@ class AnalogEditsTest {
     }
 
     @Test
-    fun `behavior validation rejects non-finite and zero scale or multiplier`() {
+    fun `behavior validation rejects non-finite values and zero multiplier`() {
         val cases = listOf(
-            AnalogEdits.Behavior(valueScale = 0.0) to "data.value_scale",
             AnalogEdits.Behavior(valueScale = Double.NaN) to "data.value_scale",
             AnalogEdits.Behavior(valueScale = Double.POSITIVE_INFINITY) to "data.value_scale",
             AnalogEdits.Behavior(valueOffset = Double.NaN) to "data.value_offset",
@@ -730,7 +734,7 @@ class AnalogEditsTest {
         assertNull(
             AnalogEdits.behaviorProblem(
                 gauge(),
-                AnalogEdits.Behavior(valueScale = -0.5, valueOffset = -500.0, multiplier = -1.0),
+                AnalogEdits.Behavior(valueScale = 0.0, valueOffset = -500.0, multiplier = -1.0),
             ),
         )
     }
@@ -880,24 +884,28 @@ class AnalogEditsTest {
     fun `ticks and track validation mirror locked enums bounds and colours`() {
         val ticksCases = listOf(
             AnalogEdits.Ticks(major = -1) to "style.ticks.major",
+            AnalogEdits.Ticks(major = 121) to "style.ticks.major",
             AnalogEdits.Ticks(minorPerMajor = -1) to "style.ticks.minor_per_major",
+            AnalogEdits.Ticks(minorPerMajor = 25) to "style.ticks.minor_per_major",
             AnalogEdits.Ticks(midPerMajor = -1) to "style.ticks.mid_per_major",
+            AnalogEdits.Ticks(midPerMajor = 25) to "style.ticks.mid_per_major",
             AnalogEdits.Ticks(majorStep = 0.0) to "style.ticks.major_step",
             AnalogEdits.Ticks(majorStep = Double.NaN) to "style.ticks.major_step",
             AnalogEdits.Ticks(midStep = -1.0) to "style.ticks.mid_step",
             AnalogEdits.Ticks(minorStep = 0.0) to "style.ticks.minor_step",
-            AnalogEdits.Ticks(length = 0.0) to "style.ticks.length",
+            AnalogEdits.Ticks(length = 1.1) to "style.ticks.length",
             AnalogEdits.Ticks(width = -0.1) to "style.ticks.width",
-            AnalogEdits.Ticks(midLength = 0.0) to "style.ticks.mid_length",
-            AnalogEdits.Ticks(midWidth = 0.0) to "style.ticks.mid_width",
-            AnalogEdits.Ticks(minorLength = 0.0) to "style.ticks.minor_length",
-            AnalogEdits.Ticks(minorWidth = 0.0) to "style.ticks.minor_width",
+            AnalogEdits.Ticks(width = 0.6) to "style.ticks.width",
+            AnalogEdits.Ticks(midLength = 1.1) to "style.ticks.mid_length",
+            AnalogEdits.Ticks(midWidth = 0.6) to "style.ticks.mid_width",
+            AnalogEdits.Ticks(minorLength = 1.1) to "style.ticks.minor_length",
+            AnalogEdits.Ticks(minorWidth = 0.6) to "style.ticks.minor_width",
             AnalogEdits.Ticks(midColour = "red") to "style.ticks.mid_colour",
             AnalogEdits.Ticks(minorColour = "red") to "style.ticks.minor_colour",
             AnalogEdits.Ticks(colour = "red") to "style.ticks.colour",
             AnalogEdits.Ticks(placement = "middle") to "style.ticks.placement",
             AnalogEdits.Ticks(shape = "square") to "style.ticks.shape",
-            AnalogEdits.Ticks(radius = 0.0) to "style.ticks.radius",
+            AnalogEdits.Ticks(radius = 1.6) to "style.ticks.radius",
         )
         for ((ticks, path) in ticksCases) {
             val message = AnalogEdits.ticksProblem(ticks)
@@ -917,11 +925,11 @@ class AnalogEditsTest {
         )
 
         val trackCases = listOf(
-            AnalogEdits.Track(width = 0.0) to "style.track.width",
+            AnalogEdits.Track(width = 0.6) to "style.track.width",
             AnalogEdits.Track(colour = "red") to "style.track.colour",
             AnalogEdits.Track(opacity = -0.1) to "style.track.opacity",
             AnalogEdits.Track(opacity = 1.1) to "style.track.opacity",
-            AnalogEdits.Track(radius = 0.0) to "style.track.radius",
+            AnalogEdits.Track(radius = 1.6) to "style.track.radius",
             AnalogEdits.Track(caps = "square") to "style.track.caps",
         )
         for ((track, path) in trackCases) {
@@ -953,7 +961,7 @@ class AnalogEditsTest {
                 "ticks": { "major": 10 },
                 "track": { "visible": true },
                 "range": { "readout": "clamp", "indicator": "label" },
-                "palette": { "needle": "#ff0000" }
+                "palette": { "needle": "#ff0000", "trim": "#333333" }
               }
             }
             """.trimIndent(),
@@ -966,6 +974,7 @@ class AnalogEditsTest {
         assertNull(style["range"])
         assertEquals("round", at(next, "style.dial.shape")?.content)
         assertEquals("#ff0000", at(next, "style.palette.needle")?.content)
+        assertNull(at(next, "style.palette.trim"))
         val facts = AnalogEdits.facts(next)
         assertEquals(AnalogEdits.Scale(), facts.scale)
         assertEquals(AnalogEdits.Ticks(), facts.ticks)
@@ -979,7 +988,7 @@ class AnalogEditsTest {
         assertEquals("1", at(next, "data.digits")?.content)
 
         val minimal = gauge(
-            """{"schema_version":2,"id":"g","name":"G","data":{"channel":"RPM","range":{"min":0,"max":100}},"renderer":{"id":"analog-dial"},"style":{"ticks":{"major":10},"track":{"visible":true}}}""",
+            """{"schema_version":2,"id":"g","name":"G","data":{"channel":"RPM","range":{"min":0,"max":100}},"renderer":{"id":"analog-dial"},"style":{"ticks":{"major":10},"track":{"visible":true},"palette":{"trim":"#333333"}}}""",
         )
         assertNull(AnalogEdits.resetScaleAndTicks(minimal)["style"])
     }
@@ -1176,13 +1185,14 @@ class AnalogEditsTest {
         val cases = listOf(
             AnalogEdits.Labels(every = 0) to "style.labels.every",
             AnalogEdits.Labels(every = -1) to "style.labels.every",
-            AnalogEdits.Labels(size = 0.0) to "style.labels.size",
-            AnalogEdits.Labels(radius = 0.0) to "style.labels.radius",
+            AnalogEdits.Labels(size = 2.1) to "style.labels.size",
+            AnalogEdits.Labels(radius = 1.6) to "style.labels.radius",
             AnalogEdits.Labels(colour = "red") to "style.labels.colour",
             AnalogEdits.Labels(orientation = "diagonal") to "style.labels.orientation",
             AnalogEdits.Labels(digits = -1) to "style.labels.digits",
             AnalogEdits.Labels(digits = 7) to "style.labels.digits",
             AnalogEdits.Labels(rotation = Double.NaN) to "style.labels.rotation",
+            AnalogEdits.Labels(rotation = 361.0) to "style.labels.rotation",
             AnalogEdits.Labels(font = AnalogEdits.FontRef(weight = 50)) to "style.labels.font.weight",
             AnalogEdits.Labels(font = AnalogEdits.FontRef(weight = 1000)) to "style.labels.font.weight",
             AnalogEdits.Labels(font = AnalogEdits.FontRef(tracking = Double.POSITIVE_INFINITY)) to "style.labels.font.tracking",
@@ -1236,11 +1246,10 @@ class AnalogEditsTest {
     }
 
     @Test
-    fun `title validation mirrors enums bounds colours and blank text`() {
+    fun `title validation mirrors enums bounds colours and accepts blank text`() {
         val cases = listOf(
-            AnalogEdits.Title(text = "   ") to "style.title.text",
-            AnalogEdits.Title(size = 0.0) to "style.title.size",
-            AnalogEdits.Title(radius = 0.0) to "style.title.radius",
+            AnalogEdits.Title(size = 2.1) to "style.title.size",
+            AnalogEdits.Title(radius = 1.6) to "style.title.radius",
             AnalogEdits.Title(transform = "lower") to "style.title.transform",
             AnalogEdits.Title(position = "left") to "style.title.position",
             AnalogEdits.Title(font = AnalogEdits.FontRef(weight = 50)) to "style.title.font.weight",
@@ -1249,6 +1258,8 @@ class AnalogEditsTest {
             val message = AnalogEdits.titleProblem(title)
             assertTrue(message != null && message.contains(path), "expected $path for $title, got $message")
         }
+        // Blank title text is accepted and clears the override (falls back to the gauge name).
+        assertNull(AnalogEdits.titleProblem(AnalogEdits.Title(text = "   ")))
         assertNull(
             AnalogEdits.titleProblem(
                 AnalogEdits.Title(
@@ -1302,10 +1313,10 @@ class AnalogEditsTest {
     @Test
     fun `readout validation mirrors enums bounds and colours`() {
         val cases = listOf(
-            AnalogEdits.Readout(size = 0.0) to "style.readout.size",
+            AnalogEdits.Readout(size = 2.1) to "style.readout.size",
             AnalogEdits.Readout(plateRadius = -0.1) to "style.readout.plate_radius",
-            AnalogEdits.Readout(plateRadius = 1.1) to "style.readout.plate_radius",
-            AnalogEdits.Readout(radius = 0.0) to "style.readout.radius",
+            AnalogEdits.Readout(plateRadius = 0.51) to "style.readout.plate_radius",
+            AnalogEdits.Readout(radius = 1.6) to "style.readout.radius",
             AnalogEdits.Readout(align = "middle") to "style.readout.align",
             AnalogEdits.Readout(font = AnalogEdits.FontRef(weight = 50)) to "style.readout.font.weight",
         )
@@ -1317,7 +1328,7 @@ class AnalogEditsTest {
             AnalogEdits.readoutProblem(
                 AnalogEdits.Readout(
                     font = AnalogEdits.FontRef("Mono", 500, true, 0.01),
-                    size = 0.3, tabular = true, plate = true, plateRadius = 1.0,
+                    size = 0.3, tabular = true, plate = true, plateRadius = 0.5,
                     unitInline = true, align = "center", radius = 0.55,
                 ),
             ),
@@ -1362,6 +1373,7 @@ class AnalogEditsTest {
             AnalogEdits.Branding(image = "logo", x = 1.1, y = 0.8, width = 0.2) to "style.branding.x",
             AnalogEdits.Branding(image = "logo", x = 0.1, y = 1.1, width = 0.2) to "style.branding.y",
             AnalogEdits.Branding(image = "logo", x = 0.1, y = 0.8, width = 0.0) to "style.branding.width",
+            AnalogEdits.Branding(image = "logo", x = 0.1, y = 0.8, width = 1.1) to "style.branding.width",
             AnalogEdits.Branding(image = "logo", x = 0.1, y = 0.8, width = 0.2, opacity = 1.1) to "style.branding.opacity",
         )
         for ((branding, path) in cases) {
@@ -1431,8 +1443,8 @@ class AnalogEditsTest {
                 "label": { "text": "keep me" },
                 "lamp": { "text_only": true },
                 "palette": {
-                  "label": "#ffffff", "value": "#eeeeee", "needle": "#ff0000",
-                  "warn": "#ff8800", "normal": "#00ff00"
+                  "label": "#ffffff", "value": "#eeeeee", "plate": "#123123",
+                  "needle": "#ff0000", "warn": "#ff8800", "normal": "#00ff00"
                 }
               }
             }
@@ -1450,6 +1462,7 @@ class AnalogEditsTest {
         val palette = AnalogEdits.facts(next).palette
         assertTrue("label" !in palette)
         assertTrue("value" !in palette)
+        assertTrue("plate" !in palette)
         assertEquals("#ff0000", palette["needle"])
         assertEquals("#ff8800", palette["warn"])
         assertEquals("#00ff00", palette["normal"])
@@ -1464,7 +1477,7 @@ class AnalogEditsTest {
 
         // Style shell pruning when only Labels & text owned tokens remain.
         val minimal = gauge(
-            """{"schema_version":2,"id":"g","name":"G","data":{"channel":"RPM","range":{"min":0,"max":100},"digits":2,"multiplier":5},"renderer":{"id":"analog-dial"},"style":{"labels":{"size":0.1},"palette":{"label":"#ffffff"}}}""",
+            """{"schema_version":2,"id":"g","name":"G","data":{"channel":"RPM","range":{"min":0,"max":100},"digits":2,"multiplier":5},"renderer":{"id":"analog-dial"},"style":{"labels":{"size":0.1},"palette":{"label":"#ffffff","plate":"#111111"}}}""",
         )
         val cleared = AnalogEdits.resetLabelsAndText(minimal)
         assertNull(cleared["style"])
@@ -1499,12 +1512,12 @@ class AnalogEditsTest {
     @Test
     fun `zones validation mirrors locked bounds`() {
         val cases = listOf(
-            AnalogEdits.Zones(width = 0.0) to "style.zones.width",
+            AnalogEdits.Zones(width = 0.6) to "style.zones.width",
             AnalogEdits.Zones(inset = -0.1) to "style.zones.inset",
             AnalogEdits.Zones(inset = 1.1) to "style.zones.inset",
             AnalogEdits.Zones(opacity = -0.1) to "style.zones.opacity",
             AnalogEdits.Zones(opacity = 1.2) to "style.zones.opacity",
-            AnalogEdits.Zones(redlineWidth = 0.0) to "style.zones.redline_width",
+            AnalogEdits.Zones(redlineWidth = 0.6) to "style.zones.redline_width",
             AnalogEdits.Zones(width = Double.NaN) to "style.zones.width",
         )
         for ((zones, path) in cases) {
@@ -1580,10 +1593,9 @@ class AnalogEditsTest {
             listOf(AnalogEdits.Marker(input = "  ")) to "style.markers[0].input",
             listOf(AnalogEdits.Marker(value = 5.0, shape = "star")) to "style.markers[0].shape",
             listOf(AnalogEdits.Marker(value = 5.0, colour = "red")) to "style.markers[0].colour",
-            listOf(AnalogEdits.Marker(value = 5.0, radius = 0.0)) to "style.markers[0].radius",
-            listOf(AnalogEdits.Marker(value = 5.0, width = 0.0)) to "style.markers[0].width",
+            listOf(AnalogEdits.Marker(value = 5.0, radius = 1.6)) to "style.markers[0].radius",
+            listOf(AnalogEdits.Marker(value = 5.0, width = 0.6)) to "style.markers[0].width",
             listOf(AnalogEdits.Marker(value = 5.0, opacity = 1.1)) to "style.markers[0].opacity",
-            listOf(AnalogEdits.Marker(value = 5.0, label = "  ")) to "style.markers[0].label",
             List(AnalogEdits.MAX_MARKERS + 1) { AnalogEdits.Marker(value = it.toDouble()) } to "style.markers",
         )
         for ((markers, path) in cases) {
@@ -1645,9 +1657,10 @@ class AnalogEditsTest {
         val cases = listOf(
             AnalogEdits.Telltales(peak = AnalogEdits.Telltale(shape = "star")) to "style.telltales.peak.shape",
             AnalogEdits.Telltales(peak = AnalogEdits.Telltale(colour = "red")) to "style.telltales.peak.colour",
-            AnalogEdits.Telltales(min = AnalogEdits.Telltale(size = 0.0)) to "style.telltales.min.size",
+            AnalogEdits.Telltales(min = AnalogEdits.Telltale(size = 1.1)) to "style.telltales.min.size",
             AnalogEdits.Telltales(min = AnalogEdits.Telltale(radius = -0.1)) to "style.telltales.min.radius",
-            AnalogEdits.Telltales(peak = AnalogEdits.Telltale(width = 0.0)) to "style.telltales.peak.width",
+            AnalogEdits.Telltales(min = AnalogEdits.Telltale(radius = 1.6)) to "style.telltales.min.radius",
+            AnalogEdits.Telltales(peak = AnalogEdits.Telltale(width = 0.6)) to "style.telltales.peak.width",
             AnalogEdits.Telltales(min = AnalogEdits.Telltale(opacity = 1.5)) to "style.telltales.min.opacity",
         )
         for ((telltales, path) in cases) {
@@ -1839,7 +1852,7 @@ class AnalogEditsTest {
             type = "segments",
             arcFill = AnalogEdits.ArcFill(0.1, 0.04, "round", "#ff0000"),
             orbit = AnalogEdits.Orbit(0.8, "triangle", 0.05, "#00ff00"),
-            segments = AnalogEdits.Segments(24, 2.0, 90.0, true, 0.05, 0.85, "#ffffff", "#222222"),
+            segments = AnalogEdits.Segments(24, 0.2, 90.0, true, 0.05, 0.85, "#ffffff", "#222222"),
         )
         val next = AnalogEdits.withIndicator(gauge(), indicator)
         assertEquals("segments", at(next, "style.indicator.type")?.content)
@@ -1852,7 +1865,7 @@ class AnalogEditsTest {
         assertEquals("0.05", at(next, "style.indicator.orbit.size")?.content)
         assertEquals("#00ff00", at(next, "style.indicator.orbit.colour")?.content)
         assertEquals("24", at(next, "style.indicator.segments.count")?.content)
-        assertEquals("2.0", at(next, "style.indicator.segments.gap")?.content)
+        assertEquals("0.2", at(next, "style.indicator.segments.gap")?.content)
         assertEquals("90.0", at(next, "style.indicator.segments.start_deg")?.content)
         assertEquals("true", at(next, "style.indicator.segments.symmetric")?.content)
         assertEquals("0.05", at(next, "style.indicator.segments.width")?.content)
@@ -1880,21 +1893,21 @@ class AnalogEditsTest {
     fun `indicator validation mirrors enums bounds and colours`() {
         val cases = listOf(
             AnalogEdits.Indicator(type = "spinner") to "style.indicator.type",
-            AnalogEdits.Indicator(arcFill = AnalogEdits.ArcFill(width = 0.0)) to "style.indicator.arc_fill.width",
+            AnalogEdits.Indicator(arcFill = AnalogEdits.ArcFill(width = 0.6)) to "style.indicator.arc_fill.width",
             AnalogEdits.Indicator(arcFill = AnalogEdits.ArcFill(inset = -0.1)) to "style.indicator.arc_fill.inset",
             AnalogEdits.Indicator(arcFill = AnalogEdits.ArcFill(caps = "square")) to "style.indicator.arc_fill.caps",
             AnalogEdits.Indicator(arcFill = AnalogEdits.ArcFill(colour = "red")) to "style.indicator.arc_fill.colour",
-            AnalogEdits.Indicator(orbit = AnalogEdits.Orbit(radius = 0.0)) to "style.indicator.orbit.radius",
+            AnalogEdits.Indicator(orbit = AnalogEdits.Orbit(radius = 1.6)) to "style.indicator.orbit.radius",
             AnalogEdits.Indicator(orbit = AnalogEdits.Orbit(shape = "star")) to "style.indicator.orbit.shape",
-            AnalogEdits.Indicator(orbit = AnalogEdits.Orbit(size = 0.0)) to "style.indicator.orbit.size",
+            AnalogEdits.Indicator(orbit = AnalogEdits.Orbit(size = 0.6)) to "style.indicator.orbit.size",
             AnalogEdits.Indicator(orbit = AnalogEdits.Orbit(colour = "red")) to "style.indicator.orbit.colour",
             AnalogEdits.Indicator(segments = AnalogEdits.Segments(count = 0)) to "style.indicator.segments.count",
             AnalogEdits.Indicator(segments = AnalogEdits.Segments(count = AnalogEdits.MAX_SEGMENTS + 1)) to "style.indicator.segments.count",
             AnalogEdits.Indicator(segments = AnalogEdits.Segments(gap = -1.0)) to "style.indicator.segments.gap",
-            AnalogEdits.Indicator(segments = AnalogEdits.Segments(gap = 361.0)) to "style.indicator.segments.gap",
+            AnalogEdits.Indicator(segments = AnalogEdits.Segments(gap = 1.5)) to "style.indicator.segments.gap",
             AnalogEdits.Indicator(segments = AnalogEdits.Segments(startDeg = 361.0)) to "style.indicator.segments.start_deg",
-            AnalogEdits.Indicator(segments = AnalogEdits.Segments(width = 0.0)) to "style.indicator.segments.width",
-            AnalogEdits.Indicator(segments = AnalogEdits.Segments(radius = 0.0)) to "style.indicator.segments.radius",
+            AnalogEdits.Indicator(segments = AnalogEdits.Segments(width = 0.6)) to "style.indicator.segments.width",
+            AnalogEdits.Indicator(segments = AnalogEdits.Segments(radius = 1.6)) to "style.indicator.segments.radius",
             AnalogEdits.Indicator(segments = AnalogEdits.Segments(litColour = "red")) to "style.indicator.segments.lit_colour",
             AnalogEdits.Indicator(segments = AnalogEdits.Segments(unlitColour = "red")) to "style.indicator.segments.unlit_colour",
         )
@@ -1981,7 +1994,7 @@ class AnalogEditsTest {
         doc = AnalogEdits.withMarkers(doc, listOf(AnalogEdits.Marker(value = 6500.0, label = "Shift", colour = "#ff0000", shape = "triangle", radius = 0.8, width = 0.02, opacity = 0.9)))
         doc = AnalogEdits.withTelltales(doc, AnalogEdits.Telltales(AnalogEdits.Telltale("wedge", "#ffffff", 0.1, 0.8, 0.02, 1.0), AnalogEdits.Telltale("dot", "#00ff00")))
         doc = AnalogEdits.withNeedle(doc, AnalogEdits.Needle("image", 0.9, 0.05, 0.5, "art", 0.4, true, 0.12, "metallic", AnalogEdits.NeedleTail(0.15, 0.03, 0.4)))
-        doc = AnalogEdits.withIndicator(doc, AnalogEdits.Indicator("segments", AnalogEdits.ArcFill(0.1, 0.04, "round", "#ff0000"), AnalogEdits.Orbit(0.8, "triangle", 0.05, "#00ff00"), AnalogEdits.Segments(24, 2.0, 90.0, true, 0.05, 0.85, "#ffffff", "#222222")))
+        doc = AnalogEdits.withIndicator(doc, AnalogEdits.Indicator("segments", AnalogEdits.ArcFill(0.1, 0.04, "round", "#ff0000"), AnalogEdits.Orbit(0.8, "triangle", 0.05, "#00ff00"), AnalogEdits.Segments(24, 0.2, 90.0, true, 0.05, 0.85, "#ffffff", "#222222")))
         doc = AnalogEdits.withMotion(doc, AnalogEdits.Motion("spring", 45.0, 300.0, 0.9, 1.2, 0.7, 3.0, 0.02, 30.0, AnalogEdits.StartupSweep(800.0, "ease_in_out")))
 
         val facts = AnalogEdits.facts(doc)
