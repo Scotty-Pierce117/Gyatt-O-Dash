@@ -265,6 +265,19 @@ class PaletteDraft private constructor(
         return accept(GaugeEdits.withLabelTypography(document, label))
     }
 
+    /**
+     * One validated analog document edit on the transient working copy. The
+     * [problem] validator runs against the current draft; a refusal leaves the
+     * draft untouched. Nothing is written to the library or a dashboard session.
+     */
+    fun withAnalogEdit(
+        problem: (JsonObject) -> String?,
+        edit: (JsonObject) -> JsonObject,
+    ): Result {
+        problem(document)?.let { return Result.Refused(it) }
+        return accept(edit(document))
+    }
+
     /** One pictogram state's artwork; a null asset removes the slot. */
     fun withPictogramImage(state: String, asset: JsonObject?): Result {
         GaugeEdits.pictogramImageProblem(state)?.let { return Result.Refused(it) }

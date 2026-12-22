@@ -136,6 +136,115 @@ class GaugeEditorSectionsTest {
     }
 
     @Test
+    fun `the five curated circular renderers add geometry face and scale after state colours`() {
+        val expected = listOf(
+            GaugeEditorSection.Binding,
+            GaugeEditorSection.GaugeResponse,
+            GaugeEditorSection.Thresholds,
+            GaugeEditorSection.Group,
+            GaugeEditorSection.StateColours,
+            GaugeEditorSection.Geometry,
+            GaugeEditorSection.FaceAndBezel,
+            GaugeEditorSection.ScaleAndTicks,
+            GaugeEditorSection.Palette,
+        )
+        for (id in listOf("analog-dial", "tach", "fuel-meter", "arc-sweep", "round")) {
+            val layout = GaugeEditorSections.forGauge(gauge(id))
+            assertEquals("$id must get the curated analog plan", expected, layout.sections)
+            assertFalse(layout.showFactoryNotice)
+        }
+    }
+
+    @Test
+    fun `non-curated and unknown renderers keep todays section plan without analog sections`() {
+        for (id in listOf("dial", "custom-dial", "h-bar", "trend", "led", "unknown", null)) {
+            val sections = GaugeEditorSections.forGauge(gauge(id)).sections
+            assertFalse("$id must not get Geometry", GaugeEditorSection.Geometry in sections)
+            assertFalse("$id must not get Face", GaugeEditorSection.FaceAndBezel in sections)
+            assertFalse("$id must not get Scale", GaugeEditorSection.ScaleAndTicks in sections)
+        }
+        // The explicit curated id `round` is not a family fallback: a custom
+        // renderer that merely mentions a circle keeps the old plan.
+        val custom = gauge("custom")
+        assertFalse(custom.isCuratedCircular)
+        assertTrue(gauge("analog-dial").isCuratedCircular)
+    }
+
+    @Test
+    fun `curated circular transient and factory variants keep the analog sections`() {
+        val tach = gauge("tach")
+        val transient = GaugeEditorSections.forGauge(tach, transient = true).sections
+        assertEquals(
+            listOf(
+                GaugeEditorSection.Binding,
+                GaugeEditorSection.GaugeResponse,
+                GaugeEditorSection.Thresholds,
+                GaugeEditorSection.StateColours,
+                GaugeEditorSection.Geometry,
+                GaugeEditorSection.FaceAndBezel,
+                GaugeEditorSection.ScaleAndTicks,
+            ),
+            transient,
+        )
+        val factory = GaugeEditorSections.forGauge(tach, readOnly = true)
+        assertTrue(factory.showFactoryNotice)
+        assertEquals(
+            listOf(
+                GaugeEditorSection.Binding,
+                GaugeEditorSection.GaugeResponse,
+                GaugeEditorSection.Thresholds,
+                GaugeEditorSection.Group,
+                GaugeEditorSection.StateColours,
+                GaugeEditorSection.Geometry,
+                GaugeEditorSection.FaceAndBezel,
+                GaugeEditorSection.ScaleAndTicks,
+            ),
+            factory.sections,
+        )
+        val transientFactory = GaugeEditorSections.forGauge(tach, readOnly = true, transient = true)
+        assertFalse(transientFactory.showFactoryNotice)
+        assertTrue(GaugeEditorSection.Geometry in transientFactory.sections)
+    }
+
+    @Test
+    fun `curated analog sections have unique keys jump chips and active tracking`() {
+        val curvy = gauge("fuel-meter")
+        val layout = GaugeEditorSections.forGauge(curvy)
+        val items = GaugeEditorSections.listItems(
+            sections = layout.sections,
+            hasMissingDocument = false,
+            showFactoryNotice = false,
+        )
+        val keys = items.map { it.key }
+        assertEquals(keys.size, keys.distinct().size)
+        assertEquals(
+            layout.sections,
+            items.filterIsInstance<GaugeEditorListItem.Content>().map { it.section },
+        )
+        for (section in listOf(
+            GaugeEditorSection.Geometry,
+            GaugeEditorSection.FaceAndBezel,
+            GaugeEditorSection.ScaleAndTicks,
+        )) {
+            assertEquals(section, GaugeEditorSections.sectionForKey(layout.sections, "header:${section.name}"))
+            assertTrue(section.chipTitle.isNotBlank())
+            assertTrue(section.chipTitle.length <= section.title.length)
+        }
+        assertEquals(
+            GaugeEditorSection.FaceAndBezel,
+            GaugeEditorSections.activeSection(
+                layout.sections,
+                listOf(
+                    "header:Geometry" to -20,
+                    "sample:content" to 0,
+                    "content:Geometry" to 20,
+                    "header:FaceAndBezel" to 0,
+                ),
+            ),
+        )
+    }
+
+    @Test
     fun `every section has a unique non-blank human label`() {
         val titles = GaugeEditorSection.entries.map { it.title }
         assertTrue(titles.all { it.isNotBlank() })
@@ -176,6 +285,7 @@ class GaugeEditorSectionsTest {
         val variants = listOf(
             Triple(GaugeEditorSections.forGauge(analog).sections, true, false),
             Triple(GaugeEditorSections.forGauge(analog).sections, false, false),
+            Triple(GaugeEditorSections.forGauge(gauge("tach")).sections, false, false),
             Triple(GaugeEditorSections.forGauge(readout, readOnly = true).sections, false, true),
             Triple(GaugeEditorSections.forGauge(label, transient = true).sections, true, false),
         )
