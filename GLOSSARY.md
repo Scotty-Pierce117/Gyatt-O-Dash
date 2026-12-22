@@ -230,6 +230,12 @@ their artwork, and the **manifest**. An envelope, not storage — importing
 thaws it into documents ([ADR 0004](docs/adr/0004-the-phone-is-a-peer-author.md)).
 _Avoid_: export, package, project
 
+**Bundled dashboard**:
+A dashboard shipped as a `.gdash` asset in the app and seeded into the **library**
+when missing. It thaws into ordinary editable documents with the bundle as its
+**Baseline**, and seeding never overwrites an existing entry.
+_Avoid_: sample dashboard, factory dashboard, demo dashboard
+
 **Baseline**:
 The imported **bundle** an entry keeps read-only: what its documents thawed
 from, the target of "reset", and the reference a re-import is offered against.

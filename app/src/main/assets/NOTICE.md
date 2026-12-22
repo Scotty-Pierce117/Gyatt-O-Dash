@@ -58,7 +58,7 @@ a renderer change gets it from LibreTune, not from a fork here.
 `host.html` and `host.js` are ours: they mount `GaugeHost`, one canvas per gauge
 instance, and drive either the engine's test signal or values pushed from Kotlin.
 
-## Bundled dashboard
+## Bundled dashboards
 
 `bundled-dashboards/z31-nb.gdash` is the **Z31_NB** dashboard from LibreTune's
 gauge-core fixtures
@@ -68,6 +68,13 @@ cluster fork inspired by the optional digital instrument cluster offered on the
 1984–1989 Nissan 300ZX (Z31). The Z31 digital cluster was created by Nissan's
 design and engineering teams; this project is not affiliated with or endorsed
 by Nissan, and no original manufacturer logos or artwork are included.
+
+`bundled-dashboards/default.gdash` is an original Gyatt-O-Dash gauge and page
+layout inspired by the tachometer face of the Mazda RX-8. Its face, ticks,
+numerals, redline bands and needle are drawn from the declarative analog style
+tokens; no Mazda logos, wordmarks, traced artwork or other original
+manufacturer artwork are included. This project is not affiliated with or
+endorsed by Mazda.
 
 ## Material Symbols icons
 

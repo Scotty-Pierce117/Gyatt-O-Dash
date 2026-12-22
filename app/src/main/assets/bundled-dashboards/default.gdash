@@ -1,0 +1,240 @@
+{
+  "kind": "gdash",
+  "format_version": 2,
+  "min_reader": 2,
+  "dashboard_id": "default",
+  "exported_at": "1970-01-01T00:00:00Z",
+  "exporter": {
+    "app": "Gyatt-O-Dash",
+    "version": "0.23.1"
+  },
+  "source": {
+    "ini_file": "speeduino.ini",
+    "ini_signature": "speeduino 202504-dev"
+  },
+  "viewport": {
+    "aspect": 0.4615,
+    "safe_insets": {
+      "top": 0,
+      "right": 0,
+      "bottom": 0,
+      "left": 0
+    }
+  },
+  "orientation": "portrait",
+  "dash": {
+    "schema_version": 2,
+    "name": "default",
+    "pages": [
+      {
+        "id": "page-main",
+        "name": "Main",
+        "background": {
+          "color": "#000000"
+        },
+        "items": [
+          {
+            "gauge_ref": "01J8DASHRX8TACH00000000000",
+            "layout": {
+              "x": 0,
+              "y": 0.2692,
+              "w": 1,
+              "h": 0.4615
+            },
+            "z": 1
+          }
+        ]
+      }
+    ]
+  },
+  "gauges": [
+    {
+      "schema_version": 2,
+      "id": "01J8DASHRX8TACH00000000000",
+      "name": "RX-8 Tachometer",
+      "data": {
+        "channel": "rpm",
+        "fallbacks": [
+          "RPM",
+          "engineRPM",
+          "RPMValue"
+        ],
+        "units": "rpm",
+        "range": {
+          "min": 0,
+          "max": 10000
+        },
+        "warn": 8500,
+        "crit": 9000,
+        "digits": 0,
+        "multiplier": 0.001
+      },
+      "renderer": {
+        "id": "tach"
+      },
+      "style": {
+        "palette": {
+          "face": "#000000",
+          "face_accent": "#050505",
+          "needle": "#e10600",
+          "hub": "#160203",
+          "trim": "#f2f2f2",
+          "label": "#f5f5f5",
+          "value": "#f5f5f5",
+          "warn": "#b40000",
+          "crit": "#e10600",
+          "plate": "#050505",
+          "glow": "#e10600",
+          "normal": "#f5f5f5"
+        },
+        "dial": {
+          "shape": "round",
+          "start_deg": 190,
+          "sweep_deg": 230,
+          "face_deg": 360,
+          "margin": 0.015
+        },
+        "face": {
+          "material": "flat",
+          "inset": 0
+        },
+        "bezel": {
+          "style": "none",
+          "width": 0,
+          "highlight": false
+        },
+        "effects": {
+          "outer_shadow": 0,
+          "reflection": false,
+          "vignette": false,
+          "text_shadow": false,
+          "text_outline": false,
+          "inner_shadow": 0
+        },
+        "ticks": {
+          "major_step": 1000,
+          "mid_step": 500,
+          "minor_step": 250,
+          "shape": "round",
+          "radius": 0.96,
+          "placement": "inside",
+          "skip_small": false,
+          "zone_colours": false,
+          "length": 0.12,
+          "width": 0.035,
+          "mid_length": 0.075,
+          "mid_width": 0.024,
+          "minor_length": 0.045,
+          "minor_width": 0.014,
+          "colour": "#f5f5f5",
+          "mid_colour": "#e8e8e8",
+          "minor_colour": "#cfcfcf"
+        },
+        "labels": {
+          "every": 1,
+          "digits": 0,
+          "radius": 0.73,
+          "size": 0.17,
+          "orientation": "upright",
+          "colour": "#f5f5f5",
+          "zone_colours": false,
+          "font": {
+            "family": "sans-serif",
+            "weight": 700,
+            "italic": true,
+            "tracking": 0
+          }
+        },
+        "title": {
+          "text": "x1000r/min",
+          "transform": "as_is",
+          "position": "top",
+          "radius": 0.42,
+          "size": 0.075,
+          "font": {
+            "family": "sans-serif",
+            "weight": 600,
+            "italic": true,
+            "tracking": 0
+          }
+        },
+        "zones": {
+          "width": 0.06,
+          "inset": 0,
+          "opacity": 1,
+          "rounded_caps": false,
+          "normal": false,
+          "redline": true,
+          "redline_width": 0.06
+        },
+        "needle": {
+          "shape": "tapered",
+          "length": 0.92,
+          "width": 0.022,
+          "taper": 0.8,
+          "hub_radius": 0.05,
+          "glow": 0.25,
+          "shadow": false,
+          "hub_finish": "flat",
+          "tail": {
+            "length": 0.085,
+            "width": 0.015,
+            "taper": 0.8
+          }
+        },
+        "indicator": {
+          "type": "needle"
+        },
+        "track": {
+          "visible": false
+        },
+        "readout": {
+          "size": 0.001,
+          "plate": false,
+          "tabular": true
+        }
+      },
+      "motion": {
+        "preset": "analog",
+        "elements": {
+          "zone": {
+            "jitter": 90
+          }
+        }
+      }
+    }
+  ],
+  "channels": {
+    "envelope": "msEnvelope_1.0",
+    "byte_order": "big",
+    "block_size": 139,
+    "has_status_byte": true,
+    "crc": "crc32-ieee",
+    "entries": [
+      {
+        "name": "rpm",
+        "source": "raw",
+        "raw": {
+          "offset": 14,
+          "type": "u16"
+        },
+        "scale": 1.0,
+        "translate": 0.0,
+        "units": "rpm"
+      }
+    ],
+    "catalogue": [
+      {
+        "name": "rpm",
+        "source": "raw",
+        "raw": {
+          "offset": 14,
+          "type": "u16"
+        },
+        "scale": 1.0,
+        "translate": 0.0,
+        "units": "rpm"
+      }
+    ]
+  }
+}
