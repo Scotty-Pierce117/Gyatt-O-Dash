@@ -433,4 +433,218 @@ class AuthoringPackTest {
         assertEquals(6, entry.gauges)
         assertEquals(6, entry.instances)
     }
+
+    @Test
+    fun `the docs copy and the shipped asset are byte-identical`() {
+        val assetFile = File(
+            System.getProperty("authoring.skill")
+                ?: "src/main/assets/authoring-skill.md",
+        )
+        val docFile = File(
+            System.getProperty("authoring.skill.doc")
+                ?: "../docs/authoring-skill.md",
+        )
+        assertTrue("authoring skill asset missing: $assetFile", assetFile.isFile)
+        assertTrue("authoring skill doc missing: $docFile", docFile.isFile)
+        assertTrue(
+            "the shipped asset and the docs copy must be byte-identical",
+            assetFile.readBytes().contentEquals(docFile.readBytes()),
+        )
+    }
+
+    @Test
+    fun `the skill catalogues every analog appearance and behavior field`() {
+        val text = assetText()
+        val flat = text.replace(Regex("\\s+"), " ")
+        // Per-cluster catalogue headings (Spec #193 + #190).
+        for (heading in listOf(
+            "## Style and behavior field catalogue",
+            "### Palette (`style.palette`)",
+            "### Geometry and rings",
+            "### Surround, face, bezel, effects and overlays",
+            "### Scale, ticks and track",
+            "### Labels, numbers, title, units and branding",
+            "### Zones, markers and telltales",
+            "### Needle, hub and indicators",
+            "### Validation rules",
+            "## Behavior fields and lifecycle",
+        )) {
+            assertTrue("the skill carries the catalogue section: $heading", text.contains(heading))
+        }
+        // Every locked appearance/behavior field from Specs #193 and #190.
+        val fields = listOf(
+            // Geometry and rings.
+            "dial.shape", "dial.face_deg", "dial.counter_clockwise", "dial.start_deg",
+            "dial.sweep_deg", "dial.center_x", "dial.center_y", "dial.margin",
+            "ticks.radius", "labels.radius", "title.radius", "readout.radius",
+            "track.radius", "zones.inset", "bezel.width",
+            // Face, palette, bezel, effects.
+            "face.material", "face.radius", "face.inset", "face.image",
+            "face.image_fit", "face.image_align", "face.inset_rings",
+            "bezel.style", "bezel.profile", "bezel.finish", "bezel.inner_ring",
+            "palette.bezel", "palette.bezel_accent", "palette.normal",
+            "effects.outer_shadow", "effects.reflection", "effects.vignette",
+            "effects.text_shadow", "effects.text_outline", "effects.inner_shadow",
+            // Scale, ticks, track.
+            "data.scale", "data.scale.type", "data.scale.breakpoints",
+            "data.value_scale", "data.value_offset", "data.multiplier",
+            "ticks.major_step", "ticks.mid_step", "ticks.minor_step",
+            "ticks.mid_per_major", "ticks.mid_length", "ticks.mid_width",
+            "ticks.mid_colour", "ticks.minor_length", "ticks.minor_width",
+            "ticks.minor_colour", "ticks.colour", "ticks.shape", "ticks.placement",
+            "ticks.skip_small", "ticks.zone_colours",
+            "track.visible", "track.width", "track.colour", "track.opacity",
+            "track.caps",
+            // Labels, title, units, branding.
+            "labels.every", "labels.colour", "labels.orientation", "labels.digits",
+            "labels.zone_colours", "labels.rotation", "title.text", "data.units",
+            "style.branding", "branding.image", "branding.x", "branding.y",
+            "branding.width", "branding.opacity",
+            // Zones, markers, telltales.
+            "zones.normal", "zones.redline", "zones.redline_width", "style.markers",
+            "markers[].value", "markers[].input", "markers[].label",
+            "markers[].colour", "markers[].shape", "markers[].radius",
+            "markers[].width", "markers[].opacity", "style.telltales",
+            "telltales.peak", "telltales.min",
+            // Needle, hub, indicators.
+            "needle.tail", "needle.hub_finish", "needle.image",
+            "needle.glow", "needle.shadow", "style.indicator", "indicator.type",
+            "indicator.arc_fill", "indicator.orbit", "indicator.segments",
+            // Behavior fields.
+            "data.peak_hold", "data.min_hold", "motion.startup_sweep",
+            "startup_sweep", "duration_ms", "easing", "motion.refresh_hz",
+            "stale.opacity", "stale.show_label", "stale.label", "stale.colour",
+            "range.readout", "range.indicator", "range.over_colour", "range.under_colour",
+        )
+        for (field in fields) {
+            assertTrue("the skill documents the field $field", text.contains(field))
+        }
+        // Mapping semantics and defaults spelled out, not left implicit.
+        for (phrase in listOf(
+            "Unknown fields are errors",
+            "mapping descriptor",
+            "display-only",
+            "raw * value_scale + value_offset",
+            "before** motion, thresholds/zones and",
+            "strictly monotonically increasing",
+            "spanning `0..1`",
+            "positive domain",
+            "volatile",
+            "Reset telltales",
+            "fail-safe off",
+            "default stale treatment",
+            "Inapplicable on non-circular families",
+            "square face uses `face.radius`",
+            "honoured by all five circular renderers",
+            "lighting/lens effects are parked",
+            "Secondary elements",
+        )) {
+            assertTrue("the skill states the rule: $phrase", flat.contains(phrase))
+        }
+    }
+
+    @Test
+    fun `the skill carries the photo-to-components method and three breakdowns`() {
+        val text = assetText()
+        val marker = "## Real-world photo → components method"
+        val start = text.indexOf(marker)
+        assertTrue("the photo-to-components method section exists", start >= 0)
+        val nextHeading = text.indexOf("\n## ", start + marker.length)
+        val section = if (nextHeading < 0) text.substring(start) else text.substring(start, nextHeading)
+        for (part in listOf(
+            "### Ordered observation checklist",
+            "Overall form, silhouette and bezel/finish",
+            "Face and artwork",
+            "Scale and ticks",
+            "Labels, title, units and branding",
+            "Zones and markers",
+            "Needle, hub and indicator type",
+            "Geometry, pivot, ring radii and palette",
+            "### Estimation heuristics",
+            "**Angles**",
+            "**Normalized radii**",
+            "**Pivot/centre and sizing**",
+            "**Marker and threshold values**",
+            "**Colours**",
+            "**Honest approximations**",
+            "### Observation -> field/renderer/assets mapping",
+            "Preserve gauge semantics",
+            "never bake a tell-tale into face art",
+            "### Photo breakdown 1 — Classic needle tach/dial",
+            "### Photo breakdown 2 — Arc-fill/LED-style gauge",
+            "### Photo breakdown 3 — Photo-derived cluster/custom gauge",
+            "`ltgauge-draw/1`",
+        )) {
+            assertTrue("the photo method carries: $part", section.contains(part))
+        }
+        // The three breakdowns each map observations to a chosen renderer.
+        assertTrue(section.contains("Chosen renderer and fields: `tach`"))
+        assertTrue(section.contains("Chosen renderer and fields: `arc-sweep`"))
+        assertTrue(section.contains("ship a `.gdash` cluster"))
+        // Still five task worked examples; the breakdowns are not JSON examples.
+        assertEquals(5, Regex("(?m)^## Worked example: ").findAll(text).count())
+    }
+
+    @Test
+    fun `the painter API reference documents resolved camelCase tokens and drift fixes`() {
+        val text = assetText()
+        val flat = text.replace(Regex("\\s+"), " ")
+        val apiStart = text.indexOf("## `ltgauge-draw/1` painter API reference")
+        assertTrue("the API reference exists", apiStart >= 0)
+        val apiEnd = text.indexOf("\n## ", apiStart + 1)
+        val api = if (apiEnd < 0) text.substring(apiStart) else text.substring(apiStart, apiEnd)
+        // Resolved tokens are camelCase in ctx.style.
+        val resolved = listOf(
+            "faceAccent", "lowWarn", "lowCrit", "bezelAccent",
+            "counterClockwise", "startDeg", "sweepDeg", "faceDeg", "centerX",
+            "centerY", "imageFit", "imageAlign", "insetRings", "innerRing",
+            "outerShadow", "textShadow", "textOutline", "innerShadow",
+            "minorPerMajor", "majorStep", "midStep", "minorStep",
+            "midPerMajor", "midLength", "midWidth", "midColour",
+            "minorLength", "minorWidth", "minorColour", "zoneColours",
+            "skipSmall", "roundedCaps", "redlineWidth", "plateRadius",
+            "unitInline", "hubRadius", "hubFinish", "litColour",
+            "unlitColour", "showLabel", "overColour", "underColour",
+            "onImage", "offImage", "offDim", "textOnly", "minValue", "peakValue",
+        )
+        for (token in resolved) {
+            assertTrue("the API reference names the resolved token $token", api.contains(token))
+        }
+        assertTrue(api.contains("ctx.style") && api.contains("Resolved `ctx.style` tokens (camelCase"))
+        // Drift corrections pinned.
+        for (corrected in listOf(
+            "Unknown fields are errors",
+            "unknown renderer `id` **without** `source` is a validation error",
+            "last-resort draw fallback",
+            "`digital-readout`",
+            "fall back to the `circular` family",
+            "applies only to square/rect faces",
+            "honoured by all five circular renderers",
+            "not suppressed by glow",
+            "Secondary elements",
+            "lighting/lens effects are parked",
+            "not modelled by fields",
+        )) {
+            assertTrue("the skill states the corrected fact: $corrected", flat.contains(corrected))
+        }
+        val stale = listOf(
+            "Unknown fields are ignored on read",
+            "falls back to a generic circular renderer",
+            "accepted but ignored",
+            "accepted-and-ignored",
+            "accepted in schema but ignored",
+            "ignored by the circular",
+            "no renderer reads",
+        )
+        for (phrase in stale) {
+            assertFalse("stale drift phrase remains: $phrase", text.contains(phrase))
+        }
+        // Reply-only-JSON contract stays intact.
+        assertTrue(
+            text.trimEnd().endsWith(
+                "reply with the complete JSON object for the task — the .ltgauge gauge " +
+                    "document or the .gdash dashboard bundle — and nothing else.",
+            ),
+        )
+    }
 }
