@@ -89,8 +89,8 @@
         },
         "dial": {
           "shape": "round",
-          "start_deg": 190,
-          "sweep_deg": 230,
+          "start_deg": 180,
+          "sweep_deg": 270,
           "face_deg": 360,
           "margin": 0.01
         },
@@ -189,8 +189,16 @@
           "visible": false
         },
         "readout": {
-          "size": 0.001,
-          "radius": 1.25,
+          "font": {
+            "family": "sans-serif",
+            "weight": 700,
+            "italic": true,
+            "tracking": 0
+          },
+          "size": 0.24,
+          "align": "right",
+          "radius": 0.55,
+          "unit_inline": false,
           "plate": false,
           "tabular": true
         }
