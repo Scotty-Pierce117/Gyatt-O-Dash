@@ -1697,7 +1697,8 @@ async function verifyFonts(bundle) {
 
   const good = harness.faces.find((face) => face.family === FONT_OK);
   if (!good) throw new Error(`the resolving face ${FONT_OK} was never registered`);
-  if (!String(good.source).startsWith('data:font/ttf;base64,')) {
+  const goodSource = String(good.source);
+  if (!goodSource.startsWith('url("data:font/ttf;base64,') || !goodSource.endsWith('")')) {
     throw new Error(`the face did not carry its embedded bytes: ${good.source}`);
   }
   if (good.weight !== '400' || good.style !== 'normal') {

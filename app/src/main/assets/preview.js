@@ -288,7 +288,7 @@
   function registerFace(asset) {
     var face;
     try {
-      face = new FontFace(asset.family, 'data:font/ttf;base64,' + asset.data, {
+      face = new FontFace(asset.family, 'url("data:font/ttf;base64,' + asset.data + '")', {
         weight: asset.weight == null ? 'normal' : String(asset.weight),
         style: asset.italic ? 'italic' : 'normal',
       });
