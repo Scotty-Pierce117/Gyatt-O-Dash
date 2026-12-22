@@ -95,9 +95,10 @@ member's inline group thresholds, per-boundary **jitter** and fade), **group**
 creation and membership, its state colours, its typography (readout or label
 family), its pictogram art where applicable, and its palette copy when allowed.
 Opened from **Attributes** on the **Edit bubble**'s Gauge actions page and from
-the **palette window**'s **Edit** action; its top bar carries Back, the gauge
-title, **Edit with AI** and Done, returning to the originating edit session or
-palette preview. A persistent live preview pane renders the working gauge on the
+the **palette window**'s **Edit** action; it always opens in **Basic mode** and
+its top bar carries Back, the gauge title, **Edit with AI**, the **Advanced
+mode**/**Basic mode** toggle (labelled with the destination mode) and Done,
+returning to the originating edit session or palette preview. A persistent live preview pane renders the working gauge on the
 **test signal** with compact Play/Pause, Restart and Step controls: portrait pins
 the preview and controls above the scrolling section chips/sections, wide
 landscape splits sections and preview, short or IME-open heights shrink the
@@ -110,6 +111,27 @@ selects that gauge without opening the Edit bubble, holding it enters
 **multi-select mode** with platform long-press haptic feedback, and a long press
 on a corner handle still cycles the **aspect mode**.
 _Avoid_: properties sheet, attribute sheet, inspector
+
+**Basic mode**:
+The **gauge editor**'s starting mode, chosen at every opening: it exposes only
+the core tuning controls — the **channel** binding (channel, display range,
+units), the Gauge response presets, thresholds (including a **group** member's
+shared thresholds, **jitter** and fade), **group** membership and the Palette
+save/reset actions — and hides every look-and-feel section (state colours,
+geometry, face and bezel, scale and ticks, labels and text, zones and markers,
+needle and indicator, typography, pictogram art) and the advanced value
+transform and motion primitives. A gauge type with no applicable core section
+shows one note pointing to **Advanced mode** and any available Palette actions,
+with no section chips or title bar.
+_Avoid_: simple mode, basic view, basic editor
+
+**Advanced mode**:
+The **gauge editor** mode that adds the look-and-feel sections and the advanced
+value-transform and motion-primitive controls to **Basic mode**; the top-bar
+toggle names the destination mode, and the choice is per editor visit and never
+persisted. Both modes edit the same document and keep **Edit with AI**
+available.
+_Avoid_: pro mode, expert mode, full editor
 
 **Edit with AI**:
 The top-bar action in the **gauge editor** (auto_awesome icon, labelled "Edit
