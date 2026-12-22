@@ -17,10 +17,12 @@ that renders LibreTune v2 gauge and dashboard documents. This one skill has
 
 A gauge document is a single JSON object; a dashboard bundle is a single JSON
 envelope object. This skill is self-contained: it carries both schemas, the
-style and motion vocabulary, the `ltgauge-draw/1` painter API reference, the
-complex-painter and cluster assembly patterns, and complete worked examples for
-both tasks and for complex dashboards. For a dashboard bundle the app ignores
-your `channels` block and clones the active ECU definition's channels block instead.
+complete analog style and behavior field catalogue, the `ltgauge-draw/1`
+painter API reference and resolved `ctx.style` tokens, the real-world
+photo-to-components method with three breakdowns, the complex-painter and
+cluster assembly patterns, and complete worked examples for both tasks and for
+complex dashboards. For a dashboard bundle the app ignores your `channels`
+block and clones the active ECU definition's channels block instead.
 
 ## How to work
 
@@ -33,9 +35,11 @@ your `channels` block and clones the active ECU definition's channels block inst
 3. Fill the channel binding, display range, units and the five-state
    thresholds from the physical quantity requested. Bind common ECU channel
    aliases in `fallbacks`.
-4. Keep every field described below; omit optional fields rather than
-   inventing unknown ones. Unknown fields are ignored on read, but an
-   invented required-looking field does nothing.
+4. Use only fields described below; omit optional fields rather than
+   inventing unknown ones. **Unknown fields are errors**: the strict schema
+   rejects any unknown key (an invented or misspelled field refuses the
+   document, it is not ignored). Enum values and numeric bounds are validated
+   too.
 5. Validate the document in your head before answering: `schema_version` is
    `2`, every `id` is safe and unique, names are non-blank, ranges are finite
    with `min < max`, present thresholds are finite and strictly ascend, every
@@ -82,13 +86,16 @@ Compact schema:
 {schema_version:2, id, name,
  data:{channel, fallbacks?, range:{min,max}, units?, inputs?:{<name>:{channel,
  fallbacks?, range:{min,max}}}, digits?, warn?, crit?, low_warn?, low_crit?,
- peak_hold?, on_when?:{op, value?, invert?}, enabled_condition?},
+ peak_hold?, min_hold?, value_scale?, value_offset?, multiplier?,
+ scale?:{type, breakpoints?}, on_when?:{op, value?, invert?},
+ enabled_condition?},
  renderer:{id, source?, api?},
- style?:{palette, face, bezel, ticks, labels, needle, readout, title, zones,
-         lamp, label, pictogram, dial, effects},
+ style?:{palette, face, bezel, ticks, track, labels, needle, readout, title,
+         zones, markers, telltales, indicator, branding, dial, effects, stale,
+         range, lamp, label, pictogram},
  motion?:{preset, model, tau_ms, stiffness, damping_ratio, rise_scale,
          fall_scale, max_slew, deadband, jitter, fade_ms, spike, blink,
-         refresh_hz, elements},
+         refresh_hz, startup_sweep, elements},
  assets?:{fonts, images}}
 ```
 
@@ -111,8 +118,19 @@ Compact schema:
   "low_warn": 20,                            //   low_crit < low_warn < warn < crit
   "warn": 90,
   "crit": 110,
-  "digits": 0,                               // decimal places in the value readout
-  "peak_hold": false,                        // optional peak marker for history
+  "digits": 0,                               // 0..6; decimal places in the value readout
+  "peak_hold": false,                        // optional runtime max peak telltale
+  "min_hold": false,                         // optional runtime min telltale
+  "value_scale": 1,                          // optional finite gain, default 1
+  "value_offset": 0,                         // optional finite offset, default 0
+  "multiplier": 1,                           // optional display-only, finite non-zero, default 1
+  "scale": {                                 // optional mapping descriptor, default linear
+    "type": "linear",                        // linear | log | custom
+    "breakpoints": [                         // custom only: strictly ascending values, pcts 0..1
+      { "value": 0, "pct": 0 },
+      { "value": 100, "pct": 1 }
+    ]
+  },
   "on_when": {                               // indicator lamps only
     "op": "gte",                             // truthy | gt | gte | lt | lte | eq | neq
     "value": 6500,                           // required for every op except truthy
@@ -126,8 +144,29 @@ Compact schema:
   `channel` and the other names the ECU definition may publish it under in
   `fallbacks` (for example `coolant` / `clt` / `CLT`, or `map` / `MAP` / `boost`,
   or `batteryVolt` / `batt`).
-- `range` is the display range, not the sensor limits. Threshold values are in
-  channel units.
+- `range` is the display range, not the sensor limits. Thresholds, zones and
+  motion stay in channel units (post `value_scale`/`value_offset`).
+- `value_scale` (default `1`) and `value_offset` (default `0`) are finite
+  transforms applied to the decoded value in the order
+  `raw * value_scale + value_offset`, **before** motion, thresholds/zones and
+  readout; they stack on the ECU definition's own scaling. Thresholds and
+  `range` are expressed in transformed units.
+- `scale` is the **mapping descriptor** from channel value to arc percentage
+  (linear, log or custom breakpoints) — it is not a value gain. It maps ticks,
+  labels, zone bands, needle/indicator, telltales and markers through one
+  shared value-to-pct helper. `log` requires a positive domain; `custom`
+  requires strictly monotonically increasing breakpoint `value`s and `pct`s
+  spanning `0..1`.
+- `multiplier` is **display-only** (default `1`, finite non-zero): it scales
+  every displayed number (readout and tick labels) while thresholds, zones and
+  motion stay in channel units. Author multiplier text such as `x1000` through
+  `title.text` or `data.units`; there is no format-pattern parser.
+- `data.units` is a display suffix only; unit conversion stays owned by the
+  ECU definition. There is no separate units style model.
+- `peak_hold` and `min_hold` enable runtime peak/min telltales. The host tracks
+  max/min per gauge instance and exposes both to renderers; they are volatile
+  (no history persistence or decay) and reset through the dashboard **Reset
+  telltales** action (also resets live hosts through the host bridge).
 - The **five threshold states**, lowest to highest, are `low_crit`, `low_warn`,
   `normal`, `warn`, `crit`. The four writable boundaries in `data` are
   `low_crit`, `low_warn`, `warn`, `crit`; `normal` is the band between
@@ -166,6 +205,12 @@ limited to 64 KiB (UTF-8) and must pass the sandbox gate. The source is a
 classic script (no `import`/`export`) defining one or both of `drawStatic(ctx)`
 and `drawDynamic(ctx)`.
 
+An unknown renderer `id` **without** `source` is a validation error (not
+silently accepted). An unknown `id` with `source` is a custom painter. Style
+family defaults for an unknown id fall back to the `circular` family; the
+host's last-resort draw fallback (when a built-in renderer fails to run) is
+`digital-readout`.
+
 ### Curated built-in renderers
 
 - Circular dials: `analog-dial`, `tach`, `arc-sweep`, `round`, `fuel-meter`
@@ -176,59 +221,296 @@ and `drawDynamic(ctx)`.
 - Standalone text: `label`
 - Threshold artwork: `pictogram`
 
-Renderers draw with the family defaults unless `style` or `motion` overrides
-them. An unknown renderer id falls back to a generic circular renderer; prefer
-one of the curated ids unless you intentionally ship a custom painter.
+The five circular ids are presets over one shared circular model: all five
+(`analog-dial`, `tach`, `fuel-meter`, `arc-sweep`, `round`) honour
+`style.dial` (including `start_deg` and `sweep_deg`, plus `counter_clockwise`,
+`shape`, `face_deg`, `center_x`/`center_y` and `margin`), the shared scale/
+ticks/track/labels/zones/markers/telltales/needle/indicator model, `style.face`
+and `style.bezel`/`effects` (arc meters include the bezel pass). Renderers draw
+with the family defaults unless `style` or `motion` overrides them; prefer one
+of the curated ids unless the request intentionally needs a custom painter.
 
-## Style vocabulary (`style` — all fields optional)
+## Style and behavior field catalogue (`style`, `data`, `motion` — all optional)
 
 Colors are CSS strings (for example `#38bdf8`, `rgba(0,0,0,0.4)`). Every style
-field is optional; unset fields inherit the renderer family's defaults.
+field is optional; unset fields inherit the renderer family's defaults and
+omitted keys preserve today's render. The format is strict: **unknown fields
+are errors** at every nesting level (unknown/misspelled keys are refused, not
+ignored); enums accept only the listed values, listed numeric bounds are
+validated, and asset ids must exist in the same gauge's `assets`.
 
-```text
-style: {
-  palette: {
-    face, face_accent, needle, hub, trim, label, value,
-    warn, crit, low_warn, low_crit, plate, glow
-  },
-  face: { material: "flat|gradient|brushed|carbon|matte|image", radius: 0..0.5,
-          inset: number, image: "<asset id>" },
-  bezel: { style: "flat|metallic|double|none", width: number, highlight: boolean },
-  ticks: { major: int, minor_per_major: int, length: number, width: number,
-           placement: "inside|outside", skip_small: boolean },
-  labels: { font: FontRef, size: number, rotation: degrees },
-  needle: { shape: "blade|tapered|sword|dot|image", length: number, width: number,
-            taper: number, hub_radius: number, glow: 0..1, shadow: boolean,
-            image: "<asset id>" },
-  readout: { font: FontRef, size: number, tabular: boolean, plate: boolean,
-             plate_radius: number, unit_inline: boolean, align: "left|center|right" },
-  title: { font: FontRef, size: number, transform: "upper|as_is",
-           position: "auto|top|bottom" },
-  zones: { width: number, inset: number, opacity: 0..1, rounded_caps: boolean },
-  dial: { start_deg: 0..360, sweep_deg: 30..360 },
-  effects: { outer_shadow: 0..1, reflection: boolean, vignette: boolean,
-             text_shadow: boolean, text_outline: boolean },
-  lamp: { on_image: "<asset id>", off_image: "<asset id>",
-          fit: "contain|cover|fill", glow: 0..1, off_dim: 0..1,
-          label: boolean, value: boolean, text_only: boolean },
-  label: { text: string, font: FontRef, size: number, align: "left|center|right" },
-  pictogram: { images: { low_crit: "<asset id>", low_warn: "<asset id>",
-                          normal: "<asset id>", warn: "<asset id>",
-                          crit: "<asset id>" } }
-}
+The tables below are clustered by concern and cover the five curated circular
+renderers (`analog-dial`, `tach`, `fuel-meter`, `arc-sweep`, `round`). Circular-
+only fields live in the shared style schema; bars, readout, trend, histogram,
+`led`, `label` and `pictogram` draw only the fields documented for their
+renderer. Inapplicable on non-circular families: `dial`, per-element radii,
+`track`, `markers`, `telltales`, `indicator`, needle/hub tokens and
+`face.inset_rings` (they are accepted by the shared schema but have no effect
+on bars/readout/led/label/pictogram; use their own renderer fields). Secondary
+elements (true recessed multi-channel sub-dials) and lighting/lens effects are
+parked: not modelled by fields; use separate gauge placements or a custom
+`ltgauge-draw/1` painter.
 
-FontRef: { family: string, weight: 100..900, italic: boolean, tracking: ems }
-```
+Font sizes are fractions of the face radius (or the short edge for bars,
+readouts and labels). `FontRef` is
+`{ family: string, weight: 100..900, italic: boolean, tracking: ems }`.
+Angles are degrees clockwise from 12 o'clock (`start_deg` 225 is lower-left;
+`sweep_deg` 270 is a three-quarter turn).
 
-- `dial`: angles are degrees clockwise from 12 o'clock; `start_deg` 225 is
-  lower-left and `sweep_deg` 270 is a three-quarter turn.
-- `palette.low_warn` / `palette.low_crit` are the cold-state colours; the
-  five states use `low_crit`, `low_warn`, normal (the primary `needle`/`value`
-  colour), `warn`, `crit`.
-- Font sizes are fractions of the face radius (or the short edge for bars,
-  readouts and labels).
-- Inside a custom painter the resolved palette uses camelCase names
-  (`faceAccent`, `lowWarn`, `lowCrit`); the file format uses snake_case.
+### Palette (`style.palette`)
+
+| Field | Type / values | Default | Notes |
+|---|---|---|---|
+| `palette.face` | CSS colour | family default | Gauge face / panel background |
+| `palette.face_accent` | CSS colour | family default | Gradient / inset accent |
+| `palette.needle` | CSS colour | family default | Needle, arc fill, primary value ink |
+| `palette.hub` | CSS colour | family default | Hub cap / centre |
+| `palette.trim` | CSS colour | family default | Default tick and structural trim; fallback for `bezel` |
+| `palette.label` | CSS colour | family default | Static text and default tick-label colour; fallback for `stale` |
+| `palette.value` | CSS colour | family default | Live value text |
+| `palette.warn` | CSS colour | family default | Warn state/zone |
+| `palette.crit` | CSS colour | family default | Crit state/zone; default `range.over_colour` |
+| `palette.low_warn` | CSS colour | family default | Low-warn (cold) state/zone |
+| `palette.low_crit` | CSS colour | family default | Low-crit state/zone; default `range.under_colour` |
+| `palette.plate` | CSS colour | family default | Readout plate backdrop |
+| `palette.glow` | CSS colour | family default | Needle/glow halo |
+| `palette.bezel` | CSS colour | falls back to `palette.trim` when unset | Dedicated bezel colour |
+| `palette.bezel_accent` | CSS colour | falls back to `palette.hub` when unset | Bezel gradient accent |
+| `palette.normal` | CSS colour | falls back to `palette.needle` when unset | Opt-in `zones.normal` band colour |
+
+Five-state palette states are `low_crit`, `low_warn`, `normal` (primary
+`needle`/`value` colour), `warn`, `crit`; `low_warn`/`low_crit` are the
+cold-state colours.
+
+### Geometry and rings (`style.dial`, per-element radii)
+
+| Field | Type / values | Default | Notes |
+|---|---|---|---|
+| `dial.shape` | `round` / `square` / `partial` | renderer preset | Circular silhouette; square face uses `face.radius`; custom silhouettes use `face.image` or a custom painter (no path list) |
+| `dial.start_deg` | 0..360 deg | renderer preset | Clockwise from 12 o'clock; honoured by all five circular renderers |
+| `dial.sweep_deg` | 30..360 deg | renderer preset | `start_deg` + `sweep_deg` must be <= 720; honoured by all five circular renderers |
+| `dial.counter_clockwise` | boolean | `false` | Reverse sweep direction; ticks, labels, zones, markers, telltales and indicators follow |
+| `dial.face_deg` | 30..360 deg | preset face extent | Sector extent for `partial` faces |
+| `dial.center_x` | -0.5..0.5 | `0` | Pivot offset, fraction of the short edge; moves the whole dial (pivot, rings, ticks, labels, zones, markers, title/plate) together |
+| `dial.center_y` | -0.5..0.5 | `0` | Same, vertical |
+| `dial.margin` | 0..0.5 | current margin | Radius margin, fraction of the short edge |
+| `ticks.radius` | fraction of faceRadius | `0.94` x faceRadius | Outer tick ring radius |
+| `labels.radius` | fraction of faceRadius | derived from tick inner radius | Independent label ring radius |
+| `title.radius` | fraction of faceRadius | current formula | Title ring radius |
+| `readout.radius` | fraction of faceRadius | current formula | Readout ring/position radius |
+| `track.radius` | fraction of faceRadius | current formula | Track ring radius |
+| `zones.inset` | fraction of faceRadius | family default | Zone band inset from face edge |
+| `bezel.width` | fraction of faceRadius | family default | Bezel ring width |
+
+Per-element radius tokens are nullable: unset falls back to today's formula;
+there is no central ring table or ring array. `face.inset_rings` is the only
+visual ring list and is static artwork (see below), not a secondary dial.
+
+### Surround, face, bezel, effects and overlays
+
+| Field | Type / values | Default | Notes |
+|---|---|---|---|
+| `face.material` | `flat` / `gradient` / `brushed` / `carbon` / `matte` / `image` | family default | Procedural face presets; `image` needs `face.image` to draw art |
+| `face.radius` | 0..0.5 | family default | Corner rounding; applies only to square/rect faces. Circular round/partial faces ignore it; a square circular dial (`dial.shape: "square"`) uses it |
+| `face.inset` | fraction of short edge | family default | Implemented face inset from the component box |
+| `face.image` | asset id | unset | Embedded face artwork; asset must exist in this gauge; drawn behind the dial |
+| `face.image_fit` | `contain` / `cover` / `fill` | `contain` | Fit of `face.image` |
+| `face.image_align` | `center` / `top` / `bottom` / `left` / `right` / `top_left` / `top_right` / `bottom_left` / `bottom_right` | `center` | Alignment of `face.image` |
+| `face.inset_rings` | list of `{ inset, width, colour?, opacity? }` | empty | Visual-only static concentric rings (no recessed sub-dials); `inset`/`width` fractions of faceRadius, `opacity` 0..1 |
+| `bezel.style` | `flat` / `metallic` / `double` / `none` | family default | `double` draws distinctly; `none` disables the bezel |
+| `bezel.width` | fraction of faceRadius | family default | Bezel ring width |
+| `bezel.highlight` | boolean | family default | Highlight ring on full and partial faces |
+| `bezel.profile` | `flat` / `chamfered` / `beveled` / `stepped` / `rounded` | renderer default | Bezel depth profile |
+| `bezel.finish` | `flat` / `metallic` / `brushed` / `gloss` | derives from `bezel.style` | Surface finish |
+| `bezel.inner_ring` | `{ width, colour?, inset? }` | unset | Configurable inner trim ring drawn on full and partial faces; `width` fraction of faceRadius |
+| `effects.outer_shadow` | 0..1 | family default | Outer drop shadow (0 = off) |
+| `effects.reflection` | boolean | family default | Face reflection overlay |
+| `effects.vignette` | boolean | family default | Face vignette darkening |
+| `effects.text_shadow` | boolean | family default | Text shadow |
+| `effects.text_outline` | boolean | family default | Text outline |
+| `effects.inner_shadow` | 0..1 | `0` | Face-recess inner shadow strength |
+| `stale.opacity` | 0.15..1 | `0.4` | Stale-state dim opacity |
+| `stale.show_label` | boolean | `true` | Show the stale label |
+| `stale.label` | string | `"STALE"` | Stale label text |
+| `stale.colour` | CSS colour | `palette.label` | Stale label ink |
+| `range.readout` | `raw` / `clamp` | `raw` | Off-range readout: show raw value or clamp to range |
+| `range.indicator` | `none` / `marker` / `label` | `none` | Off-range indication at the pegged arc end |
+| `range.over_colour` | CSS colour | `palette.crit` | Over-range indicator colour |
+| `range.under_colour` | CSS colour | `palette.low_crit` | Under-range indicator colour |
+
+`outer_shadow`, `reflection`, `vignette`, `text_shadow`, `text_outline`,
+`face.inset`, `face.image_fit`, `face.image_align`, `face.inset_rings`,
+`bezel.profile`, `bezel.finish`, `bezel.inner_ring`, `palette.bezel` and
+`palette.bezel_accent` are all drawn; `inner_shadow` adds face-recess depth.
+Bezel pass applies to arc meters as well as needle dials.
+
+### Scale, ticks and track (`data.scale`, `data.value_scale`/`value_offset`, `data.multiplier`, `style.ticks`, `style.track`)
+
+| Field | Type / values | Default | Notes |
+|---|---|---|---|
+| `data.scale.type` | `linear` / `log` / `custom` | `linear` | Mapping descriptor (value -> pct), NOT value gain; `log` requires a positive domain |
+| `data.scale.breakpoints` | list of `{ value, pct }` | unset | `custom` only: strictly increasing `value`, `pct` spanning `0..1` |
+| `data.value_scale` | finite number | `1` | Value transform gain: applied as `raw * value_scale + value_offset` before motion, thresholds, zones and readout; stacks on definition scaling |
+| `data.value_offset` | finite number | `0` | Value transform offset, same order |
+| `data.multiplier` | finite non-zero number | `1` | Display-only multiplier for readout and tick labels; thresholds/zones/motion stay in channel units |
+| `ticks.major` | integer count | family default | Major tick count fallback when no value step is set |
+| `ticks.minor_per_major` | integer count | family default | Minor count fallback between majors |
+| `ticks.major_step` | finite > 0 | unset | Major value interval in channel units; overrides `ticks.major` |
+| `ticks.mid_step` | finite > 0 | unset | Mid tick value interval; overrides `mid_per_major` |
+| `ticks.minor_step` | finite > 0 | unset | Minor tick value interval |
+| `ticks.mid_per_major` | integer count | unset | Mid tick count fallback between majors |
+| `ticks.length` | fraction of faceRadius | family default | Major tick length |
+| `ticks.width` | fraction of faceRadius | family default | Major tick width |
+| `ticks.mid_length` | fraction of faceRadius | unset | Mid tick length |
+| `ticks.mid_width` | fraction of faceRadius | unset | Mid tick width |
+| `ticks.mid_colour` | CSS colour | unset | Mid tick colour |
+| `ticks.minor_length` | fraction of faceRadius | unset | Minor tick length |
+| `ticks.minor_width` | fraction of faceRadius | unset | Minor tick width |
+| `ticks.minor_colour` | CSS colour | unset | Minor tick colour |
+| `ticks.colour` | CSS colour | `palette.trim` | Major tick colour |
+| `ticks.shape` | `line` / `round` / `dot` / `triangle` / `wedge` | `line` | Tick glyph shape |
+| `ticks.radius` | fraction of faceRadius | `0.94` x faceRadius | Outer tick radius |
+| `ticks.placement` | `inside` / `outside` | family default | Implemented placement |
+| `ticks.skip_small` | boolean | family default | Cull interior labels on small faces |
+| `ticks.zone_colours` | boolean | `false` | Opt-in: colour each tick by the state palette of the band it marks |
+| `track.visible` | boolean | unset | Unset preserves the current arc-meter track (round) and dial no-track; `true` draws a track ring on needle dials |
+| `track.width` | fraction of faceRadius | current track width | Track ring width |
+| `track.colour` | CSS colour | current dark track colour | Track colour |
+| `track.opacity` | 0..1 | `1` | Track opacity |
+| `track.radius` | fraction of faceRadius | current formula | Track ring radius |
+| `track.caps` | `butt` / `round` | current renderer default | Track line caps |
+
+Ticks, labels, zone bands, needle/indicator, telltales and markers all use the
+same `data.scale` value-to-pct helper; thresholds and motion remain in channel
+units (post `value_scale`/`value_offset`). The track is drawn behind
+ticks/zones on all five circular renderers and replaces the hardcoded arc-meter
+track when set.
+
+### Labels, numbers, title, units and branding
+
+| Field | Type / values | Default | Notes |
+|---|---|---|---|
+| `labels.font` | `FontRef` | family default | Tick/label font |
+| `labels.size` | fraction of faceRadius | family default | Label size |
+| `labels.rotation` | degrees | `0` | Extra angle offset; drawn on circular labels |
+| `labels.every` | integer >= 1 | `1` | Label every Nth major tick |
+| `labels.radius` | fraction of faceRadius | derived | Label ring radius |
+| `labels.colour` | CSS colour | `palette.label` | Tick label ink |
+| `labels.orientation` | `upright` / `tangential` / `radial` | `upright` | Label rotation mode |
+| `labels.digits` | 0..6 | step-derived | Overrides tick-label decimals |
+| `labels.zone_colours` | boolean | `false` | Opt-in: colour each label by its value band state colour |
+| `data.digits` | 0..6 | `0` | Readout decimal places |
+| `data.multiplier` | finite non-zero | `1` | Display-only multiplier applied to readout and tick labels |
+| `title.font` | `FontRef` | family default | Title font |
+| `title.size` | fraction of faceRadius | family default | Title size |
+| `title.transform` | `upper` / `as_is` | family default | Title casing |
+| `title.position` | `auto` / `top` / `bottom` | `auto` | Title placement override |
+| `title.text` | string | gauge `name` | Optional title override; a non-empty value replaces the displayed title, absent/empty falls back to the gauge `name` |
+| `branding.image` | asset id | unset | Embedded logo/mark asset; must exist in this gauge's `assets.images`; drawn in the static layer |
+| `branding.x` | 0..1 | `0` | Normalized top-left x |
+| `branding.y` | 0..1 | `0` | Normalized top-left y |
+| `branding.width` | fraction of component short edge | unset | Branding image width |
+| `branding.opacity` | 0..1 | `1` | Branding opacity |
+| `readout.font` | `FontRef` | family default | Readout font |
+| `readout.size` | fraction of faceRadius / short edge | family default | Readout size |
+| `readout.tabular` | boolean | family default | Tabular figures |
+| `readout.plate` | boolean | family default | Backing plate |
+| `readout.plate_radius` | number | family default | Plate corner rounding |
+| `readout.unit_inline` | boolean | family default | Units inline after the value (honoured on circular dials too) |
+| `readout.align` | `left` / `center` / `right` | family default | Readout alignment |
+
+`data.units` remains the display suffix; unit conversion stays definition-owned.
+`style.branding` overlays one embedded asset on the static layer; never
+reproduce OEM logos or wordmarks, and check asset budgets. `title.text` only
+overrides title text — the gauge `name` still identifies the gauge.
+
+### Zones, markers and telltales
+
+| Field | Type / values | Default | Notes |
+|---|---|---|---|
+| `zones.width` | fraction of faceRadius | family default | Zone band width |
+| `zones.inset` | fraction of faceRadius | family default | Zone band inset |
+| `zones.opacity` | 0..1 | family default | Zone band opacity |
+| `zones.rounded_caps` | boolean | family default | Round band ends |
+| `zones.normal` | boolean | `false` | Opt-in normal band (uses `palette.normal`) |
+| `zones.redline` | boolean | unset; `true` for `tach` | Redline band config; replaces the hardcoded tach redline |
+| `zones.redline_width` | fraction of faceRadius | preset `0.06` | Redline band width |
+| `markers` | list of marker specs | unset | `style.markers`: `[{ value?, input?, label?, colour?, shape?, radius?, width?, opacity? }]` |
+| `markers[].value` | number | unset | Fixed marker value in channel units; exactly one of `value` or `input` is required |
+| `markers[].input` | string | unset | Name of a key in `data.inputs` (validated to exist); smoothed live movable bug; not screen-draggable |
+| `markers[].label` | string | unset | Optional marker label |
+| `markers[].colour` | CSS colour | zone/trim colour | Marker colour |
+| `markers[].shape` | `wedge` / `triangle` / `dot` / `line` | `wedge` | Marker glyph |
+| `markers[].radius` | fraction of faceRadius | unset | Marker radius |
+| `markers[].width` | number | unset | Marker width |
+| `markers[].opacity` | 0..1 | unset | Marker opacity |
+| `telltales` | `{ peak?, min? }` | peak preserves current wedge/dot look | Telltale spec: `{ shape?, colour?, size?, radius?, width?, opacity? }` |
+| `telltales.peak` | telltale spec | current peak marker | Runtime max telltale (`data.peak_hold`) |
+| `telltales.min` | telltale spec | mirrors peak defaults | Runtime min telltale (`data.min_hold`) |
+
+All five state bands (`low_crit`, `low_warn`, `warn`, `crit`, plus opt-in
+`normal`) render automatically when thresholds exist, using the state palette.
+`ticks.zone_colours` and `labels.zone_colours` opt into colouring each
+tick/label by the state palette of the value band it marks (normal keeps class
+colour; warn/crit/low_warn/low_crit use their palette tokens). Markers with
+`input` read a named secondary channel from `data.inputs`; an unknown input
+name is a validation error. Telltales use host runtime tracking of
+`peak_hold`/`min_hold` (volatile; Reset telltales resets them) and preserve the
+current peak wedge/dot look when `telltales.peak` is unset.
+
+### Needle, hub and indicators
+
+| Field | Type / values | Default | Notes |
+|---|---|---|---|
+| `needle.shape` | `blade` / `tapered` / `sword` / `dot` / `image` | family default | Shapes are genuinely distinct |
+| `needle.length` | fraction of faceRadius | family default | Needle length |
+| `needle.width` | fraction of faceRadius | family default | Needle base width |
+| `needle.taper` | 0..1 | family default | Tip thinning |
+| `needle.hub_radius` | fraction of faceRadius | family default | Hub radius |
+| `needle.glow` | 0..1 | family default | Needle glow; usable together with shadow |
+| `needle.shadow` | boolean | family default | Needle shadow; not suppressed by glow |
+| `needle.image` | asset id | unset | Artwork for `shape: "image"`, drawn through the asset pipeline with pivot/length scaling; asset must exist in this gauge |
+| `needle.tail` | `{ length, width?, taper? }` | none / `0` | Counterweight behind the pivot |
+| `needle.hub_finish` | `flat` / `gradient` / `metallic` | `gradient` | Hub finish |
+| `indicator.type` | `needle` / `arc_fill` / `orbit` / `segments` | renderer preset | Any type is overridable on any of the five circular ids |
+| `indicator.arc_fill` | `{ width?, inset?, caps?, colour? }` | renderer preset | Arc-fill indicator config; `caps` is `butt` / `round` |
+| `indicator.orbit` | `{ radius?, shape?, size?, colour? }` | renderer preset | Orbit marker; `shape` is `dot` / `triangle` / `line` |
+| `indicator.segments` | `{ count?, gap?, start_deg?, symmetric?, width?, radius?, lit_colour?, unlit_colour? }` | renderer preset | Segmented/LED-style indicator ring |
+
+Indicator type chooses the moving element: `needle` (needle dial), `arc_fill`
+(filled progress arc), `orbit` (marker orbiting the scale) or `segments`
+(discrete lit/unlit segments). Unset keeps each renderer's preset; every
+`arc_fill`/`orbit`/`segments` sub-object is a partial override with defaults.
+
+The `lamp`, `label`, `pictogram` and the remaining `readout` fields are
+documented with their renderers under Renderer-specific rules; the default
+`style` defaults follow the family of `renderer.id`.
+
+### Validation rules
+
+- **Unknown fields are errors** at any level (strict schema, parse/validation
+  refusal with the offending path); unknown enum values, unknown
+  `renderer.id` without `source`, and `markers[].input` names absent from
+  `data.inputs` are errors too. Never invent fields to approximate a look.
+- Numeric bounds: `face.radius` 0..0.5; `dial.start_deg` 0..360; `dial.sweep_deg`
+  30..360; `start_deg + sweep_deg <= 720`; `dial.face_deg` 30..360;
+  `dial.center_x`/`center_y` -0.5..0.5; `dial.margin` 0..0.5; `labels.every`
+  integer >= 1; `labels.digits`/`data.digits` 0..6; opacities 0..1;
+  `stale.opacity` 0.15..1; `effects.inner_shadow` 0..1; `major_step`/
+  `mid_step`/`minor_step` finite > 0; `multiplier` finite non-zero;
+  `value_scale`/`value_offset` finite; thresholds finite and strictly
+  ascending; startup sweep duration 100..10000 ms.
+- `data.scale.type: "log"` requires a positive range domain; `type: "custom"`
+  requires strictly increasing breakpoint `value`s and `pct`s spanning `0..1`.
+- Every asset id (`face.image`, `needle.image`, `branding.image`,
+  `lamp.on_image`/`off_image`, `pictogram.images.*`) must exist in that gauge's
+  `assets.images`; embedded images are base64, warn above 256 KiB, refuse above
+  2 MiB, and inline SVG must be safe (no scripts/event handlers/entities/
+  external references). Never reproduce OEM logos or wordmarks.
+- `data.range` is required with finite `min < max`; `data.channel` may be empty
+  only for `label`; `schema_version` is `2`; ids are unique safe slugs; names
+  are non-blank and at most 64 characters; `renderer.source` <= 64 KiB with
+  `api: "ltgauge-draw/1"` and sandbox-safe code.
 
 ## Motion vocabulary (`motion` — all fields optional)
 
@@ -258,13 +540,61 @@ motion: {
   spike: { enabled: boolean, fraction: number, hold_ms: number },
   blink: { enabled: boolean, period_ms: number, duty: 0..1, phase_ms: number },
   refresh_hz: number,          // per-gauge draw-rate override
+  startup_sweep: { duration_ms: 100..10000, easing: "linear|ease_out|ease_in_out" },
   elements: { needle: MotionSpec, value: MotionSpec, bar: MotionSpec,
               zone: MotionSpec }
 }
 ```
 
 `elements` is one level deep — an element spec must not nest its own
-`elements`.
+`elements`. Motion primitives (`model`, damping parameters, `max_slew`,
+`deadband`) are the same vocabulary the editor exposes; there is no duplicate
+hysteresis field (five states + `jitter` + `fade_ms` remain the single
+hysteresis mechanism), and per-element/spike/blink/per-state motion stays
+document/AI-authored.
+
+## Behavior fields and lifecycle
+
+- **Value pipeline order.** Decoded value -> `raw * value_scale + value_offset`
+  -> motion -> thresholds/zone/peak tracking -> readout. `range`, thresholds,
+  zones, motion, telltales and markers all live in the transformed channel
+  units. `data.scale` (linear/log/custom breakpoints) only maps a value to arc
+  percentage for drawing; `data.multiplier` only scales displayed numbers
+  (readout + tick labels) and never moves a threshold, zone or motion target.
+- **Motion and draw rate.** The six feel presets and primitives above drive
+  motion; `motion.refresh_hz` caps this gauge's draw rate under the global
+  frame cap. `motion.startup_sweep { duration_ms?, easing? }` is enabled when
+  the object is present with `duration_ms > 0` (or omitted duration): default
+  `1200` ms, bounds `100..10000` ms, easing `linear` / `ease_out` (default) /
+  `ease_in_out`. It runs a one-time min -> max -> live self-test sweep on first
+  host mount/page activation (or range min when the channel is unbound),
+  distinct from the test signal, never repeating and never implying live data.
+- **Peak/min telltales.** `data.peak_hold` and `data.min_hold` are boolean
+  telltale toggles; the host tracks max and min per gauge instance and exposes
+  both to renderers. Values are volatile (no decay, no history persistence).
+  The dashboard **Reset telltales** action (More sheet) resets runtime peak/min
+  on all live hosts through the host bridge. Styling comes from
+  `style.telltales.peak`/`.min`.
+- **Stale/invalid data.** On link loss, disconnect or reconnecting, the phone
+  runtime stops treating retained values as live (clears/ages values and drives
+  a stale flag from link state/watchdog into the host). While stale: lamps stay
+  fail-safe off, motion freezes, thresholds and peak/min tracking do not
+  advance, and the gauge renders the default stale treatment — dim opacity
+  `0.4` plus a `STALE` label — resuming on live data. Optional tokens are
+  `style.stale { opacity?, show_label?, label?, colour? }` with defaults
+  `0.4` / `true` / `"STALE"` / `palette.label`; `opacity` is validated
+  `0.15..1`.
+- **Over/under-range handling.** The default keeps the implicit peg: geometry
+  clamps at the range ends while the readout shows the raw value. Optional
+  `style.range { readout: "raw"|"clamp", indicator: "none"|"marker"|"label",
+  over_colour?, under_colour? }` (defaults `raw` / `none` /
+  `palette.crit` / `palette.low_crit`) lets the readout clamp and draws an
+  off-range indicator at the pegged arc end, consistently in the dial and
+  arc-meter renderers.
+- **Units and conditions.** `data.units` is the display suffix only (conversion
+  stays definition-owned); `data.enabled_condition` and `data.on_when` keep
+  their existing semantics. There is no new data-source field: bind existing
+  ECU channels/fallbacks/inputs.
 
 ## Renderer-specific rules
 
@@ -349,14 +679,17 @@ A renderer is a classic script (no import/export) that defines one or both:
 Both receive `ctx`, an object with:
 
   ctx.width, ctx.height      component size in CSS px
-  ctx.style                  resolved style tokens (palette, lamp, label, pictogram, needle, ticks, …)
+  ctx.style                  resolved style tokens (every group below, camelCase)
   ctx.style.label            { text, font, size, align } — authored text of the label renderer
   ctx.style.pictogram        { images: { lowCrit, lowWarn, normal, warn, crit } } — per-state asset ids
-  ctx.data                   { channel, range, warn, crit, low_warn, low_crit, digits, units, on_when, inputs }
+  ctx.data                   { channel, range, warn, crit, low_warn, low_crit, digits, units, on_when, inputs,
+                               scale, multiplier, value_scale, value_offset, peak_hold, min_hold }
   ctx.name                   gauge name (title text)
   ctx.values                 { needle, value, bar, zone } — host-smoothed
   ctx.inputs                 { [name]: { raw, value, range } } — named secondary inputs
-  ctx.peakValue              number | null
+  ctx.peakValue              number | null — runtime max when data.peak_hold
+  ctx.minValue               number | null — runtime min when data.min_hold
+  ctx.stale                  boolean — host stale flag (link loss/watchdog)
   ctx.history                number[] (oldest → newest)
   ctx.zone                   'low_crit' | 'low_warn' | 'normal' | 'warn' | 'crit'
   ctx.spikeActive            boolean
@@ -399,6 +732,215 @@ Rules:
   - No fetch/WebSocket/storage/timers/globalThis/Function/eval/Image/Blob/URL —
     they are rejected before the code is stored and stripped at runtime.
   - Keep to 2000 ops per frame and 250 ms per render.
+  - While `ctx.stale` is true the host freezes motion and renders the stale
+    treatment (lamps fail-safe off); read `ctx.style.stale` tokens instead of
+    inventing new keys.
+  - Custom silhouettes and recessed sub-dials: `ctx.style.face.insetRings` is
+    static visual-only ring art; secondary elements (true multi-channel
+    sub-dials) and lighting/lens effects are parked — use separate gauge
+    placements or a dedicated `ltgauge-draw/1` painter, not invented fields.
+
+Resolved `ctx.style` tokens (camelCase; file fields are snake_case):
+
+  palette      face, faceAccent, needle, hub, trim, label, value, warn, crit,
+               lowWarn, lowCrit, plate, glow, bezel, bezelAccent, normal
+  dial         shape, faceDeg, counterClockwise, startDeg, sweepDeg, centerX,
+               centerY, margin
+  face         material, radius, inset, image, imageFit, imageAlign,
+               insetRings [{ inset, width, colour, opacity }]
+  bezel        style, width, highlight, profile, finish,
+               innerRing { width, colour, inset }
+  effects      outerShadow, reflection, vignette, textShadow, textOutline,
+               innerShadow
+  ticks        major, minorPerMajor, majorStep, midStep, minorStep,
+               midPerMajor, length, width, midLength, midWidth, midColour,
+               minorLength, minorWidth, minorColour, colour, shape, radius,
+               placement, skipSmall, zoneColours
+  track        visible, width, colour, opacity, radius, caps
+  labels       font, size, rotation, every, radius, colour, orientation,
+               digits, zoneColours
+  needle       shape, length, width, taper, hubRadius, glow, shadow, image,
+               tail { length, width, taper }, hubFinish
+  readout      font, size, tabular, plate, plateRadius, unitInline, align
+  title        font, size, transform, position, text
+  zones        width, inset, opacity, roundedCaps, normal, redline,
+               redlineWidth
+  markers      [{ value, input, label, colour, shape, radius, width, opacity }]
+  telltales    { peak, min } each { shape, colour, size, radius, width, opacity }
+  indicator    type, arcFill { width, inset, caps, colour },
+               orbit { radius, shape, size, colour },
+               segments { count, gap, startDeg, symmetric, width, radius,
+                          litColour, unlitColour }
+  branding     image, x, y, width, opacity
+  stale        opacity, showLabel, label, colour
+  range        readout, indicator, overColour, underColour
+  lamp         onImage, offImage, fit, glow, offDim, label, value, textOnly
+  label        text, font, size, align
+  pictogram    images { lowCrit, lowWarn, normal, warn, crit }
+
+The custom-painter contract is strict: unknown resolved tokens are
+`undefined`, so use `||` defaults; do not expect undocumented fields.
+
+## Real-world photo → components method
+
+Translate a photo or description of a real gauge into fields by observing in
+this order, then mapping each observation to the closest documented field or
+asset rather than inventing keys. Preserve gauge semantics: bind the real
+channel/fallbacks/range/thresholds/units; looks follow function.
+
+### Ordered observation checklist
+
+1. **Overall form, silhouette and bezel/finish**: round, square or partial
+   sector; bezel width, profile, finish and inner trim ring; depth/shadow cues.
+2. **Face and artwork**: face colour/material, gradient direction, texture,
+   printed artwork or inset rings; whether an embedded image is needed.
+3. **Scale and ticks**: scale type (linear/log/custom), min/max, major/mid/
+   minor tick intervals, tick shapes/lengths/widths/colours, track ring.
+4. **Labels, title, units and branding**: label orientation/interval/colour/
+   decimals, title text/position, units suffix, any logo/mark asset.
+5. **Zones and markers**: low/high warning and critical bands, normal band,
+   redline, fixed markers (shift/target/redline) or movable bugs.
+6. **Needle, hub and indicator type**: needle vs arc fill vs orbit vs
+   segments; needle shape/tail/glow/shadow, hub finish/radius, telltales.
+7. **Geometry, pivot, ring radii and palette**: start/sweep/direction, face
+   sector, pivot offsets, per-ring radii, sampled colours, stale/range look.
+
+### Estimation heuristics
+
+- **Angles**: measure from the pivot with 12 o'clock = 0 deg clockwise. Draw a
+  ray from the pivot through the scale start and end; `start_deg` is the start
+  ray's clock angle and `sweep_deg` the clockwise span to the end ray (if the
+  photo sweeps counter-clockwise set `counter_clockwise: true`). For a partial
+  silhouette set `dial.face_deg` to the visible sector; range is 30..360.
+  Round to whole degrees and accept a small visual error instead of inventing a
+  field.
+- **Normalized radii**: divide each distance from the pivot by the face radius
+  (`faceRadius`). Ticks, labels, title, readout, track, markers, zones and
+  branding all take fractions of faceRadius or the component short edge, so
+  estimates stay resolution-independent (e.g. tick ring at 0.94, labels 0.80,
+  zone band inset 0.04, needle length 0.85, hub radius 0.10).
+- **Pivot/centre and sizing**: `dial.center_x`/`center_y` = offset of the
+  visible pivot from the box centre divided by the short edge (-0.5..0.5);
+  `dial.margin` = gap from the box edge to the outer ring as a fraction of the
+  short edge (0..0.5). Use `branding.x`/`.y` normalized top-left and
+  `branding.width` as a fraction of the short edge.
+- **Marker and threshold values**: read the position on the printed scale,
+  then invert the scale to channel units. On linear scales interpolate between
+  adjacent numerals; on log or custom scales place breakpoints where printed
+  numerals sit and read values from them. Markers accept fixed `value` (channel
+  units) or `input` naming a key already in `data.inputs`. Keep thresholds in
+  transformed channel units (post `value_scale`/`value_offset`) and inside the
+  range.
+- **Colours**: sample flat, evenly lit pixels from face, bezel, trim/ticks,
+  needle/indicator, label ink and zone bands; convert to CSS hex/rgba. Prefer
+  palette tokens (and `palette.bezel`, `palette.bezel_accent`, `palette.normal`)
+  over per-element colours when one paint job covers several elements. Approx-
+  imate reflections/lighting rather than adding fields for them.
+- **Honest approximations**: record uncertainty in your design reasoning and
+  pick the nearest documented enum/number; never emit an unattested field. State
+  assumptions in the gauge's choice (renderer, asset, scale) rather than
+  faking precision; if a photo detail cannot be expressed (custom silhouette,
+  multi-channel cluster, arbitrary print artwork), ship a `ltgauge-draw/1`
+  painter or an embedded artwork asset instead of bending the schema.
+
+### Observation -> field/renderer/assets mapping
+
+| Observation | Map to |
+|---|---|
+| Round/square/partial body, pivot offset | `style.dial.shape`, `face_deg`, `center_x`/`center_y`, `margin` |
+| Bezel depth/finish/trim ring | `style.bezel { style, width, profile, finish, inner_ring }`, `palette.bezel`/`bezel_accent` |
+| Face paint/artwork/texture | `style.face { material, inset, image, image_fit, image_align, inset_rings }`, `palette.face`/`face_accent` |
+| Scale range and non-linear spacing | `data.range`, `data.scale { type, breakpoints }` |
+| Tick intervals/shapes/rings | `style.ticks { major_step, mid_step, minor_step, length*, width*, colour, shape, radius, placement }` |
+| Scale track/arc | `style.track { visible, width, colour, opacity, radius, caps }` |
+| Labels/title/units/logo | `style.labels`, `style.title { text, ... }`, `data.units`, `style.branding`, `assets.images` |
+| Warning/critical/normal/redline bands | `data.low_warn/low_crit/warn/crit`, `style.zones { normal, redline, redline_width, ... }`, `palette` |
+| Fixed mark or live secondary bug | `style.markers [{ value | input, ... }]` with matching `data.inputs` |
+| Needle + hub + tail, or arc/orbit/segments | `style.needle`, `style.indicator { type, arc_fill, orbit, segments }` |
+| Peak/min telltales | `data.peak_hold`/`data.min_hold`, `style.telltales { peak, min }` |
+| Real lamp/art symbol/word tell-tale | separate `led` gauge (`style.lamp`, `assets.images`, `on_when`) — never bake a tell-tale into face art |
+| Custom silhouette, cluster or non-uniform fan | `renderer.source` with `api: "ltgauge-draw/1"` and embedded assets |
+
+Prefer a curated renderer (the five circular ids cover most dials) when the
+fields can express the observation; use a custom painter when the silhouette,
+multi-channel layout or artwork needs drawing the curated renderers cannot
+express. Always bind real channels/fallbacks/thresholds and keep the reply
+contract: JSON only.
+
+### Photo breakdown 1 — Classic needle tach/dial
+
+Observations: round dark face, brushed metallic bezel with a thin inner ring,
+0-8000 rpm scale sweeping from lower-left (~225 deg) clockwise through 270 deg,
+major numerals every 1000, minor ticks between, orange needle with a short
+tail and dark hub, redline band from ~7000 to 8000, small "RPM" caption, slight
+face vignette.
+
+Chosen renderer and fields: `tach` (or `analog-dial` with `zones.redline:
+true`); `data.channel: "rpm"`, fallbacks `["RPM", "engineRPM"]`, range `0-8000`,
+`warn: 7000`, `crit: 7800`, `digits: 0`; `style.dial { start_deg: 225,
+sweep_deg: 270, shape: "round" }`; `style.face { material: "gradient",
+inset_rings: [{ inset: 0.04, width: 0.01, colour: "#cbd5e1", opacity: 0.5 }] }`;
+`style.bezel { style: "metallic", profile: "beveled", finish: "brushed",
+width: 0.08, inner_ring: { width: 0.015, colour: "#94a3b8" } }`; `ticks` with
+`major_step: 1000`, `mid_step: 500`, `minor_step: 250`, `shape: "line"`,
+`zone_colours: false`; `labels { every: 1, orientation: "upright" }`;
+`palette.needle` orange, `palette.crit` red, `needle { shape: "tapered",
+tail: { length: 0.14, width: 0.02 }, hub_finish: "gradient", glow: 0.3 }`;
+`motion { preset: "racing" }`; `effects { vignette: true }`; `style.range`
+defaults; optional small caption via `title.text`/`data.units: "rpm"`. No
+custom painter needed.
+
+### Photo breakdown 2 — Arc-fill/LED-style gauge
+
+Observations: modern boost or coolant gauge, open arc (~135 deg to 405 deg)
+with a bright filled progress arc and dim unlit track, segmented LED-style
+ticks around the ring, white numerals with no needle, small blue normal band,
+readout in the centre, flat black bezel, startup sweep.
+
+Chosen renderer and fields: `arc-sweep` (or `round`); `data.channel: "map"`,
+fallbacks `["MAP", "boost"]`, range `-30..30` psi (or kPa equivalent), `units`,
+`warn`/`crit` thresholds from the real quantity, `value_scale`/`value_offset`
+only if the definition publishes different units; `style.dial { start_deg:
+135, sweep_deg: 270, face_deg: 300 }`; `style.indicator { type: "arc_fill",
+arc_fill: { width: 0.12, caps: "round", colour: palette.needle } }`;
+`style.track { visible: true, width: 0.12, colour: darken(face), caps:
+"round" }`; `ticks { shape: "wedge", major_step: 5, minor_step: 1,
+zone_colours: true }`; `style.zones { normal: true, width: 0.06 }` with
+`palette.normal` blue; `readout { plate: true, unit_inline: true }`; flat
+`bezel { style: "flat", profile: "flat", finish: "flat", width: 0.04 }`;
+`motion { preset: "smooth", refresh_hz: 30, startup_sweep: { duration_ms: 1200,
+easing: "ease_out" } }`. For a discrete LED ring switch the indicator to
+`type: "segments"` with `segments { count, gap, start_deg, symmetric: false,
+lit_colour, unlit_colour }`; for a needle-free marker instead use
+`type: "orbit"`. No custom painter unless the filler is not an arc (e.g. a
+pixel-fan bar field).
+
+### Photo breakdown 3 — Photo-derived cluster/custom gauge
+
+Observations: a photographed cluster housing with two recessed round dials, a
+central rectangular LCD readout, three printed warning symbols and a custom
+swept silhouette that no round/partial dial matches exactly; lighting glow and
+lens reflections are visible.
+
+Chosen renderer and fields: ship a `.gdash` cluster, not one overstuffed
+gauge. Static housing, recessed rings, printed divider and the custom silhouette
+become a full-page `ltgauge-draw/1` shell gauge (`drawStatic` only, `z: 0`,
+`anchor: "fill"`, dummy `preview` channel), drawing the housing via `ctx.sink`
+and `ctx.style.face.insetRings`/`palette` where useful; embed any printed face
+art as a safe inline SVG/graphic under the asset budgets (never OEM logos or
+traced artwork). Each real dial is its own curated `analog-dial`/`tach` gauge
+with its own channel binding, `data.range`, thresholds, `style.dial`
+start/sweep, `ticks`, `needle` and palette; the LCD is a `digital-readout`
+(or a secondary custom gauge if the layout needs custom cells); the warning
+symbols are stateful `led` gauges with `on_when` and embedded on/off assets or
+`text_only` word lamps. Bind real channels/fallbacks on every gauge, group
+shared thresholds with `groups`/`state_style`, and keep approximations (bezel
+colour, pivot offsets, arc angles) in documented fields only. Lighting/lens
+effects stay parked: approximate them with the shell painter's gradients/shadows
+or `effects`/`bezel` tokens; do not add fields for them. Use a custom dynamic
+painter only where the moving element itself is non-standard (e.g. a bespoke
+segmented fan), otherwise keep the curated gauges for correct semantics and
+tell-tales.
 
 ## Worked example: Oil pressure dial
 
