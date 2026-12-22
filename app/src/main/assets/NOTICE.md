@@ -43,11 +43,13 @@ esbuild <gauge-core>/src/index.ts \
 Regenerate with `tools/build-gauge-core.ps1`; verify what shipped with
 `node tools/verify-host.mjs`.
 
-**Vendored at:** LibreTune `c1dbec1` (`feature/analog-customization-core`: the
+**Vendored at:** LibreTune `269d8b4` (`feature/analog-customization-core`: the
 analog style foundation fixes and validation bounds, behavior fields — gain/
 offset, min telltale and reset API, startup sweep, stale look, range handling —
-and the analog appearance tokens across the five circular renderers, on top of
-the earlier groups engine and the `label` + `pictogram` renderers), 273,592 bytes.
+the analog appearance tokens across the five circular renderers, and the code-
+review fixes for resolved presets/defaults, dashboard cross-validation and
+primary-channel-only transforms, on top of the earlier groups engine and the
+`label` + `pictogram` renderers), 278,448 bytes.
 
 **Licence:** gauge-core is GPL-2.0-only, as is this repository. The engine is
 vendored unchanged — no patches are applied to the bundle, and a phone that needs
