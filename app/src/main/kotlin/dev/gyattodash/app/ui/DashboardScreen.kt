@@ -1373,6 +1373,18 @@ fun DashboardScreen(
                     )
                 }
             },
+            onAnalogEdit = { gaugeId, request ->
+                recordEditAction {
+                    applyGaugeOutcome(
+                        store.setGaugeAnalog(
+                            entry.id,
+                            gaugeId,
+                            request.problem,
+                            request.edit,
+                        ),
+                    )
+                }
+            },
             onSaveToPalette = { gaugeId, name, overwrite ->
                 saveGaugeToPalette(gaugeId, name, overwrite)
             },
@@ -3135,6 +3147,7 @@ private fun DashboardEditorHost(
         state: String,
         image: Backgrounds.PreparedImage?,
     ) -> Unit,
+    onAnalogEdit: (gaugeId: String, request: AnalogEditRequest) -> Unit,
     onSaveToPalette: (gaugeId: String, name: String, overwrite: String?) -> Unit,
     onResetGauge: (pageId: String, gaugeRef: String) -> Unit,
     onApplyGroup: (
@@ -3263,6 +3276,11 @@ private fun DashboardEditorHost(
                 onApplyLabelTypography = { label ->
                     onEditableGaugeId(sheetGaugeValue.id, sheetInstanceValue.pageId)?.let { gaugeId ->
                         onApplyLabelTypography(gaugeId, label)
+                    }
+                },
+                onAnalogEdit = { request ->
+                    onEditableGaugeId(sheetGaugeValue.id, sheetInstanceValue.pageId)?.let { gaugeId ->
+                        onAnalogEdit(gaugeId, request)
                     }
                 },
                 onSetPictogramImage = { state, image ->

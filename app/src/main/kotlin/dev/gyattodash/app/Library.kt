@@ -1844,6 +1844,19 @@ class LibraryStore(
                 ?: documents.setGaugePictogramImage(id, gaugeId, state, image),
         )
 
+    /** One validated analog/behavior gauge edit (issue #201). */
+    fun setGaugeAnalog(
+        id: String,
+        gaugeId: String,
+        problem: (JsonObject) -> String?,
+        edit: (JsonObject) -> JsonObject,
+    ): GaugeEdits.Outcome =
+        invalidateOnGaugeWritten(
+            id,
+            factoryGaugeRefusal(gaugeId)
+                ?: documents.setGaugeAnalog(id, gaugeId, problem, edit),
+        )
+
     /**
      * Replaces one gauge document's whole content (issue #146 AI pending draft
      * Apply): buffered as one undoable edit-session action when a session is

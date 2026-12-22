@@ -178,6 +178,8 @@ internal fun GaugeEditorSurface(
     onStateColour: (token: String, colour: String?) -> Unit,
     onApplyTypography: (GaugeEdits.Typography) -> Unit,
     onApplyLabelTypography: (GaugeEdits.LabelTypography) -> Unit,
+    /** One validated analog/behavior control write (one buffered undoable action). */
+    onAnalogEdit: (AnalogEditRequest) -> Unit,
     /** One pictogram state's art; null removes the state's image (fallback). */
     onSetPictogramImage: (state: String, image: Backgrounds.PreparedImage?) -> Unit,
     /** The single palette entry this gauge document came from, when one does. */
@@ -345,6 +347,7 @@ internal fun GaugeEditorSurface(
     var maxText by rememberSaveable(workingFacts) { mutableStateOf(numberText(workingFacts?.max)) }
     var unitsText by rememberSaveable(workingFacts) { mutableStateOf(workingFacts?.units.orEmpty()) }
     var localError by rememberSaveable(workingFacts) { mutableStateOf<String?>(null) }
+    var responseLocalError by rememberSaveable(workingGauge.id) { mutableStateOf<String?>(null) }
     var messageSectionName by rememberSaveable { mutableStateOf<String?>(null) }
     fun markMessageSection(section: GaugeEditorSection) {
         messageSectionName = section.name
@@ -728,10 +731,6 @@ internal fun GaugeEditorSurface(
                                                             },
                                                         )
 
-                                                        EditorMessage(
-                                                            text = localError ?: messageFor(GaugeEditorSection.Binding),
-                                                        )
-
                                                         Spacer(Modifier.height(8.dp))
                                                         Row(
                                                             modifier = Modifier.fillMaxWidth(),
@@ -748,6 +747,21 @@ internal fun GaugeEditorSurface(
                                                                 Text("Apply range and units")
                                                             }
                                                         }
+
+                                                        BindingValueTransformControls(
+                                                            gaugeId = workingGauge.id,
+                                                            behavior = workingFacts.analog.behavior,
+                                                            enabled = !writesPaused,
+                                                            onInvalid = { localError = it },
+                                                            onEdit = { request ->
+                                                                markMessageSection(GaugeEditorSection.Binding)
+                                                                onAnalogEdit(request)
+                                                            },
+                                                        )
+
+                                                        EditorMessage(
+                                                            text = localError ?: messageFor(GaugeEditorSection.Binding),
+                                                        )
                                                     }
                                                 }
 
@@ -785,8 +799,20 @@ internal fun GaugeEditorSurface(
                                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                         )
                                                     }
+                                                    workingFacts?.let { facts ->
+                                                        GaugeResponsePrimitivesControls(
+                                                            gaugeId = workingGauge.id,
+                                                            motion = facts.analog.motion,
+                                                            enabled = !writesPaused,
+                                                            onInvalid = { responseLocalError = it },
+                                                            onEdit = { request ->
+                                                                markMessageSection(GaugeEditorSection.GaugeResponse)
+                                                                onAnalogEdit(request)
+                                                            },
+                                                        )
+                                                    }
                                                     EditorMessage(
-                                                        text = messageFor(GaugeEditorSection.GaugeResponse),
+                                                        text = responseLocalError ?: messageFor(GaugeEditorSection.GaugeResponse),
                                                     )
                                                 }
 
@@ -838,6 +864,54 @@ internal fun GaugeEditorSurface(
                                                         onStateColour(token, colour)
                                                     },
                                                 )
+
+                                                GaugeEditorSection.Geometry -> {
+                                                    val facts = workingFacts
+                                                    if (facts != null) {
+                                                        GeometrySection(
+                                                            gaugeId = workingGauge.id,
+                                                            facts = facts,
+                                                            message = messageFor(GaugeEditorSection.Geometry),
+                                                            writesPaused = writesPaused,
+                                                            onEdit = { request ->
+                                                                markMessageSection(GaugeEditorSection.Geometry)
+                                                                onAnalogEdit(request)
+                                                            },
+                                                        )
+                                                    }
+                                                }
+
+                                                GaugeEditorSection.FaceAndBezel -> {
+                                                    val facts = workingFacts
+                                                    if (facts != null) {
+                                                        FaceAndBezelSection(
+                                                            gaugeId = workingGauge.id,
+                                                            facts = facts,
+                                                            message = messageFor(GaugeEditorSection.FaceAndBezel),
+                                                            writesPaused = writesPaused,
+                                                            onEdit = { request ->
+                                                                markMessageSection(GaugeEditorSection.FaceAndBezel)
+                                                                onAnalogEdit(request)
+                                                            },
+                                                        )
+                                                    }
+                                                }
+
+                                                GaugeEditorSection.ScaleAndTicks -> {
+                                                    val facts = workingFacts
+                                                    if (facts != null) {
+                                                        ScaleAndTicksSection(
+                                                            gaugeId = workingGauge.id,
+                                                            facts = facts,
+                                                            message = messageFor(GaugeEditorSection.ScaleAndTicks),
+                                                            writesPaused = writesPaused,
+                                                            onEdit = { request ->
+                                                                markMessageSection(GaugeEditorSection.ScaleAndTicks)
+                                                                onAnalogEdit(request)
+                                                            },
+                                                        )
+                                                    }
+                                                }
 
                                                 GaugeEditorSection.Typography -> TypographySection(
                                                     facts = workingFacts,

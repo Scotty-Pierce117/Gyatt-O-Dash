@@ -1908,6 +1908,35 @@ class DocumentStore(private val root: File) {
     }
 
     /**
+     * One validated analog document edit, written into the buffer as a single
+     * undoable action (or to disk atomically without a session). The [problem]
+     * validator runs against the gauge as it stands; a refused edit writes
+     * nothing at all.
+     */
+    fun setGaugeAnalog(
+        id: String,
+        gaugeId: String,
+        problem: (JsonObject) -> String?,
+        edit: (JsonObject) -> JsonObject,
+    ): GaugeEdits.Outcome {
+        if (!FILE_ID_PATTERN.matches(gaugeId)) {
+            return GaugeEdits.Outcome.Refused(
+                "That gauge's id is not a safe document name; " +
+                    "re-import the dashboard to repair it.",
+            )
+        }
+        val gauge = try {
+            gaugeDocument(id, gaugeId)
+        } catch (e: DocumentException) {
+            return GaugeEdits.Outcome.Refused(e.message ?: "That gauge document could not be read.")
+        } ?: return GaugeEdits.Outcome.Refused(
+            "This dashboard has no document for that gauge; re-import it to repair it.",
+        )
+        problem(gauge)?.let { return GaugeEdits.Outcome.Refused(it) }
+        return writeGauge(id, gaugeId, edit)
+    }
+
+    /**
      * Reads, edits and writes one gauge document in a single step. A missing
      * or unreadable document is a refusal the editor shows: a gauge edit must
      * never invent the file it was meant to change.

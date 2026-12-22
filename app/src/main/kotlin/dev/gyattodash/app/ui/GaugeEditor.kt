@@ -106,6 +106,9 @@ internal data class GaugeInfo(
 
     /** A `pictogram` is the five-state threshold-art instrument (issue #64). */
     val isPictogram: Boolean get() = rendererId == "pictogram"
+
+    /** The five curated circular renderer presets get the analog editor sections. */
+    val isCuratedCircular: Boolean get() = isCuratedCircularRenderer(rendererId)
 }
 
 private val gaugeJson = Json { ignoreUnknownKeys = true }
@@ -303,11 +306,13 @@ internal fun NumericField(
     placeholder: String? = null,
     allowNegative: Boolean = false,
     keyboardType: KeyboardType = KeyboardType.Decimal,
+    enabled: Boolean = true,
 ) {
     OutlinedTextField(
         value = value,
         onValueChange = onValueChange,
         modifier = modifier,
+        enabled = enabled,
         singleLine = true,
         isError = isError,
         label = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
@@ -1142,8 +1147,9 @@ internal fun StateColoursSection(
         val current = group?.stateColours?.get(token) ?: palette[token]
             ?: DEFAULT_STATE_COLOURS[token] ?: "#ffffff"
         ColourPickerDialog(
-            token = token,
+            title = "${stateLabel(token)} colour",
             initial = current,
+            validate = { StateColours.problem(token, it) },
             onDismiss = { picking = null },
             onPick = { colour ->
                 picking = null
@@ -1232,17 +1238,18 @@ private fun StateColourRow(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ColourPickerDialog(
-    token: String,
+internal fun ColourPickerDialog(
+    title: String,
     initial: String,
+    validate: (String) -> String?,
     onDismiss: () -> Unit,
     onPick: (String?) -> Unit,
 ) {
-    var hex by rememberSaveable(token) { mutableStateOf(initial) }
-    var error by rememberSaveable(token) { mutableStateOf<String?>(null) }
+    var hex by rememberSaveable(title) { mutableStateOf(initial) }
+    var error by rememberSaveable(title) { mutableStateOf<String?>(null) }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("${stateLabel(token)} colour") },
+        title = { Text(title) },
         text = {
             DialogTextColumn {
                 FlowRow(
@@ -1321,7 +1328,7 @@ private fun ColourPickerDialog(
                     value = hex,
                     onValueChange = {
                         hex = it
-                        error = StateColours.problem(token, it)
+                        error = validate(it)
                     },
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
@@ -1331,28 +1338,36 @@ private fun ColourPickerDialog(
                 )
                 TextButton(
                     onClick = { onPick(null) },
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp),
                 ) { Text("Reset to default") }
             }
         },
         confirmButton = {
             TextButton(
                 onClick = {
-                    val problem = StateColours.problem(token, hex)
+                    val problem = validate(hex)
                     if (problem != null) {
                         error = problem
                     } else {
                         onPick(hex.trim())
                     }
                 },
+                modifier = Modifier.heightIn(min = 48.dp),
             ) { Text("Apply") }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.heightIn(min = 48.dp),
+            ) { Text("Cancel") }
+        },
     )
 }
 
 /** The six-digit/three-digit hex forms Compose can preview; others draw grey. */
-private fun parseColour(value: String?): Color? {
+internal fun parseColour(value: String?): Color? {
     val text = value?.trim() ?: return null
     if (!text.startsWith("#")) return null
     val hex = text.substring(1)

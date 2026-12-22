@@ -806,8 +806,19 @@ object AnalogEdits {
         return null
     }
 
-    /** Section reset: clears every `style.dial` key; other style blocks/data stay. */
-    fun resetGeometry(gauge: JsonObject): JsonObject = withoutStyleBlocks(gauge, "dial")
+    /**
+     * Section reset: clears every `style.dial` key plus the per-ring radii the
+     * Geometry section owns (`style.face.radius`, `style.labels.radius`,
+     * `style.title.radius`, `style.readout.radius`), preserving sibling fields
+     * inside each block, other style blocks and all data.
+     */
+    fun resetGeometry(gauge: JsonObject): JsonObject {
+        val cleared = withoutStyleBlocks(gauge, "dial")
+        val withoutFace = withoutStyleKey(cleared, "face", "radius")
+        val withoutLabels = withoutStyleKey(withoutFace, "labels", "radius")
+        val withoutTitle = withoutStyleKey(withoutLabels, "title", "radius")
+        return withoutStyleKey(withoutTitle, "readout", "radius")
+    }
 
     // -- face (style.face) ------------------------------------------------------
 
@@ -1977,6 +1988,16 @@ object AnalogEdits {
         var next = style
         for (block in blocks) next = JsonObject(next - block)
         return styleDocument(gauge, next)
+    }
+
+    private fun withoutStyleKey(gauge: JsonObject, block: String, key: String): JsonObject {
+        val style = gauge.obj("style") ?: return gauge
+        val existing = style.obj(block) ?: return gauge
+        if (key !in existing) return gauge
+        val next = JsonObject(existing - key)
+        val nextStyle = if (next.isEmpty()) JsonObject(style - block)
+        else JsonObject(style + (block to next))
+        return styleDocument(gauge, nextStyle)
     }
 
     private fun withoutPaletteTokens(gauge: JsonObject, tokens: Set<String>): JsonObject {

@@ -1,0 +1,676 @@
+package dev.gyattodash.app
+
+import dev.gyattodash.decoder.AnalogEdits
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * Pure JVM pins for the analog editor's control -> #197 helper/validator
+ * mapping, validation wiring, reset ownership and scale-list ergonomics
+ * (ticket #201).
+ */
+class AnalogEditorModelTest {
+
+    private val base =
+        """{"schema_version":2,"id":"g","name":"G","data":{"channel":"RPM","range":{"min":0,"max":100},"warn":80,"units":"rpm"},"renderer":{"id":"analog-dial"}}"""
+
+    private fun gauge(json: String = base): JsonObject =
+        Json.parseToJsonElement(json).jsonObject
+
+    private fun at(gauge: JsonObject, path: String): String? {
+        var node: JsonObject = gauge
+        val parts = path.split(".")
+        for (part in parts.dropLast(1)) {
+            node = node[part] as? JsonObject ?: return null
+        }
+        val primitive = node[parts.last()] as? JsonPrimitive ?: return null
+        return primitive.contentOrNull
+    }
+
+    private fun run(gauge: JsonObject, request: AnalogEditRequest): AnalogEdits.Outcome =
+        AnalogEdits.apply(gauge, request.problem(gauge), request.edit)
+
+    private fun written(gauge: JsonObject, request: AnalogEditRequest): JsonObject {
+        val outcome = run(gauge, request)
+        assertTrue("expected write, got $outcome", outcome is AnalogEdits.Outcome.Written)
+        return (outcome as AnalogEdits.Outcome.Written).gauge
+    }
+
+    private fun refusedMessage(gauge: JsonObject, request: AnalogEditRequest): String {
+        val outcome = run(gauge, request)
+        assertTrue("expected refusal, got $outcome", outcome is AnalogEdits.Outcome.Refused)
+        return (outcome as AnalogEdits.Outcome.Refused).message
+    }
+
+    // -- draft parsing ---------------------------------------------------------
+
+    @Test
+    fun `optional draft parsing accepts comma and dot and treats blank as remove`() {
+        assertEquals(AnalogDraftParse.Ok(12.5), parseOptionalNumberDraft("12,5"))
+        assertEquals(AnalogDraftParse.Ok(-3.0), parseOptionalNumberDraft(" -3 "))
+        assertEquals(AnalogDraftParse.Ok(null), parseOptionalNumberDraft("  "))
+        assertEquals(AnalogDraftParse.Invalid, parseOptionalNumberDraft("abc"))
+        assertEquals(AnalogDraftParse.Invalid, parseOptionalNumberDraft("NaN"))
+        assertEquals(AnalogDraftParse.Ok(12), parseOptionalIntDraft("12"))
+        assertEquals(AnalogDraftParse.Ok(null), parseOptionalIntDraft(""))
+        assertEquals(AnalogDraftParse.Invalid, parseOptionalIntDraft("1.5"))
+        assertEquals(AnalogDraftParse.Invalid, parseRequiredNumberDraft(""))
+        assertEquals(AnalogDraftParse.Ok(2.5), parseRequiredNumberDraft("2,5"))
+        assertEquals(AnalogDraftParse.Ok(4), parseRequiredIntDraft("4"))
+        assertEquals(AnalogDraftParse.Invalid, parseRequiredIntDraft(" "))
+    }
+
+    // -- geometry --------------------------------------------------------------
+
+    @Test
+    fun `geometry requests write dial fields and radius tokens and validate through AnalogEdits`() {
+        val dial = AnalogEdits.Dial(
+            shape = "partial",
+            faceDeg = 240.0,
+            startDeg = 90.0,
+            sweepDeg = 180.0,
+            counterClockwise = true,
+            centerX = 0.1,
+            centerY = -0.2,
+            margin = 0.05,
+        )
+        val withDial = written(gauge(), AnalogEditorActions.dial(dial))
+        assertEquals(dial, AnalogEdits.facts(withDial).dial)
+        assertTrue(refusedMessage(gauge(), AnalogEditorActions.dial(AnalogEdits.Dial(faceDeg = 10.0)))
+            .contains("style.dial.face_deg"))
+
+        val radiusGauge = written(
+            withDial,
+            AnalogEditorActions.face(AnalogEdits.Face(material = "brushed", radius = 0.4)),
+        )
+        val withLabelsRadius = written(
+            radiusGauge,
+            AnalogEditorActions.labels(AnalogEdits.Labels(size = 0.1, radius = 0.7)),
+        )
+        val withTitleRadius = written(
+            withLabelsRadius,
+            AnalogEditorActions.title(AnalogEdits.Title(size = 0.12, radius = 0.8)),
+        )
+        val withReadoutRadius = written(
+            withTitleRadius,
+            AnalogEditorActions.readout(AnalogEdits.Readout(plate = true, radius = 0.5)),
+        )
+        assertEquals("0.4", at(withReadoutRadius, "style.face.radius"))
+        assertEquals("0.7", at(withReadoutRadius, "style.labels.radius"))
+        assertEquals("0.8", at(withReadoutRadius, "style.title.radius"))
+        assertEquals("0.5", at(withReadoutRadius, "style.readout.radius"))
+        assertTrue(
+            refusedMessage(withReadoutRadius, AnalogEditorActions.face(AnalogEdits.Face(radius = 0.9)))
+                .contains("style.face.radius"),
+        )
+    }
+
+    @Test
+    fun `geometry reset clears dial and owned radii while preserving other sections and data`() {
+        val doc = gauge(
+            """
+            {
+              "schema_version": 2, "id": "g", "name": "G",
+              "data": { "channel": "RPM", "range": { "min": 0, "max": 100 }, "warn": 80, "units": "rpm" },
+              "renderer": { "id": "analog-dial" },
+              "style": {
+                "dial": { "shape": "partial", "start_deg": 90 },
+                "face": { "material": "brushed", "radius": 0.4 },
+                "labels": { "size": 0.1, "radius": 0.7 },
+                "title": { "radius": 0.8 },
+                "readout": { "radius": 0.5 },
+                "ticks": { "major": 10, "radius": 0.9 },
+                "track": { "radius": 0.95 },
+                "palette": { "needle": "#ff0000", "face": "#111111" }
+              }
+            }
+            """.trimIndent(),
+        )
+        val next = written(doc, AnalogEditorActions.resetGeometry())
+        assertNull(at(next, "style.dial.shape"))
+        assertNull(at(next, "style.face.radius"))
+        assertNull(at(next, "style.labels.radius"))
+        assertNull(at(next, "style.title.radius"))
+        assertNull(at(next, "style.readout.radius"))
+        assertEquals("brushed", at(next, "style.face.material"))
+        assertEquals("0.1", at(next, "style.labels.size"))
+        assertEquals("10", at(next, "style.ticks.major"))
+        assertEquals("0.9", at(next, "style.ticks.radius"))
+        assertEquals("0.95", at(next, "style.track.radius"))
+        assertEquals("#111111", at(next, "style.palette.face"))
+        assertEquals("80", at(next, "data.warn"))
+        assertEquals("rpm", at(next, "data.units"))
+        assertEquals(AnalogEditorActions.resetGeometry().edit(doc), AnalogEditorActions.resetGeometry().edit(doc))
+    }
+
+    // -- face / bezel / palette / effects / stale ------------------------------
+
+    @Test
+    fun `face controls write locked fields and validate enums bounds asset ids and rings`() {
+        val asset = JsonObject(
+            mapOf(
+                "id" to JsonPrimitive("face-art"),
+                "kind" to JsonPrimitive("svg"),
+                "data" to JsonPrimitive("PHN2Zy8+"),
+            ),
+        )
+        val ring = AnalogEdits.InsetRing(0.1, 0.02, colour = "#ffffff", opacity = 0.5)
+        val face = AnalogEdits.Face(
+            material = "image",
+            radius = 0.4,
+            inset = 0.1,
+            image = "face-art",
+            imageFit = "cover",
+            imageAlign = "top_left",
+            insetRings = listOf(ring),
+        )
+        val withAsset = written(gauge(), AnalogEditorActions.faceImage(asset))
+        assertEquals("face-art", at(withAsset, "style.face.image"))
+        assertTrue(AnalogEdits.imageIds(withAsset).contains("face-art"))
+
+        val withFace = written(withAsset, AnalogEditorActions.face(face))
+        assertEquals(face, AnalogEdits.facts(withFace).face)
+        assertTrue(
+            refusedMessage(gauge(), AnalogEditorActions.face(AnalogEdits.Face(material = "glass")))
+                .contains("style.face.material"),
+        )
+        assertTrue(
+            refusedMessage(gauge(), AnalogEditorActions.face(AnalogEdits.Face(image = "missing")))
+                .contains("style.face.image"),
+        )
+        assertTrue(
+            refusedMessage(gauge(), AnalogEditorActions.face(AnalogEdits.Face(insetRings = listOf(ring.copy(width = 0.0)))))
+                .contains("style.face.inset_rings[0].width"),
+        )
+
+        val added = written(gauge(), AnalogEditorActions.addInsetRing(ring))
+        assertEquals(listOf(ring), AnalogEdits.facts(added).face.insetRings)
+        val updated = written(
+            added,
+            AnalogEditorActions.updateInsetRing(0, ring.copy(inset = 0.2, width = 0.03)),
+        )
+        assertEquals(0.2, AnalogEdits.facts(updated).face.insetRings.single().inset, 0.0)
+        val removed = written(updated, AnalogEditorActions.removeInsetRing(0))
+        assertTrue(AnalogEdits.facts(removed).face.insetRings.isEmpty())
+        assertTrue(
+            refusedMessage(added, AnalogEditorActions.addInsetRing(ring.copy(inset = 2.0)))
+                .contains("style.face.inset_rings[1].inset"),
+        )
+        val removedImage = written(withAsset, AnalogEditorActions.faceImage(null))
+        assertNull(AnalogEdits.facts(removedImage).face.image)
+        assertFalse(AnalogEdits.imageIds(removedImage).contains("face-art"))
+    }
+
+    @Test
+    fun `bezel palette effects and stale controls validate and preserve siblings`() {
+        val bezel = AnalogEdits.Bezel(
+            style = "double",
+            profile = "beveled",
+            finish = "brushed",
+            width = 0.08,
+            highlight = true,
+            innerRing = AnalogEdits.InnerRing(width = 0.02, colour = "#ffffff", inset = 0.04),
+        )
+        val withBezel = written(gauge(), AnalogEditorActions.bezel(bezel))
+        assertEquals(bezel, AnalogEdits.facts(withBezel).bezel)
+        assertTrue(
+            refusedMessage(gauge(), AnalogEditorActions.bezel(AnalogEdits.Bezel(style = "gloss")))
+                .contains("style.bezel.style"),
+        )
+        assertTrue(
+            refusedMessage(gauge(), AnalogEditorActions.bezel(AnalogEdits.Bezel(innerRing = AnalogEdits.InnerRing(width = 0.0))))
+                .contains("style.bezel.inner_ring.width"),
+        )
+
+        var palette = gauge()
+        for (token in AnalogEditorActions.FACE_BEZEL_PALETTE_TOKENS) {
+            palette = written(palette, AnalogEditorActions.palette(token, "#123456"))
+        }
+        for (token in AnalogEditorActions.FACE_BEZEL_PALETTE_TOKENS) {
+            assertEquals(token, "#123456", AnalogEdits.facts(palette).palette[token])
+        }
+        assertTrue(refusedMessage(gauge(), AnalogEditorActions.palette("face", "nope")).contains("style.palette.face"))
+        assertTrue(refusedMessage(gauge(), AnalogEditorActions.palette("mystery", "#ffffff")).contains("not a palette token"))
+
+        val effects = AnalogEdits.Effects(
+            outerShadow = 0.4,
+            reflection = true,
+            vignette = false,
+            textShadow = true,
+            textOutline = true,
+            innerShadow = 0.2,
+        )
+        val withEffects = written(gauge(), AnalogEditorActions.effects(effects))
+        assertEquals(effects, AnalogEdits.facts(withEffects).effects)
+        assertTrue(
+            refusedMessage(gauge(), AnalogEditorActions.effects(AnalogEdits.Effects(innerShadow = 1.5)))
+                .contains("style.effects.inner_shadow"),
+        )
+
+        val stale = AnalogEdits.Stale(opacity = 0.5, showLabel = false, label = "OFFLINE", colour = "#ffffff")
+        val withStale = written(gauge(), AnalogEditorActions.stale(stale))
+        assertEquals(stale, AnalogEdits.facts(withStale).stale)
+        assertTrue(
+            refusedMessage(gauge(), AnalogEditorActions.stale(AnalogEdits.Stale(opacity = 0.1)))
+                .contains("style.stale.opacity"),
+        )
+        assertTrue(
+            refusedMessage(gauge(), AnalogEditorActions.stale(AnalogEdits.Stale(label = "  ")))
+                .contains("style.stale.label"),
+        )
+    }
+
+    @Test
+    fun `face and bezel reset clears its own blocks and palette tokens only`() {
+        val doc = gauge(
+            """
+            {
+              "schema_version": 2, "id": "g", "name": "G",
+              "data": { "channel": "RPM", "range": { "min": 0, "max": 100 }, "warn": 80, "units": "rpm" },
+              "renderer": { "id": "analog-dial" },
+              "style": {
+                "dial": { "shape": "round" },
+                "face": { "material": "brushed", "radius": 0.4 },
+                "bezel": { "style": "metallic" },
+                "effects": { "vignette": true },
+                "stale": { "opacity": 0.5 },
+                "ticks": { "major": 10 },
+                "palette": {
+                  "face": "#111111", "face_accent": "#222222", "trim": "#333333",
+                  "plate": "#444444", "bezel": "#555555", "bezel_accent": "#666666",
+                  "warn": "#ff0000", "needle": "#ffffff", "label": "#cccccc", "normal": "#00ff00"
+                }
+              }
+            }
+            """.trimIndent(),
+        )
+        val next = written(doc, AnalogEditorActions.resetFaceAndBezel())
+        val facts = AnalogEdits.facts(next)
+        assertEquals(AnalogEdits.Face(), facts.face)
+        assertEquals(AnalogEdits.Bezel(), facts.bezel)
+        assertEquals(AnalogEdits.Effects(), facts.effects)
+        assertEquals(AnalogEdits.Stale(), facts.stale)
+        assertEquals("round", facts.dial.shape)
+        assertEquals(10, facts.ticks.major)
+        for (token in AnalogEditorActions.FACE_BEZEL_PALETTE_TOKENS) {
+            assertNull("$token should be cleared", facts.palette[token])
+        }
+        assertEquals("#ff0000", facts.palette["warn"])
+        assertEquals("#ffffff", facts.palette["needle"])
+        assertEquals("#cccccc", facts.palette["label"])
+        assertEquals("#00ff00", facts.palette["normal"])
+        assertEquals("80", at(next, "data.warn"))
+        assertEquals("rpm", at(next, "data.units"))
+    }
+
+    // -- scale / ticks / track / range -----------------------------------------
+
+    @Test
+    fun `scale type switching keeps valid custom breakpoints and clears them otherwise`() {
+        val seeded = AnalogEditorActions.scaleForType(
+            AnalogEdits.Scale(),
+            "custom",
+            rangeMin = 10.0,
+            rangeMax = 90.0,
+        )
+        assertEquals("custom", seeded.type)
+        assertEquals(
+            listOf(
+                AnalogEdits.ScaleBreakpoint(10.0, 0.0),
+                AnalogEdits.ScaleBreakpoint(90.0, 1.0),
+            ),
+            seeded.breakpoints,
+        )
+        val fallback = AnalogEditorActions.defaultCustomScale(null, null)
+        assertEquals(listOf(AnalogEdits.ScaleBreakpoint(0.0, 0.0), AnalogEdits.ScaleBreakpoint(100.0, 1.0)), fallback.breakpoints)
+        val defaulted = AnalogEditorActions.scaleForType(seeded, null, 10.0, 90.0)
+        assertEquals(AnalogEdits.Scale(), defaulted)
+        val linear = AnalogEditorActions.scaleForType(seeded, "linear", 10.0, 90.0)
+        assertEquals(AnalogEdits.Scale(type = "linear"), linear)
+        val kept = AnalogEditorActions.scaleForType(seeded, "custom", 10.0, 90.0)
+        assertEquals(seeded, kept)
+
+        val grown = AnalogEditorActions.insertBreakpoint(seeded.breakpoints)!!
+        assertEquals(3, grown.size)
+        assertEquals(50.0, grown[1].value, 0.0)
+        assertEquals(0.5, grown[1].pct, 0.0)
+        assertEquals(0.0, grown.first().pct, 0.0)
+        assertEquals(1.0, grown.last().pct, 0.0)
+        val full = List(AnalogEdits.MAX_BREAKPOINTS) { index ->
+            AnalogEdits.ScaleBreakpoint(index.toDouble(), index.toDouble() / (AnalogEdits.MAX_BREAKPOINTS - 1))
+        }
+        assertNull(AnalogEditorActions.insertBreakpoint(full))
+        assertNull(AnalogEditorActions.insertBreakpoint(listOf(AnalogEdits.ScaleBreakpoint(0.0, 0.0))))
+    }
+
+    @Test
+    fun `scale and breakpoint requests wire validation and round-trip`() {
+        val pointA = AnalogEdits.ScaleBreakpoint(0.0, 0.0)
+        val pointB = AnalogEdits.ScaleBreakpoint(100.0, 1.0)
+        val custom = AnalogEdits.Scale("custom", listOf(pointA, pointB))
+        val doc = written(gauge(), AnalogEditorActions.scale(custom))
+        assertEquals(custom, AnalogEdits.facts(doc).scale)
+
+        val log = AnalogEditorActions.scale(AnalogEdits.Scale(type = "log"))
+        val nonPositive = gauge(
+            """{"schema_version":2,"id":"g","name":"G","data":{"channel":"RPM","range":{"min":0,"max":100}},"renderer":{"id":"analog-dial"}}""",
+        )
+        assertTrue(refusedMessage(nonPositive, log).contains("requires a positive data.range"))
+        val positive = gauge(
+            """{"schema_version":2,"id":"g","name":"G","data":{"channel":"RPM","range":{"min":1,"max":100}},"renderer":{"id":"analog-dial"}}""",
+        )
+        assertEquals("log", AnalogEdits.facts(written(positive, log)).scale.type)
+        assertTrue(
+            refusedMessage(doc, AnalogEditorActions.scale(AnalogEdits.Scale("linear", listOf(pointA, pointB))))
+                .contains("only used by a custom scale"),
+        )
+        assertTrue(
+            refusedMessage(
+                gauge(),
+                AnalogEditorActions.scale(
+                    AnalogEdits.Scale("custom", listOf(pointA, AnalogEdits.ScaleBreakpoint(50.0, 0.5), AnalogEdits.ScaleBreakpoint(100.0, 0.8))),
+                ),
+            ).contains("span the scale end"),
+        )
+
+        val updated = written(
+            doc,
+            AnalogEditorActions.updateBreakpoint(1, AnalogEdits.ScaleBreakpoint(200.0, 1.0)),
+        )
+        assertEquals(200.0, AnalogEdits.facts(updated).scale.breakpoints.last().value, 0.0)
+        assertTrue(
+            refusedMessage(doc, AnalogEditorActions.updateBreakpoint(1, AnalogEdits.ScaleBreakpoint(100.0, 0.5)))
+                .contains("span the scale end"),
+        )
+        val withThird = written(
+            doc,
+            AnalogEditorActions.scale(custom.copy(breakpoints = AnalogEditorActions.insertBreakpoint(custom.breakpoints)!!)),
+        )
+        assertEquals(3, AnalogEdits.facts(withThird).scale.breakpoints.size)
+        val removedMiddle = written(withThird, AnalogEditorActions.removeBreakpoint(1))
+        assertEquals(2, AnalogEdits.facts(removedMiddle).scale.breakpoints.size)
+        assertTrue(
+            refusedMessage(withThird, AnalogEditorActions.removeBreakpoint(0))
+                .contains("span the scale start"),
+        )
+        assertTrue(
+            refusedMessage(doc, AnalogEditorActions.addBreakpoint(AnalogEdits.ScaleBreakpoint(150.0, 1.0)))
+                .contains("data.scale.breakpoints[2].pct"),
+        )
+    }
+
+    @Test
+    fun `range track and ticks requests write every locked field and validate bounds`() {
+        val range = AnalogEdits.RangeStyle(
+            readout = "clamp",
+            indicator = "label",
+            overColour = "#ff0000",
+            underColour = "#00ff00",
+        )
+        assertEquals(range, AnalogEdits.facts(written(gauge(), AnalogEditorActions.rangeStyle(range))).range)
+        assertTrue(
+            refusedMessage(gauge(), AnalogEditorActions.rangeStyle(AnalogEdits.RangeStyle(readout = "pegged")))
+                .contains("style.range.readout"),
+        )
+        assertTrue(
+            refusedMessage(gauge(), AnalogEditorActions.rangeStyle(AnalogEdits.RangeStyle(overColour = "red")))
+                .contains("style.range.over_colour"),
+        )
+
+        val track = AnalogEdits.Track(
+            visible = true,
+            width = 0.08,
+            colour = "#112233",
+            opacity = 0.6,
+            radius = 0.93,
+            caps = "round",
+        )
+        assertEquals(track, AnalogEdits.facts(written(gauge(), AnalogEditorActions.track(track))).track)
+        assertTrue(
+            refusedMessage(gauge(), AnalogEditorActions.track(AnalogEdits.Track(width = 0.0)))
+                .contains("style.track.width"),
+        )
+        assertTrue(
+            refusedMessage(gauge(), AnalogEditorActions.track(AnalogEdits.Track(caps = "square")))
+                .contains("style.track.caps"),
+        )
+
+        val ticks = AnalogEdits.Ticks(
+            major = 11,
+            minorPerMajor = 5,
+            length = 0.1,
+            width = 0.02,
+            placement = "inside",
+            skipSmall = true,
+            majorStep = 10.0,
+            midStep = 5.0,
+            minorStep = 1.0,
+            midPerMajor = 2,
+            midLength = 0.07,
+            midWidth = 0.015,
+            midColour = "#abcdef",
+            minorLength = 0.04,
+            minorWidth = 0.01,
+            minorColour = "#123456",
+            colour = "#ffffff",
+            shape = "wedge",
+            radius = 0.92,
+            zoneColours = true,
+        )
+        assertEquals(ticks, AnalogEdits.facts(written(gauge(), AnalogEditorActions.ticks(ticks))).ticks)
+        assertTrue(
+            refusedMessage(gauge(), AnalogEditorActions.ticks(AnalogEdits.Ticks(shape = "star")))
+                .contains("style.ticks.shape"),
+        )
+        assertTrue(
+            refusedMessage(gauge(), AnalogEditorActions.ticks(AnalogEdits.Ticks(majorStep = 0.0)))
+                .contains("style.ticks.major_step"),
+        )
+        assertTrue(
+            refusedMessage(gauge(), AnalogEditorActions.ticks(AnalogEdits.Ticks(major = -1)))
+                .contains("style.ticks.major"),
+        )
+        assertTrue(
+            refusedMessage(gauge(), AnalogEditorActions.ticks(AnalogEdits.Ticks(colour = "white")))
+                .contains("style.ticks.colour"),
+        )
+    }
+
+    @Test
+    fun `scale and ticks reset clears scale ticks track and range but keeps behavior and thresholds`() {
+        val doc = gauge(
+            """
+            {
+              "schema_version": 2, "id": "g", "name": "G",
+              "data": {
+                "channel": "RPM", "units": "rpm", "range": { "min": 0, "max": 100 },
+                "warn": 80, "digits": 1, "value_scale": 2, "value_offset": 1,
+                "multiplier": 10, "peak_hold": true, "min_hold": true,
+                "scale": { "type": "log" }
+              },
+              "renderer": { "id": "analog-dial" },
+              "style": {
+                "dial": { "shape": "round" },
+                "ticks": { "major": 10 }, "track": { "visible": true },
+                "range": { "readout": "clamp" }, "palette": { "needle": "#ff0000" }
+              }
+            }
+            """.trimIndent(),
+        )
+        val next = written(doc, AnalogEditorActions.resetScaleAndTicks())
+        val facts = AnalogEdits.facts(next)
+        assertEquals(AnalogEdits.Scale(), facts.scale)
+        assertEquals(AnalogEdits.Ticks(), facts.ticks)
+        assertEquals(AnalogEdits.Track(), facts.track)
+        assertEquals(AnalogEdits.RangeStyle(), facts.range)
+        assertEquals("round", facts.dial.shape)
+        assertEquals("#ff0000", facts.palette["needle"])
+        assertEquals(2.0, facts.behavior.valueScale!!, 0.0)
+        assertEquals(10.0, facts.behavior.multiplier!!, 0.0)
+        assertEquals(true, facts.behavior.peakHold)
+        assertEquals("rpm", at(next, "data.units"))
+        assertEquals("80", at(next, "data.warn"))
+        assertEquals("1", at(next, "data.digits"))
+    }
+
+    // -- behavior controls -----------------------------------------------------
+
+    @Test
+    fun `value transform requests write only scale and offset and validate non-zero finite scale`() {
+        val doc = gauge(
+            """{"schema_version":2,"id":"g","name":"G","data":{"channel":"RPM","range":{"min":0,"max":100},"units":"rpm","multiplier":10,"peak_hold":true,"min_hold":true,"digits":2},"renderer":{"id":"analog-dial"}}""",
+        )
+        val transformed = written(doc, AnalogEditorActions.valueTransform(2.5, -10.0))
+        val behavior = AnalogEdits.facts(transformed).behavior
+        assertEquals(2.5, behavior.valueScale!!, 0.0)
+        assertEquals(-10.0, behavior.valueOffset!!, 0.0)
+        assertEquals(10.0, behavior.multiplier!!, 0.0)
+        assertEquals(true, behavior.peakHold)
+        assertEquals(true, behavior.minHold)
+        assertEquals("2", at(transformed, "data.digits"))
+
+        assertTrue(refusedMessage(doc, AnalogEditorActions.valueTransform(0.0, null)).contains("data.value_scale"))
+        assertTrue(
+            refusedMessage(doc, AnalogEditorActions.valueTransform(Double.NaN, null))
+                .contains("data.value_scale"),
+        )
+        assertTrue(
+            refusedMessage(doc, AnalogEditorActions.valueTransform(1.0, Double.POSITIVE_INFINITY))
+                .contains("data.value_offset"),
+        )
+        val cleared = written(transformed, AnalogEditorActions.valueTransform(null, null))
+        assertNull(at(cleared, "data.value_scale"))
+        assertNull(at(cleared, "data.value_offset"))
+        assertEquals(10.0, AnalogEdits.facts(cleared).behavior.multiplier!!, 0.0)
+
+        val reset = written(transformed, AnalogEditorActions.resetValueTransform())
+        assertNull(at(reset, "data.value_scale"))
+        assertNull(at(reset, "data.value_offset"))
+        assertEquals(10.0, AnalogEdits.facts(reset).behavior.multiplier!!, 0.0)
+        assertEquals(true, AnalogEdits.facts(reset).behavior.peakHold)
+    }
+
+    @Test
+    fun `motion refresh and startup sweep requests preserve preset and sibling motion keys`() {
+        val doc = gauge(
+            """
+            {
+              "schema_version": 2, "id": "g", "name": "G",
+              "data": { "channel": "RPM", "range": { "min": 0, "max": 100 } },
+              "renderer": { "id": "analog-dial" },
+              "motion": {
+                "preset": "analog",
+                "jitter": 2.0,
+                "elements": { "zone": { "jitter": 1.0, "fade_ms": 250 } }
+              }
+            }
+            """.trimIndent(),
+        )
+        val motion = AnalogEdits.Motion(
+            model = "spring",
+            tauMs = 45.0,
+            stiffness = 300.0,
+            dampingRatio = 0.9,
+            riseScale = 0.8,
+            fallScale = 0.7,
+            maxSlew = 3.0,
+            deadband = 0.02,
+            refreshHz = 30.0,
+            startupSweep = AnalogEdits.StartupSweep(durationMs = 800.0, easing = "linear"),
+        )
+        val next = written(doc, AnalogEditorActions.motion(motion))
+        assertEquals(motion, AnalogEdits.facts(next).motion)
+        assertEquals("analog", at(next, "motion.preset"))
+        assertEquals("2.0", at(next, "motion.jitter"))
+        assertEquals("250", at(next, "motion.elements.zone.fade_ms"))
+
+        val invalid = listOf(
+            AnalogEdits.Motion(model = "bounce") to "motion.model",
+            AnalogEdits.Motion(tauMs = 0.0) to "motion.tau_ms",
+            AnalogEdits.Motion(stiffness = -1.0) to "motion.stiffness",
+            AnalogEdits.Motion(dampingRatio = 0.0) to "motion.damping_ratio",
+            AnalogEdits.Motion(riseScale = 0.0) to "motion.rise_scale",
+            AnalogEdits.Motion(fallScale = 0.0) to "motion.fall_scale",
+            AnalogEdits.Motion(maxSlew = 0.0) to "motion.max_slew",
+            AnalogEdits.Motion(deadband = 0.5) to "motion.deadband",
+            AnalogEdits.Motion(refreshHz = 0.5) to "motion.refresh_hz",
+            AnalogEdits.Motion(refreshHz = 121.0) to "motion.refresh_hz",
+            AnalogEdits.Motion(startupSweep = AnalogEdits.StartupSweep(durationMs = 99.0)) to "motion.startup_sweep.duration_ms",
+            AnalogEdits.Motion(startupSweep = AnalogEdits.StartupSweep(durationMs = 10001.0)) to "motion.startup_sweep.duration_ms",
+            AnalogEdits.Motion(startupSweep = AnalogEdits.StartupSweep(easing = "bounce")) to "motion.startup_sweep.easing",
+        )
+        for ((bad, path) in invalid) {
+            assertTrue(path, refusedMessage(doc, AnalogEditorActions.motion(bad)).contains(path))
+        }
+
+        val refresh = written(doc, AnalogEditorActions.refreshHz(60.0))
+        assertEquals(60.0, AnalogEdits.facts(refresh).motion.refreshHz!!, 0.0)
+        assertEquals("analog", at(refresh, "motion.preset"))
+        assertTrue(refusedMessage(doc, AnalogEditorActions.refreshHz(200.0)).contains("motion.refresh_hz"))
+
+        val sweepOn = written(doc, AnalogEditorActions.startupSweep(AnalogEdits.StartupSweep()))
+        assertEquals(AnalogEdits.StartupSweep(), AnalogEdits.facts(sweepOn).motion.startupSweep)
+        assertEquals(
+            JsonObject(emptyMap()),
+            (sweepOn["motion"] as JsonObject)["startup_sweep"],
+        )
+        assertEquals("analog", at(sweepOn, "motion.preset"))
+        val sweepDuration = written(
+            sweepOn,
+            AnalogEditorActions.startupSweep(AnalogEdits.StartupSweep(durationMs = 800.0)),
+        )
+        assertEquals(800.0, AnalogEdits.facts(sweepDuration).motion.startupSweep!!.durationMs!!, 0.0)
+        val sweepOff = written(sweepDuration, AnalogEditorActions.startupSweep(null))
+        assertNull(AnalogEdits.facts(sweepOff).motion.startupSweep)
+        assertNull(at(sweepOff, "motion.startup_sweep"))
+
+        val reset = written(next, AnalogEditorActions.resetMotionPrimitives())
+        assertEquals(AnalogEdits.Motion(), AnalogEdits.facts(reset).motion)
+        assertEquals("analog", at(reset, "motion.preset"))
+        assertEquals("2.0", at(reset, "motion.jitter"))
+        assertEquals("250", at(reset, "motion.elements.zone.fade_ms"))
+    }
+
+    @Test
+    fun `resetForSection maps only the three new analog sections`() {
+        assertEquals(
+            AnalogEditorActions.resetGeometry().edit(gauge()),
+            AnalogEditorActions.resetForSection(GaugeEditorSection.Geometry)!!.edit(gauge()),
+        )
+        assertEquals(
+            AnalogEditorActions.resetFaceAndBezel().edit(gauge()),
+            AnalogEditorActions.resetForSection(GaugeEditorSection.FaceAndBezel)!!.edit(gauge()),
+        )
+        assertEquals(
+            AnalogEditorActions.resetScaleAndTicks().edit(gauge()),
+            AnalogEditorActions.resetForSection(GaugeEditorSection.ScaleAndTicks)!!.edit(gauge()),
+        )
+        assertNull(AnalogEditorActions.resetForSection(GaugeEditorSection.Binding))
+        assertNull(AnalogEditorActions.resetForSection(GaugeEditorSection.GaugeResponse))
+        assertNull(AnalogEditorActions.resetForSection(GaugeEditorSection.Thresholds))
+        assertNull(AnalogEditorActions.resetForSection(GaugeEditorSection.Palette))
+    }
+
+    @Test
+    fun `palette token labels and enum labels are human readable`() {
+        assertEquals("Face", paletteTokenLabel("face"))
+        assertEquals("Face accent", paletteTokenLabel("face_accent"))
+        assertEquals("Bezel", paletteTokenLabel("bezel"))
+        assertEquals("Bezel accent", paletteTokenLabel("bezel_accent"))
+        assertEquals("Trim", paletteTokenLabel("trim"))
+        assertEquals("Plate", paletteTokenLabel("plate"))
+        assertEquals("Top left", humanOptionLabel("top_left"))
+        assertEquals("Ease out", humanOptionLabel("ease_out"))
+        assertEquals("Default", enumOptions(listOf("linear")).first().first)
+        assertEquals(null, enumOptions(listOf("linear")).first().second)
+        assertTrue(enumOptions(AnalogEdits.BEZEL_PROFILES).map { it.first }.contains("Chamfered"))
+    }
+}

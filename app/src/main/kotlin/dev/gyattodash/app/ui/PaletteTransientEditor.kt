@@ -104,6 +104,7 @@ internal fun TransientGaugeEditor(
         onStateColour = { token, colour -> apply(draft.withStateColour(token, colour)) },
         onApplyTypography = { typography -> apply(draft.withTypography(typography)) },
         onApplyLabelTypography = { label -> apply(draft.withLabelTypography(label)) },
+        onAnalogEdit = { request -> apply(draft.withAnalogEdit(request.problem, request.edit)) },
         onSetPictogramImage = { state, image ->
             apply(draft.withPictogramImage(state, image?.toJson()))
         },

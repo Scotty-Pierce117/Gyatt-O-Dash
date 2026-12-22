@@ -11,6 +11,9 @@ internal enum class GaugeEditorSection(val title: String, val chipTitle: String 
     Thresholds("Thresholds"),
     Group("Group"),
     StateColours("State colours", "Colours"),
+    Geometry("Geometry"),
+    FaceAndBezel("Face & bezel", "Face"),
+    ScaleAndTicks("Scale & ticks", "Scale"),
     Typography("Typography"),
     LabelTypography("Label typography", "Label"),
     PictogramArt("Pictogram art", "Pictogram"),
@@ -64,19 +67,40 @@ internal sealed interface GaugeEditorListItem {
  *   its own text/typography (and palette save when allowed).
  * - `digital-readout` adds value typography; `pictogram` adds its per-state
  *   art. Other renderers stay to binding, response, thresholds, group, state
- *   colours and palette.
+ *   colours and palette. The five curated circular renderer ids also add
+ *   Geometry, Face & bezel and Scale & ticks after State colours; custom and
+ *   other renderers never get them (explicit id gate).
  * - A transient pre-place copy hides Group and Palette (nothing is stored in
  *   the dashboard yet) and never shows the factory banner.
  * - A factory gauge hides Palette/Reset because its copy forks on first edit.
  * - Group membership never removes or makes Thresholds read-only: a member
  *   edits its group's thresholds inline in the editor (issue #146).
  */
+/**
+ * The five curated circular renderers whose preset documents sheathe the
+ * shared analog model (Spec #194). This is an explicit id gate, never a
+ * renderer-family fallback: custom, unknown and other renderers keep today's
+ * section plan.
+ */
+internal val CURATED_CIRCULAR_RENDERER_IDS: Set<String> = setOf(
+    "analog-dial",
+    "tach",
+    "fuel-meter",
+    "arc-sweep",
+    "round",
+)
+
+/** True only for the five curated circular renderer ids (Spec #194). */
+internal fun isCuratedCircularRenderer(rendererId: String?): Boolean =
+    rendererId in CURATED_CIRCULAR_RENDERER_IDS
+
 internal object GaugeEditorSections {
     fun forGauge(
         gauge: GaugeInfo,
         readOnly: Boolean = false,
         transient: Boolean = false,
     ): GaugeEditorLayout {
+        val curatedCircular = isCuratedCircularRenderer(gauge.rendererId)
         val sections = buildList {
             if (!gauge.isLabel) {
                 add(GaugeEditorSection.Binding)
@@ -84,6 +108,11 @@ internal object GaugeEditorSections {
                 add(GaugeEditorSection.Thresholds)
                 if (!transient) add(GaugeEditorSection.Group)
                 add(GaugeEditorSection.StateColours)
+                if (curatedCircular) {
+                    add(GaugeEditorSection.Geometry)
+                    add(GaugeEditorSection.FaceAndBezel)
+                    add(GaugeEditorSection.ScaleAndTicks)
+                }
             }
             if (gauge.isReadout) add(GaugeEditorSection.Typography)
             if (gauge.isLabel) add(GaugeEditorSection.LabelTypography)

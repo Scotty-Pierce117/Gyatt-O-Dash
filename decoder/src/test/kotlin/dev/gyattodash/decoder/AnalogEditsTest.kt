@@ -218,6 +218,45 @@ class AnalogEditsTest {
     // -- face (style.face) ------------------------------------------------------
 
     @Test
+    fun `resetGeometry clears dial and its owned radii while preserving siblings and data`() {
+        val start = gauge(
+            """
+            {
+              "schema_version": 2, "id": "g", "name": "G",
+              "data": { "channel": "RPM", "range": { "min": 0, "max": 100 }, "warn": 80 },
+              "renderer": { "id": "analog-dial" },
+              "style": {
+                "dial": { "shape": "partial", "face_deg": 240, "start_deg": 90 },
+                "face": { "material": "brushed", "radius": 0.4 },
+                "labels": { "size": 0.1, "radius": 0.7 },
+                "title": { "radius": 0.8, "size": 0.12 },
+                "readout": { "radius": 0.5, "plate": true },
+                "ticks": { "radius": 0.9 },
+                "track": { "radius": 0.95 },
+                "palette": { "needle": "#ff0000" }
+              }
+            }
+            """.trimIndent(),
+        )
+        val next = AnalogEdits.resetGeometry(start)
+        val style = next["style"]!!.jsonObject
+        assertNull(style["dial"])
+        assertNull(at(next, "style.face.radius"))
+        assertNull(at(next, "style.labels.radius"))
+        assertNull(at(next, "style.title.radius"))
+        assertNull(at(next, "style.readout.radius"))
+        assertEquals("brushed", at(next, "style.face.material")?.content)
+        assertEquals("0.1", at(next, "style.labels.size")?.content)
+        assertEquals("0.12", at(next, "style.title.size")?.content)
+        assertEquals("true", at(next, "style.readout.plate")?.content)
+        assertEquals("0.9", at(next, "style.ticks.radius")?.content)
+        assertEquals("0.95", at(next, "style.track.radius")?.content)
+        assertEquals("#ff0000", at(next, "style.palette.needle")?.content)
+        assertEquals("RPM", at(next, "data.channel")?.content)
+        assertEquals("80", at(next, "data.warn")?.content)
+    }
+
+    @Test
     fun `every face field writes its locked path reads back and clears as an override`() {
         val ring = AnalogEdits.InsetRing(0.1, 0.02, colour = "#ffffff", opacity = 0.5)
         val cases = listOf(
