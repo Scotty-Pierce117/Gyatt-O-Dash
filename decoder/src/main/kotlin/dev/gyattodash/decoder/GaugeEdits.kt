@@ -112,6 +112,8 @@ object GaugeEdits {
         val label: LabelTypography = LabelTypography(),
         /** The `pictogram` renderer's per-state asset ids (`style.pictogram.images`). */
         val pictogramImages: Map<String, String> = emptyMap(),
+        /** The analog editor's read model (issue #197), defaulting when unset. */
+        val analog: AnalogEdits.AnalogFacts = AnalogEdits.AnalogFacts(),
     ) {
         /** Whether the document carries a usable range to seed the fields from. */
         val hasRange: Boolean get() = min != null && max != null
@@ -174,6 +176,7 @@ object GaugeEdits {
             pictogramImages = PICTOGRAM_STATES.mapNotNull { state ->
                 pictogramImages?.text(state)?.let { state to it }
             }.toMap(),
+            analog = AnalogEdits.facts(gauge),
         )
     }
 
