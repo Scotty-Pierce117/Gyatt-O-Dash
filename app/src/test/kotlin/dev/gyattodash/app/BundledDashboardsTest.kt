@@ -6,6 +6,7 @@ import dev.gyattodash.decoder.ChannelDecoder
 import dev.gyattodash.decoder.EntrySource
 import dev.gyattodash.decoder.GaugeFiles
 import java.io.File
+import java.util.Base64
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -191,7 +192,7 @@ class BundledDashboardsTest {
         val gauges = bundle.arr("gauges")
         assertEquals(1, gauges.size)
         val gauge = gauges.single().jsonObject
-        gauge.keysExactly("schema_version", "id", "name", "data", "renderer", "style", "motion")
+        gauge.keysExactly("schema_version", "id", "name", "data", "renderer", "style", "motion", "assets")
         assertEquals(2, gauge.int("schema_version"))
         assertEquals(gaugeId, gauge.text("id"))
         assertEquals(26, gaugeId.length)
@@ -379,10 +380,24 @@ class BundledDashboardsTest {
         assertTrue(readout.flag("tabular"))
         val readoutFont = readout.obj("font")
         readoutFont.keysExactly("family", "weight", "italic", "tracking")
-        assertEquals("sans-serif", readoutFont.text("family"))
+        assertEquals("Gyatt Seven Segment", readoutFont.text("family"))
         assertEquals(700, readoutFont.int("weight"))
-        assertTrue(readoutFont.flag("italic"))
+        assertFalse(readoutFont.flag("italic"))
         assertEquals(0.0, readoutFont.num("tracking"), 0.0)
+
+        val assets = gauge.obj("assets")
+        assets.keysExactly("fonts")
+        val fonts = assets.arr("fonts")
+        assertEquals(1, fonts.size)
+        val font = fonts.single().jsonObject
+        font.keysExactly("family", "weight", "italic", "data")
+        assertEquals("Gyatt Seven Segment", font.text("family"))
+        assertEquals(700, font.int("weight"))
+        assertFalse(font.flag("italic"))
+        val ttf = Base64.getDecoder().decode(font.text("data"))
+        assertTrue("embedded seven-segment TTF is missing", ttf.size > 1000)
+        assertEquals(0, ttf[0].toInt())
+        assertEquals(1, ttf[1].toInt())
 
         val motion = gauge.obj("motion")
         motion.keysExactly("preset", "elements")

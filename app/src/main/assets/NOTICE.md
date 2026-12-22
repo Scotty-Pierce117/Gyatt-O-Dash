@@ -69,6 +69,11 @@ cluster fork inspired by the optional digital instrument cluster offered on the
 design and engineering teams; this project is not affiliated with or endorsed
 by Nissan, and no original manufacturer logos or artwork are included.
 
+`bundled-dashboards/default.gdash` is an original Gyatt-O-Dash tachometer and
+layout inspired by the Mazda RX-8 tachometer face; no Mazda logos or artwork
+are included. Its embedded **Gyatt Seven Segment** typeface was generated for
+this project (original segment glyphs, no third-party font data).
+
 `bundled-dashboards/default.gdash` is an original Gyatt-O-Dash gauge and page
 layout inspired by the tachometer face of the Mazda RX-8. Its face, ticks,
 numerals, redline bands and needle are drawn from the declarative analog style
