@@ -412,7 +412,8 @@ private fun crashBannerText(report: String): String =
 /**
  * Launch-time store maintenance, run on Dispatchers.IO before entries or
  * definitions are read (issue #107): legacy thaw migration, factory gauge
- * seeding, bundled definition seeding and definition-link migration.
+ * seeding, bundled definition and dashboard seeding and definition-link
+ * migration.
  */
 private fun prepareLibrary(context: Context, store: LibraryStore) {
     store.sweepAtLaunch()
@@ -450,6 +451,18 @@ private fun prepareLibrary(context: Context, store: LibraryStore) {
             report.added.forEach { id -> Diag.event("definitions", "seeded bundled definition $id") }
             report.refused.forEach { (name, why) ->
                 Diag.event("definitions", "bundled definition $name refused: $why")
+            }
+        }
+    // Bundled starter dashboards (Z31_NB): installed through the ordinary
+    // import/thaw path, fill-missing only. Seeded after definitions so each
+    // new entry can resolve its definition link immediately.
+    runCatching { BundledDashboards.seed(context, store) }
+        .onFailure { Diag.event("library", "bundled dashboard seeding failed: $it") }
+        .getOrNull()
+        ?.let { report ->
+            report.added.forEach { id -> Diag.event("library", "seeded bundled dashboard $id") }
+            report.refused.forEach { (name, why) ->
+                Diag.event("library", "bundled dashboard $name refused: $why")
             }
         }
     runCatching { store.migrateDefinitionLinks() }

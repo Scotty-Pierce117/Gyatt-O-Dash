@@ -135,6 +135,10 @@ tasks.withType<Test>().configureEach {
         "ecudefs.assets",
         rootProject.file("app/src/main/assets/definitions").absolutePath,
     )
+    systemProperty(
+        "bundled.dashboards",
+        rootProject.file("app/src/main/assets/bundled-dashboards").absolutePath,
+    )
 }
 
 

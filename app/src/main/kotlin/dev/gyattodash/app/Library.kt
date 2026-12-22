@@ -1986,6 +1986,50 @@ class LibraryStore(
     fun seedFactoryGauges(sources: Map<String, String>): GaugeLibrary.SeedReport =
         gaugePalette.seedFactory(sources)
 
+    /** Report from [seedBundledDashboards]: bundle dashboard ids added, and asset name to refusal. */
+    data class BundledSeedReport(
+        val added: List<String>,
+        val refused: Map<String, String>,
+    )
+
+    /**
+     * Seeds the dashboards shipped with the app (`BundledDashboards`), using
+     * the ordinary ADR 0004 import path so each one thaws into documents with
+     * its bundle kept as a read-only Baseline (and stays fully editable).
+     * Fill-missing only: a bundle whose `dashboard_id` is already in the
+     * library is skipped untouched, as is a malformed asset (reported in
+     * [BundledSeedReport.refused] rather than aborting launch). Safe to call
+     * on every launch; [sources] keys are asset file names.
+     */
+    fun seedBundledDashboards(sources: Map<String, String>): BundledSeedReport {
+        val added = ArrayList<String>()
+        val refused = LinkedHashMap<String, String>()
+        for ((assetName, text) in sources) {
+            val bundle = try {
+                Bundle.parse(text).also { Bundles.validateReferences(it) }
+            } catch (e: BundleException) {
+                refused[assetName] = e.message ?: "the bundled dashboard is not a valid bundle"
+                continue
+            } catch (e: Exception) {
+                refused[assetName] = e.message ?: "the bundled dashboard could not be read"
+                continue
+            }
+            val id = bundle.dashboardId
+            // Existing entry (user-imported, edited or previously seeded):
+            // never overwrite or prompt; fill-missing only.
+            if (entry(id) != null) continue
+            when (val result = importText(text)) {
+                is ImportResult.Ok -> added += result.entry.id
+                is ImportResult.Failed -> refused[assetName] = result.message
+                // A complete document set without an index entry is healed by
+                // readIndex() above; anything still asking for a decision is
+                // left untouched rather than silently replaced.
+                is ImportResult.NeedsDecision -> Unit
+            }
+        }
+        return BundledSeedReport(added, refused)
+    }
+
     /** The read-only factory entries, for the palette's Factory gauges section. */
     fun factoryPaletteEntries(): List<GaugeLibrary.Entry> = gaugePalette.factoryEntries()
 

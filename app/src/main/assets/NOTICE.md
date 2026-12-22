@@ -58,6 +58,17 @@ a renderer change gets it from LibreTune, not from a fork here.
 `host.html` and `host.js` are ours: they mount `GaugeHost`, one canvas per gauge
 instance, and drive either the engine's test signal or values pushed from Kotlin.
 
+## Bundled dashboard
+
+`bundled-dashboards/z31-nb.gdash` is the **Z31_NB** dashboard from LibreTune's
+gauge-core fixtures
+(`source_code/packages/gauge-core/fixtures/dashboards/z31-nb/z31-nb.gdash`),
+bundled unchanged under GPL-2.0-only. It is a personal 2005 Mazda MX-5 (NB) MS3
+cluster fork inspired by the optional digital instrument cluster offered on the
+1984–1989 Nissan 300ZX (Z31). The Z31 digital cluster was created by Nissan's
+design and engineering teams; this project is not affiliated with or endorsed
+by Nissan, and no original manufacturer logos or artwork are included.
+
 ## Material Symbols icons
 
 The curated vector drawables under `app/src/main/res/drawable/ic_*.xml`
