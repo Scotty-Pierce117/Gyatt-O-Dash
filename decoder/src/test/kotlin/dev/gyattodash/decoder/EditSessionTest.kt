@@ -858,6 +858,37 @@ class EditSessionTest {
     }
 
     @Test
+    fun `batchOrRollback restores the buffer and records no action when the batch refuses`() {
+        val store = thawed()
+        store.openSession(id)
+        val before = bufferState(store)
+        val serialBefore = store.sessionState(id)!!.serial
+
+        val committed = store.batchSessionOrRollback(id) {
+            store.setGaugeRange(id, "fixture-tach", 10.0, 90.0)
+            store.setGaugeUnits(id, "fixture-tach", "kN")
+            false
+        }
+
+        assertFalse(committed)
+        assertEquals(before, bufferState(store))
+        assertEquals(serialBefore, store.sessionState(id)!!.serial)
+        assertFalse(store.sessionState(id)!!.canUndo)
+        assertFalse(store.sessionState(id)!!.dirty)
+
+        assertTrue(
+            store.batchSessionOrRollback(id) {
+                store.setGaugeRange(id, "fixture-tach", 10.0, 90.0)
+                store.setGaugeUnits(id, "fixture-tach", "kN")
+                true
+            },
+        )
+        assertEquals(1, undoDepth(store))
+        assertTrue(store.undoSession(id) != null)
+        assertEquals(before, bufferState(store))
+    }
+
+    @Test
     fun `label and pictogram writes land in the buffered session and Save commits them`() {
         val entry = "label-pictogram"
         val labelId = "01J8DASHCAP100000000000001"

@@ -446,6 +446,15 @@ class DocumentStore(private val root: File) {
         return session.batch(block)
     }
 
+    /**
+     * Several store writes as one action when [block] returns true; a false
+     * result (or throw) restores the pre-batch buffer and records nothing.
+     */
+    fun batchSessionOrRollback(id: String, block: () -> Boolean): Boolean {
+        val session = sessions[id] ?: return block()
+        return session.batchOrRollback(block)
+    }
+
     // -- adding a gauge (issue #65) ---------------------------------------------
 
     /** What adding a palette gauge produced: its new id and the buffer, or why not. */

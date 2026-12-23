@@ -477,6 +477,30 @@ class EditSession internal constructor(
         }
     }
 
+    /**
+     * Runs [block] as one action only when it returns true. A false result (or
+     * a throw) restores the pre-batch buffer without recording an undo step,
+     * advancing the serial or touching the scratch draft — used by the gauge
+     * editor so a refused first edit never leaves a factory fork behind.
+     */
+    fun batchOrRollback(block: () -> Boolean): Boolean {
+        if (batchDepth > 0) return block()
+        val before = checkpoint()
+        batchDepth++
+        var committed = false
+        try {
+            committed = block()
+        } finally {
+            batchDepth--
+            if (committed) {
+                record(before)
+            } else {
+                restore(before)
+            }
+        }
+        return committed
+    }
+
     /** The dash document, edited in place; one action. */
     fun editDash(edit: (JsonObject) -> JsonObject): JsonObject = action {
         val next = edit(dash)
@@ -1583,6 +1607,24 @@ class EditSession internal constructor(
         invalidateRender()
         serial += 1
         persistScratch()
+    }
+
+    private fun restore(state: Checkpoint) {
+        dash = state.dash
+        dashText = state.dashText
+        differsFromBaselineCache = null
+        gauges.clear()
+        gauges.putAll(state.gauges)
+        gaugeTexts.clear()
+        gaugeTexts.putAll(state.gaugeTexts)
+        removed.clear()
+        removed.addAll(state.removed)
+        altPages = state.edits.altPages
+        altOverride = state.edits.altOverride
+        docOverride = state.edits.docOverride
+        placementLocks.clear()
+        placementLocks.addAll(state.locked)
+        invalidateRender()
     }
 
     private fun record(before: Checkpoint) {

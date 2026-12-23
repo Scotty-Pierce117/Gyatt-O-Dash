@@ -1574,6 +1574,10 @@ class LibraryStore(
     fun <T> batchEditSession(id: String, block: () -> T): T =
         documents.batchSession(id, block)
 
+    /** Like [batchEditSession], but a false result restores the pre-batch buffer. */
+    fun batchEditSessionOrRollback(id: String, block: () -> Boolean): Boolean =
+        documents.batchSessionOrRollback(id, block)
+
     // -- gauge-editing overhaul actions -------------------------------------------
 
     /**

@@ -61,6 +61,7 @@ class GaugeEditorWriteTest {
                 GaugeEdits.LabelTypography(text = "AFR2"),
             )
             assertTrue("edit outcome: $outcome", outcome is GaugeEdits.Outcome.Written)
+            outcome is GaugeEdits.Outcome.Written
         }
 
         assertEquals(
@@ -96,9 +97,9 @@ class GaugeEditorWriteTest {
 
         val result = runGaugeEditorWriteToDashboard(store, entry.id, "fixture-tach") { target ->
             assertEquals("fixture-tach", target)
-            assertTrue(
-                store.setGaugeUnits(entry.id, target, "kN") is GaugeEdits.Outcome.Written,
-            )
+            val outcome = store.setGaugeUnits(entry.id, target, "kN")
+            assertTrue(outcome is GaugeEdits.Outcome.Written)
+            outcome is GaugeEdits.Outcome.Written
         }
 
         assertEquals(serialBefore + 1, store.editSessionState(entry.id)!!.serial)
@@ -117,11 +118,72 @@ class GaugeEditorWriteTest {
 
         val result = runGaugeEditorWriteToDashboard(store, entry.id, "fixture-tach") {
             edited = true
+            true
         }
 
         assertFalse(result.applied)
         assertFalse(edited)
         assertNotNull(result.refusal)
         assertTrue(result.refusal!!.contains("edit surface", ignoreCase = true))
+    }
+
+    @Test
+    fun `refused first interactive edit on a factory placement rolls back the fork`() {
+        val store = LibraryStore(tmp.newFolder("factory-refusal"))
+        assertTrue(store.importText(fixtureText()) is ImportResult.Ok)
+        val report = store.seedFactoryGauges(factorySources())
+        assertTrue("refused: ${report.refused}", report.refused.isEmpty())
+        val entry = store.entries().single()
+        val factory = store.factoryPaletteEntries().first { it.name == "AFR Label" }
+        assertNotNull(store.openEditSession(entry.id))
+        val added = store.addGaugeToSession(entry.id, "page-main", factory.document)
+            as DocumentStore.AddGaugeOutcome.Added
+        val factoryId = added.gaugeId
+        assertTrue(store.isFactoryGauge(factoryId))
+        val copiesBefore = store.paletteEntries().count { !it.readOnly }
+        val serialBefore = store.editSessionState(entry.id)!!.serial
+        val dashBefore = store.editSessionState(entry.id)!!.dashJson
+        var attemptedTarget: String? = null
+        var refusalMessage: String? = null
+
+        val result = runGaugeEditorWriteToDashboard(store, entry.id, factoryId) { target ->
+            attemptedTarget = target
+            val outcome = store.setGaugeLabelTypography(
+                entry.id,
+                target,
+                GaugeEdits.LabelTypography(text = "   "),
+            )
+            refusalMessage = (outcome as? GaugeEdits.Outcome.Refused)?.message
+            outcome is GaugeEdits.Outcome.Written
+        }
+
+        assertFalse(result.applied)
+        assertFalse(result.forked)
+        assertEquals(factoryId, result.gaugeId)
+        assertNotNull(refusalMessage)
+        assertTrue(
+            refusalMessage!!,
+            refusalMessage!!.contains("text", ignoreCase = true),
+        )
+        val target = attemptedTarget!!
+        assertNotEquals(factoryId, target)
+        val state = store.editSessionState(entry.id)!!
+        assertEquals(
+            "a refused edit records no undo step",
+            serialBefore,
+            state.serial,
+        )
+        assertEquals(
+            "the placement still names the factory gauge",
+            dashBefore,
+            state.dashJson,
+        )
+        assertNotNull(store.gaugeDocument(entry.id, factoryId))
+        assertNull("the fork's gauge document is gone", store.gaugeDocument(entry.id, target))
+        assertEquals(
+            "the fork's palette copy is removed again",
+            copiesBefore,
+            store.paletteEntries().count { !it.readOnly },
+        )
     }
 }
