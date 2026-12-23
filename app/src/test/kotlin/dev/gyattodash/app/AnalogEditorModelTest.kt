@@ -8,6 +8,7 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -788,7 +789,62 @@ class AnalogEditorModelTest {
 
         visitA.save(facePalette, false)
         assertFalse(visitA.expanded(facePalette, true))
+        val beforeClear = visitA.slotIdentity(facePalette)
         visitA.clear()
+        assertNotEquals(
+            "clearing saved state invalidates already-composed subgroup slots",
+            beforeClear,
+            visitA.slotIdentity(facePalette),
+        )
         assertTrue("clear drops saved state so the initial value applies", visitA.expanded(facePalette, true))
+    }
+
+    @Test
+    fun `same composition gauge switch resets a composed collapsible subgroup`() {
+        val visit = AnalogCollapsibleState()
+        val key = analogGroupStateKey("FaceAndBezel", "Palette")
+        visit.bindVisit("factory-id", factoryReadOnly = true)
+
+        // Mirrors CollapsibleSubGroup's rememberSaveable(key, slotIdentity(key)):
+        // inputs changing re-run the initializer, otherwise the composed value stays.
+        var inputs = listOf<Any?>(key, visit.slotIdentity(key))
+        var expanded = visit.expanded(key, initial = false)
+        fun recompose() {
+            val next = listOf<Any?>(key, visit.slotIdentity(key))
+            if (next != inputs) {
+                inputs = next
+                expanded = visit.expanded(key, initial = false)
+            }
+        }
+
+        // User expands the subgroup: composed slot and visit holder both record it.
+        expanded = true
+        visit.save(key, true)
+
+        // Factory first-edit fork changes the gauge id mid-visit: a kept fork
+        // must not invalidate the composed slot or drop saved expansion.
+        visit.bindVisit("forked-id", factoryReadOnly = false)
+        recompose()
+        assertTrue("fork keeps the composed subgroup expanded", expanded)
+        assertTrue("fork keeps the visit's saved expansion", visit.expanded(key, false))
+
+        // Switching to a different gauge in the same composition clears the
+        // holder and changes the slot input, so the already-composed subgroup
+        // reinitializes from the new gauge's default instead of staying open.
+        visit.bindVisit("another-gauge", factoryReadOnly = false)
+        recompose()
+        assertFalse("same-composition gauge switch collapses the subgroup", expanded)
+        assertFalse("the new gauge starts from its initial expansion", visit.expanded(key, false))
+
+        // Mode/section switch re-entry composes fresh from the visit holder,
+        // so saved expansion survives while the visit lasts.
+        visit.bindVisit("another-gauge", factoryReadOnly = false)
+        visit.save(key, true)
+        assertTrue("re-entering a section reads the visit's saved expansion", visit.expanded(key, false))
+
+        // Closing the editor discards the holder; a fresh visit starts collapsed.
+        val fresh = AnalogCollapsibleState()
+        fresh.bindVisit("another-gauge", factoryReadOnly = false)
+        assertFalse("a fresh editor visit starts from the initial expansion", fresh.expanded(key, false))
     }
 }

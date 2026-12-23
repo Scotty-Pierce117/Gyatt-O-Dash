@@ -214,6 +214,11 @@ class AnalogGaugeEditorConventionsTest {
         assertTrue(controls.contains("colourHintTitle(label)"))
         assertTrue(controls.contains("contentDescription = \"About \$hintTitle\""))
         assertTrue(controls.contains("LocalAnalogCollapsibleState.current"))
+        assertTrue(controls.contains("visitState?.slotIdentity(key)"))
+        assertTrue(
+            "same-composition gauge switches must invalidate the composed sub-group slot",
+            controls.contains("rememberSaveable(key, slot)"),
+        )
         val surface = source("GaugeEditorSurface.kt")
         assertTrue(surface.contains("remember { AnalogCollapsibleState() }"))
         assertTrue(surface.contains("analogCollapsibleState.bindVisit(workingGauge.id, readOnly)"))
