@@ -1748,6 +1748,10 @@ class LibraryStore(
     /** Whether the dash document has moved away from the Baseline at all. */
     fun dashDiffers(id: String): Boolean = documents.dashDiffers(id)
 
+    /** Whether this placement resolves to a Baseline item to reset to. */
+    fun canResetInstance(id: String, pageId: String, gaugeRef: String): Boolean =
+        documents.canResetInstance(id, pageId, gaugeRef)
+
     /** "Reset to Baseline" for one instance; returns the new dash text. */
     fun resetInstance(id: String, pageId: String, gaugeRef: String): String? {
         val written = documents.resetInstance(id, pageId, gaugeRef)

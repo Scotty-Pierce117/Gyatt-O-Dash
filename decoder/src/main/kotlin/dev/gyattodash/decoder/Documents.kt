@@ -2220,13 +2220,34 @@ class DocumentStore(private val root: File) {
                 ?.let { dash -> bake(dash, patches).toString() }
         }
 
+    /**
+     * Whether [gaugeRef] on [pageId] resolves to a Baseline placement in the
+     * current dash (exact ref, or the re-pointed copy of a forked factory
+     * placement at the same page index). False for a placement added after the
+     * Baseline, so the editor hides Reset instead of silently closing.
+     */
+    fun canResetInstance(id: String, pageId: String, gaugeRef: String): Boolean {
+        sessions[id]?.let { return it.canResetInstance(pageId, gaugeRef) }
+        val baseline = baselineDash(id) ?: return false
+        val dash = dashDocument(id) ?: return false
+        return DocumentStore.baselineInstanceOf(dash, baseline, pageId, gaugeRef) != null
+    }
+
     /** "Reset to Baseline" for one instance: the Baseline's item is restored. */
     fun resetInstance(id: String, pageId: String, gaugeRef: String): String? {
         sessions[id]?.let { return it.resetInstance(pageId, gaugeRef) }
         val baseline = baselineDash(id) ?: return null
-        val item = instanceOf(baseline, pageId, gaugeRef) ?: return dashJson(id)
         val dash = dashDocument(id) ?: return null
-        val next = withInstance(dash, pageId, gaugeRef, item)
+        val item = DocumentStore.baselineInstanceOf(dash, baseline, pageId, gaugeRef)
+            ?: return dashJson(id)
+        // A forked placement keeps its editable copy's gauge_ref: the Baseline
+        // predates the fork, so only the placement's fields reset.
+        val replacement = if (item.string("gauge_ref") != gaugeRef) {
+            JsonObject(item + ("gauge_ref" to JsonPrimitive(gaugeRef)))
+        } else {
+            item
+        }
+        val next = withInstance(dash, pageId, gaugeRef, replacement)
         writeAtomically(dashFile(id), next.toString())
         discardSessionDraft(id)
         return next.toString()
@@ -2977,6 +2998,44 @@ class DocumentStore(private val root: File) {
                 }
             }
             return null
+        }
+
+        /**
+         * The Baseline placement matching [gaugeRef] on [pageId] in
+         * [currentDash]. An exact `gauge_ref` match wins. A factory fork
+         * re-points the placement to the copy's id while the Baseline keeps the
+         * pre-fork factory ref, so fall back to the item at the same page index
+         * when the Baseline ref is no longer placed anywhere and the current
+         * ref did not exist in the Baseline.
+         */
+        fun baselineInstanceOf(
+            currentDash: JsonObject,
+            baselineDash: JsonObject,
+            pageId: String,
+            gaugeRef: String,
+        ): JsonObject? {
+            instanceOf(baselineDash, pageId, gaugeRef)?.let { return it }
+            val currentItems = pageItems(currentDash, pageId)
+            val index = currentItems.indexOfFirst { it.string("gauge_ref") == gaugeRef }
+            if (index < 0) return null
+            val baselineItems = pageItems(baselineDash, pageId)
+            val candidate = baselineItems.getOrNull(index) ?: return null
+            val baselineRef = candidate.string("gauge_ref") ?: return null
+            if (baselineRef == gaugeRef) return candidate
+            fun refs(source: JsonObject): Set<String> {
+                val pages = source["pages"] as? JsonArray ?: return emptySet()
+                val out = HashSet<String>()
+                for (element in pages) {
+                    val page = element as? JsonObject ?: continue
+                    val pageId = page.string("id") ?: continue
+                    for (item in pageItems(source, pageId)) {
+                        item.string("gauge_ref")?.let(out::add)
+                    }
+                }
+                return out
+            }
+            if (baselineRef in refs(currentDash) || gaugeRef in refs(baselineDash)) return null
+            return candidate
         }
 
         /**

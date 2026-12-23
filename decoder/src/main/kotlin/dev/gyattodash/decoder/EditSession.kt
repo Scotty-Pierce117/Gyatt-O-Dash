@@ -542,11 +542,29 @@ class EditSession internal constructor(
         }
     }
 
+    /**
+     * The Baseline placement for this page/ref. Exact ref first; a factory
+     * fork re-points the placement to the copy's id while the Baseline keeps
+     * the pre-fork ref, so the shared resolver falls back to the same page
+     * index for a re-referenced placement.
+     */
+    private fun baselineItemFor(pageId: String, gaugeRef: String): JsonObject? =
+        baselineDash?.let { DocumentStore.baselineInstanceOf(dash, it, pageId, gaugeRef) }
+
+    /** Whether this placement has a Baseline item to reset to. */
+    fun canResetInstance(pageId: String, gaugeRef: String): Boolean =
+        baselineItemFor(pageId, gaugeRef) != null
+
     /** "Reset this placement": the Baseline's item replaces the buffer's. */
     fun resetInstance(pageId: String, gaugeRef: String): String {
-        val baselineItem = baselineDash?.let { DocumentStore.instanceOf(it, pageId, gaugeRef) }
+        val baseline = baselineItemFor(pageId, gaugeRef)
         if (!isDocumentLayout) {
-            val baseline = baselineItem ?: return dashJson()
+            val baselineItem = baseline ?: return dashJson()
+            val replacementBase = if (baselineItem.textOrNull("gauge_ref") != gaugeRef) {
+                JsonObject(baselineItem + ("gauge_ref" to JsonPrimitive(gaugeRef)))
+            } else {
+                baselineItem
+            }
             action {
                 val wasUnedited = altPages == null
                 val targetAspect = if (wasUnedited) {
@@ -564,9 +582,9 @@ class EditSession internal constructor(
                 val existingItem = DocumentStore.instanceOf(dash, pageId, gaugeRef)
                 val existingLayout = existingItem?.get("layout") as? JsonObject
                 val replacement = if (existingLayout != null) {
-                    JsonObject(baseline + ("layout" to existingLayout))
+                    JsonObject(replacementBase + ("layout" to existingLayout))
                 } else {
-                    baseline
+                    replacementBase
                 }
                 val nextDash = DocumentStore.withInstance(dash, pageId, gaugeRef, replacement)
                 if (nextDash !== dash) {
@@ -574,7 +592,7 @@ class EditSession internal constructor(
                     dashText = null
                     differsFromBaselineCache = null
                 }
-                val baselineLayout = baseline["layout"] as? JsonObject
+                val baselineLayout = baselineItem["layout"] as? JsonObject
                 if (baselineLayout != null && altPages != null) {
                     altPages = withPageRect(
                         altPages!!,
@@ -591,8 +609,13 @@ class EditSession internal constructor(
             }
             return dashJson()
         }
-        if (baselineItem != null) {
-            editDash { DocumentStore.withInstance(it, pageId, gaugeRef, baselineItem) }
+        if (baseline != null) {
+            val replacement = if (baseline.textOrNull("gauge_ref") != gaugeRef) {
+                JsonObject(baseline + ("gauge_ref" to JsonPrimitive(gaugeRef)))
+            } else {
+                baseline
+            }
+            editDash { DocumentStore.withInstance(it, pageId, gaugeRef, replacement) }
         }
         return dashJson()
     }
@@ -977,7 +1000,7 @@ class EditSession internal constructor(
      * when there is no Baseline item or the rect is already there.
      */
     fun resetInstanceLayout(pageId: String, gaugeRef: String): Boolean {
-        val baselineItem = baselineDash?.let { DocumentStore.instanceOf(it, pageId, gaugeRef) } ?: return false
+        val baselineItem = baselineItemFor(pageId, gaugeRef) ?: return false
         val baselineLayout = baselineItem["layout"] as? JsonObject ?: return false
         if (DocumentStore.instanceOf(dash, pageId, gaugeRef) == null) return false
         if (isDocumentLayout) {

@@ -108,6 +108,38 @@ class GroupSelectionTest {
             ?.get("elements")?.jsonObject?.get("zone")?.jsonObject
             ?.get("fade_ms")?.jsonPrimitive?.doubleOrNull
 
+    /** Seeds placement motion overrides in the committed dash before a session opens. */
+    private fun seedPlacementMotionOnDisk(
+        store: DocumentStore,
+        ref: String,
+        fadeMs: Double?,
+        preset: String? = null,
+    ) {
+        val dashFile = store.dashFile(id)
+        val committed = Json.parseToJsonElement(dashFile.readText()).jsonObject
+        val pages = (committed["pages"] as JsonArray).map { element ->
+            val pageObj = element.jsonObject
+            if (pageObj["id"]?.jsonPrimitive?.content != page) return@map element
+            val items = (pageObj["items"] as JsonArray).map { itemElement ->
+                val item = itemElement.jsonObject
+                if (item["gauge_ref"]?.jsonPrimitive?.content != ref) return@map itemElement
+                var motion = (item["motion_overrides"] as? JsonObject) ?: JsonObject(emptyMap())
+                if (preset != null) motion = JsonObject(motion + ("preset" to JsonPrimitive(preset)))
+                if (fadeMs != null) {
+                    val elements = (motion["elements"] as? JsonObject) ?: JsonObject(emptyMap())
+                    val zone = (elements["zone"] as? JsonObject) ?: JsonObject(emptyMap())
+                    val nextZone = JsonObject(zone + ("fade_ms" to JsonPrimitive(fadeMs)))
+                    motion = JsonObject(
+                        motion + ("elements" to JsonObject(elements + ("zone" to nextZone))),
+                    )
+                }
+                JsonObject(item + ("motion_overrides" to motion))
+            }
+            JsonObject(pageObj + ("items" to JsonArray(items)))
+        }
+        dashFile.writeText(JsonObject(committed + ("pages" to JsonArray(pages))).toString())
+    }
+
     // -- channel compatibility ---------------------------------------------------
 
     @Test
@@ -287,6 +319,33 @@ class GroupSelectionTest {
     }
 
     @Test
+    fun `groupSelected joining a faded group overwrites a different placement fade and keeps other motion`() {
+        val store = thawed()
+        configureCompatibleGauges(store)
+        seedPlacementMotionOnDisk(store, boost, fadeMs = 250.0, preset = "smooth")
+        store.openSession(id)
+        assertTrue(
+            store.createGroup(
+                id, page, tach, "Alarm", "rpm",
+                Thresholds.Values(warn = 6000.0), emptyMap(), 120.0,
+                fallbacks = listOf("RPMValue"),
+            ) is GroupEdits.Outcome.Written,
+        )
+        assertEquals(250.0, fadeOf(store, boost))
+
+        val outcome = store.groupSelected(id, page, listOf(tach, boost), tach)
+        assertTrue(outcome is DocumentStore.GroupSelectedOutcome.Grouped, "got $outcome")
+        outcome as DocumentStore.GroupSelectedOutcome.Grouped
+        assertEquals("alarm", outcome.groupId)
+        assertEquals(120.0, fadeOf(store, boost), "the group's fade overwrites the stale fade")
+        assertEquals(120.0, fadeOf(store, tach))
+        assertEquals(
+            "smooth",
+            item(store, boost)["motion_overrides"]!!.jsonObject["preset"]!!.jsonPrimitive.content,
+        )
+    }
+
+    @Test
     fun `groupSelected moves members from prior groups and prunes the emptied group`() {
         val store = thawed()
         configureCompatibleGauges(store)
@@ -366,6 +425,10 @@ class GroupSelectionTest {
         assertTrue(
             store.setMemberStateColour(id, page, tach, "low_crit", "#abc") is GroupEdits.Outcome.Written,
         )
+        store.patchDash(
+            id,
+            """{"pages":{"page-main":{"fixture-tach":{"motion":{"preset":"racing"}}}}}""",
+        )
         assertNotNull(fadeOf(store, tach))
         val before = dash(store)
 
@@ -377,6 +440,12 @@ class GroupSelectionTest {
         assertNull(fadeOf(store, tach), "the group fade clears when a placement is ungrouped")
         assertNull(fadeOf(store, boost), "the group fade clears when a placement is ungrouped")
         assertNull(item(store, tach)["state_style"], "member state colours clear when ungrouped")
+        assertEquals(
+            "racing",
+            item(store, tach)["motion_overrides"]!!.jsonObject["preset"]!!.jsonPrimitive.content,
+            "non-group motion overrides survive ungrouping",
+        )
+        assertNull(item(store, boost)["motion_overrides"], "emptied fade shell is pruned")
         assertNull(store.ungroupSelected(id, page, listOf(tach, boost)), "second ungroup is a no-op")
         assertTrue(store.undoSession(id) != null)
         assertEquals(before, dash(store))
@@ -435,6 +504,70 @@ class GroupSelectionTest {
             "ungrouping a placement that is not in a group is a no-op",
         )
         assertEquals(before, dash(store))
+    }
+
+    @Test
+    fun `ungroupSelected clears a dangling group hint's member overrides`() {
+        val store = thawed()
+        val dashFile = store.dashFile(id)
+        val committed = Json.parseToJsonElement(dashFile.readText()).jsonObject
+        val seededPages = (committed["pages"] as JsonArray).map { element ->
+            val pageObj = element.jsonObject
+            if (pageObj["id"]?.jsonPrimitive?.content != page) return@map element
+            val items = (pageObj["items"] as JsonArray).map { itemElement ->
+                val item = itemElement.jsonObject
+                if (item["gauge_ref"]?.jsonPrimitive?.content != tach) return@map itemElement
+                JsonObject(
+                    item + mapOf<String, JsonElement>(
+                        "group" to JsonPrimitive("ghost"),
+                        "state_style" to JsonObject(
+                            mapOf(
+                                "low_crit" to JsonObject(
+                                    mapOf(
+                                        "style" to JsonObject(
+                                            mapOf(
+                                                "palette" to JsonObject(
+                                                    mapOf("low_crit" to JsonPrimitive("#abc")),
+                                                ),
+                                            ),
+                                        ),
+                                    ),
+                                ),
+                            ),
+                        ),
+                        "motion_overrides" to JsonObject(
+                            mapOf(
+                                "preset" to JsonPrimitive("racing"),
+                                "elements" to JsonObject(
+                                    mapOf(
+                                        "zone" to JsonObject(
+                                            mapOf("fade_ms" to JsonPrimitive(250.0)),
+                                        ),
+                                    ),
+                                ),
+                            ),
+                        ),
+                    ),
+                )
+            }
+            JsonObject(pageObj + ("items" to JsonArray(items)))
+        }
+        dashFile.writeText(JsonObject(committed + ("pages" to JsonArray(seededPages))).toString())
+        store.openSession(id)
+        assertEquals("ghost", item(store, tach)["group"]!!.jsonPrimitive.content)
+
+        assertNotNull(store.ungroupSelected(id, page, listOf(tach)))
+
+        val cleared = item(store, tach)
+        assertNull(cleared["group"], "the dangling hint clears")
+        assertNull(cleared["state_style"], "the dangling member's state colours clear")
+        assertNull(fadeOf(store, tach), "the dangling member's fade clears")
+        assertEquals(
+            "racing",
+            cleared["motion_overrides"]!!.jsonObject["preset"]!!.jsonPrimitive.content,
+            "other motion overrides survive",
+        )
+        assertNull(store.ungroupSelected(id, page, listOf(tach)), "second ungroup is a no-op")
     }
 
     @Test

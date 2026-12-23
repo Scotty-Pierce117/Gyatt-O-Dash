@@ -127,11 +127,11 @@ class ThresholdEditorTest {
             ?.get("elements")?.jsonObject?.get("zone")?.jsonObject
             ?.get("fade_ms")?.jsonPrimitive?.doubleOrNull
 
-    /** Seeds a placement's shared fade override directly in the committed dash. */
+    /** Seeds/clears a placement's shared fade override directly in the committed dash. */
     private fun seedInstanceFade(
         store: DocumentStore,
         ref: String,
-        fadeMs: Double,
+        fadeMs: Double?,
         pageId: String = "page-main",
     ) {
         val file = store.dashFile(id)
@@ -145,14 +145,26 @@ class ThresholdEditorTest {
                 val motion = (item["motion_overrides"] as? JsonObject) ?: JsonObject(emptyMap())
                 val elements = (motion["elements"] as? JsonObject) ?: JsonObject(emptyMap())
                 val zone = (elements["zone"] as? JsonObject) ?: JsonObject(emptyMap())
-                val nextZone = JsonObject(zone + ("fade_ms" to JsonPrimitive(fadeMs)))
-                val nextElements = JsonObject(elements + ("zone" to nextZone))
-                val nextMotion = JsonObject(motion + ("elements" to nextElements))
-                JsonObject(item + ("motion_overrides" to nextMotion))
+                val nextZone = if (fadeMs == null) JsonObject(zone - "fade_ms")
+                else JsonObject(zone + ("fade_ms" to JsonPrimitive(fadeMs)))
+                val nextElements = if (nextZone.isEmpty()) JsonObject(elements - "zone")
+                else JsonObject(elements + ("zone" to nextZone))
+                val nextMotion = if (nextElements.isEmpty()) JsonObject(motion - "elements")
+                else JsonObject(motion + ("elements" to nextElements))
+                val nextItem = if (nextMotion.isEmpty()) JsonObject(item - "motion_overrides")
+                else JsonObject(item + ("motion_overrides" to nextMotion))
+                nextItem
             }
             JsonObject(page + ("items" to JsonArray(items)))
         }
         file.writeText(JsonObject(dash + ("pages" to JsonArray(pages))).toString())
+    }
+
+    private fun gaugeSnapshot(): Map<String, String> {
+        val dir = File(tmp, "library/$id/gauges")
+        return dir.listFiles().orEmpty()
+            .filter { it.isFile }
+            .associate { it.name to it.readText() }
     }
 
     // -- per-gauge thresholds ---------------------------------------------------
@@ -447,6 +459,79 @@ class ThresholdEditorTest {
     }
 
     @Test
+    fun `joining with a missing gauge file is refused and writes nothing`() {
+        val store = newStore()
+        dashWritten(
+            store.createGroup(
+                id, "page-main", tach, "Alarm", "RPMValue",
+                Thresholds.Values(warn = 6000.0), emptyMap(), null,
+            ),
+        )
+        val boostFile = store.gaugeFile(id, boost)
+        assertTrue(boostFile.delete(), "fixture boost gauge file should exist before deletion")
+        val dashBefore = store.dashFile(id).readText()
+        val gaugesBefore = gaugeSnapshot()
+
+        val message = dashRefused(store.joinGroup(id, "page-main", boost, "alarm"))
+        assertTrue(message.contains("missing", ignoreCase = true), message)
+        assertEquals(dashBefore, store.dashFile(id).readText())
+        assertEquals(gaugesBefore, gaugeSnapshot())
+        assertFalse(boostFile.exists())
+        assertEquals(1, groups(store).single()["members"]!!.jsonArray.size)
+    }
+
+    @Test
+    fun `joining with a torn gauge file is refused and writes nothing`() {
+        val store = newStore()
+        dashWritten(
+            store.createGroup(
+                id, "page-main", tach, "Alarm", "RPMValue",
+                Thresholds.Values(warn = 6000.0), emptyMap(), null,
+            ),
+        )
+        val boostFile = store.gaugeFile(id, boost)
+        val torn = """{"id":"$boost","""
+        boostFile.writeText(torn)
+        val dashBefore = store.dashFile(id).readText()
+        val gaugesBefore = gaugeSnapshot()
+
+        val message = dashRefused(store.joinGroup(id, "page-main", boost, "alarm"))
+        assertTrue(message.contains("could not be read", ignoreCase = true), message)
+        assertEquals(dashBefore, store.dashFile(id).readText())
+        assertEquals(gaugesBefore, gaugeSnapshot())
+        assertEquals(torn, boostFile.readText())
+        assertEquals(1, groups(store).single()["members"]!!.jsonArray.size)
+    }
+
+    @Test
+    fun `joining a session-buffered missing gauge is refused with the session untouched`() {
+        val store = newStore()
+        dashWritten(
+            store.createGroup(
+                id, "page-main", tach, "Alarm", "RPMValue",
+                Thresholds.Values(warn = 6000.0), emptyMap(), null,
+            ),
+        )
+        val boostFile = store.gaugeFile(id, boost)
+        assertTrue(boostFile.delete())
+        assertNotNull(store.openSession(id))
+        val dashBefore = store.dashJson(id)
+        val gaugesBefore = gaugeSnapshot()
+        val stateBefore = store.sessionState(id)!!
+
+        val message = dashRefused(store.joinGroup(id, "page-main", boost, "alarm"))
+        assertTrue(message.contains("missing", ignoreCase = true), message)
+        assertEquals(dashBefore, store.dashJson(id))
+        assertEquals(gaugesBefore, gaugeSnapshot())
+        val stateAfter = store.sessionState(id)!!
+        assertFalse(stateAfter.dirty)
+        assertFalse(stateAfter.canUndo)
+        assertEquals(stateBefore.serial, stateAfter.serial)
+        assertFalse(boostFile.exists())
+        assertEquals(1, groups(store).single()["members"]!!.jsonArray.size)
+    }
+
+    @Test
     fun `leaving clears the shared fade and member state_style while preserving other motion`() {
         val store = newStore()
         dashWritten(
@@ -698,6 +783,12 @@ class ThresholdEditorTest {
         dashWritten(store.joinGroup(id, "page-main", boost, "alarm"))
         seedInstanceFade(store, boost, 350.0)
         assertEquals(120.0, store.groupSection(id, "page-main", tach)!!.group?.fadeMs)
+        assertEquals(350.0, store.groupSection(id, "page-main", boost)!!.group?.fadeMs)
+
+        // A member with no placement fade reports null even while its sibling
+        // still carries one; the preview derives the gauge's own fade.
+        seedInstanceFade(store, tach, null)
+        assertNull(store.groupSection(id, "page-main", tach)!!.group?.fadeMs)
         assertEquals(350.0, store.groupSection(id, "page-main", boost)!!.group?.fadeMs)
     }
 
