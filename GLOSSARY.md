@@ -90,10 +90,14 @@ _Avoid_: widget, element, control
 **Gauge editor**:
 The full-screen in-host editor that authors one placed **instance**'s gauge or
 the **palette window**'s pre-place draft: its binding (channel, display range,
-units), its Gauge response motion preset, its thresholds (or a **group**
-member's inline group thresholds, per-boundary **jitter** and fade), **group**
-creation and membership, its state colours, its typography (readout or label
-family), its pictogram art where applicable, and its palette copy when allowed.
+units; plus the **Advanced mode** value transform), its Gauge response presets
+(or the **Advanced mode** motion primitives, refresh rate and startup sweep),
+its thresholds (or a **group** member's inline group thresholds, per-boundary
+**jitter** and fade), **group** creation and membership, its look-and-feel
+sections (state colours; geometry, face and bezel, scale and ticks, labels and
+text, zones and markers, needle and indicator on the five curated circular
+renderers), its typography (readout or label family), its pictogram art where
+applicable, and its palette copy when allowed.
 Opened from **Attributes** on the **Edit bubble**'s Gauge actions page and from
 the **palette window**'s **Edit** action; it always opens in **Basic mode** and
 its top bar carries Back, the gauge title, **Edit with AI**, the **Advanced
@@ -239,11 +243,14 @@ A dashboard-level rule (Dec 2026) that owns one **channel** binding and the
 ascending thresholds — `low_crit`, `low_warn`, `warn`, `crit`, with per-boundary
 **jitter** — for its **members**, the instances named by page and `gauge_ref`. A
 member is judged against the group and can style each of its five states; a
-gauge that is not a member keeps its own thresholds. The group's thresholds,
-per-boundary jitter and fade are edited inline in a member's **gauge editor**
-Thresholds section, with a caption that all members share them and Apply
-updating the group atomically; the Group section covers membership (create,
-join, leave) only.
+gauge that is not a member keeps its own thresholds. A placement joining a
+group must have a channel compatible with the group's (primary channel or
+fallback, case-insensitively); leaving a group, ungrouping or joining another
+clears the placement's group-derived zone fade and `state_style` overrides. The
+group's thresholds, per-boundary jitter and fade are edited inline in a
+member's **gauge editor** Thresholds section, with a caption that all members
+share them and Apply updating the group atomically; the Group section covers
+membership (create, join, leave) only.
 _Avoid_: band, threshold set, alarm group
 
 **Bundle**:

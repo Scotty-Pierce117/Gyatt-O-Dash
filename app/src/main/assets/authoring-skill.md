@@ -421,7 +421,7 @@ track when set.
 | `readout.size` | fraction of faceRadius / short edge | family default | Readout size |
 | `readout.tabular` | boolean | family default | Tabular figures — capability limitation: DrawSink text specs carry no `font-feature` / `font-variant-numeric` control, so built-in renderers draw with the resolved font as-is (the default mono readout font is already tabular) and never fake it; custom painters still see the resolved flag |
 | `readout.plate` | boolean | family default | Backing plate |
-| `readout.plate_radius` | number | family default | Plate corner rounding |
+| `readout.plate_radius` | 0..0.5 | family default | Plate corner rounding |
 | `readout.unit_inline` | boolean | family default | Units inline after the value (honoured on circular dials too) |
 | `readout.align` | `left` / `center` / `right` | family default | Readout alignment |
 | `readout.radius` | fraction of faceRadius | current formula | Readout ring/position radius |
@@ -476,7 +476,7 @@ current peak wedge/dot look when `telltales.peak` is unset.
 | `needle.hub_radius` | fraction of faceRadius | family default | Hub radius |
 | `needle.glow` | 0..1 | family default | Needle glow; usable together with shadow |
 | `needle.shadow` | boolean | family default | Needle shadow; not suppressed by glow |
-| `needle.image` | asset id | unset | Artwork for `shape: "image"`, drawn through the asset pipeline with pivot/length scaling; asset must exist in this gauge |
+| `needle.image` | asset id | unset | Artwork for `shape: "image"`, drawn through the asset pipeline with pivot/length scaling; asset must exist in this gauge; picking artwork in the editor sets `style.needle.shape` to `image` |
 | `needle.tail` | `{ length, width?, taper? }` | none / `0` | Counterweight behind the pivot |
 | `needle.hub_finish` | `flat` / `gradient` / `metallic` | `gradient` | Hub finish |
 | `indicator.type` | `needle` / `arc_fill` / `orbit` / `segments` | renderer preset | Any type is overridable on any of the five circular ids |
@@ -499,20 +499,38 @@ documented with their renderers under Renderer-specific rules; the default
   refusal with the offending path); unknown enum values, unknown
   `renderer.id` without `source`, and `markers[].input` names absent from
   `data.inputs` are errors too. Never invent fields to approximate a look.
-- Numeric bounds: `face.radius` 0..0.5; `face.inset` 0..0.45; `dial.start_deg`
-  0..<360; `dial.sweep_deg` 30..360; `start_deg + sweep_deg <= 720`;
-  `dial.face_deg` 30..360; `dial.center_x`/`center_y` -0.5..0.5;
-  `dial.margin` 0..0.5; `labels.every` integer >= 1; `labels.digits`/`data.digits`
-  0..6; opacities 0..1; `stale.opacity` 0.15..1; `effects.outer_shadow`/
-  `effects.inner_shadow` 0..1; `major_step`/`mid_step`/`minor_step` finite > 0;
-  `multiplier` finite non-zero; `value_scale`/`value_offset` finite
-  (`value_scale` may be 0); thresholds finite and strictly ascending; startup
-  sweep duration 100..10000 ms; `indicator.segments.count` 1..360 and `gap`
-  0..1; `branding.width` greater than 0 and at most 1; `ticks.major` 0..120,
-  `ticks.minor_per_major`/`mid_per_major` 0..24; labels/title/readout sizes
-  0..2; `ticks.radius`/`labels.radius`/`title.radius`/`readout.radius`/
-  `track.radius`/marker/telltale radii 0..1.5; widths (tracks, zones, bezel,
-  ticks, markers, telltales, indicators) 0..0.5; rotation -360..360.
+- Numeric bounds: `face.radius` 0..0.5; `face.inset` 0..0.45;
+  `face.inset_rings` `inset` 0..1, `width` 0..0.5, `opacity` 0..1 (at most
+  16 rings); `dial.start_deg` 0..<360; `dial.sweep_deg` 30..360;
+  `start_deg + sweep_deg <= 720`; `dial.face_deg` 30..360;
+  `dial.center_x`/`center_y` -0.5..0.5; `dial.margin` 0..0.5;
+  `bezel.width` 0..0.5; `bezel.inner_ring` `width` 0..0.5, `inset` 0..1;
+  `effects.outer_shadow`/`inner_shadow` 0..1; `stale.opacity` 0.15..1;
+  `ticks.major` 0..120; `ticks.minor_per_major`/`mid_per_major` 0..24;
+  `ticks.length`/`mid_length`/`minor_length` 0..1; `ticks.width`/`mid_width`/
+  `minor_width` 0..0.5; `ticks.radius` 0..1.5; `major_step`/`mid_step`/
+  `minor_step` finite > 0; `track.width` 0..0.5; `track.opacity` 0..1;
+  `track.radius` 0..1.5; `zones.width`/`redline_width` 0..0.5; `zones.inset`
+  0..1; `zones.opacity` 0..1; `labels.every` integer >= 1; `labels.rotation`
+  -360..360; `labels.digits`/`data.digits` 0..6; `labels.size`/`title.size`/
+  `readout.size` 0..2; `readout.plate_radius` 0..0.5; `labels.radius`/
+  `title.radius`/`readout.radius` 0..1.5; `branding.x`/`y` 0..1;
+  `branding.width` greater than 0 and at most 1; opacities 0..1;
+  `markers[].radius` 0..1.5, `width` 0..0.5, `opacity` 0..1; telltale `size`
+  0..1, `radius` 0..1.5, `width` 0..0.5, `opacity` 0..1; `needle.length`
+  0.05..1.4; `needle.width` 0.002..0.3; `needle.taper` 0..1; `needle.glow`
+  0..1; `needle.hub_radius` 0..0.3; `needle.tail.length` 0..1.4;
+  `needle.tail.width` 0.002..0.3; `needle.tail.taper` 0..1;
+  `indicator.arc_fill.width` 0..0.5; `indicator.arc_fill.inset` 0..1;
+  `indicator.orbit.radius` 0..1.5; `indicator.orbit.size` 0..0.5;
+  `indicator.segments.count` 1..360; `indicator.segments.gap` 0..1;
+  `indicator.segments.start_deg` 0..360; `indicator.segments.width` 0..0.5;
+  `indicator.segments.radius` 0..1.5; `multiplier` finite non-zero;
+  `value_scale`/`value_offset` finite (`value_scale` may be 0); thresholds
+  finite and strictly ascending; startup sweep duration 100..10000 ms;
+  motion primitives `tau_ms`/`stiffness`/`damping_ratio`/`rise_scale`/
+  `fall_scale`/`max_slew` finite > 0, `deadband` 0..<0.5, `refresh_hz`
+  1..120; font `weight` 100..900.
 - Blank/empty `title.text` (and `stale.label`) clears the override and falls
   back to the default; it is accepted, not an error.
 - `data.scale.type: "log"` requires a positive range domain; `type: "custom"`
@@ -824,6 +842,12 @@ Palette ownership in the editor: Face & bezel owns `face`, `face_accent`,
 `bezel`, `bezel_accent`; Scale & ticks owns `trim`; Labels & text owns `label`,
 `value`, `plate`; Zones & markers owns `normal`; Needle & indicator owns
 `needle`, `hub`, `glow`. Each section's Reset clears only its owned tokens.
+Geometry owns the per-ring radii `style.face.radius`, `style.labels.radius`,
+`style.title.radius` and `style.readout.radius`; its Reset clears `style.dial`
+and those radii, while Face & bezel, Labels & text and Needle & indicator
+resets preserve them. Image-slot resets and replacements prune only an
+unreferenced embedded asset; an asset still referenced elsewhere or shared by
+another slot stays.
 
 ## Real-world photo → components method
 

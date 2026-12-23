@@ -117,11 +117,13 @@ Four model facts worth stating:
   binding plus the ascending `low_crit < low_warn < warn < crit` set for its
   `members` (a `page_id` + `gauge_ref` pair each), with optional per-boundary
   `jitter` (1 % of the range when absent). A member's `state_style` holds the
-  sparse per-state style/motion, and `motion.elements.zone.fade_ms` cross-fades
-  its palette when the state changes. The phone carries all of it verbatim, the
-  host evaluates a member against the group's five states, and the gauge editor
-  creates, joins, leaves and edits groups on the phone — a member's editor shows
-  the group's thresholds read-only and links to the group's own surface
+  sparse per-state style/motion, and the member placement's
+  `motion_overrides.elements.zone.fade_ms` cross-fades its palette when the
+  state changes. The phone carries all of it verbatim, the host evaluates a
+  member against the group's five states, and the gauge editor creates, joins,
+  leaves and edits groups on the phone — a member edits the group's shared
+  thresholds, per-boundary jitter and fade inline in its Thresholds section
+  (the Group section covers membership only)
   ([#45](https://github.com/Scotty-Pierce117/Gyatt-O-Dash/issues/45)). The
   group's channel should also be a channel its gauges bind: the export closure is
   built from gauges, so a group-only channel is not polled.
