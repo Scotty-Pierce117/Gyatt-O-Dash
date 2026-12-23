@@ -1,7 +1,7 @@
 # Handoff — analog gauge editor Basic/Advanced QA
 
-> **Status (2026-12-23): IN PROGRESS — 10 of 13 element agents complete, all PASS
-> functionally, with several bugs filed below; 3 elements remain.**
+> **Status (2026-12-23): IN PROGRESS — 11 of 13 element agents complete, all PASS
+> functionally, with several bugs filed below; 2 elements remain (12, 13 running).**
 > Paused deliberately for a machine switch. Branch
 > `feature/analog-customization` at 0.23.3 (versionCode 83, tested commit
 > `9fc7fdc`; this handoff + QA tooling are committed on top and pushed). No
@@ -45,7 +45,7 @@ can touch. **Do not re-run completed elements unless verifying a bug fix.**
 | 5 | State colours (`Colours`) | Advanced only (must hide in Basic) | **PASS** (bug B2) |
 | 6 | Geometry (dial shape/angles/centre/margin + Radii subgroup) | Advanced only | **PASS** |
 | 7 | Face & bezel (face/image/rings, bezel/inner ring, palette, effects & stale) | Advanced only | **PASS** (bugs B3–B6, B8) |
-| 8 | Scale & ticks | Advanced only | **PENDING** |
+| 8 | Scale & ticks | Advanced only | **PASS** (bugs B8, B9; actual path `style.range`) |
 | 9 | Labels & text | Advanced only | **PASS** (bugs B8, B10, B11; Reset radii/asset preservation FAIL) |
 | 10 | Zones & markers (+ Reset telltales) | Advanced only | **PASS** (bugs B8, B9) |
 | 11 | Needle & indicator | Advanced only | **PASS** (bugs B8, B9, B12–B14; Segments gap FAIL) |
@@ -169,6 +169,58 @@ can touch. **Do not re-run completed elements unless verifying a bug fix.**
      data/motion/assets.fonts — **but** bugs B3, B4, B5, B6, B8 found.
    - Mode round-trip (no write), Undo/Redo of Reset and image edit, preview
      controls/crash-free verified.
+8. **Scale & ticks** — Hidden in Basic (chips only Binding/Response/Thresholds/
+    Group/Palette; no Scale/Ticks/Track/Range handling/Trim colour anywhere).
+    Advanced chip `Scale`, all controls present. Actual paths are `data.scale.*`
+    and **`style.range.*`** (scope note below said `data.range_style.*`, which
+    does not exist). Scale type: Linear wrote `data.scale={"type":"linear"}`;
+    Default pruned `data.scale`; Log with range min 0 refused with
+    `data.scale.type "log" requires a positive data.range (min and max greater
+    than 0).`; after Binding min 500 Log wrote `{"type":"log"}` and Default
+    removed it. Custom seeded `data.scale={"type":"custom","breakpoints":[
+    {"value":0,"pct":0},{"value":10000,"pct":1}]}`; Point 1/2 rows had
+    Value/Percent, endpoints no Remove. Value/Percent updates wrote
+    `data.scale.breakpoints[i].{value,pct}` (e.g. P1 -100, P2 value 6000→pct
+    0.5, pct 0.6); `Add breakpoint` split last segment (inserted 8000/0.8
+    before endpoint) and `Remove` only inner points; refusals
+    `breakpoints[0].pct must be 0 to span the scale start.`, `breakpoints[1].value
+    must be strictly greater than the previous breakpoint.`, `pct must be within
+    0..1.`, `pct must be 1 to span the scale end.`, `pct must be strictly greater
+    than the previous breakpoint.`; blank Value `Value is required.`;
+    switching Custom→Linear cleared breakpoints. Readout mode raw/clamp wrote
+    `style.range.readout`, Off-range indicator marker/label/none wrote
+    `style.range.indicator` (Default pruned `style.range`), Over/Under colours
+    wrote `style.range.over_colour`/`under_colour` (dialog invalid `zzz` refused
+    with desktop colour message). Track: baseline visible:false; On/Default
+    wrote/removed `style.track.visible`; width 0.08, opacity 0.6, radius 0.9,
+    colour `#336699` (dialog Reset removed colour), caps round/butt/Default;
+    `style.track.width`/`radius` accepted 0 despite Greater than 0 hints → B9,
+    and out-of-range refusals left draft unchanged. `Trim colour` row baseline
+    `#f2f2f2`; invalid `#12` refused; `#112233` wrote `style.palette.trim` with
+    other 11 palette tokens untouched; Reset to default removed only trim.
+    Ticks: shape wedge/Default, placement outside/Default, radius 0.9/blank
+    removed (0 accepted → B9), zone_colours On/Default, skip_small On/Default;
+    Tick counts & steps: major 10, minor_per_major 4, mid_per_major 2, major_step
+    2000/mid_step 750/minor_step 125 (all coexist; major 121 refused 0..120, mid
+    per major 25 refused 0..24, invalid `abc` message, steps 0 refused `must be
+    greater than 0.`); Tick sizes & colours: all six length/width paths wrote
+    (`style.ticks.length/width/mid_length/mid_width/minor_length/minor_width`),
+    bounds refusals (length 0..1, width 0..0.5), **Major length 0 accepted →
+    B9**, blank Minor width removed key; major colour `#00ff88`, mid
+    `rgb(12,34,56)`, minor Reset removed `minor_colour`, invalid dialog `bad`
+    refused. `Reset section` cleared `data.scale`, `style.range`, `style.track`,
+    `style.ticks`, `style.palette.trim` in one action (serial 75→76) preserving
+    data.range/channel/digits/multiplier/units, other palette tokens, all other
+    style blocks, motion/assets; reset also removed preset-authored baseline
+    ticks/track/trim (matches pinned convention). Undo/Redo walked reset→trim→
+    reset exactly (serials 77–80). Mode round-trip wrote nothing (serial 76) and
+    reopening starts Basic; preview Pause/Play/Restart/Step worked, no app FATAL
+    EXCEPTION. B8 confirmations: rejected text lingers in numeric fields; edited
+    tick/range blocks re-serialized integers as floats; slow clearing can commit
+    intermediate 0/blank after 500 ms settle. Not UI-exercised: max 32
+    breakpoints/midpoint insertion message, `Percent is required.`, some enum
+    chips (Line/Dot/Triangle/Inside) and exact messages for some range refusals
+    (source/tests pinned).
 9. **Labels & text** — Hidden in Basic (chips `Binding/Response/Thresholds/
     Group/Palette`; no controls across body). Advanced chip `Text`, caption `Tick
     labels, numbers, units, readout, title and branding.` Controls verified:
@@ -347,18 +399,24 @@ Functional/contract bugs worth fixing:
   Same class as B4; `resetLabelsAndText` (`AnalogEdits.kt:1526-1530`) never calls
   the `Backgrounds.withoutImageAsset` prune path used by `withBrandingImage`
   (`AnalogEdits.kt:1499-1500,1866-1883`).
-- **B9 — Marker `Width`, telltale `Size`/`Width`, Orbit `Size` and Segment
-  `Width` validators accept `0.0` despite "Greater than 0" copy (same class as
-  B5).** Repro: Zones & markers → Markers → `Add marker` → Width `0` commits
+- **B9 — Marker `Width`, telltale `Size`/`Width`, Orbit `Size`, Segment
+  `Width`, Track width/radius and Tick lengths/widths/radius validators accept
+  `0.0` despite "Greater than 0"/"positive" copy (same class as B5).** Repro:
+  Zones & markers → Markers → `Add marker` → Width `0` commits
   `style.markers[0].width:0.0`; Peak & min telltales → `Add peak style` → Size
   `0` commits `style.telltales.peak.size:0.0`; Needle & indicator → Orbit size
   `0` commits `style.indicator.orbit.size:0.0`, Segments width `0` commits
-  `style.indicator.segments.width:0.0`. Expected refuse 0 (copy says `Greater
-  than 0; blank default`) or fix copy. Likely `AnalogEdits.kt:1620`
-  (`markerProblem` width range `0.0..0.5`), `:1666`/`:1668` (`telltaleProblem`
-  size `0.0..1.0`, width `0.0..0.5`), `:1796` (orbit size 0..0.5), `:1807`
-  (segments width 0..0.5); hints `AnalogMarkersControls.kt:208`,
-  `AnalogTelltalesControls.kt:111,130`, `AnalogIndicatorControls.kt:106,181`.
+  `style.indicator.segments.width:0.0`; Scale & ticks → Track width/radius `0`
+  commits `style.track.width/radius:0.0`, Tick Major length `0` commits
+  `style.ticks.length:0.0` (same validators accept 0 for mid/minor lengths and
+  widths/radius). Expected refuse 0 (copy says `Greater than 0`/`positive`) or
+  fix copy. Likely `AnalogEdits.kt:1620` (`markerProblem` width range `0.0..0.5`),
+  `:1666`/`:1668` (`telltaleProblem` size `0.0..1.0`, width `0.0..0.5`),
+  `:1796` (orbit size 0..0.5), `:1807` (segments width 0..0.5), `:1302-1309`
+  (`trackProblem` width/radius), `:1266-1286` (`ticksProblem` lengths/widths/
+  radius); hints `AnalogMarkersControls.kt:208`,
+  `AnalogTelltalesControls.kt:111,130`, `AnalogIndicatorControls.kt:106,181`,
+  `AnalogTicksTrackControls.kt:76,96,206`.
 - **B12 — Indicator `Segments` gap validator contradicts UI/spec (0..1 vs
   0..360).** Repro: Advanced → Needle & indicator → Segments → Segment gap `15`.
   Expected accepted per `0 to 360; blank default` hint and handoff scope; actual
@@ -453,7 +511,8 @@ the same reporting format as completed runs.
      and blank required fields; switching away from Custom clears breakpoints.
    - `Range handling` subgroup: Readout mode (`raw`/`clamp`),
      Off-range indicator (`none`/`marker`/`label`), Over-range colour,
-     Under-range colour — `data.range_style.*` (confirm exact paths).
+     Under-range colour — **actual paths are `style.range.*`** (this early
+     scope note said `data.range_style.*`; QA element 8 confirmed `style.range`).
    - `Track` subgroup: visible toggle, width, opacity, radius, colour, caps
      (`style.track.*`), validation/bounds, blank removals.
    - `Trim colour` row (`style.palette.trim`), Reset to default, invalid dialog.
@@ -464,7 +523,7 @@ the same reporting format as completed runs.
      length/width + colours) → `style.ticks.*` paths; range/positive refusals;
      Default/blank removal.
    - `Reset section` clears only Scale & ticks-owned optional keys
-     (`data.scale`, `data.range_style`, `style.track`, `style.ticks`,
+     (`data.scale`, `style.range`, `style.track`, `style.ticks`,
      `style.palette.trim`) preserving range/thresholds/binding/other style.
    - Mode round-trip, Undo/Redo, preview/crash-free.
 
@@ -684,8 +743,9 @@ the same reporting format as completed runs.
      each agent to read the protocol and not edit repo files/runs Gradle.
    - Record each agent's PASS/FAIL evidence and any new bugs in this handoff (or
      the GitHub tracking issue) and keep the emulator state disposable.
-   - Bugs B1–B8 are unfixed; once the remaining elements are tested, triage/fix
-     them on the feature branch and re-run the affected agent/checks + gates.
+   - Bugs B1–B14 are unfixed on this branch tip (bug-fix work is tracked
+     separately; once remaining elements are tested, triage/fix them and
+     re-run the affected agent/checks + gates).
 
 ## Related GitHub documentation
 
