@@ -509,6 +509,6 @@ the same reporting format as completed runs.
 ## Related GitHub documentation
 
 - Map: issue #176 (closed) with links to specs #190/#193/#194/#201/#202.
-- QA progress is also recorded in the GitHub tracking issue created alongside
-  this push (search issues for `analog gauge editor` Basic/Advanced QA), plus a
-  comment on #176 pointing to the pushed branch/handoff.
+- QA tracking issue: **#203** (`QA: analog gauge editor Basic/Advanced element
+  verification (in progress)`) — status matrix, bug list and resume notes.
+- A comment on map #176 points to the pushed branch (`e23e445`) and the handoff.
