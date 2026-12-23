@@ -389,6 +389,18 @@ fun DashboardScreen(
     val selected = selectedInstances.firstOrNull()
     state.selected = selected
     val selectedGauge = selected?.let { gauges[it.gaugeRef] }
+    val canResetPlacement = remember(
+        entry.id,
+        selected?.pageId,
+        selected?.gaugeRef,
+        dashJson,
+        hasBaseline,
+    ) {
+        val instance = selected
+        hasBaseline && instance != null && runCatching {
+            store.canResetInstance(entry.id, instance.pageId, instance.gaugeRef)
+        }.getOrDefault(false)
+    }
     val selectionPageId = session.selectedKeys.firstOrNull()?.let(PlacementLocks::pageId)
     val selectionRefs = session.selectedKeys.mapNotNull(PlacementLocks::gaugeRef)
     val anchorInstanceDoc = dashDoc?.let { doc ->
@@ -1263,7 +1275,7 @@ fun DashboardScreen(
             editorFacts = editorFacts,
             editorPreviewDocument = editorPreviewDocument,
             catalogue = catalogue,
-            hasBaseline = hasBaseline,
+            placementCanReset = canResetPlacement,
             entryId = entry.id,
             paletteVersion = paletteVersion,
             store = store,
@@ -1272,7 +1284,7 @@ fun DashboardScreen(
             authoredUnits = authoredUnits,
             onSessionUpdate = { transform -> session = transform(session).normalized() },
             onEditorMessageChange = { editorMessage = it },
-            onEditableGaugeId = { gaugeId, pageId -> editableGaugeId(gaugeId, pageId) },
+            onRunGaugeEditorWrite = { gaugeId, edit -> runGaugeEditorWrite(gaugeId, edit) },
             onPatchMotion = { pageId, gaugeId, presetId ->
                 patch(pageId, gaugeId, persist = true) {
                     it.copy(motion = MotionOverride(presetId))
@@ -1389,12 +1401,7 @@ fun DashboardScreen(
                 saveGaugeToPalette(gaugeId, name, overwrite)
             },
             onResetGauge = { pageId, gaugeRef ->
-                recordEditAction {
-                    store.resetInstance(entry.id, pageId, gaugeRef)
-                    pending = pending.without(pageId, gaugeRef)
-                    refreshSession()
-                    editorMessage = null
-                }
+                resetPlacement(pageId, gaugeRef)
             },
             onApplyGroup = { groupId, thresholds, jitter, fade ->
                 recordEditAction {
@@ -1442,10 +1449,11 @@ fun DashboardScreen(
             pending = pendingRemap,
             sheetInstance = selected,
             sheetGauge = selectedGauge,
-            onEditableGaugeId = { gaugeId, pageId -> editableGaugeId(gaugeId, pageId) },
-            onPatchChannel = { pageId, gaugeId, channelName ->
-                patch(pageId, gaugeId, persist = true) {
-                    it.copy(channel = channelName)
+            onApplyChannel = { pageId, gaugeId, channelName ->
+                runGaugeEditorWrite(gaugeId) { target ->
+                    patch(pageId, target, persist = true) {
+                        it.copy(channel = channelName)
+                    }
                 }
             },
             onConfirmed = {
@@ -1866,40 +1874,60 @@ internal class DashboardState(
     }
 
     /**
-     * Fork-on-first-edit (issue #68 re-scope): the gauge id an editor write
-     * should target. A user gauge is returned as-is; a factory gauge is first
-     * duplicated into Your gauges and the placed document/placement switch to
-     * the copy in the buffered session (one undoable action), the editor's
-     * selection moves to the copy, and a toast announces the fork. Null means
-     * the fork was refused and [editorMessage] says why.
+     * Runs one interactive gauge-editor edit as one buffered undoable action:
+     * a factory-placed gauge is forked into its editable copy inside the same
+     * action as the edit, the selection moves to the copy, and the fork toast
+     * still announces it. The editor's current visit (mode, scroll, drafts)
+     * stays open across the fork's placement-ref swap.
      */
-    fun editableGaugeId(gaugeId: String, pageId: String): String? = recordEditAction {
-        val factory = runCatching { store.isFactoryGauge(gaugeId) }.getOrDefault(false)
-        if (!factory) return@recordEditAction gaugeId
-        val outcome = runCatching { store.forkFactoryGauge(entry.id, gaugeId) }.getOrElse {
-            FactoryForkOutcome.Refused(it.message ?: "The gauge could not be copied.")
-        }
-        when (outcome) {
-            is FactoryForkOutcome.Refused -> {
-                editorMessage = outcome.message
-                null
+    fun runGaugeEditorWrite(gaugeId: String, edit: (String) -> Unit): Boolean =
+        recordEditAction {
+            editorMessage = null
+            val result = runGaugeEditorWriteToDashboard(
+                store = store,
+                entryId = entry.id,
+                originalGaugeId = gaugeId,
+                edit = edit,
+            )
+            if (result.refusal != null) {
+                editorMessage = result.refusal
+                refreshSession()
+                return@recordEditAction false
             }
-            is FactoryForkOutcome.Forked -> {
-                editorMessage = null
-                applySession(outcome.state, pushGauges = true)
+            val effective = result.gaugeId ?: gaugeId
+            if (result.forked) {
+                store.editSessionState(entry.id)?.let { applySession(it, pushGauges = true) }
                 session = session.copy(
                     selectedKeys = EditSelection.replaceRef(
                         session.selectedKeys,
                         gaugeId,
-                        outcome.gaugeId,
+                        effective,
                     ),
                 ).normalized()
                 syncAspect()
                 paletteVersion += 1
                 toast(FACTORY_FORK_TOAST)
-                outcome.gaugeId
+            } else {
+                applySession(store.editSessionState(entry.id), pushGauges = false)
             }
+            result.applied
         }
+
+    /**
+     * "Reset this placement to the Baseline": one undoable action when the
+     * placement resolves to a Baseline item (exact ref, or a forked copy at
+     * the same page index). Returns false when there is nothing to resolve so
+     * the editor does not close silently.
+     */
+    fun resetPlacement(pageId: String, gaugeRef: String): Boolean {
+        if (!store.canResetInstance(entry.id, pageId, gaugeRef)) return false
+        recordEditAction {
+            store.resetInstance(entry.id, pageId, gaugeRef)
+            pending = pending.without(pageId, gaugeRef)
+            refreshSession()
+            editorMessage = null
+        }
+        return true
     }
 
     /**
@@ -3098,7 +3126,7 @@ private fun DashboardEditorHost(
     editorFacts: GaugeEdits.Facts?,
     editorPreviewDocument: String?,
     catalogue: List<ChannelEntry>,
-    hasBaseline: Boolean,
+    placementCanReset: Boolean,
     entryId: String,
     paletteVersion: Int,
     store: LibraryStore,
@@ -3107,7 +3135,7 @@ private fun DashboardEditorHost(
     authoredUnits: String?,
     onSessionUpdate: (DashboardSession.() -> DashboardSession) -> Unit,
     onEditorMessageChange: (String?) -> Unit,
-    onEditableGaugeId: (gaugeId: String, pageId: String) -> String?,
+    onRunGaugeEditorWrite: (gaugeId: String, edit: (String) -> Unit) -> Boolean,
     onPatchMotion: (pageId: String, gaugeId: String, presetId: String) -> Unit,
     onPatchChannel: (pageId: String, gaugeId: String, channelName: String) -> Unit,
     onApplyGauge: (gaugeId: String, min: Double, max: Double, units: String?) -> Unit,
@@ -3149,7 +3177,7 @@ private fun DashboardEditorHost(
     ) -> Unit,
     onAnalogEdit: (gaugeId: String, request: AnalogEditRequest) -> Unit,
     onSaveToPalette: (gaugeId: String, name: String, overwrite: String?) -> Unit,
-    onResetGauge: (pageId: String, gaugeRef: String) -> Unit,
+    onResetGauge: (pageId: String, gaugeRef: String) -> Boolean,
     onApplyGroup: (
         groupId: String,
         thresholds: Thresholds.Values,
@@ -3158,9 +3186,14 @@ private fun DashboardEditorHost(
     ) -> Unit,
     onPendingRemap: (PendingRemap) -> Unit,
 ) {
-    val sheetInstanceValue = sheetInstance
-    val sheetGaugeValue = sheetGauge
-    if (sheetInstanceValue == null || sheetGaugeValue == null) return
+    // Retain the last non-null placement/gauge pair through a fork swap: the
+    // old selected key briefly stops resolving while the host rebuilds the
+    // forked placement, and dropping the editor composition there would reset
+    // its mode/scroll/drafts (ADR 0012: mode lives for the open visit).
+    val retainedInstance = remember { LastNonNull<PlacedInstance>() }
+    val retainedGauge = remember { LastNonNull<GaugeInfo>() }
+    val sheetInstanceValue = retainedInstance.retain(sheetInstance)
+    val sheetGaugeValue = retainedGauge.retain(sheetGauge)
     // Keeps the gauge editor's rememberSaveable drafts (range, units, palette
     // dialogs, per-section fields) across recompositions while it is open.
     // Once the editor closes, its saved state is dropped so a later opening for
@@ -3170,7 +3203,7 @@ private fun DashboardEditorHost(
     LaunchedEffect(editorOpen) {
         if (!editorOpen) editorStateHolder.removeState(GAUGE_EDITOR_STATE_KEY)
     }
-    if (editorOpen) {
+    if (editorOpen && sheetInstanceValue != null && sheetGaugeValue != null) {
         // A factory-placed gauge (its document id resolves to a seeded factory
         // entry) opens read-only with a note; the first edit forks a copy.
         val sheetFactory = remember(
@@ -3192,7 +3225,7 @@ private fun DashboardEditorHost(
                 facts = editorFacts,
                 group = groupSection,
                 channels = catalogue,
-                canReset = hasBaseline,
+                canReset = placementCanReset,
                 message = editorMessage,
                 paletteMessage = paletteSaveMessage,
                 previewDocument = editorPreviewDocument,
@@ -3206,12 +3239,12 @@ private fun DashboardEditorHost(
                     onSessionUpdate { copy(pickerOpen = true) }
                 },
                 onPreset = { id ->
-                    onEditableGaugeId(sheetGaugeValue.id, sheetInstanceValue.pageId)?.let { gaugeId ->
+                    onRunGaugeEditorWrite(sheetGaugeValue.id) { gaugeId ->
                         onPatchMotion(sheetInstanceValue.pageId, gaugeId, id)
                     }
                 },
                 onApply = { min, max, units ->
-                    onEditableGaugeId(sheetGaugeValue.id, sheetInstanceValue.pageId)?.let { gaugeId ->
+                    onRunGaugeEditorWrite(sheetGaugeValue.id) { gaugeId ->
                         onApplyGauge(gaugeId, min, max, units)
                     }
                 },
@@ -3219,7 +3252,7 @@ private fun DashboardEditorHost(
                     onApplyPendingGauge(sheetGaugeValue.id, documentJson, chosenName)
                 },
                 onApplyThresholds = { thresholds, jitter, fade ->
-                    onEditableGaugeId(sheetGaugeValue.id, sheetInstanceValue.pageId)?.let { gaugeId ->
+                    onRunGaugeEditorWrite(sheetGaugeValue.id) { gaugeId ->
                         onApplyThresholds(gaugeId, thresholds, jitter, fade)
                     }
                 },
@@ -3227,7 +3260,7 @@ private fun DashboardEditorHost(
                     onApplyGroup(groupId, thresholds, jitter, fade)
                 },
                 onCreateGroup = { name, channel, thresholds, jitter, fade ->
-                    onEditableGaugeId(sheetGaugeValue.id, sheetInstanceValue.pageId)?.let { gaugeId ->
+                    onRunGaugeEditorWrite(sheetGaugeValue.id) { gaugeId ->
                         onCreateGroup(
                             sheetInstanceValue.pageId,
                             gaugeId,
@@ -3240,17 +3273,17 @@ private fun DashboardEditorHost(
                     }
                 },
                 onJoinGroup = { groupId ->
-                    onEditableGaugeId(sheetGaugeValue.id, sheetInstanceValue.pageId)?.let { gaugeId ->
+                    onRunGaugeEditorWrite(sheetGaugeValue.id) { gaugeId ->
                         onJoinGroup(sheetInstanceValue.pageId, gaugeId, groupId)
                     }
                 },
                 onLeaveGroup = {
-                    onEditableGaugeId(sheetGaugeValue.id, sheetInstanceValue.pageId)?.let { gaugeId ->
+                    onRunGaugeEditorWrite(sheetGaugeValue.id) { gaugeId ->
                         onLeaveGroup(sheetInstanceValue.pageId, gaugeId)
                     }
                 },
                 onStateColour = { token, colour ->
-                    onEditableGaugeId(sheetGaugeValue.id, sheetInstanceValue.pageId)?.let { gaugeId ->
+                    onRunGaugeEditorWrite(sheetGaugeValue.id) { gaugeId ->
                         val member = groupSection?.group
                         if (member != null) {
                             // A member owns its per-state look on the
@@ -3269,22 +3302,22 @@ private fun DashboardEditorHost(
                     }
                 },
                 onApplyTypography = { typography ->
-                    onEditableGaugeId(sheetGaugeValue.id, sheetInstanceValue.pageId)?.let { gaugeId ->
+                    onRunGaugeEditorWrite(sheetGaugeValue.id) { gaugeId ->
                         onApplyTypography(gaugeId, typography)
                     }
                 },
                 onApplyLabelTypography = { label ->
-                    onEditableGaugeId(sheetGaugeValue.id, sheetInstanceValue.pageId)?.let { gaugeId ->
+                    onRunGaugeEditorWrite(sheetGaugeValue.id) { gaugeId ->
                         onApplyLabelTypography(gaugeId, label)
                     }
                 },
                 onAnalogEdit = { request ->
-                    onEditableGaugeId(sheetGaugeValue.id, sheetInstanceValue.pageId)?.let { gaugeId ->
+                    onRunGaugeEditorWrite(sheetGaugeValue.id) { gaugeId ->
                         onAnalogEdit(gaugeId, request)
                     }
                 },
                 onSetPictogramImage = { state, image ->
-                    onEditableGaugeId(sheetGaugeValue.id, sheetInstanceValue.pageId)?.let { gaugeId ->
+                    onRunGaugeEditorWrite(sheetGaugeValue.id) { gaugeId ->
                         onSetPictogramImage(gaugeId, state, image)
                     }
                 },
@@ -3298,8 +3331,11 @@ private fun DashboardEditorHost(
                     onSaveToPalette(sheetGaugeValue.id, name, overwrite)
                 },
                 onReset = {
-                    onResetGauge(sheetInstanceValue.pageId, sheetInstanceValue.gaugeRef)
-                    onSessionUpdate { copy(editorOpen = false) }
+                    if (onResetGauge(sheetInstanceValue.pageId, sheetInstanceValue.gaugeRef)) {
+                        onSessionUpdate { copy(editorOpen = false) }
+                    } else {
+                        onEditorMessageChange(RESET_PLACEMENT_UNAVAILABLE)
+                    }
                 },
                 backHandlerEnabled = !pickerOpen,
                 onClearMessage = { onEditorMessageChange(null) },
@@ -3307,6 +3343,7 @@ private fun DashboardEditorHost(
         }
     }
 
+    if (sheetInstanceValue == null || sheetGaugeValue == null) return
     if (pickerOpen) {
         ChannelPicker(
             gaugeName = sheetGaugeValue.name,
@@ -3332,11 +3369,10 @@ private fun DashboardEditorHost(
                         ),
                     )
                 } else {
-                    val gaugeId = onEditableGaugeId(sheetGaugeValue.id, sheetInstanceValue.pageId)
-                    if (gaugeId != null) {
+                    val applied = onRunGaugeEditorWrite(sheetGaugeValue.id) { gaugeId ->
                         onPatchChannel(sheetInstanceValue.pageId, gaugeId, target.name)
-                        onSessionUpdate { copy(pickerOpen = false) }
                     }
+                    if (applied) onSessionUpdate { copy(pickerOpen = false) }
                 }
             },
         )
@@ -3361,8 +3397,7 @@ private fun DashboardRemapHost(
     pending: PendingRemap?,
     sheetInstance: PlacedInstance?,
     sheetGauge: GaugeInfo?,
-    onEditableGaugeId: (gaugeId: String, pageId: String) -> String?,
-    onPatchChannel: (pageId: String, gaugeId: String, channelName: String) -> Unit,
+    onApplyChannel: (pageId: String, gaugeId: String, channelName: String) -> Unit,
     onConfirmed: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -3371,9 +3406,7 @@ private fun DashboardRemapHost(
             pending = remap,
             onConfirm = { target ->
                 if (sheetInstance != null && sheetGauge != null) {
-                    onEditableGaugeId(sheetGauge.id, sheetInstance.pageId)?.let { gaugeId ->
-                        onPatchChannel(sheetInstance.pageId, gaugeId, target.name)
-                    }
+                    onApplyChannel(sheetInstance.pageId, sheetGauge.id, target.name)
                 }
                 onConfirmed()
             },

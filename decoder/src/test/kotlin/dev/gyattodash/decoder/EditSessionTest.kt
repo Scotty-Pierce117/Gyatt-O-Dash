@@ -726,6 +726,48 @@ class EditSessionTest {
         assertEquals(beforeReset, bufferState(store))
     }
 
+    @Test
+    fun `reset this placement resolves a forked gauge ref by baseline page and index`() {
+        val store = thawed()
+        store.openSession(id)
+        val oldRef = "fixture-tach"
+        val newRef = "01J9USERCOPY00000000000002"
+        val copy = GaugeFiles.withId(store.gaugeDocument(id, oldRef)!!, newRef)
+        assertTrue(
+            store.replaceGauge(id, oldRef, copy) is DocumentStore.ReplaceGaugeOutcome.Replaced,
+        )
+        // A shared gauge tuning edit on the forked copy...
+        writtenOutcome(store.setGaugeUnits(id, newRef, "kN"))
+        // ...and placement overrides on the re-pointed placement.
+        store.patchDash(
+            id,
+            """{"pages":{"page-main":{"$newRef":{"layout":{"x":0.11,"y":0.12,"w":0.33,"h":0.44},"channel":"fuelTankLevel","motion":{"preset":"racing"}}}}}""",
+        )
+        assertTrue(store.canResetInstance(id, "page-main", newRef))
+        val serialBefore = store.sessionState(id)!!.serial
+
+        store.resetInstance(id, "page-main", newRef)
+
+        val item = DocumentStore.instanceOf(dashObject(store), "page-main", newRef)!!
+        val baseline = DocumentStore.instanceOf(
+            Json.parseToJsonElement(store.baselineDash(id)!!.toString()).jsonObject,
+            "page-main",
+            oldRef,
+        )!!
+        assertEquals(baseline["layout"], item["layout"])
+        assertNull(item["channel_override"])
+        assertNull(item["motion_overrides"])
+        assertEquals(newRef, item["gauge_ref"]!!.jsonPrimitive.content, "the fork ref is kept")
+        assertEquals("kN", store.gaugeFacts(id, newRef)?.units, "shared gauge edits stay")
+        assertEquals(serialBefore + 1, store.sessionState(id)!!.serial, "one undoable action")
+        assertTrue(store.undoSession(id) != null)
+        assertEquals(
+            "fuelTankLevel",
+            DocumentStore.instanceOf(dashObject(store), "page-main", newRef)!!
+                ["channel_override"]!!.jsonPrimitive.content,
+        )
+    }
+
     // -- one Apply is one action -------------------------------------------------
 
     @Test

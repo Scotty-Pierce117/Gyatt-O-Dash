@@ -1012,6 +1012,7 @@ class GaugeEditingAdversarialTest {
         assertFalse(before.canUndo)
         val beforeDash = dashObject(store)
 
+        assertFalse(store.canResetInstance(id, page, addedId))
         store.resetInstance(id, page, addedId)
         val after = store.sessionState(id)!!
         assertEquals(beforeDash, dashObject(store))

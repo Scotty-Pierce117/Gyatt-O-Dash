@@ -800,6 +800,7 @@ class DocumentsTest {
             "page-main",
             "fixture-tach",
         )!!
+        assertTrue(store.canResetInstance(fixture.dashboardId, "page-main", "fixture-tach"))
         assertEquals(baselineItem, item)
         // A different instance's edit survives a one-instance reset.
         store.patchDash(
@@ -816,6 +817,7 @@ class DocumentsTest {
         val fixture = bundle()
         store.thaw(fixture, fixtureFile().readBytes(), null)
         val before = store.dashJson(fixture.dashboardId)
+        assertFalse(store.canResetInstance(fixture.dashboardId, "page-main", "fixture-gone"))
 
         store.resetInstance(fixture.dashboardId, "page-main", "fixture-gone")
 

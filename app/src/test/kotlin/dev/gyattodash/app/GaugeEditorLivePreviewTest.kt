@@ -581,6 +581,37 @@ class GaugeEditorLivePreviewTest {
     }
 
     @Test
+    fun `a member with no placement fade falls back to the gauge fade while a sibling keeps its own`() {
+        val fadedDoc =
+            """{"schema_version":2,"id":"g1","name":"G","data":{"channel":"rpm","range":{"min":0,"max":100},"warn":50},"renderer":{"id":"analog-dial"},"motion":{"preset":"smooth","elements":{"zone":{"fade_ms":80.0}}}}"""
+        val dash = Json.parseToJsonElement(
+            """{"pages":[{"id":"page-main","items":[
+                {"gauge_ref":"g1","group":"coolant"},
+                {"gauge_ref":"g2","group":"coolant","motion_overrides":{"elements":{"zone":{"fade_ms":120.0}}}}
+            ]}],"groups":[{"id":"coolant","channel":"rpm","warn":50,"members":[
+                {"page_id":"page-main","gauge_ref":"g1"},
+                {"page_id":"page-main","gauge_ref":"g2"}
+            ]}]}""",
+        ).jsonObject
+        val g1 = GroupEdits.section(dash, "page-main", "g1")!!
+        val g2 = GroupEdits.section(dash, "page-main", "g2")!!
+        assertNull("the placement's own missing fade is reported as null", g1.group?.fadeMs)
+        assertEquals("the sibling keeps its own fade", 120.0, g2.group?.fadeMs!!, 0.0)
+
+        val effective = GaugeEditorPreview.derive(
+            workingDocumentJson = fadedDoc,
+            group = g1.group,
+            stateColours = previewStateColours(g1),
+        )!!
+        assertEquals(
+            "no placement or group fade falls back to the gauge document fade",
+            80.0,
+            GaugeEdits.facts(docObject(effective.documentJson)).zoneFadeMs!!,
+            0.0,
+        )
+    }
+
+    @Test
     fun `placement channel and motion preset overrides fold into the working and prefill document`() {
         val effective = GaugeEditorPreview.derive(
             workingDocumentJson = baseDoc,

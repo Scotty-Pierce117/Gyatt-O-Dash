@@ -69,6 +69,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
@@ -153,7 +154,7 @@ internal fun GaugeEditorSurface(
     /** The placement's group facts; null when the dash document cannot be read. */
     group: GroupEdits.Section?,
     channels: List<ChannelEntry>,
-    /** False on a from-scratch dashboard: it has no Baseline to reset to. */
+    /** True when this placement resolves to a Baseline item to reset to. */
     canReset: Boolean,
     /** A refused gauge edit, in the store's words. */
     message: String?,
@@ -515,7 +516,10 @@ internal fun GaugeEditorSurface(
             val navMode = sectionNavModeFor(compactChrome)
             val sectionNavInPreview = editorLayout.sectionNavInPreview
             val writesPaused = pending != null
-            val fillerHeight = maxHeight * 0.75f
+            val fillerHeight = editorBottomFillerHeightDp(
+                maxHeightDp = maxHeight.value,
+                screenHeightDp = LocalConfiguration.current.screenHeightDp.toFloat(),
+            ).dp
             val previewControlLink = remember { PreviewControlLink() }
             var previewControlUi by remember { mutableStateOf(previewControlsAwaitingReady()) }
             LaunchedEffect(effectiveDocument, previewGroupJson) {
@@ -1195,10 +1199,7 @@ internal fun GaugeEditorSurface(
             title = { Text("Reset to Baseline?") },
             text = {
                 DialogTextColumn {
-                    Text(
-                        "This placement returns to the Baseline's layout, channel binding " +
-                            "and appearance. Other placements keep their edits.",
-                    )
+                    Text(RESET_PLACEMENT_DIALOG_COPY)
                 }
             },
             confirmButton = {
@@ -1222,6 +1223,24 @@ internal const val RANGE_NEEDS_BOTH = "A range needs both a minimum and a maximu
 internal const val RANGE_MIN_NOT_NUMBER = "The minimum must be a number."
 internal const val RANGE_MAX_NOT_NUMBER = "The maximum must be a number."
 internal const val RANGE_BOTH_NOT_NUMBERS = "The minimum and maximum must be numbers."
+
+/** Reset dialog fact: placement-level reset, not the shared gauge document. */
+internal const val RESET_PLACEMENT_DIALOG_COPY =
+    "This placement returns to the Baseline's layout, channel binding and placement overrides. " +
+        "Shared gauge tuning edits stay."
+
+/** Shown if Reset is invoked on a placement that has no Baseline item. */
+internal const val RESET_PLACEMENT_UNAVAILABLE =
+    "This placement has no Baseline item to reset to."
+
+/**
+ * The scrolling list's trailing filler: sized from the larger of the current
+ * viewport and the stable screen height, so an open IME (which shrinks the
+ * dialog's max height) cannot shorten the list and clamp the scroll back from
+ * the Palette section to an earlier section.
+ */
+internal fun editorBottomFillerHeightDp(maxHeightDp: Float, screenHeightDp: Float): Float =
+    maxOf(maxHeightDp, screenHeightDp) * 0.75f
 
 /** Blank inputs need both fields; non-blank unparsable inputs get a numeric error. */
 internal fun rangeInputProblem(minText: String, maxText: String): String? {

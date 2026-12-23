@@ -45,7 +45,15 @@ object GroupEdits {
         val thresholds: Thresholds.Values,
         /** Per-boundary hysteresis; an absent key means the model's 1% default. */
         val jitter: Map<String, Double?>,
-        /** The fade this group's members share, when one is authored. */
+        /**
+         * The authored zone fade override in ms, or null when none is set.
+         * The model has no group-wide fade slot: writes store it on every
+         * member placement. On a group-list `Facts` this is read from the
+         * group's first member; on `Section.group` it is the edited
+         * placement's own override (so a mixed hand-authored group previews
+         * and edits the placement on screen). Null falls back to the gauge
+         * document's own fade.
+         */
         val fadeMs: Double?,
         val members: List<Member>,
         /** Alternate channel names accepted at bind time. */

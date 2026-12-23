@@ -111,19 +111,44 @@ class GaugeEditorGroupFixesTest {
     @Test
     fun `group cancel clears both message layers and the form requests an anchor`() {
         val editor = source("src/main/kotlin/dev/gyattodash/app/ui/GaugeEditor.kt")
-        assertTrue(editor.contains("fun dismissCreate()"))
-        assertTrue(editor.contains("clearCreateError()"))
-        assertTrue(editor.contains("if (message != null) onClearMessage()"))
-        assertTrue(editor.contains("onGroupLayoutChange()"))
-        val cancelCalls = Regex("""onClick = \{ dismissCreate\(\) \}""").findAll(editor).count()
+        val group = editor.substringAfter("internal fun GroupSection(").substringBefore("// -- state colours")
+        val form = group.substringAfter("val nameFocus = remember")
+        assertTrue(
+            "clearRefusal must clear the parent refusal only when one is shown",
+            Regex("""fun clearRefusal\(\) \{\s*if \(message != null\) onClearMessage\(\)\s*\}""")
+                .containsMatchIn(group),
+        )
+        assertTrue(
+            "clearCreateError must clear both local and parent errors",
+            Regex("""fun clearCreateError\(\) \{\s*localError = null\s*clearRefusal\(\)\s*\}""")
+                .containsMatchIn(group),
+        )
+        // Entering the form clears any stale refusal before showing the form.
+        assertTrue(
+            "Create button must clear a stale refusal before opening the form",
+            Regex("""onClick = \{\s*clearRefusal\(\)\s*creating = true\s*onGroupLayoutChange\(\)\s*\}""")
+                .containsMatchIn(form),
+        )
+        val cancelCalls = Regex("""onClick = \{ dismissCreate\(\) \}""").findAll(form).count()
         assertTrue("both Cancel buttons must dismiss the create form", cancelCalls >= 2)
-        // Entering the form also starts clean instead of re-showing a stale refusal.
-        val createButton = editor.substringAfter("Create a group around this gauge")
-        assertTrue(createButton.contains("clearRefusal()") || editor.contains("clearRefusal()"))
+        // Every form edit clears both error layers so a refusal cannot linger.
+        assertTrue(
+            Regex("""onValueChange = \{\s*name = it\s*clearCreateError\(\)\s*\}""").containsMatchIn(form),
+        )
+        assertTrue(
+            Regex("""onPick = \{\s*channel = it\.name\s*picking = false\s*clearCreateError\(\)\s*\}""")
+                .containsMatchIn(form),
+        )
+        assertTrue(Regex("""onError = \{ clearCreateError\(\) \}""").containsMatchIn(form))
+        assertTrue(
+            Regex("""onValueChange = \{\s*fade = it\s*clearCreateError\(\)\s*\}""").containsMatchIn(form),
+        )
+        val editClears = Regex("""clearCreateError\(\)""").findAll(form).count()
+        assertTrue("every group form edit must clear errors; found $editClears", editClears >= 8)
         // Creating clears the refusal and clears focus before writing.
-        val createBody = editor.substringAfter("fun create()")
-        assertTrue(createBody.substringBefore("fun ").contains("focusManager.clearFocus()"))
-        assertTrue(createBody.substringBefore("fun ").contains("clearCreateError()"))
+        val createBody = form.substringAfter("fun create()").substringBefore("Row(")
+        assertTrue(createBody.contains("focusManager.clearFocus()"))
+        assertTrue(createBody.contains("clearCreateError()"))
     }
 
     @Test
@@ -138,5 +163,57 @@ class GaugeEditorGroupFixesTest {
         assertTrue(surface.contains("stateColours = effectiveStateColours"))
         val screen = source("src/main/kotlin/dev/gyattodash/app/ui/DashboardScreen.kt")
         assertTrue(screen.contains("onClearMessage = { onEditorMessageChange(null) }"))
+    }
+
+    // -- B15/B17/B18/B19: reset gating, copy, filler and fork state -------------
+
+    @Test
+    fun `reset dialog copy names placement overrides and keeps shared gauge edits`() {
+        assertTrue(RESET_PLACEMENT_DIALOG_COPY.contains("placement overrides"))
+        assertTrue(RESET_PLACEMENT_DIALOG_COPY.contains("Shared gauge tuning edits stay"))
+        assertFalse(RESET_PLACEMENT_DIALOG_COPY.contains("appearance"))
+        val surface = source("src/main/kotlin/dev/gyattodash/app/ui/GaugeEditorSurface.kt")
+        assertTrue(surface.contains("Text(RESET_PLACEMENT_DIALOG_COPY)"))
+        val screen = source("src/main/kotlin/dev/gyattodash/app/ui/DashboardScreen.kt")
+        assertTrue(screen.contains("store.canResetInstance("))
+        assertTrue(screen.contains("canReset = placementCanReset"))
+        assertTrue(screen.contains("RESET_PLACEMENT_UNAVAILABLE"))
+        assertTrue(screen.contains("if (onResetGauge(sheetInstanceValue.pageId"))
+    }
+
+    @Test
+    fun `bottom filler height does not shrink when the IME opens`() {
+        assertEquals(600.0, editorBottomFillerHeightDp(800f, 800f).toDouble(), 0.0)
+        assertEquals(
+            "opening the IME (smaller visible maxHeight) must not shorten the filler",
+            editorBottomFillerHeightDp(800f, 800f).toDouble(),
+            editorBottomFillerHeightDp(320f, 800f).toDouble(),
+            0.0,
+        )
+        assertEquals(675.0, editorBottomFillerHeightDp(400f, 900f).toDouble(), 0.0)
+        val surface = source("src/main/kotlin/dev/gyattodash/app/ui/GaugeEditorSurface.kt")
+        assertTrue(surface.contains("editorBottomFillerHeightDp("))
+        assertTrue(surface.contains("LocalConfiguration.current.screenHeightDp"))
+    }
+
+    @Test
+    fun `forking keeps the open editor visit composed and moves selection to the copy`() {
+        val screen = source("src/main/kotlin/dev/gyattodash/app/ui/DashboardScreen.kt")
+        assertTrue(screen.contains("LastNonNull<PlacedInstance>()"))
+        assertTrue(screen.contains("LastNonNull<GaugeInfo>()"))
+        assertTrue(screen.contains("retainedInstance.retain(sheetInstance)"))
+        assertTrue(screen.contains("retainedGauge.retain(sheetGauge)"))
+        assertTrue(
+            screen.contains("if (editorOpen && sheetInstanceValue != null && sheetGaugeValue != null)"),
+        )
+        assertTrue(screen.contains("onRunGaugeEditorWrite(sheetGaugeValue.id)"))
+        assertFalse("no interactive callback may fork in its own action", screen.contains("onEditableGaugeId"))
+        // LastNonNull keeps the last value through a transient null frame.
+        val retained = LastNonNull<String>()
+        assertNull(retained.retain(null))
+        assertEquals("one", retained.retain("one"))
+        assertEquals("one", retained.retain(null))
+        assertEquals("two", retained.retain("two"))
+        assertEquals("two", retained.retain(null))
     }
 }
