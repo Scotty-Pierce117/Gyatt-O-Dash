@@ -1880,7 +1880,10 @@ internal class DashboardState(
      * still announces it. The editor's current visit (mode, scroll, drafts)
      * stays open across the fork's placement-ref swap.
      */
-    fun runGaugeEditorWrite(gaugeId: String, edit: (String) -> Boolean): Boolean =
+    fun runGaugeEditorWrite(
+        gaugeId: String,
+        edit: (String) -> Boolean,
+    ): GaugeEditorWriteOutcome =
         recordEditAction {
             editorMessage = null
             val result = runGaugeEditorWriteToDashboard(
@@ -1892,7 +1895,7 @@ internal class DashboardState(
             if (result.refusal != null) {
                 editorMessage = result.refusal
                 refreshSession()
-                return@recordEditAction false
+                return@recordEditAction GaugeEditorWriteOutcome.REFUSED
             }
             val effective = result.gaugeId ?: gaugeId
             if (result.forked) {
@@ -1913,7 +1916,7 @@ internal class DashboardState(
                     pushGauges = !result.applied,
                 )
             }
-            result.applied
+            result.outcome
         }
 
     /**
@@ -1953,17 +1956,17 @@ internal class DashboardState(
         val existing = pending.patch(pageId, gaugeRef) ?: InstanceOverride()
         pending = pending.with(pageId, gaugeRef, transform(existing))
         if (!persist) return true
-        val before = store.editSessionState(entry.id)
-        var changed = false
+        var accepted = false
         recordEditAction {
             val written = store.patchDash(entry.id, pending.normalized(mode, snap).toJson())
             pending = Overrides.EMPTY
-            val after = store.editSessionState(entry.id)
-            changed = before != null && after != null && after != before
-            if (written != null) dashJson = written
+            if (written != null) {
+                accepted = true
+                dashJson = written
+            }
             refreshSession()
         }
-        return changed
+        return accepted
     }
 
     fun enterEdit() {
@@ -2432,11 +2435,13 @@ internal class DashboardState(
             editorMessage = refused
             refreshSession()
             if (refused != null) return@recordEditAction false
-            val changed = before != null && after != null && after != before
-            if (!changed) return@recordEditAction false
-            val text = written ?: return@recordEditAction false
-            gaugeVersion += 1
-            pushGaugeDocument(text)
+            if (before != null && after != null && after != before) {
+                val text = written
+                if (text != null) {
+                    gaugeVersion += 1
+                    pushGaugeDocument(text)
+                }
+            }
             true
         }
     }
@@ -3147,7 +3152,10 @@ private fun DashboardEditorHost(
     authoredUnits: String?,
     onSessionUpdate: (DashboardSession.() -> DashboardSession) -> Unit,
     onEditorMessageChange: (String?) -> Unit,
-    onRunGaugeEditorWrite: (gaugeId: String, edit: (String) -> Boolean) -> Boolean,
+    onRunGaugeEditorWrite: (
+        gaugeId: String,
+        edit: (String) -> Boolean,
+    ) -> GaugeEditorWriteOutcome,
     onPatchMotion: (pageId: String, gaugeId: String, presetId: String) -> Boolean,
     onPatchChannel: (pageId: String, gaugeId: String, channelName: String) -> Boolean,
     onApplyGauge: (gaugeId: String, min: Double, max: Double, units: String?) -> Boolean,
@@ -3381,10 +3389,12 @@ private fun DashboardEditorHost(
                         ),
                     )
                 } else {
-                    val applied = onRunGaugeEditorWrite(sheetGaugeValue.id) { gaugeId ->
+                    val outcome = onRunGaugeEditorWrite(sheetGaugeValue.id) { gaugeId ->
                         onPatchChannel(sheetInstanceValue.pageId, gaugeId, target.name)
                     }
-                    if (applied) onSessionUpdate { copy(pickerOpen = false) }
+                    if (channelPickerClosesOn(outcome)) {
+                        onSessionUpdate { copy(pickerOpen = false) }
+                    }
                 }
             },
         )

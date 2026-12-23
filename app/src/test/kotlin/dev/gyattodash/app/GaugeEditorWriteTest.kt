@@ -71,6 +71,7 @@ class GaugeEditorWriteTest {
         )
         assertTrue(result.applied)
         assertTrue(result.forked)
+        assertEquals(GaugeEditorWriteOutcome.APPLIED, result.outcome)
         val forkId = result.gaugeId!!
         assertNotEquals(factoryId, forkId)
         assertFalse(store.isFactoryGauge(forkId))
@@ -105,6 +106,7 @@ class GaugeEditorWriteTest {
         assertEquals(serialBefore + 1, store.editSessionState(entry.id)!!.serial)
         assertTrue(result.applied)
         assertFalse(result.forked)
+        assertEquals(GaugeEditorWriteOutcome.APPLIED, result.outcome)
         assertEquals("fixture-tach", result.gaugeId)
         assertEquals("kN", store.gaugeFacts(entry.id, "fixture-tach")?.units)
     }
@@ -124,6 +126,7 @@ class GaugeEditorWriteTest {
         assertFalse(result.applied)
         assertFalse(edited)
         assertNotNull(result.refusal)
+        assertEquals(GaugeEditorWriteOutcome.REFUSED, result.outcome)
         assertTrue(result.refusal!!.contains("edit surface", ignoreCase = true))
     }
 
@@ -251,6 +254,7 @@ class GaugeEditorWriteTest {
         }
 
         assertNoFork(fixture, result, attemptedTarget!!)
+        assertEquals(GaugeEditorWriteOutcome.UNCHANGED, result.outcome)
     }
 
     @Test
@@ -274,5 +278,37 @@ class GaugeEditorWriteTest {
         }
 
         assertNoFork(fixture, result, attemptedTarget!!)
+        assertEquals(GaugeEditorWriteOutcome.UNCHANGED, result.outcome)
+    }
+
+    @Test
+    fun `same channel pick reports unchanged and still closes the picker`() {
+        val store = LibraryStore(tmp.newFolder("same-channel-pick"))
+        assertTrue(store.importText(fixtureText()) is ImportResult.Ok)
+        val entry = store.entries().single()
+        assertNotNull(store.openEditSession(entry.id))
+        val sameChannelPatch =
+            """{"pages":{"page-main":{"fixture-tach":{"channel":"RPMValue"}}}}"""
+        // Set the placement override to the gauge's current channel once;
+        // picking that same channel again leaves the session unchanged.
+        assertTrue(store.patchDash(entry.id, sameChannelPatch) != null)
+        val serialBefore = store.editSessionState(entry.id)!!.serial
+
+        val result = runGaugeEditorWriteToDashboard(
+            store,
+            entry.id,
+            "fixture-tach",
+        ) { target ->
+            assertEquals("fixture-tach", target)
+            store.patchDash(entry.id, sameChannelPatch) != null
+        }
+
+        assertFalse(result.applied)
+        assertFalse(result.forked)
+        assertEquals(GaugeEditorWriteOutcome.UNCHANGED, result.outcome)
+        assertEquals(serialBefore, store.editSessionState(entry.id)!!.serial)
+        assertTrue(channelPickerClosesOn(result.outcome))
+        assertTrue(channelPickerClosesOn(GaugeEditorWriteOutcome.APPLIED))
+        assertFalse(channelPickerClosesOn(GaugeEditorWriteOutcome.REFUSED))
     }
 }
