@@ -2094,8 +2094,19 @@ class DocumentStore(private val root: File) {
         pageId: String,
         gaugeRef: String,
         groupId: String,
-    ): GroupEdits.Outcome = writeDash(id) { dash ->
-        GroupEdits.join(dash, pageId, gaugeRef, groupId)
+    ): GroupEdits.Outcome {
+        val gauge = try {
+            gaugeDocument(id, gaugeRef)
+        } catch (e: DocumentException) {
+            return GroupEdits.Outcome.Refused(
+                e.message ?: "This dashboard's gauge document could not be read.",
+            )
+        } ?: return GroupEdits.Outcome.Refused(
+            "This gauge's document is missing, so it has no channel to join with.",
+        )
+        return writeDash(id) { dash ->
+            GroupEdits.join(dash, pageId, gaugeRef, groupId, gauge)
+        }
     }
 
     /** Leaves the placement's group; an empty group is deleted. */
@@ -2122,7 +2133,10 @@ class DocumentStore(private val root: File) {
         )
     }
 
-    /** One state colour on a member placement (`state_style`). One dash write. */
+    /**
+     * One state colour on a placement (`state_style`). The editor only writes
+     * this for a group member; leaving a group clears the member look again.
+     */
     fun setMemberStateColour(
         id: String,
         pageId: String,

@@ -3302,6 +3302,7 @@ private fun DashboardEditorHost(
                     onSessionUpdate { copy(editorOpen = false) }
                 },
                 backHandlerEnabled = !pickerOpen,
+                onClearMessage = { onEditorMessageChange(null) },
             )
         }
     }

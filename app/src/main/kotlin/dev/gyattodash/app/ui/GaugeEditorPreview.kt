@@ -51,7 +51,11 @@ internal object GaugeEditorPreview {
         if (workingDocumentJson == null) return null
         val channel = channelOverride?.trim()?.takeIf { it.isNotEmpty() }
         val preset = motionPresetOverride?.trim()?.takeIf { it.isNotEmpty() }
-        if (channel == null && preset == null && group == null && stateColours.isEmpty()) {
+        // Per-placement state colours are a group-member layer: a standalone
+        // placement always uses the gauge's base palette, so ignore any stale
+        // colours when there is no group.
+        val memberColours = if (group != null) stateColours else emptyMap()
+        if (channel == null && preset == null && group == null && memberColours.isEmpty()) {
             return GaugeEditorEffectiveDocument(workingDocumentJson, null)
         }
         val parsed = runCatching {
@@ -71,14 +75,17 @@ internal object GaugeEditorPreview {
             )
         }
         if (group != null) {
+            val gaugeFadeMs = GaugeEdits.facts(display).zoneFadeMs
             display = GaugeEdits.withThresholds(
                 display,
                 thresholds = group.thresholds,
                 jitter = null,
-                fadeMs = group.fadeMs,
+                // The group's fade is authored per member placement; when it
+                // is unset the member falls back to the gauge's own fade.
+                fadeMs = group.fadeMs ?: gaugeFadeMs,
             )
         }
-        for ((token, colour) in stateColours) {
+        for ((token, colour) in memberColours) {
             display = GaugeEdits.withStateColour(display, token, colour)
         }
         val gaugeId = GaugeFiles.id(display)
