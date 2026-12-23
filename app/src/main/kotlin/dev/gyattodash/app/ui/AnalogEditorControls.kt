@@ -509,7 +509,8 @@ internal fun CollapsibleSubGroup(
 ) {
     val visitState = LocalAnalogCollapsibleState.current
     val key = stateKey ?: "${currentCompositeKeyHash}/$title"
-    var expanded by rememberSaveable(key) {
+    val slot = visitState?.slotIdentity(key)
+    var expanded by rememberSaveable(key, slot) {
         mutableStateOf(visitState?.expanded(key, initialExpanded) ?: initialExpanded)
     }
     var lastExpandWhen by remember(key) { mutableStateOf(expandWhen) }

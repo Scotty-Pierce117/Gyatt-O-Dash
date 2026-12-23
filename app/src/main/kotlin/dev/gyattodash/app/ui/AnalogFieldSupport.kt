@@ -63,6 +63,18 @@ internal fun colourHintTitle(label: String): String {
 internal fun analogGroupStateKey(section: String, group: String): String = "$section/$group"
 
 /**
+ * Identity of a subgroup's composed expansion slot for `rememberSaveable`.
+ * Unchanged across factory forks, mode/section switches and configuration
+ * restores; changes when saved expansion is cleared for a gauge switch so an
+ * already-composed subgroup reinitializes from the new visit's default instead
+ * of keeping the previous gauge's boolean.
+ */
+internal data class AnalogCollapsibleSlotIdentity(
+    val key: String,
+    val generation: Int,
+)
+
+/**
  * Collapsible subgroup expansion for one gauge-editor visit. The holder is
  * remembered by the editor surface, so it survives mode/section switches but is
  * discarded when the editor closes (no cross-gauge or cross-visit leak).
@@ -73,6 +85,11 @@ internal class AnalogCollapsibleState {
     private val saved = mutableMapOf<String, Boolean>()
     private var visitGaugeId: String? = null
     private var factoryVisit: Boolean = false
+    private var clearGeneration: Int = 0
+
+    /** The composed slot token a subgroup keys its `rememberSaveable` state on. */
+    fun slotIdentity(key: String): AnalogCollapsibleSlotIdentity =
+        AnalogCollapsibleSlotIdentity(key, clearGeneration)
 
     /**
      * Tracks the visit's gauge identity. A factory gauge's first edit forks it
@@ -83,7 +100,7 @@ internal class AnalogCollapsibleState {
         val previous = visitGaugeId
         if (previous != null && previous != gaugeId) {
             val forkedFromFactory = factoryVisit && !factoryReadOnly
-            if (!forkedFromFactory) saved.clear()
+            if (!forkedFromFactory) clear()
         }
         visitGaugeId = gaugeId
         factoryVisit = factoryReadOnly
@@ -97,6 +114,7 @@ internal class AnalogCollapsibleState {
 
     fun clear() {
         saved.clear()
+        clearGeneration += 1
     }
 }
 
