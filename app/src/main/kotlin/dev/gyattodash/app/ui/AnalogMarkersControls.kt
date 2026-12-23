@@ -60,6 +60,7 @@ internal fun MarkersControls(
             filled = true,
             enabled = enabled && markers.size < AnalogEdits.MAX_MARKERS,
             onClick = {
+                onInvalid(null)
                 onEdit(
                     AnalogEditorActions.addMarker(
                         AnalogEditorActions.defaultMarker(min, max),
@@ -111,10 +112,13 @@ private fun MarkerRow(
             AnalogButton(
                 label = "Remove",
                 enabled = enabled,
-                onClick = { onEdit(AnalogEditorActions.removeMarker(index)) },
+                onClick = {
+                    onInvalid(null)
+                    onEdit(AnalogEditorActions.removeMarker(index))
+                },
             )
         }
-        if (inputs.isNotEmpty()) {
+        if (inputs.isNotEmpty() || marker.input != null) {
             AnalogChoiceField(
                 label = "Marker source",
                 options = listOf("Fixed value" to "value", "Input" to "input"),
@@ -162,6 +166,7 @@ private fun MarkerRow(
                 external = AnalogEditorActions.markerFixedValue(marker, min, max),
                 supportingText = "Channel units",
                 enabled = enabled,
+                allowNegative = true,
                 onInvalid = onInvalid,
                 onEdit = onEdit,
                 request = { update(marker.copy(value = it)) },

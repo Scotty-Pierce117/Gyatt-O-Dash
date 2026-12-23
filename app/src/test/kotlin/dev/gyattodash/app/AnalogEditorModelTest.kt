@@ -411,6 +411,124 @@ class AnalogEditorModelTest {
     }
 
     @Test
+    fun `breakpoint field edits carry local candidate validation and revert refused drafts`() {
+        val custom = AnalogEdits.Scale(
+            type = "custom",
+            breakpoints = listOf(
+                AnalogEdits.ScaleBreakpoint(0.0, 0.0),
+                AnalogEdits.ScaleBreakpoint(100.0, 1.0),
+            ),
+        )
+        val nonMonotonic = AnalogEditorActions.updateBreakpoint(
+            1,
+            AnalogEdits.ScaleBreakpoint(-1.0, 1.0),
+            custom,
+        )
+        assertEquals(
+            "data.scale.breakpoints[1].value must be strictly greater than the previous breakpoint.",
+            nonMonotonic.localProblem,
+        )
+        val spanEnd = AnalogEditorActions.updateBreakpoint(
+            1,
+            AnalogEdits.ScaleBreakpoint(100.0, 0.5),
+            custom,
+        )
+        assertEquals(
+            "data.scale.breakpoints[1].pct must be 1 to span the scale end.",
+            spanEnd.localProblem,
+        )
+        val pctOutOfRange = AnalogEditorActions.updateBreakpoint(
+            1,
+            AnalogEdits.ScaleBreakpoint(100.0, 1.5),
+            custom,
+        )
+        assertEquals(
+            "data.scale.breakpoints[1].pct must be within 0..1.",
+            pctOutOfRange.localProblem,
+        )
+        val nonFinite = AnalogEditorActions.updateBreakpoint(
+            1,
+            AnalogEdits.ScaleBreakpoint(Double.NaN, 1.0),
+            custom,
+        )
+        assertEquals(
+            "data.scale.breakpoints[1].value must be a finite number.",
+            nonFinite.localProblem,
+        )
+        assertNull(
+            "a negative first breakpoint value is valid",
+            AnalogEditorActions.updateBreakpoint(
+                0,
+                AnalogEdits.ScaleBreakpoint(-5.0, 0.0),
+                custom,
+            ).localProblem,
+        )
+
+        var error: String? = null
+        var draft = "-1"
+        var edited = false
+        settleAnalogRequest(
+            request = nonMonotonic,
+            externalText = "100",
+            onInvalid = { error = it },
+            onDraft = { draft = it },
+            onEdit = { edited = true },
+        )
+        assertEquals(nonMonotonic.localProblem, error)
+        assertEquals("the refused draft reverts to the canonical external value", "100", draft)
+        assertFalse("a locally refused breakpoint edit must not reach the store", edited)
+
+        // Required-field blank/invalid drafts use the same revert contract.
+        assertEquals("100", revertedInvalidNumberText("", "100", required = true))
+        assertEquals("100", revertedInvalidNumberText("abc", "100", required = true))
+        assertNull(revertedInvalidNumberText("100", "100", required = true))
+    }
+
+    @Test
+    fun `negative marker and breakpoint values are accepted through sign-toggle drafts`() {
+        val toggled = EditTransform.toggleSign("25,5")
+        assertEquals("-25,5", toggled)
+        val parsed = parseOptionalNumberDraft(toggled)
+        assertTrue(parsed is AnalogDraftParse.Ok)
+        val value = (parsed as AnalogDraftParse.Ok).value!!
+        assertEquals(-25.5, value, 0.0)
+
+        val markerDoc = written(
+            gauge(),
+            AnalogEditorActions.addMarker(AnalogEdits.Marker(value = value)),
+        )
+        assertEquals(-25.5, AnalogEdits.facts(markerDoc).markers.single().value!!, 0.0)
+
+        val custom = AnalogEdits.Scale(
+            type = "custom",
+            breakpoints = listOf(
+                AnalogEdits.ScaleBreakpoint(-100.0, 0.0),
+                AnalogEdits.ScaleBreakpoint(100.0, 1.0),
+            ),
+        )
+        val customDoc = written(gauge(), AnalogEditorActions.scale(custom))
+        val updatedDoc = written(
+            customDoc,
+            AnalogEditorActions.updateBreakpoint(
+                0,
+                AnalogEdits.ScaleBreakpoint(value, 0.0),
+                custom,
+            ),
+        )
+        assertEquals(-25.5, AnalogEdits.facts(updatedDoc).scale.breakpoints.first().value, 0.0)
+    }
+
+    @Test
+    fun `start angle 360 is refused with the exclusive bound message`() {
+        val request = AnalogEditorActions.dial(AnalogEdits.Dial(startDeg = 360.0))
+        assertEquals(
+            "style.dial.start_deg must be within 0..<360.",
+            request.localProblem,
+        )
+        assertNull(AnalogEditorActions.dial(AnalogEdits.Dial(startDeg = 359.9)).localProblem)
+    }
+
+    @Test
     fun `range track and ticks requests write every locked field and validate bounds`() {
         val range = AnalogEdits.RangeStyle(
             readout = "clamp",

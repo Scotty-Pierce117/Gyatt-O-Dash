@@ -796,7 +796,7 @@ object AnalogEdits {
         dial.startDeg?.let { start ->
             if (!start.isFinite()) return "style.dial.start_deg must be a finite number."
             if (start < 0.0 || start >= 360.0) {
-                return "style.dial.start_deg must be within 0..360."
+                return "style.dial.start_deg must be within 0..<360."
             }
         }
         rangeProblem(dial.sweepDeg, "style.dial.sweep_deg", 30.0, 360.0)?.let { return it }

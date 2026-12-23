@@ -196,19 +196,39 @@ internal object AnalogEditorActions {
         edit = { AnalogEdits.addBreakpoint(it, point) },
     )
 
-    fun updateBreakpoint(index: Int, point: AnalogEdits.ScaleBreakpoint) = AnalogEditRequest(
-        problem = { gauge ->
-            val scale = AnalogEdits.facts(gauge).scale
-            val points = scale.breakpoints.toMutableList()
-            if (index in points.indices) {
-                points[index] = point
-                AnalogEdits.scaleProblem(gauge, scale.copy(breakpoints = points))
+    /**
+     * Updates one breakpoint. When [current] is supplied, the candidate list is
+     * validated locally too, so an invalid monotonic/pct/endpoint edit is refused
+     * at settle time and the field draft reverts instead of lingering.
+     */
+    fun updateBreakpoint(
+        index: Int,
+        point: AnalogEdits.ScaleBreakpoint,
+        current: AnalogEdits.Scale? = null,
+    ): AnalogEditRequest {
+        val localProblem = current?.let { scale ->
+            if (index in scale.breakpoints.indices) {
+                val points = scale.breakpoints.toMutableList().also { it[index] = point }
+                AnalogEdits.scaleFieldsProblem(scale.copy(breakpoints = points))
             } else {
                 null
             }
-        },
-        edit = { AnalogEdits.updateBreakpoint(it, index, point) },
-    )
+        }
+        return AnalogEditRequest(
+            problem = { gauge ->
+                val scale = AnalogEdits.facts(gauge).scale
+                val points = scale.breakpoints.toMutableList()
+                if (index in points.indices) {
+                    points[index] = point
+                    AnalogEdits.scaleProblem(gauge, scale.copy(breakpoints = points))
+                } else {
+                    null
+                }
+            },
+            edit = { AnalogEdits.updateBreakpoint(it, index, point) },
+            localProblem = localProblem,
+        )
+    }
 
     fun removeBreakpoint(index: Int) = AnalogEditRequest(
         problem = { gauge ->

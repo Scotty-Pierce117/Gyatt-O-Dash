@@ -141,6 +141,7 @@ internal fun NeedleAndIndicatorSection(
                 label = "Add tail",
                 enabled = enabled,
                 onClick = {
+                    onInvalid(null)
                     onEdit(
                         AnalogEditorActions.needle(
                             needle.copy(tail = AnalogEditorActions.DEFAULT_NEEDLE_TAIL),
@@ -188,7 +189,10 @@ internal fun NeedleAndIndicatorSection(
             AnalogButton(
                 label = "Remove tail",
                 enabled = enabled,
-                onClick = { onEdit(AnalogEditorActions.needle(needle.copy(tail = null))) },
+                onClick = {
+                    onInvalid(null)
+                    onEdit(AnalogEditorActions.needle(needle.copy(tail = null)))
+                },
             )
         }
     }

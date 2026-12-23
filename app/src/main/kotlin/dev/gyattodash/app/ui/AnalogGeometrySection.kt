@@ -66,7 +66,7 @@ internal fun GeometrySection(
         stateKey = "$gaugeId/geometry/start_deg",
         label = "Start angle",
         external = dial.startDeg,
-        supportingText = "0–360°",
+        supportingText = "0 to less than 360°",
         enabled = enabled,
         onInvalid = { localError = it },
         onEdit = onEdit,

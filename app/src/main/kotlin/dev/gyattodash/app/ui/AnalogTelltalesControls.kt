@@ -84,7 +84,10 @@ private fun TelltaleStyleBlock(
         AnalogButton(
             label = "Add $side style",
             enabled = enabled,
-            onClick = { onEdit(onSpec(AnalogEdits.Telltale())) },
+            onClick = {
+                onInvalid(null)
+                onEdit(onSpec(AnalogEdits.Telltale()))
+            },
         )
         return
     }
@@ -148,7 +151,10 @@ private fun TelltaleStyleBlock(
         AnalogButton(
             label = "Remove $side style",
             enabled = enabled,
-            onClick = { onEdit(onSpec(null)) },
+            onClick = {
+                onInvalid(null)
+                onEdit(onSpec(null))
+            },
         )
     }
 }

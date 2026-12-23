@@ -38,6 +38,10 @@ internal fun ScaleAndTicksSection(
     var localError by rememberSaveable(gaugeId) { mutableStateOf<String?>(null) }
     val enabled = !writesPaused
     val onInvalid: (String?) -> Unit = { localError = it }
+    val submit: (AnalogEditRequest) -> Unit = { request ->
+        localError = null
+        onEdit(request)
+    }
 
     CaptionWithInfo(
         text = "Scale mapping, range handling, track and ticks.",
@@ -59,7 +63,7 @@ internal fun ScaleAndTicksSection(
             "Custom uses the breakpoint list below and switching away from Custom " +
             "clears it.",
         onSelect = { type ->
-            onEdit(
+            submit(
                 AnalogEditorActions.scale(
                     AnalogEditorActions.scaleForType(scale, type, facts.min, facts.max),
                 ),
@@ -72,7 +76,7 @@ internal fun ScaleAndTicksSection(
             scale = scale,
             enabled = enabled,
             onInvalid = onInvalid,
-            onEdit = onEdit,
+            onEdit = submit,
         )
     }
 
@@ -81,14 +85,14 @@ internal fun ScaleAndTicksSection(
         range = analog.range,
         enabled = enabled,
         onInvalid = onInvalid,
-        onEdit = onEdit,
+        onEdit = submit,
     )
     TrackControls(
         gaugeId = gaugeId,
         track = analog.track,
         enabled = enabled,
         onInvalid = onInvalid,
-        onEdit = onEdit,
+        onEdit = submit,
     )
     AnalogColourControl(
         label = "Trim colour",
@@ -96,7 +100,7 @@ internal fun ScaleAndTicksSection(
         enabled = enabled,
         dialogTitle = "Trim colour",
         validate = { value -> AnalogEdits.paletteColourProblem("trim", value) },
-        onColour = { onEdit(AnalogEditorActions.palette("trim", it)) },
+        onColour = { submit(AnalogEditorActions.palette("trim", it)) },
         detail = "Default tick and structural trim colour; blank restores the palette default.",
     )
 
@@ -108,14 +112,14 @@ internal fun ScaleAndTicksSection(
         options = enumOptions(AnalogEdits.TICK_SHAPES),
         selected = ticks.shape,
         enabled = enabled,
-        onSelect = { onEdit(AnalogEditorActions.ticks(ticks.copy(shape = it))) },
+        onSelect = { submit(AnalogEditorActions.ticks(ticks.copy(shape = it))) },
     )
     AnalogChoiceField(
         label = "Tick placement",
         options = enumOptions(AnalogEdits.TICK_PLACEMENTS),
         selected = ticks.placement,
         enabled = enabled,
-        onSelect = { onEdit(AnalogEditorActions.ticks(ticks.copy(placement = it))) },
+        onSelect = { submit(AnalogEditorActions.ticks(ticks.copy(placement = it))) },
     )
     AnalogNumberField(
         stateKey = "$gaugeId/ticks/radius",
@@ -124,7 +128,7 @@ internal fun ScaleAndTicksSection(
         supportingText = "0 to 1.5; share of face radius; blank default",
         enabled = enabled,
         onInvalid = onInvalid,
-        onEdit = onEdit,
+        onEdit = submit,
         request = { AnalogEditorActions.ticks(ticks.copy(radius = it)) },
     )
     AnalogToggleField(
@@ -133,27 +137,27 @@ internal fun ScaleAndTicksSection(
         enabled = enabled,
         detail = "Colour each tick by the threshold state band it marks; normal " +
             "keeps the class colour.",
-        onSelect = { onEdit(AnalogEditorActions.ticks(ticks.copy(zoneColours = it))) },
+        onSelect = { submit(AnalogEditorActions.ticks(ticks.copy(zoneColours = it))) },
     )
     AnalogToggleField(
         label = "Skip small ticks",
         selected = ticks.skipSmall,
         enabled = enabled,
-        onSelect = { onEdit(AnalogEditorActions.ticks(ticks.copy(skipSmall = it))) },
+        onSelect = { submit(AnalogEditorActions.ticks(ticks.copy(skipSmall = it))) },
     )
     TicksCountAndStepControls(
         gaugeId = gaugeId,
         ticks = ticks,
         enabled = enabled,
         onInvalid = onInvalid,
-        onEdit = onEdit,
+        onEdit = submit,
     )
     TicksSizeAndColourControls(
         gaugeId = gaugeId,
         ticks = ticks,
         enabled = enabled,
         onInvalid = onInvalid,
-        onEdit = onEdit,
+        onEdit = submit,
     )
 
     EditorMessage(text = localError ?: message)
@@ -199,6 +203,7 @@ private fun ScaleBreakpointRows(
                             label = "Remove",
                             enabled = enabled,
                             onClick = {
+                                onInvalid(null)
                                 onEdit(AnalogEditorActions.removeBreakpoint(index))
                             },
                         )
@@ -209,10 +214,11 @@ private fun ScaleBreakpointRows(
                     label = "Value",
                     external = point.value,
                     enabled = enabled,
+                    allowNegative = true,
                     onInvalid = onInvalid,
                     onEdit = onEdit,
                     request = {
-                        AnalogEditorActions.updateBreakpoint(index, point.copy(value = it))
+                        AnalogEditorActions.updateBreakpoint(index, point.copy(value = it), scale)
                     },
                 )
                 AnalogRequiredNumberField(
@@ -224,7 +230,7 @@ private fun ScaleBreakpointRows(
                     onInvalid = onInvalid,
                     onEdit = onEdit,
                     request = {
-                        AnalogEditorActions.updateBreakpoint(index, point.copy(pct = it))
+                        AnalogEditorActions.updateBreakpoint(index, point.copy(pct = it), scale)
                     },
                 )
                 HorizontalDivider()
@@ -236,6 +242,7 @@ private fun ScaleBreakpointRows(
             enabled = enabled && nextPoints != null,
             onClick = {
                 val next = nextPoints ?: return@AnalogButton
+                onInvalid(null)
                 onEdit(AnalogEditorActions.scale(scale.copy(breakpoints = next)))
             },
         )
