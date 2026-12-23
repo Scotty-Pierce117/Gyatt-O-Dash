@@ -1064,7 +1064,11 @@ async function verifyPreviewGroupOverrides() {
 }
 
 function hostFor(hosts, gaugeId) {
-  const matches = hosts.filter((host) => host.gauge?.id === gaugeId);
+  let matches = hosts.filter((host) => host.gauge?.id === gaugeId);
+  if (matches.length === 0) {
+    const key = String(gaugeId ?? '').trim();
+    matches = hosts.filter((host) => String(host.gauge?.id ?? '').trim() === key);
+  }
   if (matches.length === 0) throw new Error(`no host built for gauge ${gaugeId}`);
   return matches[matches.length - 1];
 }
@@ -2535,6 +2539,234 @@ async function verifyStandaloneStateStyle(bundle) {
   }
 
   return { gauge: GROUP_MEMBER, baseWarn, memberWarn: '#ff00ff' };
+}
+
+// --- malformed/legacy group documents (normalized membership) ---------------
+
+/**
+ * Legacy/malformed dash groups must not take the dashboard down: member arrays
+ * with `null`/primitive entries are sanitized to a safe shape, malformed
+ * groups are dropped, and normalized ids (trimmed strings, numeric coercion —
+ * the decoder's `Thresholds.text` rule) make the host's `state_style`
+ * membership and the engine's exact `===` group lookup agree end-to-end,
+ * including the group's threshold zones (not only the member look).
+ */
+async function verifyGroupSanitization(bundle) {
+  const base = JSON.parse(JSON.stringify(bundle));
+  const page = base.dash?.pages?.[0];
+  const item = page?.items?.find((entry) => entry.gauge_ref === GROUP_MEMBER);
+  const gauge = (base.gauges ?? []).find((entry) => entry.id === GROUP_MEMBER);
+  if (!page || !item || !gauge) {
+    throw new Error(`fixture has no placed ${GROUP_MEMBER} for the group sanitize pin`);
+  }
+
+  gauge.style = {
+    ...(gauge.style ?? {}),
+    palette: { ...(gauge.style?.palette ?? {}), warn: '#111111' },
+  };
+  gauge.data.warn = 50;
+  item.state_style = {
+    warn: { style: { palette: { warn: '#ff00ff' } } },
+    crit: { style: { palette: { crit: '#00ffff' } } },
+  };
+
+  const groupId = 'coolant-sanitize';
+  const validMember = { page_id: page.id, gauge_ref: GROUP_MEMBER };
+  const makeGroup = (overrides = {}) => ({
+    id: groupId,
+    channel: GROUP_CHANNEL,
+    range: { min: 0, max: 280 },
+    low_crit: 32,
+    low_warn: 150,
+    warn: 230,
+    crit: 250,
+    jitter: { low_warn: 2, warn: 1.5, crit: 1 },
+    members: [validMember],
+    ...overrides,
+  });
+  item.group = groupId;
+
+  const realAt = (options, value) => {
+    const real = new GaugeCore.GaugeHost({
+      canvas: makeCanvas(),
+      gauge: options.gauge,
+      dashboardDefaults: options.dashboardDefaults,
+      instance: options.instance,
+      groups: options.groups,
+      pageId: options.pageId,
+      valueProvider: null,
+      inputValueProvider: null,
+      channelSource: { getValue: (name) => (name === GROUP_CHANNEL ? value : undefined) },
+      createSandboxRunner,
+      createStaticCanvas: (w, h) => {
+        const c = makeCanvas();
+        c.width = w;
+        c.height = h;
+        return c;
+      },
+    });
+    real.resize(240, 120, 1);
+    real.render(1000);
+    const outcome = {
+      group: real.groupBinding?.id ?? null,
+      zone: real.zoneLevel,
+      paletteWarn: real.resolvedStyle?.palette?.warn,
+    };
+    real.dispose?.();
+    return outcome;
+  };
+
+  // 1. Malformed member entries never crash the build; other gauges still
+  // get their hosts, and only valid member objects survive sanitization.
+  for (const [label, members, expectMember] of [
+    ['null member', [null], false],
+    ['string member', ['x'], false],
+    [
+      'mixed malformed + valid members',
+      [null, 'x', 7, [], null, { page_id: '   ', gauge_ref: GROUP_MEMBER }, validMember],
+      true,
+    ],
+  ]) {
+    const doc = JSON.parse(JSON.stringify(base));
+    doc.dash.groups = [makeGroup({ members })];
+    const before = JSON.stringify(doc.dash);
+    const harness = await loadHost(doc);
+    if (JSON.stringify(doc.dash) !== before) {
+      throw new Error(`${label}: host.js mutated the dash document`);
+    }
+    if (harness.hosts.length === 0) {
+      throw new Error(`${label}: malformed group members left no GaugeHost built`);
+    }
+    const memberHost = hostFor(harness.hosts, GROUP_MEMBER);
+    hostFor(harness.hosts, GROUP_NON_MEMBER);
+    const options = memberHost.options;
+    const expectedMembers = expectMember ? [validMember] : [];
+    if (JSON.stringify(options.groups?.[0]?.members) !== JSON.stringify(expectedMembers)) {
+      throw new Error(`${label}: sanitized members were ` +
+        `${JSON.stringify(options.groups?.[0]?.members)}, expected ${JSON.stringify(expectedMembers)}`);
+    }
+    const result = realAt(options, 10);
+    if (expectMember) {
+      if (!options.instance?.state_style) {
+        throw new Error(`${label}: agreed member lost state_style`);
+      }
+      if (result.group !== groupId || result.zone !== 'low_crit') {
+        throw new Error(`${label}: engine did not bind the group thresholds ` +
+          `(group ${result.group}, zone ${result.zone})`);
+      }
+    } else {
+      if (options.instance && Object.prototype.hasOwnProperty.call(options.instance, 'state_style')) {
+        throw new Error(`${label}: malformed-only membership kept state_style`);
+      }
+      if (result.group !== null || result.zone !== 'normal') {
+        throw new Error(`${label}: malformed-only membership bound a group ` +
+          `(group ${result.group}, zone ${result.zone})`);
+      }
+    }
+  }
+
+  // 2. Malformed group objects are dropped; the valid group survives unchanged
+  // (valid groups keep their exact shape) and the other gauges still build.
+  {
+    const valid = makeGroup();
+    const doc = JSON.parse(JSON.stringify(base));
+    doc.dash.groups = [null, 42, 'x', [], { id: 'broken', members: 'nope' }, 0, valid];
+    const harness = await loadHost(doc);
+    hostFor(harness.hosts, GROUP_NON_MEMBER);
+    const options = hostFor(harness.hosts, GROUP_MEMBER).options;
+    if (JSON.stringify(options.groups) !== JSON.stringify([valid])) {
+      throw new Error(`malformed groups were not dropped cleanly: ${JSON.stringify(options.groups)}`);
+    }
+    if (realAt(options, 10).zone !== 'low_crit') {
+      throw new Error('the surviving valid group did not bind its thresholds');
+    }
+  }
+
+  // 3. Decoder `Thresholds.text`/`doubleOrNull` coercion: padded and numeric
+  // page/gauge ids, a numeric group hint plus padded id, and text-form
+  // thresholds still agree between host membership and the engine's exact
+  // lookup — the engine really evaluates the group's thresholds/zones.
+  {
+    const doc = JSON.parse(JSON.stringify(base));
+    const cPage = doc.dash.pages[0];
+    const cItem = cPage.items.find((entry) => entry.gauge_ref === GROUP_MEMBER);
+    const cGauge = (doc.gauges ?? []).find((entry) => entry.id === GROUP_MEMBER);
+    const numericPageId = 123;
+    const numericGaugeId = 456;
+    cPage.id = numericPageId;
+    cItem.gauge_ref = numericGaugeId;
+    cItem.group = 42;
+    cItem.state_style = { warn: { style: { palette: { warn: '#00ff00' } } } };
+    cGauge.id = numericGaugeId;
+    doc.dash.groups = [{
+      id: ' 42 ',
+      channel: ` ${GROUP_CHANNEL} `,
+      fallbacks: [' CLT ', 7, '   ', null, 'alt'],
+      range: { min: '0', max: '280' },
+      low_crit: ' 10 ',
+      low_warn: 40,
+      warn: 230,
+      crit: 250,
+      jitter: { low_warn: ' 2 ', crit: 1 },
+      members: [{ page_id: ` ${numericPageId} `, gauge_ref: ` ${numericGaugeId} ` }],
+    }];
+    const harness = await loadHost(doc);
+    hostFor(harness.hosts, GROUP_NON_MEMBER);
+    const options = hostFor(harness.hosts, numericGaugeId).options;
+    const clean = options.groups?.[0];
+    if (options.pageId !== String(numericPageId) || options.gauge?.id !== String(numericGaugeId)) {
+      throw new Error(`engine keys were not normalized: page ` +
+        `${JSON.stringify(options.pageId)}, gauge ${JSON.stringify(options.gauge?.id)}`);
+    }
+    if (!clean || clean.id !== '42' || clean.channel !== GROUP_CHANNEL ||
+        clean.low_crit !== 10 || clean.low_warn !== 40 ||
+        JSON.stringify(clean.fallbacks) !== JSON.stringify(['CLT', '7', 'alt']) ||
+        clean.range?.min !== 0 || clean.range?.max !== 280 ||
+        clean.jitter?.low_warn !== 2 || clean.jitter?.crit !== 1) {
+      throw new Error(`padded/numeric group was not normalized: ${JSON.stringify(clean)}`);
+    }
+    if (!options.instance?.state_style) {
+      throw new Error('padded/numeric ids ceased to agree on host state_style membership');
+    }
+    // 25 is above low_crit=10 and at/below low_warn=40: the group calls it
+    // low_warn while the gauge document's own warn=50 calls it normal.
+    const result = realAt(options, 25);
+    if (result.group !== '42' || result.zone !== 'low_warn') {
+      throw new Error(`engine did not bind the normalized group thresholds: ` +
+        `group ${result.group}, zone ${result.zone}`);
+    }
+  }
+
+  // 4. Malformed group fields are normalized or dropped without reaching the
+  // engine as NaN/strings/non-iterables.
+  {
+    const doc = JSON.parse(JSON.stringify(base));
+    doc.dash.groups = [makeGroup({
+      channel: 42,
+      fallbacks: 99,
+      range: { min: 'x', max: 10 },
+      low_crit: 'bad',
+      low_warn: ' 15 ',
+      warn: null,
+      crit: {},
+      jitter: { warn: 'bad', crit: 1 },
+    })];
+    const harness = await loadHost(doc);
+    hostFor(harness.hosts, GROUP_NON_MEMBER);
+    const options = hostFor(harness.hosts, GROUP_MEMBER).options;
+    const clean = options.groups?.[0];
+    if (!clean || clean.channel !== '42' || clean.low_warn !== 15 ||
+        Object.prototype.hasOwnProperty.call(clean, 'low_crit') ||
+        Object.prototype.hasOwnProperty.call(clean, 'warn') ||
+        Object.prototype.hasOwnProperty.call(clean, 'crit') ||
+        Object.prototype.hasOwnProperty.call(clean, 'range') ||
+        Object.prototype.hasOwnProperty.call(clean, 'fallbacks') ||
+        JSON.stringify(clean.jitter) !== JSON.stringify({ crit: 1 })) {
+      throw new Error(`malformed group fields were not sanitized: ${JSON.stringify(clean)}`);
+    }
+  }
+
+  return { gauge: GROUP_MEMBER, malformedMembersSafe: true, coercedGroup: '42' };
 }
 
 // --- label & pictogram (issue #64 / #44) ------------------------------------
@@ -4578,6 +4810,7 @@ const gestureZones = await verifyGestureZones(bundle);
 const groups = await verifyGroups();
 const authoredGroup = await verifyStoreAuthoredGroup();
 const standaloneStateStyle = await verifyStandaloneStateStyle(bundle);
+const groupSanitize = await verifyGroupSanitization(bundle);
 const labelPictogram = await verifyLabelPictogram();
 const analogFacts = await verifyAnalogBindingFacts(bundle);
 const refreshHz = await verifyRefreshHz(bundle);
@@ -4626,6 +4859,8 @@ console.log(`    authored group: ${authoredGroup.member} sweeps ` +
 console.log(`    state_style membership: ${standaloneStateStyle.gauge} standalone leftover ` +
   `ignored (${standaloneStateStyle.baseWarn}), agreed member applies (${standaloneStateStyle.memberWarn}), ` +
   `group/membership pushes rebuild`);
+console.log(`    group sanitize: malformed member entries/groups dropped safely, ` +
+  `normalized ids bind group ${groupSanitize.coercedGroup} zones`);
 console.log(`    label & pictogram: ${labelPictogram.label} draws "${labelPictogram.text}" in ` +
   `${labelPictogram.font}; ${labelPictogram.pictogram} picks five state arts ` +
   `(fallbacks + group member pinned)`);

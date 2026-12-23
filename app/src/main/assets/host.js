@@ -715,16 +715,134 @@
   }
 
   /**
+   * The JSON number a threshold/jitter/range field reads as, matching the
+   * decoder's `JsonPrimitive.doubleOrNull` (finite numbers and numeric text).
+   * Anything else is absent (null) rather than reaching arithmetic as NaN.
+   */
+  function finiteDouble(value) {
+    if (typeof value === 'number') return isFinite(value) ? value : null;
+    if (typeof value === 'string') {
+      var text = value.trim();
+      if (!text) return null;
+      var parsed = Number(text);
+      return isFinite(parsed) ? parsed : null;
+    }
+    return null;
+  }
+
+  function isRecord(value) {
+    return !!value && typeof value === 'object' && !Array.isArray(value);
+  }
+
+  /**
+   * One dash-level group rewritten into the shape the engine can consume
+   * without throwing or reading malformed values: a member list of objects
+   * whose `page_id`/`gauge_ref` are primitives trimmed the way the decoder's
+   * `Thresholds.text` reads them (so the engine's exact `===` lookup agrees
+   * with `agreedGroupMember`), plus numeric thresholds/jitter/range, a text
+   * channel and trimmed non-blank fallbacks. Malformed member entries (and a
+   * group without an array of members) are dropped; valid groups pass through
+   * unchanged in key order and values, without touching the document.
+   */
+  function groupForHost(group) {
+    if (!isRecord(group) || !Array.isArray(group.members)) return null;
+    var next = {};
+    Object.keys(group).forEach(function (key) {
+      var value = group[key];
+      if (key === 'id' || key === 'channel') {
+        var text = trimmedText(value);
+        if (text != null) next[key] = text;
+      } else if (key === 'fallbacks') {
+        if (Array.isArray(value)) {
+          var fallbacks = [];
+          value.forEach(function (entry) {
+            var text = trimmedText(entry);
+            if (text != null) fallbacks.push(text);
+          });
+          next[key] = fallbacks;
+        }
+      } else if (key === 'range') {
+        if (isRecord(value)) {
+          var min = finiteDouble(value.min);
+          var max = finiteDouble(value.max);
+          if (min != null && max != null && min < max) {
+            var range = {};
+            Object.keys(value).forEach(function (rangeKey) {
+              if (rangeKey === 'min') range.min = min;
+              else if (rangeKey === 'max') range.max = max;
+              else range[rangeKey] = value[rangeKey];
+            });
+            next[key] = range;
+          }
+        }
+      } else if (key === 'jitter') {
+        if (isRecord(value)) {
+          var jitter = {};
+          Object.keys(value).forEach(function (boundary) {
+            if (boundary === 'low_crit' || boundary === 'low_warn' ||
+                boundary === 'warn' || boundary === 'crit') {
+              var margin = finiteDouble(value[boundary]);
+              if (margin != null) jitter[boundary] = margin;
+            } else {
+              jitter[boundary] = value[boundary];
+            }
+          });
+          next[key] = jitter;
+        }
+      } else if (key === 'low_crit' || key === 'low_warn' ||
+                 key === 'warn' || key === 'crit') {
+        var threshold = finiteDouble(value);
+        if (threshold != null) next[key] = threshold;
+      } else if (key === 'members') {
+        var members = [];
+        value.forEach(function (entry) {
+          if (!isRecord(entry)) return;
+          var pageId = trimmedText(entry.page_id);
+          var gaugeRef = trimmedText(entry.gauge_ref);
+          if (pageId == null || gaugeRef == null) return;
+          var member = {};
+          Object.keys(entry).forEach(function (memberKey) {
+            if (memberKey === 'page_id') member.page_id = pageId;
+            else if (memberKey === 'gauge_ref') member.gauge_ref = gaugeRef;
+            else member[memberKey] = entry[memberKey];
+          });
+          members.push(member);
+        });
+        next.members = members;
+      } else {
+        next[key] = value;
+      }
+    });
+    return next;
+  }
+
+  /**
    * The dash-level groups safe to hand the engine: only a real array of group
-   * objects carrying a `members` array. Malformed values become no groups
-   * rather than throwing in `GaugeHost`'s membership lookup.
+   * objects carrying a `members` array, each sanitized by `groupForHost`.
+   * Malformed values become no groups rather than throwing in `GaugeHost`'s
+   * membership lookup, and the same normalized list decides both `state_style`
+   * membership and the engine's group binding.
    */
   function groupsForHost(dash) {
     if (!dash || !Array.isArray(dash.groups)) return null;
-    return dash.groups.filter(function (group) {
-      return group && typeof group === 'object' && !Array.isArray(group) &&
-        Array.isArray(group.members);
+    var groups = [];
+    dash.groups.forEach(function (group) {
+      var clean = groupForHost(group);
+      if (clean) groups.push(clean);
     });
+    return groups;
+  }
+
+  /** The gauge document with its id normalized for the engine's lookup. */
+  function gaugeForHost(gauge) {
+    if (!gauge || typeof gauge !== 'object') return gauge;
+    var id = trimmedText(gauge.id);
+    if (id == null || id === gauge.id) return gauge;
+    var copy = {};
+    Object.keys(gauge).forEach(function (key) {
+      copy[key] = key === 'id' ? id : gauge[key];
+    });
+    return copy;
   }
 
   /**
@@ -1313,6 +1431,10 @@
       wrap.style.display = index === 0 ? 'block' : 'none';
       stage.appendChild(wrap);
 
+      // The engine's membership lookup compares raw `===`; both sides use the
+      // decoder's trimmed text so a padded/numeric page id still agrees with
+      // the normalized group membership the host agreed on.
+      var hostPageId = trimmedText(page.id);
       var items = [];
       (page.items || []).forEach(function (rawItem) {
         var item = rawItem;
@@ -1350,14 +1472,14 @@
         try {
           var host = new GaugeCore.GaugeHost({
             canvas: canvas,
-            gauge: gauge,
+            gauge: gaugeForHost(gauge),
             dashboardDefaults: dash.defaults || null,
-            instance: instanceForHost(item, groups, page.id),
+            instance: instanceForHost(item, groups, hostPageId),
             // Dash-level groups own one channel binding and the threshold set
             // for their members; the page id is half of the membership key
             // (the same gauge placed on two pages is two members).
             groups: groups,
-            pageId: page.id,
+            pageId: hostPageId,
             valueProvider: makeValueProvider(gauge, plans),
             inputValueProvider: makeInputProvider(gauge, plans),
             channelSource: channelSource(),
