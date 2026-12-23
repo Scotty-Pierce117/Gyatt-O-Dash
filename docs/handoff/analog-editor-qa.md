@@ -634,6 +634,11 @@ merged tree are green:
 - `.\gradlew.bat :decoder:test :app:testDebugUnitTest --rerun-tasks` — BUILD
   SUCCESSFUL
 - `node tools/verify-host.mjs` — PASS
+- `.\gradlew.bat :app:assembleDebug` — BUILD SUCCESSFUL; debug APK delivered
+  to `C:\Users\scott\My Drive\Projects\Gyatt-O-Dash\Gyatt-O-Dash-0.23.3-debug.apk`
+  (versionName 0.23.3 / versionCode 83 unchanged), SHA-256
+  `84638C12EF5EC59FC09BA7056EDD3BFEA15B0B16AEE1343472E066CE22B8A52C`;
+  `SHA256SUMS.txt` line updated and `INSTALL.md` 0.23.3 row updated.
 
 Merged fix branches and coverage:
 

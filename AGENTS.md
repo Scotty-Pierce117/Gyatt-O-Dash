@@ -106,18 +106,26 @@ is the incident that wrote each line:
 **Every APK rule (applies automatically to every build of this project — debug,
 fix, intermediate or release):** before reporting a build task complete, copy
 the APK to the Google Drive folder
-`C:\Users\SPTuner\My Drive\Projects\Gyatt-O-Dash\Gyatt-O-Dash-<version>-debug.apk`
-(or the release equivalent), append its SHA-256 line to
+`C:\Users\scott\My Drive\Projects\Gyatt-O-Dash\Gyatt-O-Dash-<version>-debug.apk`
+(or the release equivalent), update/append its SHA-256 line in
 `SHA256SUMS.txt` in that same folder, and update `INSTALL.md` there (new build
 = "the one to install", demote the predecessor). Verify the file exists in
 that folder and its checksum matches. Never report a build complete without
 delivering it there.
 
+**Large-section delivery rule:** every time a large section of work is
+completed (for example a QA element batch or full QA run, a bug-fix batch, an
+audit lane, or an integration-review batch), build the debug APK
+(`:app:assembleDebug`; a fresh build is required whenever the branch tip or
+delivered APK is missing/stale) and deliver it to the Gyatt-O-Dash Google Drive
+folder using the APK rule above before reporting that section complete. This
+applies even when no release/tag was requested.
+
 1. Bump `versionName`/`versionCode` in `app/build.gradle.kts` (era bumps:
-  0.6 authoring, 0.7 editor/warnings, 0.8 palette/radio, 0.9 finished list),
-  commit `chore: version …`, push main.
+   0.6 authoring, 0.7 editor/warnings, 0.8 palette/radio, 0.9 finished list),
+   commit `chore: version …`, push main.
 2. Build `:app:assembleDebug`; copy to
-   `C:\Users\SPTuner\My Drive\Projects\Gyatt-O-Dash\Gyatt-O-Dash-<v>-debug.apk`;
+   `C:\Users\scott\My Drive\Projects\Gyatt-O-Dash\Gyatt-O-Dash-<v>-debug.apk`;
    append the SHA256 to that folder's `SHA256SUMS.txt`; update `INSTALL.md`
    there (new build = "the one to install", demote the old, add an era blurb).
 3. Releases cut themselves: `git tag v<version>` + push runs
@@ -164,6 +172,20 @@ delivering it there.
 
 Never push to any remote without the driving dev's instruction for that push.
 Never report a build complete without placing its APK, SHA-256 line and
-`INSTALL.md` update in `C:\Users\SPTuner\My Drive\Projects\Gyatt-O-Dash\`.
+`INSTALL.md` update in `C:\Users\scott\My Drive\Projects\Gyatt-O-Dash\`.
 Never burn, tune-write, or datalog from the phone — the README's non-goals are
 the app's law.
+
+## Agent skills
+
+### Issue tracker
+
+Issues live in this repo's GitHub Issues and skills use the `gh` CLI. See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+Five canonical labels: `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`. See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context: `GLOSSARY.md` at the repo root and ADRs in `docs/adr/`. See `docs/agents/domain.md`.
