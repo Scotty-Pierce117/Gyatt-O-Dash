@@ -89,7 +89,7 @@ internal fun AnalogLabelTypographyControls(
             enabled = enabled,
             onInvalid = onInvalid,
             onEdit = onEdit,
-            request = { AnalogEditorActions.labels(labels.copy(font = it)) },
+            request = { AnalogEditorActions.labels(labels, labels.copy(font = it)) },
         )
         AnalogNumberField(
             stateKey = "$gaugeId/labels/size",
@@ -99,7 +99,7 @@ internal fun AnalogLabelTypographyControls(
             enabled = enabled,
             onInvalid = onInvalid,
             onEdit = onEdit,
-            request = { AnalogEditorActions.labels(labels.copy(size = it)) },
+            request = { AnalogEditorActions.labels(labels, labels.copy(size = it)) },
         )
     }
 }
@@ -126,7 +126,7 @@ internal fun AnalogReadoutControls(
             enabled = enabled,
             onInvalid = onInvalid,
             onEdit = onEdit,
-            request = { AnalogEditorActions.readout(readout.copy(font = it)) },
+            request = { AnalogEditorActions.readout(readout, readout.copy(font = it)) },
         )
         AnalogNumberField(
             stateKey = "$gaugeId/readout/size",
@@ -136,19 +136,19 @@ internal fun AnalogReadoutControls(
             enabled = enabled,
             onInvalid = onInvalid,
             onEdit = onEdit,
-            request = { AnalogEditorActions.readout(readout.copy(size = it)) },
+            request = { AnalogEditorActions.readout(readout, readout.copy(size = it)) },
         )
         AnalogToggleField(
             label = "Tabular figures",
             selected = readout.tabular,
             enabled = enabled,
-            onSelect = { onEdit(AnalogEditorActions.readout(readout.copy(tabular = it))) },
+            onSelect = { onEdit(AnalogEditorActions.readout(readout, readout.copy(tabular = it))) },
         )
         AnalogToggleField(
             label = "Readout plate",
             selected = readout.plate,
             enabled = enabled,
-            onSelect = { onEdit(AnalogEditorActions.readout(readout.copy(plate = it))) },
+            onSelect = { onEdit(AnalogEditorActions.readout(readout, readout.copy(plate = it))) },
         )
         AnalogNumberField(
             stateKey = "$gaugeId/readout/plate_radius",
@@ -158,21 +158,21 @@ internal fun AnalogReadoutControls(
             enabled = enabled,
             onInvalid = onInvalid,
             onEdit = onEdit,
-            request = { AnalogEditorActions.readout(readout.copy(plateRadius = it)) },
+            request = { AnalogEditorActions.readout(readout, readout.copy(plateRadius = it)) },
         )
         AnalogToggleField(
             label = "Units inline",
             selected = readout.unitInline,
             enabled = enabled,
             detail = "Draws the data.units suffix after the value instead of below it.",
-            onSelect = { onEdit(AnalogEditorActions.readout(readout.copy(unitInline = it))) },
+            onSelect = { onEdit(AnalogEditorActions.readout(readout, readout.copy(unitInline = it))) },
         )
         AnalogChoiceField(
             label = "Readout alignment",
             options = enumOptions(AnalogEdits.TEXT_ALIGNS),
             selected = readout.align,
             enabled = enabled,
-            onSelect = { onEdit(AnalogEditorActions.readout(readout.copy(align = it))) },
+            onSelect = { onEdit(AnalogEditorActions.readout(readout, readout.copy(align = it))) },
         )
     }
 }
@@ -201,21 +201,21 @@ internal fun AnalogTitleControls(
             enabled = enabled,
             onInvalid = onInvalid,
             onEdit = onEdit,
-            request = { AnalogEditorActions.title(title.copy(text = it)) },
+            request = { AnalogEditorActions.title(title, title.copy(text = it)) },
         )
         AnalogChoiceField(
             label = "Title position",
             options = enumOptions(AnalogEdits.TITLE_POSITIONS),
             selected = title.position,
             enabled = enabled,
-            onSelect = { onEdit(AnalogEditorActions.title(title.copy(position = it))) },
+            onSelect = { onEdit(AnalogEditorActions.title(title, title.copy(position = it))) },
         )
         AnalogChoiceField(
             label = "Title casing",
             options = enumOptions(AnalogEdits.TITLE_TRANSFORMS),
             selected = title.transform,
             enabled = enabled,
-            onSelect = { onEdit(AnalogEditorActions.title(title.copy(transform = it))) },
+            onSelect = { onEdit(AnalogEditorActions.title(title, title.copy(transform = it))) },
         )
         AnalogNumberField(
             stateKey = "$gaugeId/title/size",
@@ -225,7 +225,7 @@ internal fun AnalogTitleControls(
             enabled = enabled,
             onInvalid = onInvalid,
             onEdit = onEdit,
-            request = { AnalogEditorActions.title(title.copy(size = it)) },
+            request = { AnalogEditorActions.title(title, title.copy(size = it)) },
         )
         AnalogFontControls(
             gaugeId = gaugeId,
@@ -234,7 +234,7 @@ internal fun AnalogTitleControls(
             enabled = enabled,
             onInvalid = onInvalid,
             onEdit = onEdit,
-            request = { AnalogEditorActions.title(title.copy(font = it)) },
+            request = { AnalogEditorActions.title(title, title.copy(font = it)) },
         )
     }
 }
@@ -275,7 +275,7 @@ internal fun AnalogBrandingControls(
                 enabled = enabled,
                 onInvalid = onInvalid,
                 onEdit = onEdit,
-                request = { AnalogEditorActions.branding(base.copy(x = it)) },
+                request = { AnalogEditorActions.branding(branding, base.copy(x = it)) },
             )
             AnalogRequiredNumberField(
                 stateKey = "$gaugeId/branding/y",
@@ -285,7 +285,7 @@ internal fun AnalogBrandingControls(
                 enabled = enabled,
                 onInvalid = onInvalid,
                 onEdit = onEdit,
-                request = { AnalogEditorActions.branding(base.copy(y = it)) },
+                request = { AnalogEditorActions.branding(branding, base.copy(y = it)) },
             )
             AnalogRequiredNumberField(
                 stateKey = "$gaugeId/branding/width",
@@ -295,7 +295,7 @@ internal fun AnalogBrandingControls(
                 enabled = enabled,
                 onInvalid = onInvalid,
                 onEdit = onEdit,
-                request = { AnalogEditorActions.branding(base.copy(width = it)) },
+                request = { AnalogEditorActions.branding(branding, base.copy(width = it)) },
             )
             AnalogNumberField(
                 stateKey = "$gaugeId/branding/opacity",
@@ -305,7 +305,7 @@ internal fun AnalogBrandingControls(
                 enabled = enabled,
                 onInvalid = onInvalid,
                 onEdit = onEdit,
-                request = { AnalogEditorActions.branding(base.copy(opacity = it)) },
+                request = { AnalogEditorActions.branding(branding, base.copy(opacity = it)) },
             )
         }
     }

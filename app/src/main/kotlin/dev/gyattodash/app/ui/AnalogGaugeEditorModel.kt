@@ -4,7 +4,6 @@ import dev.gyattodash.decoder.AnalogEdits
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
-
 /**
  * One validated analog-editor document edit (issue #201): the same
  * `problem`/`edit` pair the store and transient palette draft run against the
@@ -59,6 +58,7 @@ internal object AnalogEditorActions {
             localProblem = message,
         )
     }
+
 
     /** The four palette tokens Face & bezel owns (also cleared by its reset). */
     val FACE_BEZEL_PALETTE_TOKENS = listOf(
@@ -355,12 +355,19 @@ internal object AnalogEditorActions {
         val imageId = (asset["id"] as? JsonPrimitive)?.contentOrNull
             ?.trim()?.takeIf { it.isNotEmpty() }
             ?: return AnalogEditRequest(problem = { null }, edit = { it })
-        val seed = brandingForEdit(current).copy(image = imageId)
+        // Resolve the seed from the latest document block so picking a new
+        // branding image cannot overwrite sibling placement edits that are
+        // still settling (or were written after this composition).
         val edit: (JsonObject) -> JsonObject = { gauge ->
+            val latest = AnalogEdits.facts(gauge).branding
+            val seed = brandingForEdit(latest).copy(image = imageId)
             AnalogEdits.withBranding(AnalogEdits.withBrandingImage(gauge, asset), seed)
         }
         return AnalogEditRequest(
-            problem = { gauge -> AnalogEdits.brandingProblem(edit(gauge), seed) },
+            problem = { gauge ->
+                val next = edit(gauge)
+                AnalogEdits.brandingProblem(next, AnalogEdits.facts(next).branding)
+            },
             edit = edit,
         )
     }

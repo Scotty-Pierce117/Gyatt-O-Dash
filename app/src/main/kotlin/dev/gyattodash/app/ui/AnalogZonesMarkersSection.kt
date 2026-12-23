@@ -56,7 +56,7 @@ internal fun ZonesAndMarkersSection(
         enabled = enabled,
         onInvalid = onInvalid,
         onEdit = submit,
-        request = { AnalogEditorActions.zones(zones.copy(width = it)) },
+        request = { AnalogEditorActions.zones(zones, zones.copy(width = it)) },
     )
     AnalogNumberField(
         stateKey = "$gaugeId/zones/inset",
@@ -66,7 +66,7 @@ internal fun ZonesAndMarkersSection(
         enabled = enabled,
         onInvalid = onInvalid,
         onEdit = submit,
-        request = { AnalogEditorActions.zones(zones.copy(inset = it)) },
+        request = { AnalogEditorActions.zones(zones, zones.copy(inset = it)) },
     )
     AnalogNumberField(
         stateKey = "$gaugeId/zones/opacity",
@@ -76,13 +76,13 @@ internal fun ZonesAndMarkersSection(
         enabled = enabled,
         onInvalid = onInvalid,
         onEdit = submit,
-        request = { AnalogEditorActions.zones(zones.copy(opacity = it)) },
+        request = { AnalogEditorActions.zones(zones, zones.copy(opacity = it)) },
     )
     AnalogToggleField(
         label = "Rounded zone caps",
         selected = zones.roundedCaps,
         enabled = enabled,
-        onSelect = { submit(AnalogEditorActions.zones(zones.copy(roundedCaps = it))) },
+        onSelect = { submit(AnalogEditorActions.zones(zones, zones.copy(roundedCaps = it))) },
     )
     AnalogToggleField(
         label = "Normal band",
@@ -90,14 +90,14 @@ internal fun ZonesAndMarkersSection(
         enabled = enabled,
         detail = "Draws the normal state band automatically when thresholds exist; " +
             "uses palette normal (with the normal fallback).",
-        onSelect = { submit(AnalogEditorActions.zones(zones.copy(normal = it))) },
+        onSelect = { submit(AnalogEditorActions.zones(zones, zones.copy(normal = it))) },
     )
     AnalogToggleField(
         label = "Redline band",
         selected = zones.redline,
         enabled = enabled,
         detail = "Redline configuration; unset keeps the renderer preset (on for tach).",
-        onSelect = { submit(AnalogEditorActions.zones(zones.copy(redline = it))) },
+        onSelect = { submit(AnalogEditorActions.zones(zones, zones.copy(redline = it))) },
     )
     AnalogNumberField(
         stateKey = "$gaugeId/zones/redline_width",
@@ -107,7 +107,7 @@ internal fun ZonesAndMarkersSection(
         enabled = enabled,
         onInvalid = onInvalid,
         onEdit = submit,
-        request = { AnalogEditorActions.zones(zones.copy(redlineWidth = it)) },
+        request = { AnalogEditorActions.zones(zones, zones.copy(redlineWidth = it)) },
     )
 
     CollapsibleSubGroup(

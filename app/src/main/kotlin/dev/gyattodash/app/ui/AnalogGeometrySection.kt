@@ -49,7 +49,7 @@ internal fun GeometrySection(
         options = enumOptions(AnalogEdits.DIAL_SHAPES),
         selected = dial.shape,
         enabled = enabled,
-        onSelect = { onEdit(AnalogEditorActions.dial(dial.copy(shape = it))) },
+        onSelect = { onEdit(AnalogEditorActions.dial(dial, dial.copy(shape = it))) },
     )
 
     AnalogNumberField(
@@ -60,7 +60,7 @@ internal fun GeometrySection(
         enabled = enabled,
         onInvalid = { localError = it },
         onEdit = onEdit,
-        request = { AnalogEditorActions.dial(dial.copy(faceDeg = it)) },
+        request = { AnalogEditorActions.dial(dial, dial.copy(faceDeg = it)) },
     )
     AnalogNumberField(
         stateKey = "$gaugeId/geometry/start_deg",
@@ -70,7 +70,7 @@ internal fun GeometrySection(
         enabled = enabled,
         onInvalid = { localError = it },
         onEdit = onEdit,
-        request = { AnalogEditorActions.dial(dial.copy(startDeg = it)) },
+        request = { AnalogEditorActions.dial(dial, dial.copy(startDeg = it)) },
     )
     AnalogNumberField(
         stateKey = "$gaugeId/geometry/sweep_deg",
@@ -80,13 +80,13 @@ internal fun GeometrySection(
         enabled = enabled,
         onInvalid = { localError = it },
         onEdit = onEdit,
-        request = { AnalogEditorActions.dial(dial.copy(sweepDeg = it)) },
+        request = { AnalogEditorActions.dial(dial, dial.copy(sweepDeg = it)) },
     )
     AnalogToggleField(
         label = "Counter-clockwise",
         selected = dial.counterClockwise,
         enabled = enabled,
-        onSelect = { onEdit(AnalogEditorActions.dial(dial.copy(counterClockwise = it))) },
+        onSelect = { onEdit(AnalogEditorActions.dial(dial, dial.copy(counterClockwise = it))) },
     )
     AnalogNumberField(
         stateKey = "$gaugeId/geometry/center_x",
@@ -97,7 +97,7 @@ internal fun GeometrySection(
         enabled = enabled,
         onInvalid = { localError = it },
         onEdit = onEdit,
-        request = { AnalogEditorActions.dial(dial.copy(centerX = it)) },
+        request = { AnalogEditorActions.dial(dial, dial.copy(centerX = it)) },
     )
     AnalogNumberField(
         stateKey = "$gaugeId/geometry/center_y",
@@ -108,7 +108,7 @@ internal fun GeometrySection(
         enabled = enabled,
         onInvalid = { localError = it },
         onEdit = onEdit,
-        request = { AnalogEditorActions.dial(dial.copy(centerY = it)) },
+        request = { AnalogEditorActions.dial(dial, dial.copy(centerY = it)) },
     )
     AnalogNumberField(
         stateKey = "$gaugeId/geometry/margin",
@@ -118,7 +118,7 @@ internal fun GeometrySection(
         enabled = enabled,
         onInvalid = { localError = it },
         onEdit = onEdit,
-        request = { AnalogEditorActions.dial(dial.copy(margin = it)) },
+        request = { AnalogEditorActions.dial(dial, dial.copy(margin = it)) },
     )
 
     CollapsibleSubGroup(
@@ -135,7 +135,7 @@ internal fun GeometrySection(
             enabled = enabled,
             onInvalid = { localError = it },
             onEdit = onEdit,
-            request = { AnalogEditorActions.face(analog.face.copy(radius = it)) },
+            request = { AnalogEditorActions.face(analog.face, analog.face.copy(radius = it)) },
         )
         AnalogNumberField(
             stateKey = "$gaugeId/geometry/labels_radius",
@@ -145,7 +145,7 @@ internal fun GeometrySection(
             enabled = enabled,
             onInvalid = { localError = it },
             onEdit = onEdit,
-            request = { AnalogEditorActions.labels(analog.labels.copy(radius = it)) },
+            request = { AnalogEditorActions.labels(analog.labels, analog.labels.copy(radius = it)) },
         )
         AnalogNumberField(
             stateKey = "$gaugeId/geometry/title_radius",
@@ -155,7 +155,7 @@ internal fun GeometrySection(
             enabled = enabled,
             onInvalid = { localError = it },
             onEdit = onEdit,
-            request = { AnalogEditorActions.title(analog.title.copy(radius = it)) },
+            request = { AnalogEditorActions.title(analog.title, analog.title.copy(radius = it)) },
         )
         AnalogNumberField(
             stateKey = "$gaugeId/geometry/readout_radius",
@@ -165,7 +165,7 @@ internal fun GeometrySection(
             enabled = enabled,
             onInvalid = { localError = it },
             onEdit = onEdit,
-            request = { AnalogEditorActions.readout(analog.readout.copy(radius = it)) },
+            request = { AnalogEditorActions.readout(analog.readout, analog.readout.copy(radius = it)) },
         )
     }
 

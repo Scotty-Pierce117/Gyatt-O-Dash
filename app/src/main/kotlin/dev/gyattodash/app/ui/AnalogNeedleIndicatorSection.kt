@@ -52,7 +52,7 @@ internal fun NeedleAndIndicatorSection(
         options = enumOptions(AnalogEdits.NEEDLE_SHAPES),
         selected = needle.shape,
         enabled = enabled,
-        onSelect = { onEdit(AnalogEditorActions.needle(needle.copy(shape = it))) },
+        onSelect = { onEdit(AnalogEditorActions.needle(needle, needle.copy(shape = it))) },
     )
     AnalogNumberField(
         stateKey = "$gaugeId/needle/length",
@@ -62,7 +62,7 @@ internal fun NeedleAndIndicatorSection(
         enabled = enabled,
         onInvalid = onInvalid,
         onEdit = onEdit,
-        request = { AnalogEditorActions.needle(needle.copy(length = it)) },
+        request = { AnalogEditorActions.needle(needle, needle.copy(length = it)) },
     )
     AnalogNumberField(
         stateKey = "$gaugeId/needle/width",
@@ -72,7 +72,7 @@ internal fun NeedleAndIndicatorSection(
         enabled = enabled,
         onInvalid = onInvalid,
         onEdit = onEdit,
-        request = { AnalogEditorActions.needle(needle.copy(width = it)) },
+        request = { AnalogEditorActions.needle(needle, needle.copy(width = it)) },
     )
     AnalogNumberField(
         stateKey = "$gaugeId/needle/taper",
@@ -82,7 +82,7 @@ internal fun NeedleAndIndicatorSection(
         enabled = enabled,
         onInvalid = onInvalid,
         onEdit = onEdit,
-        request = { AnalogEditorActions.needle(needle.copy(taper = it)) },
+        request = { AnalogEditorActions.needle(needle, needle.copy(taper = it)) },
     )
     AnalogImagePickerControl(
         gaugeId = gaugeId,
@@ -99,7 +99,7 @@ internal fun NeedleAndIndicatorSection(
         selected = needle.shadow,
         enabled = enabled,
         detail = "Drawn under the needle; usable together with glow.",
-        onSelect = { onEdit(AnalogEditorActions.needle(needle.copy(shadow = it))) },
+        onSelect = { onEdit(AnalogEditorActions.needle(needle, needle.copy(shadow = it))) },
     )
     AnalogNumberField(
         stateKey = "$gaugeId/needle/glow",
@@ -109,7 +109,7 @@ internal fun NeedleAndIndicatorSection(
         enabled = enabled,
         onInvalid = onInvalid,
         onEdit = onEdit,
-        request = { AnalogEditorActions.needle(needle.copy(glow = it)) },
+        request = { AnalogEditorActions.needle(needle, needle.copy(glow = it)) },
     )
     AnalogNumberField(
         stateKey = "$gaugeId/needle/hub_radius",
@@ -119,14 +119,14 @@ internal fun NeedleAndIndicatorSection(
         enabled = enabled,
         onInvalid = onInvalid,
         onEdit = onEdit,
-        request = { AnalogEditorActions.needle(needle.copy(hubRadius = it)) },
+        request = { AnalogEditorActions.needle(needle, needle.copy(hubRadius = it)) },
     )
     AnalogChoiceField(
         label = "Hub finish",
         options = enumOptions(AnalogEdits.HUB_FINISHES),
         selected = needle.hubFinish,
         enabled = enabled,
-        onSelect = { onEdit(AnalogEditorActions.needle(needle.copy(hubFinish = it))) },
+        onSelect = { onEdit(AnalogEditorActions.needle(needle, needle.copy(hubFinish = it))) },
     )
 
     CollapsibleSubGroup(
@@ -144,6 +144,7 @@ internal fun NeedleAndIndicatorSection(
                     onInvalid(null)
                     onEdit(
                         AnalogEditorActions.needle(
+                            needle,
                             needle.copy(tail = AnalogEditorActions.DEFAULT_NEEDLE_TAIL),
                         ),
                     )
@@ -159,7 +160,7 @@ internal fun NeedleAndIndicatorSection(
                 onInvalid = onInvalid,
                 onEdit = onEdit,
                 request = {
-                    AnalogEditorActions.needle(needle.copy(tail = tail.copy(length = it)))
+                    AnalogEditorActions.needle(needle, needle.copy(tail = tail.copy(length = it)))
                 },
             )
             AnalogNumberField(
@@ -171,7 +172,7 @@ internal fun NeedleAndIndicatorSection(
                 onInvalid = onInvalid,
                 onEdit = onEdit,
                 request = {
-                    AnalogEditorActions.needle(needle.copy(tail = tail.copy(width = it)))
+                    AnalogEditorActions.needle(needle, needle.copy(tail = tail.copy(width = it)))
                 },
             )
             AnalogNumberField(
@@ -183,7 +184,7 @@ internal fun NeedleAndIndicatorSection(
                 onInvalid = onInvalid,
                 onEdit = onEdit,
                 request = {
-                    AnalogEditorActions.needle(needle.copy(tail = tail.copy(taper = it)))
+                    AnalogEditorActions.needle(needle, needle.copy(tail = tail.copy(taper = it)))
                 },
             )
             AnalogButton(
@@ -191,7 +192,7 @@ internal fun NeedleAndIndicatorSection(
                 enabled = enabled,
                 onClick = {
                     onInvalid(null)
-                    onEdit(AnalogEditorActions.needle(needle.copy(tail = null)))
+                    onEdit(AnalogEditorActions.needle(needle, needle.copy(tail = null)))
                 },
             )
         }
@@ -224,7 +225,7 @@ internal fun NeedleAndIndicatorSection(
         enabled = enabled,
         detail = "Unset keeps each renderer's preset; any type can override any of " +
             "the five curated circular dials.",
-        onSelect = { onEdit(AnalogEditorActions.indicator(indicator.copy(type = it))) },
+        onSelect = { onEdit(AnalogEditorActions.indicator(indicator, indicator.copy(type = it))) },
     )
     IndicatorArcFillControls(
         gaugeId = gaugeId,

@@ -71,14 +71,14 @@ internal fun FaceAndBezelSection(
         options = enumOptions(AnalogEdits.FACE_MATERIALS),
         selected = face.material,
         enabled = enabled,
-        onSelect = { submit(AnalogEditorActions.face(face.copy(material = it))) },
+        onSelect = { submit(AnalogEditorActions.face(face, face.copy(material = it))) },
     )
     AnalogChoiceField(
         label = "Image fit",
         options = enumOptions(AnalogEdits.IMAGE_FITS),
         selected = face.imageFit,
         enabled = enabled,
-        onSelect = { submit(AnalogEditorActions.face(face.copy(imageFit = it))) },
+        onSelect = { submit(AnalogEditorActions.face(face, face.copy(imageFit = it))) },
         detail = "How the face image fills the face. Default is contain.",
     )
     AnalogChoiceField(
@@ -86,7 +86,7 @@ internal fun FaceAndBezelSection(
         options = enumOptions(AnalogEdits.FACE_IMAGE_ALIGNS),
         selected = face.imageAlign,
         enabled = enabled,
-        onSelect = { submit(AnalogEditorActions.face(face.copy(imageAlign = it))) },
+        onSelect = { submit(AnalogEditorActions.face(face, face.copy(imageAlign = it))) },
     )
     AnalogNumberField(
         stateKey = "$gaugeId/face/inset",
@@ -96,7 +96,7 @@ internal fun FaceAndBezelSection(
         enabled = enabled,
         onInvalid = onInvalid,
         onEdit = submit,
-        request = { AnalogEditorActions.face(face.copy(inset = it)) },
+        request = { AnalogEditorActions.face(face, face.copy(inset = it)) },
     )
     InsetRingsControls(gaugeId, face, enabled, onInvalid, submit)
 
@@ -110,21 +110,21 @@ internal fun FaceAndBezelSection(
         options = enumOptions(AnalogEdits.BEZEL_STYLES),
         selected = bezel.style,
         enabled = enabled,
-        onSelect = { submit(AnalogEditorActions.bezel(bezel.copy(style = it))) },
+        onSelect = { submit(AnalogEditorActions.bezel(bezel, bezel.copy(style = it))) },
     )
     AnalogChoiceField(
         label = "Bezel profile",
         options = enumOptions(AnalogEdits.BEZEL_PROFILES),
         selected = bezel.profile,
         enabled = enabled,
-        onSelect = { submit(AnalogEditorActions.bezel(bezel.copy(profile = it))) },
+        onSelect = { submit(AnalogEditorActions.bezel(bezel, bezel.copy(profile = it))) },
     )
     AnalogChoiceField(
         label = "Bezel finish",
         options = enumOptions(AnalogEdits.BEZEL_FINISHES),
         selected = bezel.finish,
         enabled = enabled,
-        onSelect = { submit(AnalogEditorActions.bezel(bezel.copy(finish = it))) },
+        onSelect = { submit(AnalogEditorActions.bezel(bezel, bezel.copy(finish = it))) },
     )
     AnalogNumberField(
         stateKey = "$gaugeId/bezel/width",
@@ -134,13 +134,13 @@ internal fun FaceAndBezelSection(
         enabled = enabled,
         onInvalid = onInvalid,
         onEdit = submit,
-        request = { AnalogEditorActions.bezel(bezel.copy(width = it)) },
+        request = { AnalogEditorActions.bezel(bezel, bezel.copy(width = it)) },
     )
     AnalogToggleField(
         label = "Bezel highlight",
         selected = bezel.highlight,
         enabled = enabled,
-        onSelect = { submit(AnalogEditorActions.bezel(bezel.copy(highlight = it))) },
+        onSelect = { submit(AnalogEditorActions.bezel(bezel, bezel.copy(highlight = it))) },
     )
     InnerRingControls(gaugeId, bezel, enabled, onInvalid, submit)
 
@@ -284,7 +284,7 @@ private fun InsetRingsControls(
                     onInvalid = onInvalid,
                     onEdit = onEdit,
                     request = {
-                        AnalogEditorActions.updateInsetRing(index, ring.copy(inset = it))
+                        AnalogEditorActions.updateInsetRing(index, face, ring.copy(inset = it))
                     },
                 )
                 AnalogRequiredNumberField(
@@ -296,7 +296,7 @@ private fun InsetRingsControls(
                     onInvalid = onInvalid,
                     onEdit = onEdit,
                     request = {
-                        AnalogEditorActions.updateInsetRing(index, ring.copy(width = it))
+                        AnalogEditorActions.updateInsetRing(index, face, ring.copy(width = it))
                     },
                 )
                 AnalogNumberField(
@@ -308,7 +308,7 @@ private fun InsetRingsControls(
                     onInvalid = onInvalid,
                     onEdit = onEdit,
                     request = {
-                        AnalogEditorActions.updateInsetRing(index, ring.copy(opacity = it))
+                        AnalogEditorActions.updateInsetRing(index, face, ring.copy(opacity = it))
                     },
                 )
                 AnalogColourControl(
@@ -318,7 +318,7 @@ private fun InsetRingsControls(
                     dialogTitle = "Ring ${index + 1} colour",
                     validate = ::cssColourProblem,
                     onColour = {
-                        onEdit(AnalogEditorActions.updateInsetRing(index, ring.copy(colour = it)))
+                        onEdit(AnalogEditorActions.updateInsetRing(index, face, ring.copy(colour = it)))
                     },
                 )
                 HorizontalDivider()
@@ -360,6 +360,7 @@ private fun InnerRingControls(
                 onInvalid(null)
                 onEdit(
                     AnalogEditorActions.bezel(
+                        bezel,
                         bezel.copy(innerRing = AnalogEditorActions.DEFAULT_INNER_RING),
                     ),
                 )
@@ -383,7 +384,7 @@ private fun InnerRingControls(
             onInvalid = onInvalid,
             onEdit = onEdit,
             request = {
-                AnalogEditorActions.bezel(bezel.copy(innerRing = ring.copy(width = it)))
+                AnalogEditorActions.bezel(bezel, bezel.copy(innerRing = ring.copy(width = it)))
             },
         )
         AnalogNumberField(
@@ -395,7 +396,7 @@ private fun InnerRingControls(
             onInvalid = onInvalid,
             onEdit = onEdit,
             request = {
-                AnalogEditorActions.bezel(bezel.copy(innerRing = ring.copy(inset = it)))
+                AnalogEditorActions.bezel(bezel, bezel.copy(innerRing = ring.copy(inset = it)))
             },
         )
         AnalogColourControl(
@@ -405,7 +406,7 @@ private fun InnerRingControls(
             dialogTitle = "Inner ring colour",
             validate = ::cssColourProblem,
             onColour = {
-                onEdit(AnalogEditorActions.bezel(bezel.copy(innerRing = ring.copy(colour = it))))
+                onEdit(AnalogEditorActions.bezel(bezel, bezel.copy(innerRing = ring.copy(colour = it))))
             },
         )
         AnalogButton(
@@ -413,7 +414,7 @@ private fun InnerRingControls(
             enabled = enabled,
             onClick = {
                 onInvalid(null)
-                onEdit(AnalogEditorActions.bezel(bezel.copy(innerRing = null)))
+                onEdit(AnalogEditorActions.bezel(bezel, bezel.copy(innerRing = null)))
             },
         )
     }

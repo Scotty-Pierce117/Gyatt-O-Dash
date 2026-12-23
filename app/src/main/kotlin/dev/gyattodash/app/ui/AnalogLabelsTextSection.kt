@@ -53,14 +53,14 @@ internal fun LabelsAndTextSection(
         enabled = enabled,
         onInvalid = onInvalid,
         onEdit = onEdit,
-        request = { AnalogEditorActions.labels(labels.copy(every = it)) },
+        request = { AnalogEditorActions.labels(labels, labels.copy(every = it)) },
     )
     AnalogChoiceField(
         label = "Label orientation",
         options = enumOptions(AnalogEdits.LABEL_ORIENTATIONS),
         selected = labels.orientation,
         enabled = enabled,
-        onSelect = { onEdit(AnalogEditorActions.labels(labels.copy(orientation = it))) },
+        onSelect = { onEdit(AnalogEditorActions.labels(labels, labels.copy(orientation = it))) },
     )
     AnalogNumberField(
         stateKey = "$gaugeId/labels/rotation",
@@ -71,7 +71,7 @@ internal fun LabelsAndTextSection(
         enabled = enabled,
         onInvalid = onInvalid,
         onEdit = onEdit,
-        request = { AnalogEditorActions.labels(labels.copy(rotation = it)) },
+        request = { AnalogEditorActions.labels(labels, labels.copy(rotation = it)) },
     )
     AnalogColourControl(
         label = "Label colour",
@@ -79,7 +79,7 @@ internal fun LabelsAndTextSection(
         enabled = enabled,
         dialogTitle = "Label colour",
         validate = ::cssColourProblem,
-        onColour = { onEdit(AnalogEditorActions.labels(labels.copy(colour = it))) },
+        onColour = { onEdit(AnalogEditorActions.labels(labels, labels.copy(colour = it))) },
         detail = "Defaults to the palette label token.",
     )
     AnalogIntField(
@@ -90,14 +90,14 @@ internal fun LabelsAndTextSection(
         enabled = enabled,
         onInvalid = onInvalid,
         onEdit = onEdit,
-        request = { AnalogEditorActions.labels(labels.copy(digits = it)) },
+        request = { AnalogEditorActions.labels(labels, labels.copy(digits = it)) },
     )
     AnalogToggleField(
         label = "Zone colours on labels",
         selected = labels.zoneColours,
         enabled = enabled,
         detail = "Colours each label by the threshold state band it marks; normal keeps the label colour.",
-        onSelect = { onEdit(AnalogEditorActions.labels(labels.copy(zoneColours = it))) },
+        onSelect = { onEdit(AnalogEditorActions.labels(labels, labels.copy(zoneColours = it))) },
     )
     AnalogLabelTypographyControls(
         gaugeId = gaugeId,

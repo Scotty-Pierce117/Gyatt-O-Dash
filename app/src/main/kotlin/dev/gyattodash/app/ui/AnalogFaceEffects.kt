@@ -56,7 +56,7 @@ internal fun FacePaletteAndEffectsControls(
             onInvalid = onInvalid,
             onEdit = onEdit,
             request = {
-                AnalogEditorActions.effects(effects.copy(outerShadow = it))
+                AnalogEditorActions.effects(effects, effects.copy(outerShadow = it))
             },
         )
         AnalogNumberField(
@@ -68,32 +68,32 @@ internal fun FacePaletteAndEffectsControls(
             onInvalid = onInvalid,
             onEdit = onEdit,
             request = {
-                AnalogEditorActions.effects(effects.copy(innerShadow = it))
+                AnalogEditorActions.effects(effects, effects.copy(innerShadow = it))
             },
         )
         AnalogToggleField(
             label = "Reflection",
             selected = effects.reflection,
             enabled = enabled,
-            onSelect = { onEdit(AnalogEditorActions.effects(effects.copy(reflection = it))) },
+            onSelect = { onEdit(AnalogEditorActions.effects(effects, effects.copy(reflection = it))) },
         )
         AnalogToggleField(
             label = "Vignette",
             selected = effects.vignette,
             enabled = enabled,
-            onSelect = { onEdit(AnalogEditorActions.effects(effects.copy(vignette = it))) },
+            onSelect = { onEdit(AnalogEditorActions.effects(effects, effects.copy(vignette = it))) },
         )
         AnalogToggleField(
             label = "Text shadow",
             selected = effects.textShadow,
             enabled = enabled,
-            onSelect = { onEdit(AnalogEditorActions.effects(effects.copy(textShadow = it))) },
+            onSelect = { onEdit(AnalogEditorActions.effects(effects, effects.copy(textShadow = it))) },
         )
         AnalogToggleField(
             label = "Text outline",
             selected = effects.textOutline,
             enabled = enabled,
-            onSelect = { onEdit(AnalogEditorActions.effects(effects.copy(textOutline = it))) },
+            onSelect = { onEdit(AnalogEditorActions.effects(effects, effects.copy(textOutline = it))) },
         )
 
         Text(
@@ -111,14 +111,14 @@ internal fun FacePaletteAndEffectsControls(
             onInvalid = onInvalid,
             onEdit = onEdit,
             request = {
-                AnalogEditorActions.stale(stale.copy(opacity = it))
+                AnalogEditorActions.stale(stale, stale.copy(opacity = it))
             },
         )
         AnalogToggleField(
             label = "Stale label",
             selected = stale.showLabel,
             enabled = enabled,
-            onSelect = { onEdit(AnalogEditorActions.stale(stale.copy(showLabel = it))) },
+            onSelect = { onEdit(AnalogEditorActions.stale(stale, stale.copy(showLabel = it))) },
         )
         AnalogTextOverrideField(
             stateKey = "$gaugeId/stale/label",
@@ -129,7 +129,7 @@ internal fun FacePaletteAndEffectsControls(
             enabled = enabled,
             onInvalid = onInvalid,
             onEdit = onEdit,
-            request = { AnalogEditorActions.stale(stale.copy(label = it)) },
+            request = { AnalogEditorActions.stale(stale, stale.copy(label = it)) },
         )
         AnalogColourControl(
             label = "Stale label colour",
@@ -137,7 +137,7 @@ internal fun FacePaletteAndEffectsControls(
             enabled = enabled,
             dialogTitle = "Stale label colour",
             validate = ::cssColourProblem,
-            onColour = { onEdit(AnalogEditorActions.stale(stale.copy(colour = it))) },
+            onColour = { onEdit(AnalogEditorActions.stale(stale, stale.copy(colour = it))) },
         )
     }
 }

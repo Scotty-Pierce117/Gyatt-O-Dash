@@ -35,14 +35,14 @@ internal fun TelltalesControls(
             selected = behavior.peakHold,
             enabled = enabled,
             detail = "Track and draw the runtime maximum (data.peak_hold).",
-            onSelect = { onEdit(AnalogEditorActions.telltaleToggles(it, behavior.minHold)) },
+            onSelect = { onEdit(AnalogEditorActions.telltaleToggles(behavior, behavior.copy(peakHold = it))) },
         )
         AnalogToggleField(
             label = "Min telltale",
             selected = behavior.minHold,
             enabled = enabled,
             detail = "Track and draw the runtime minimum (data.min_hold).",
-            onSelect = { onEdit(AnalogEditorActions.telltaleToggles(behavior.peakHold, it)) },
+            onSelect = { onEdit(AnalogEditorActions.telltaleToggles(behavior, behavior.copy(minHold = it))) },
         )
         TelltaleStyleBlock(
             gaugeId = gaugeId,
@@ -52,7 +52,7 @@ internal fun TelltalesControls(
             onInvalid = onInvalid,
             onEdit = onEdit,
             onSpec = { spec ->
-                AnalogEditorActions.telltales(telltales.copy(peak = spec))
+                AnalogEditorActions.telltales(telltales, telltales.copy(peak = spec))
             },
         )
         TelltaleStyleBlock(
@@ -63,7 +63,7 @@ internal fun TelltalesControls(
             onInvalid = onInvalid,
             onEdit = onEdit,
             onSpec = { spec ->
-                AnalogEditorActions.telltales(telltales.copy(min = spec))
+                AnalogEditorActions.telltales(telltales, telltales.copy(min = spec))
             },
         )
     }
