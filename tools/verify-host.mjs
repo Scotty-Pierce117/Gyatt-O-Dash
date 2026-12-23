@@ -2402,6 +2402,138 @@ async function verifyStandaloneStateStyle(bundle) {
   noStateStyle(leftOptions.instance, 'left group leftover');
   expectPalette(leftOptions, baseWarn, 'left group leftover');
 
+  const pushVariant = (bundle, label) => {
+    const prior = harness.hosts.length;
+    harness.host.setDash(JSON.stringify(bundle.dash));
+    if (harness.hosts.length <= prior) {
+      throw new Error(`${label}: push did not rebuild the GaugeHost`);
+    }
+    return hostFor(harness.hosts, GROUP_MEMBER).options;
+  };
+  const expectMemberStyle = (options, label) => {
+    if (JSON.stringify(options.instance?.state_style) !== JSON.stringify(staleStyle)) {
+      throw new Error(`${label}: host.js dropped an agreed group member state_style`);
+    }
+    expectPalette(options, '#ff00ff', label);
+  };
+
+  // 8. A member entry naming the same gauge_ref on another page is not this
+  // placement's membership.
+  {
+    const wrongPage = JSON.parse(JSON.stringify(grouped));
+    wrongPage.dash.groups[0].members = [{ page_id: 'another-page', gauge_ref: GROUP_MEMBER }];
+    const label = 'member on another page';
+    const options = pushVariant(wrongPage, label);
+    noStateStyle(options.instance, label);
+    expectPalette(options, baseWarn, label);
+  }
+
+  // 9. Duplicate entries for the same page + gauge still agree.
+  {
+    const duplicate = JSON.parse(JSON.stringify(grouped));
+    duplicate.dash.groups[0].members.push({ page_id: page.id, gauge_ref: GROUP_MEMBER });
+    expectMemberStyle(pushVariant(duplicate, 'duplicate members'), 'duplicate members');
+  }
+
+  // 10. A non-array dash.groups is not a membership list: host treats it as
+  // no groups (the engine never sees the malformed value), and strips the look.
+  for (const badGroups of [{ id: groupId, members: group.members }, groupId, 42]) {
+    const malformed = JSON.parse(JSON.stringify(grouped));
+    malformed.dash.groups = badGroups;
+    const label = `non-array dash.groups ${JSON.stringify(badGroups)}`;
+    const options = pushVariant(malformed, label);
+    noStateStyle(options.instance, label);
+    if (options.groups !== null) {
+      throw new Error(`${label}: reached GaugeHost as ${JSON.stringify(options.groups)}`);
+    }
+    expectPalette(options, baseWarn, label);
+  }
+
+  // 11. Malformed member ids never match: missing/blank fields and a
+  // different numeric page id all fail closed.
+  const malformedMembers = [
+    ['member missing page_id', { gauge_ref: GROUP_MEMBER }],
+    ['member missing gauge_ref', { page_id: page.id }],
+    ['member blank page_id', { page_id: '   ', gauge_ref: GROUP_MEMBER }],
+    ['member blank gauge_ref', { page_id: page.id, gauge_ref: '\t' }],
+    ['member numeric page_id', { page_id: 1, gauge_ref: GROUP_MEMBER }],
+  ];
+  for (const [label, member] of malformedMembers) {
+    const malformed = JSON.parse(JSON.stringify(grouped));
+    malformed.dash.groups[0].members = [member];
+    const options = pushVariant(malformed, label);
+    noStateStyle(options.instance, label);
+    expectPalette(options, baseWarn, label);
+  }
+
+  // 12. Decoder `Thresholds.text` semantics: numeric group hint/id and
+  // whitespace-padded member ids still agree and keep the member look.
+  {
+    const coerced = JSON.parse(JSON.stringify(grouped));
+    coerced.dash.pages[0].items.find((entry) => entry.gauge_ref === GROUP_MEMBER).group = 42;
+    coerced.dash.groups[0].id = ' 42 ';
+    coerced.dash.groups[0].members = [
+      { page_id: ` ${page.id} `, gauge_ref: ` ${GROUP_MEMBER} ` },
+    ];
+    expectMemberStyle(pushVariant(coerced, 'trimmed/numeric group ids'), 'trimmed/numeric group ids');
+  }
+
+  // 13. Both sides missing page_id must not agree on undefined.
+  {
+    const noPage = JSON.parse(JSON.stringify(fixture));
+    const noPageItem = noPage.dash.pages[0].items.find((entry) => entry.gauge_ref === GROUP_MEMBER);
+    noPageItem.group = groupId;
+    noPageItem.state_style = JSON.parse(JSON.stringify(staleStyle));
+    delete noPage.dash.pages[0].id;
+    noPage.dash.groups = [{
+      id: groupId,
+      channel: GROUP_CHANNEL,
+      members: [{ gauge_ref: GROUP_MEMBER }],
+    }];
+    const noPageHarness = await loadHost(noPage);
+    const options = hostFor(noPageHarness.hosts, GROUP_MEMBER).options;
+    noStateStyle(options.instance, 'missing page_id on both sides');
+    expectPalette(options, baseWarn, 'missing page_id on both sides');
+  }
+
+  // 14. Both sides missing gauge_ref must not agree on undefined. The gauges
+  // map resolves a missing item ref through the legacy "undefined" key, so
+  // the host does build and the membership rule is exercised.
+  {
+    const noRef = JSON.parse(JSON.stringify(fixture));
+    noRef.gauges.find((entry) => entry.id === GROUP_MEMBER).id = 'undefined';
+    const noRefItem = noRef.dash.pages[0].items.find((entry) => entry.gauge_ref === GROUP_MEMBER);
+    delete noRefItem.gauge_ref;
+    noRefItem.group = groupId;
+    noRefItem.state_style = JSON.parse(JSON.stringify(staleStyle));
+    noRef.dash.groups = [{
+      id: groupId,
+      channel: GROUP_CHANNEL,
+      members: [{ page_id: page.id }],
+    }];
+    const noRefHarness = await loadHost(noRef);
+    const options = hostFor(noRefHarness.hosts, 'undefined').options;
+    noStateStyle(options.instance, 'missing gauge_ref on both sides');
+    expectPalette(options, baseWarn, 'missing gauge_ref on both sides');
+  }
+
+  // 15. A whitespace-padded item gauge_ref still matches its trimmed member
+  // entry (both sides read through Thresholds.text).
+  {
+    const padded = JSON.parse(JSON.stringify(fixture));
+    const paddedId = ` ${GROUP_MEMBER} `;
+    padded.gauges.find((entry) => entry.id === GROUP_MEMBER).id = paddedId;
+    const paddedItem = padded.dash.pages[0].items.find((entry) => entry.gauge_ref === GROUP_MEMBER);
+    paddedItem.gauge_ref = paddedId;
+    paddedItem.group = groupId;
+    paddedItem.state_style = JSON.parse(JSON.stringify(staleStyle));
+    padded.dash.groups = [JSON.parse(JSON.stringify(group))];
+    padded.dash.groups[0].members = [{ page_id: page.id, gauge_ref: GROUP_MEMBER }];
+    const paddedHarness = await loadHost(padded);
+    const options = hostFor(paddedHarness.hosts, paddedId).options;
+    expectMemberStyle(options, 'trimmed item gauge_ref');
+  }
+
   return { gauge: GROUP_MEMBER, baseWarn, memberWarn: '#ff00ff' };
 }
 
