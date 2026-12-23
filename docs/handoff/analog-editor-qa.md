@@ -1,12 +1,12 @@
 # Handoff — analog gauge editor Basic/Advanced QA
 
-> **Status (2026-12-23): QA COMPLETE — 13 of 13 element agents done, all PASS
-> functionally, with bugs B1–B19 filed below; bug-fix worktrees in progress.**
-> Paused deliberately for a machine switch. Branch
-> `feature/analog-customization` at 0.23.3 (versionCode 83, tested commit
-> `9fc7fdc`; this handoff + QA tooling are committed on top and pushed). No
-> production code was changed by the QA run; no new APK was built (0.23.3 debug
-> was already installed on the emulator).
+> **Status (2026-12-23): QA COMPLETE — 13/13 element agents done, all PASS
+> functionally; bugs B1–B19 plus audit/integration follow-ups fixed and merged on
+> `feature/analog-customization` with unit tests and host pins green. No new APK
+> was built or installed after the fixes (QA ran against 0.23.3 debug).**
+>
+> Branch `feature/analog-customization` at 0.23.3 (versionCode 83, tested app
+> commit `9fc7fdc`; this handoff + QA tooling + fix commits are pushed on top).
 
 ## What this QA run is
 
@@ -624,6 +624,79 @@ Functional/contract bugs worth fixing:
     this catalogue.` and channel rebinding is not exercisable until a definition
     is activated. Verify expected behaviour or document.
 
+## Bug-fix status (2026-12-23)
+
+All QA findings and the follow-up code-review/audit findings were fixed in
+isolated worktrees and merged into `feature/analog-customization` (final code
+tip before the final docs commit: `13319b5`). Unit gates and host pins on the
+merged tree are green:
+
+- `.\gradlew.bat :decoder:test :app:testDebugUnitTest --rerun-tasks` — BUILD
+  SUCCESSFUL
+- `node tools/verify-host.mjs` — PASS
+
+Merged fix branches and coverage:
+
+- `fix/analog-qa-group-bugs` — B1 fade/state-style cleanup across leave/join/
+  groupSelected/ungroup; B2 member-only `state_style` (editor, preview,
+  `GroupEdits.section`); B7 refusal/local-error clearing; group section anchor;
+  range non-numeric messages; channel-compatible join guard; B15 baseline
+  instance resolution preserving forked `gauge_ref`; B16 fork+edit single undo
+  action; B17 Reset-dialog copy; B18 IME-independent bottom filler; B19 retain
+  editor visit state across fork; group-member preview fade fallback; rollback
+  fork when first edit refuses; reset preserves group membership; Group create
+  copies gauge `fallbacks`/`range` + channel guard; compatible groups only in
+  Join list; added tests for all paths.
+- `fix/analog-qa-field-bugs` — B3/B10 Geometry radius ownership preserved across
+  Face/Bezel and Labels/Text resets; B4/B11/B13 unreferenced image assets pruned
+  while preserving shared/referenced assets; B5/B6/B9/segment-gap and UI hint
+  bounds aligned with schema (`width 0..0.5`, `gap 0..1` fraction, face inset
+  0..0.45); B14 needle image pick seeds `shape:"image"` and remove clears it;
+  numeric draft revert/local validation (`AnalogFieldSupport.kt`), colour
+  accessibility dedup, visit-scoped collapsible state with unique keys,
+  integer-token preservation (blocks + marker add/remove), stale reset errors,
+  indicator auto-expand, readout/tick/radius copy, stale-input marker repair,
+  ± toggle for required negative values, breakpoint local validation/revert,
+  merge-safe three-way field writes (`AnalogGaugeEditorMerge.kt`) so debounced
+  edits cannot clobber sibling controls, transient factory fork keeps
+  collapsible state.
+- `fix/legacy-state-style` + `fix/host-groups-sanitize` — host strips legacy
+  standalone placement `state_style`, preserves it for agreed group members,
+  sanitizes/normalizes group membership for both membership checks and
+  `GaugeHost` (malformed members/groups dropped safely, trimmed id parity);
+  `verify-host.mjs` pins real engine zone binding.
+- `fix/analog-qa-docs` — aligned `docs/authoring-skill.md` +
+  `app/src/main/assets/authoring-skill.md` (byte-identical), `GLOSSARY.md`,
+  `docs/spec/bundle-v2.md` with fixed bounds/ownership/range/group contracts.
+- Audit follow-ups merged from `fix/analog-audit-group`,
+  `fix/analog-audit-fields`, `fix/analog-collapse-switch`,
+  `fix/analog-debounce-collapse`, `fix/analog-merge-lists`,
+  `fix/host-groups-sanitize`: reset preserves group membership and resolves
+  forked baseline placements; single-gauge Group create copies
+  fallbacks/range with channel guard; Group Join filters compatible groups;
+  breakpoint local validation/revert; preview preserves gauge zone jitter;
+  ± toggle/negative required values; stale-input marker repair; start-angle and
+  tick-count copy; stale errors clear; transient fork collapse persists;
+  semantic identity-aware array merging for rings/breakpoints/markers with
+  pending field edits; host binds engine groups/members only to agreed hinted
+  placements and ignores malformed entries/ids; factory no-op edits do not
+  fork (rollback + palette copy cleanup); unchanged channel picks close the
+  picker without extra undo steps.
+
+Decisions and residual notes:
+
+- B5/B9: validators remain inclusive schema bounds; copy now says `0 to 0.5` /
+  `0 to 1` rather than claiming `Greater than 0` where 0 was allowed.
+- B12: Segment `gap` is a **0..1 fraction** per `docs/authoring-skill.md`;
+  validator stayed 0..1 and the UI hint was corrected from `0 to 360`.
+- Legacy saved documents may still contain leftover placement `state_style`
+  JSON; the host no longer renders it standalone (no destructive document
+  migration), and new leave/ungroup changes clear it.
+- Fresh reset has no active ECU definition, so the channel picker catalogue is
+  empty until a definition is selected (expected behaviour, unchanged).
+- The fixes were validated by unit tests, host pins, audits and static review;
+  emulator QA was not re-run against a rebuilt APK (no APK built/installed).
+
 ## Remaining elements — exact QA scope for the next agents
 
 Spawn a **fresh** `general` subagent per row (one at a time; reset app data
@@ -875,9 +948,9 @@ the same reporting format as completed runs.
      each agent to read the protocol and not edit repo files/runs Gradle.
    - Record each agent's PASS/FAIL evidence and any new bugs in this handoff (or
      the GitHub tracking issue) and keep the emulator state disposable.
-   - Bugs B1–B14 are unfixed on this branch tip (bug-fix work is tracked
-     separately; once remaining elements are tested, triage/fix them and
-     re-run the affected agent/checks + gates).
+   - All thirteen elements and the B1–B19 / audit fixes are complete on this
+     branch; re-run the elements above only when verifying a new fix on a
+     rebuilt APK. Reference QA ran against installed debug 0.23.3 (pre-fix).
 
 ## Related GitHub documentation
 
