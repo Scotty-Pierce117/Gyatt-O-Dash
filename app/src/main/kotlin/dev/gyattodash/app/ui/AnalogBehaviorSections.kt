@@ -46,7 +46,7 @@ internal fun BindingValueTransformControls(
                 enabled = enabled,
                 onInvalid = onInvalid,
                 onEdit = onEdit,
-                request = { AnalogEditorActions.valueTransform(it, behavior.valueOffset) },
+                request = { AnalogEditorActions.valueTransform(behavior, behavior.copy(valueScale = it)) },
             )
         },
         second = { fieldModifier ->
@@ -60,7 +60,7 @@ internal fun BindingValueTransformControls(
                 enabled = enabled,
                 onInvalid = onInvalid,
                 onEdit = onEdit,
-                request = { AnalogEditorActions.valueTransform(behavior.valueScale, it) },
+                request = { AnalogEditorActions.valueTransform(behavior, behavior.copy(valueOffset = it)) },
             )
         },
     )
@@ -104,7 +104,7 @@ internal fun GaugeResponsePrimitivesControls(
             options = enumOptions(AnalogEdits.MOTION_MODELS),
             selected = motion.model,
             enabled = enabled,
-            onSelect = { onEdit(AnalogEditorActions.motion(motion.copy(model = it))) },
+            onSelect = { onEdit(AnalogEditorActions.motion(motion, motion.copy(model = it))) },
         )
         AnalogNumberField(
             stateKey = "$gaugeId/response/tau_ms",
@@ -114,7 +114,7 @@ internal fun GaugeResponsePrimitivesControls(
             enabled = enabled,
             onInvalid = onInvalid,
             onEdit = onEdit,
-            request = { AnalogEditorActions.motion(motion.copy(tauMs = it)) },
+            request = { AnalogEditorActions.motion(motion, motion.copy(tauMs = it)) },
         )
         AnalogNumberField(
             stateKey = "$gaugeId/response/stiffness",
@@ -124,7 +124,7 @@ internal fun GaugeResponsePrimitivesControls(
             enabled = enabled,
             onInvalid = onInvalid,
             onEdit = onEdit,
-            request = { AnalogEditorActions.motion(motion.copy(stiffness = it)) },
+            request = { AnalogEditorActions.motion(motion, motion.copy(stiffness = it)) },
         )
         AnalogNumberField(
             stateKey = "$gaugeId/response/damping_ratio",
@@ -134,7 +134,7 @@ internal fun GaugeResponsePrimitivesControls(
             enabled = enabled,
             onInvalid = onInvalid,
             onEdit = onEdit,
-            request = { AnalogEditorActions.motion(motion.copy(dampingRatio = it)) },
+            request = { AnalogEditorActions.motion(motion, motion.copy(dampingRatio = it)) },
         )
         AnalogNumberField(
             stateKey = "$gaugeId/response/rise_scale",
@@ -144,7 +144,7 @@ internal fun GaugeResponsePrimitivesControls(
             enabled = enabled,
             onInvalid = onInvalid,
             onEdit = onEdit,
-            request = { AnalogEditorActions.motion(motion.copy(riseScale = it)) },
+            request = { AnalogEditorActions.motion(motion, motion.copy(riseScale = it)) },
         )
         AnalogNumberField(
             stateKey = "$gaugeId/response/fall_scale",
@@ -154,7 +154,7 @@ internal fun GaugeResponsePrimitivesControls(
             enabled = enabled,
             onInvalid = onInvalid,
             onEdit = onEdit,
-            request = { AnalogEditorActions.motion(motion.copy(fallScale = it)) },
+            request = { AnalogEditorActions.motion(motion, motion.copy(fallScale = it)) },
         )
         AnalogNumberField(
             stateKey = "$gaugeId/response/max_slew",
@@ -164,7 +164,7 @@ internal fun GaugeResponsePrimitivesControls(
             enabled = enabled,
             onInvalid = onInvalid,
             onEdit = onEdit,
-            request = { AnalogEditorActions.motion(motion.copy(maxSlew = it)) },
+            request = { AnalogEditorActions.motion(motion, motion.copy(maxSlew = it)) },
         )
         AnalogNumberField(
             stateKey = "$gaugeId/response/deadband",
@@ -174,7 +174,7 @@ internal fun GaugeResponsePrimitivesControls(
             enabled = enabled,
             onInvalid = onInvalid,
             onEdit = onEdit,
-            request = { AnalogEditorActions.motion(motion.copy(deadband = it)) },
+            request = { AnalogEditorActions.motion(motion, motion.copy(deadband = it)) },
         )
         AnalogNumberField(
             stateKey = "$gaugeId/response/refresh_hz",
@@ -214,14 +214,14 @@ internal fun GaugeResponsePrimitivesControls(
                 enabled = enabled,
                 onInvalid = onInvalid,
                 onEdit = onEdit,
-                request = { AnalogEditorActions.startupSweep(sweep.copy(durationMs = it)) },
+                request = { AnalogEditorActions.motion(motion, motion.copy(startupSweep = sweep.copy(durationMs = it))) },
             )
             AnalogChoiceField(
                 label = "Sweep easing",
                 options = enumOptions(AnalogEdits.STARTUP_EASINGS),
                 selected = sweep.easing,
                 enabled = enabled,
-                onSelect = { onEdit(AnalogEditorActions.startupSweep(sweep.copy(easing = it))) },
+                onSelect = { onEdit(AnalogEditorActions.motion(motion, motion.copy(startupSweep = sweep.copy(easing = it)))) },
             )
         }
         Row(

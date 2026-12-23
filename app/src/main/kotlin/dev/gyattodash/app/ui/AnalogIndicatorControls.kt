@@ -18,7 +18,7 @@ internal fun IndicatorArcFillControls(
 ) {
     val fill = indicator.arcFill ?: AnalogEdits.ArcFill()
     val request: (AnalogEdits.ArcFill) -> AnalogEditRequest = { next ->
-        AnalogEditorActions.indicator(indicator.copy(arcFill = next))
+        AnalogEditorActions.indicator(indicator, indicator.copy(arcFill = next))
     }
     CollapsibleSubGroup(
         title = "Arc fill",
@@ -76,7 +76,7 @@ internal fun IndicatorOrbitControls(
 ) {
     val orbit = indicator.orbit ?: AnalogEdits.Orbit()
     val request: (AnalogEdits.Orbit) -> AnalogEditRequest = { next ->
-        AnalogEditorActions.indicator(indicator.copy(orbit = next))
+        AnalogEditorActions.indicator(indicator, indicator.copy(orbit = next))
     }
     CollapsibleSubGroup(
         title = "Orbit",
@@ -134,7 +134,7 @@ internal fun IndicatorSegmentsControls(
 ) {
     val segments = indicator.segments ?: AnalogEdits.Segments()
     val request: (AnalogEdits.Segments) -> AnalogEditRequest = { next ->
-        AnalogEditorActions.indicator(indicator.copy(segments = next))
+        AnalogEditorActions.indicator(indicator, indicator.copy(segments = next))
     }
     CollapsibleSubGroup(
         title = "Segments",

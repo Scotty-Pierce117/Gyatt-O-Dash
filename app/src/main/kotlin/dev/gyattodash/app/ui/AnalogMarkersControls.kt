@@ -97,7 +97,7 @@ private fun MarkerRow(
 ) {
     val source = AnalogEditorActions.markerSource(marker)
     val update: (AnalogEdits.Marker) -> AnalogEditRequest = { next ->
-        AnalogEditorActions.updateMarker(index, next)
+        AnalogEditorActions.updateMarker(index, marker, next)
     }
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(

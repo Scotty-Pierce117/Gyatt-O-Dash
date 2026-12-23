@@ -1,6 +1,7 @@
 package dev.gyattodash.app
 
 import androidx.compose.runtime.staticCompositionLocalOf
+import dev.gyattodash.decoder.GaugeLibrary
 
 /** A local field draft that preserves in-progress text while valid writes refresh facts. */
 internal class AnalogDraft(
@@ -93,13 +94,20 @@ internal class AnalogCollapsibleState {
 
     /**
      * Tracks the visit's gauge identity. A factory gauge's first edit forks it
-     * to a new gauge id in the same visit (read-only factory -> editable copy)
-     * and must keep expansion state; any other gauge switch clears it.
+     * to a new gauge id in the same visit and must keep expansion state. The
+     * factory-origin check covers both the read-only dashboard editor (whose
+     * readOnly flips on edit) and the palette transient editor (which is always
+     * editable but mints an ordinary id on the first edit of a factory-origin
+     * copy). Any other gauge switch clears it.
      */
     fun bindVisit(gaugeId: String, factoryReadOnly: Boolean) {
         val previous = visitGaugeId
         if (previous != null && previous != gaugeId) {
-            val forkedFromFactory = factoryVisit && !factoryReadOnly
+            val forkedFromFactory = (factoryVisit && !factoryReadOnly) ||
+                (
+                    previous.startsWith(GaugeLibrary.FACTORY_ID_PREFIX) &&
+                        !gaugeId.startsWith(GaugeLibrary.FACTORY_ID_PREFIX)
+                    )
             if (!forkedFromFactory) clear()
         }
         visitGaugeId = gaugeId

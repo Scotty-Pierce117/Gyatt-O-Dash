@@ -265,10 +265,10 @@ class AnalogGaugeEditorConventionsTest {
         )
 
         val scale = source("AnalogScaleTicksSection.kt")
-        assertTrue(scale.contains("AnalogEditorActions.updateBreakpoint(index, point.copy(value = it), scale)"))
-        assertTrue(scale.contains("AnalogEditorActions.updateBreakpoint(index, point.copy(pct = it), scale)"))
+        assertTrue(scale.contains("AnalogEditorActions.updateBreakpoint(index, scale, point.copy(value = it))"))
+        assertTrue(scale.contains("AnalogEditorActions.updateBreakpoint(index, scale, point.copy(pct = it))"))
         assertTrue(
-            Regex("""allowNegative = true[\s\S]{0,400}updateBreakpoint\(index, point\.copy\(value = it\), scale\)""")
+            Regex("""allowNegative = true[\s\S]{0,400}updateBreakpoint\(index, scale, point\.copy\(value = it\)\)""")
                 .containsMatchIn(scale),
         )
         assertTrue(
@@ -276,7 +276,7 @@ class AnalogGaugeEditorConventionsTest {
                 .containsMatchIn(scale),
         )
         assertTrue(
-            Regex("""onInvalid\(null\)\s*onEdit\(AnalogEditorActions\.scale\(scale\.copy\(breakpoints = next\)\)\)""")
+            Regex("""onInvalid\(null\)\s*onEdit\(AnalogEditorActions\.scale\(scale, scale\.copy\(breakpoints = next\)\)\)""")
                 .containsMatchIn(scale),
         )
 

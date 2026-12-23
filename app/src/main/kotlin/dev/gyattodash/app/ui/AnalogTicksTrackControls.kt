@@ -23,14 +23,14 @@ internal fun RangeHandlingControls(
             options = enumOptions(AnalogEdits.RANGE_READOUTS),
             selected = range.readout,
             enabled = enabled,
-            onSelect = { onEdit(AnalogEditorActions.rangeStyle(range.copy(readout = it))) },
+            onSelect = { onEdit(AnalogEditorActions.rangeStyle(range, range.copy(readout = it))) },
         )
         AnalogChoiceField(
             label = "Off-range indicator",
             options = enumOptions(AnalogEdits.RANGE_INDICATORS),
             selected = range.indicator,
             enabled = enabled,
-            onSelect = { onEdit(AnalogEditorActions.rangeStyle(range.copy(indicator = it))) },
+            onSelect = { onEdit(AnalogEditorActions.rangeStyle(range, range.copy(indicator = it))) },
         )
         AnalogColourControl(
             label = "Over-range colour",
@@ -38,7 +38,7 @@ internal fun RangeHandlingControls(
             enabled = enabled,
             dialogTitle = "Over-range colour",
             validate = ::cssColourProblem,
-            onColour = { onEdit(AnalogEditorActions.rangeStyle(range.copy(overColour = it))) },
+            onColour = { onEdit(AnalogEditorActions.rangeStyle(range, range.copy(overColour = it))) },
         )
         AnalogColourControl(
             label = "Under-range colour",
@@ -46,7 +46,7 @@ internal fun RangeHandlingControls(
             enabled = enabled,
             dialogTitle = "Under-range colour",
             validate = ::cssColourProblem,
-            onColour = { onEdit(AnalogEditorActions.rangeStyle(range.copy(underColour = it))) },
+            onColour = { onEdit(AnalogEditorActions.rangeStyle(range, range.copy(underColour = it))) },
         )
     }
 }
@@ -69,7 +69,7 @@ internal fun TrackControls(
             label = "Track visible",
             selected = track.visible,
             enabled = enabled,
-            onSelect = { onEdit(AnalogEditorActions.track(track.copy(visible = it))) },
+            onSelect = { onEdit(AnalogEditorActions.track(track, track.copy(visible = it))) },
         )
         AnalogNumberField(
             stateKey = "$gaugeId/track/width",
@@ -79,7 +79,7 @@ internal fun TrackControls(
             enabled = enabled,
             onInvalid = onInvalid,
             onEdit = onEdit,
-            request = { AnalogEditorActions.track(track.copy(width = it)) },
+            request = { AnalogEditorActions.track(track, track.copy(width = it)) },
         )
         AnalogNumberField(
             stateKey = "$gaugeId/track/opacity",
@@ -89,7 +89,7 @@ internal fun TrackControls(
             enabled = enabled,
             onInvalid = onInvalid,
             onEdit = onEdit,
-            request = { AnalogEditorActions.track(track.copy(opacity = it)) },
+            request = { AnalogEditorActions.track(track, track.copy(opacity = it)) },
         )
         AnalogNumberField(
             stateKey = "$gaugeId/track/radius",
@@ -99,7 +99,7 @@ internal fun TrackControls(
             enabled = enabled,
             onInvalid = onInvalid,
             onEdit = onEdit,
-            request = { AnalogEditorActions.track(track.copy(radius = it)) },
+            request = { AnalogEditorActions.track(track, track.copy(radius = it)) },
         )
         AnalogColourControl(
             label = "Track colour",
@@ -107,14 +107,14 @@ internal fun TrackControls(
             enabled = enabled,
             dialogTitle = "Track colour",
             validate = ::cssColourProblem,
-            onColour = { onEdit(AnalogEditorActions.track(track.copy(colour = it))) },
+            onColour = { onEdit(AnalogEditorActions.track(track, track.copy(colour = it))) },
         )
         AnalogChoiceField(
             label = "Track caps",
             options = enumOptions(AnalogEdits.LINE_CAPS),
             selected = track.caps,
             enabled = enabled,
-            onSelect = { onEdit(AnalogEditorActions.track(track.copy(caps = it))) },
+            onSelect = { onEdit(AnalogEditorActions.track(track, track.copy(caps = it))) },
         )
     }
 }
@@ -141,7 +141,7 @@ internal fun TicksCountAndStepControls(
             enabled = enabled,
             onInvalid = onInvalid,
             onEdit = onEdit,
-            request = { AnalogEditorActions.ticks(ticks.copy(major = it)) },
+            request = { AnalogEditorActions.ticks(ticks, ticks.copy(major = it)) },
         )
         AnalogIntField(
             stateKey = "$gaugeId/ticks/minor_per_major",
@@ -151,7 +151,7 @@ internal fun TicksCountAndStepControls(
             enabled = enabled,
             onInvalid = onInvalid,
             onEdit = onEdit,
-            request = { AnalogEditorActions.ticks(ticks.copy(minorPerMajor = it)) },
+            request = { AnalogEditorActions.ticks(ticks, ticks.copy(minorPerMajor = it)) },
         )
         AnalogIntField(
             stateKey = "$gaugeId/ticks/mid_per_major",
@@ -161,7 +161,7 @@ internal fun TicksCountAndStepControls(
             enabled = enabled,
             onInvalid = onInvalid,
             onEdit = onEdit,
-            request = { AnalogEditorActions.ticks(ticks.copy(midPerMajor = it)) },
+            request = { AnalogEditorActions.ticks(ticks, ticks.copy(midPerMajor = it)) },
         )
         AnalogNumberField(
             stateKey = "$gaugeId/ticks/major_step",
@@ -171,7 +171,7 @@ internal fun TicksCountAndStepControls(
             enabled = enabled,
             onInvalid = onInvalid,
             onEdit = onEdit,
-            request = { AnalogEditorActions.ticks(ticks.copy(majorStep = it)) },
+            request = { AnalogEditorActions.ticks(ticks, ticks.copy(majorStep = it)) },
         )
         AnalogNumberField(
             stateKey = "$gaugeId/ticks/mid_step",
@@ -181,7 +181,7 @@ internal fun TicksCountAndStepControls(
             enabled = enabled,
             onInvalid = onInvalid,
             onEdit = onEdit,
-            request = { AnalogEditorActions.ticks(ticks.copy(midStep = it)) },
+            request = { AnalogEditorActions.ticks(ticks, ticks.copy(midStep = it)) },
         )
         AnalogNumberField(
             stateKey = "$gaugeId/ticks/minor_step",
@@ -191,7 +191,7 @@ internal fun TicksCountAndStepControls(
             enabled = enabled,
             onInvalid = onInvalid,
             onEdit = onEdit,
-            request = { AnalogEditorActions.ticks(ticks.copy(minorStep = it)) },
+            request = { AnalogEditorActions.ticks(ticks, ticks.copy(minorStep = it)) },
         )
     }
 }
@@ -217,7 +217,7 @@ internal fun TicksSizeAndColourControls(
             enabled = enabled,
             onInvalid = onInvalid,
             onEdit = onEdit,
-            request = { AnalogEditorActions.ticks(ticks.copy(length = it)) },
+            request = { AnalogEditorActions.ticks(ticks, ticks.copy(length = it)) },
         )
         AnalogNumberField(
             stateKey = "$gaugeId/ticks/width",
@@ -226,7 +226,7 @@ internal fun TicksSizeAndColourControls(
             enabled = enabled,
             onInvalid = onInvalid,
             onEdit = onEdit,
-            request = { AnalogEditorActions.ticks(ticks.copy(width = it)) },
+            request = { AnalogEditorActions.ticks(ticks, ticks.copy(width = it)) },
         )
         AnalogNumberField(
             stateKey = "$gaugeId/ticks/mid_length",
@@ -235,7 +235,7 @@ internal fun TicksSizeAndColourControls(
             enabled = enabled,
             onInvalid = onInvalid,
             onEdit = onEdit,
-            request = { AnalogEditorActions.ticks(ticks.copy(midLength = it)) },
+            request = { AnalogEditorActions.ticks(ticks, ticks.copy(midLength = it)) },
         )
         AnalogNumberField(
             stateKey = "$gaugeId/ticks/mid_width",
@@ -244,7 +244,7 @@ internal fun TicksSizeAndColourControls(
             enabled = enabled,
             onInvalid = onInvalid,
             onEdit = onEdit,
-            request = { AnalogEditorActions.ticks(ticks.copy(midWidth = it)) },
+            request = { AnalogEditorActions.ticks(ticks, ticks.copy(midWidth = it)) },
         )
         AnalogNumberField(
             stateKey = "$gaugeId/ticks/minor_length",
@@ -253,7 +253,7 @@ internal fun TicksSizeAndColourControls(
             enabled = enabled,
             onInvalid = onInvalid,
             onEdit = onEdit,
-            request = { AnalogEditorActions.ticks(ticks.copy(minorLength = it)) },
+            request = { AnalogEditorActions.ticks(ticks, ticks.copy(minorLength = it)) },
         )
         AnalogNumberField(
             stateKey = "$gaugeId/ticks/minor_width",
@@ -262,7 +262,7 @@ internal fun TicksSizeAndColourControls(
             enabled = enabled,
             onInvalid = onInvalid,
             onEdit = onEdit,
-            request = { AnalogEditorActions.ticks(ticks.copy(minorWidth = it)) },
+            request = { AnalogEditorActions.ticks(ticks, ticks.copy(minorWidth = it)) },
         )
         AnalogColourControl(
             label = "Major tick colour",
@@ -270,7 +270,7 @@ internal fun TicksSizeAndColourControls(
             enabled = enabled,
             dialogTitle = "Major tick colour",
             validate = ::cssColourProblem,
-            onColour = { onEdit(AnalogEditorActions.ticks(ticks.copy(colour = it))) },
+            onColour = { onEdit(AnalogEditorActions.ticks(ticks, ticks.copy(colour = it))) },
         )
         AnalogColourControl(
             label = "Mid tick colour",
@@ -278,7 +278,7 @@ internal fun TicksSizeAndColourControls(
             enabled = enabled,
             dialogTitle = "Mid tick colour",
             validate = ::cssColourProblem,
-            onColour = { onEdit(AnalogEditorActions.ticks(ticks.copy(midColour = it))) },
+            onColour = { onEdit(AnalogEditorActions.ticks(ticks, ticks.copy(midColour = it))) },
         )
         AnalogColourControl(
             label = "Minor tick colour",
@@ -286,7 +286,7 @@ internal fun TicksSizeAndColourControls(
             enabled = enabled,
             dialogTitle = "Minor tick colour",
             validate = ::cssColourProblem,
-            onColour = { onEdit(AnalogEditorActions.ticks(ticks.copy(minorColour = it))) },
+            onColour = { onEdit(AnalogEditorActions.ticks(ticks, ticks.copy(minorColour = it))) },
         )
     }
 }

@@ -1,6 +1,7 @@
 package dev.gyattodash.app
 
 import dev.gyattodash.decoder.AnalogEdits
+import dev.gyattodash.decoder.GaugeLibrary
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -872,6 +873,134 @@ class AnalogEditorModelTest {
     }
 
     @Test
+    fun `debounced face inset and sibling material edits merge without clobbering either order`() {
+        val start = gauge(
+            """{"schema_version":2,"id":"g","name":"G","data":{"channel":"RPM","range":{"min":0,"max":100},"units":"rpm"},"renderer":{"id":"analog-dial"},"style":{"face":{"material":"brushed","inset":0.05}}}""",
+        )
+        val snapshot = AnalogEdits.facts(start).face
+        val insetRequest = AnalogEditorActions.face(snapshot, snapshot.copy(inset = 0.1))
+        val materialRequest = AnalogEditorActions.face(snapshot, snapshot.copy(material = "gradient"))
+
+        // Sibling chip commits first, then the debounced field request fires.
+        val chipFirst = written(start, materialRequest)
+        val afterPending = written(chipFirst, insetRequest)
+        assertEquals("gradient", at(afterPending, "style.face.material"))
+        assertEquals("0.1", at(afterPending, "style.face.inset"))
+
+        // Pending field flushes on focus loss first, then the sibling chip
+        // commits with its stale composition snapshot.
+        val pendingFirst = written(start, insetRequest)
+        val afterChip = written(pendingFirst, materialRequest)
+        assertEquals("gradient", at(afterChip, "style.face.material"))
+        assertEquals("0.1", at(afterChip, "style.face.inset"))
+    }
+
+    @Test
+    fun `debounced value transform scale and offset merge without clobbering each other`() {
+        val start = gauge()
+        val snapshot = AnalogEdits.facts(start).behavior
+        val scaleRequest = AnalogEditorActions.valueTransform(
+            snapshot,
+            snapshot.copy(valueScale = 2.5),
+        )
+        val offsetRequest = AnalogEditorActions.valueTransform(
+            snapshot,
+            snapshot.copy(valueOffset = -10.0),
+        )
+
+        val scaleFirst = written(written(start, scaleRequest), offsetRequest)
+        assertEquals(2.5, AnalogEdits.facts(scaleFirst).behavior.valueScale!!, 0.0)
+        assertEquals(-10.0, AnalogEdits.facts(scaleFirst).behavior.valueOffset!!, 0.0)
+
+        val offsetFirst = written(written(start, offsetRequest), scaleRequest)
+        assertEquals(2.5, AnalogEdits.facts(offsetFirst).behavior.valueScale!!, 0.0)
+        assertEquals(-10.0, AnalogEdits.facts(offsetFirst).behavior.valueOffset!!, 0.0)
+    }
+
+    @Test
+    fun `debounced motion and startup sweep field edits merge onto latest motion`() {
+        val start = gauge(
+            """{"schema_version":2,"id":"g","name":"G","data":{"channel":"RPM","range":{"min":0,"max":100},"units":"rpm"},"renderer":{"id":"analog-dial"},"motion":{"model":"instant","tau_ms":20.0,"startup_sweep":{"duration_ms":1200.0,"easing":"linear"}}}""",
+        )
+        val snapshot = AnalogEdits.facts(start).motion
+        val sweep = snapshot.startupSweep!!
+        val requests = listOf(
+            AnalogEditorActions.motion(snapshot, snapshot.copy(tauMs = 45.0)),
+            AnalogEditorActions.motion(snapshot, snapshot.copy(model = "ema")),
+            AnalogEditorActions.motion(
+                snapshot,
+                snapshot.copy(startupSweep = sweep.copy(durationMs = 1500.0)),
+            ),
+            AnalogEditorActions.motion(
+                snapshot,
+                snapshot.copy(startupSweep = sweep.copy(easing = "ease_out")),
+            ),
+        )
+        var doc = start
+        for (request in requests) doc = written(doc, request)
+        val motion = AnalogEdits.facts(doc).motion
+        assertEquals(45.0, motion.tauMs!!, 0.0)
+        assertEquals("ema", motion.model)
+        assertEquals(1500.0, motion.startupSweep!!.durationMs!!, 0.0)
+        assertEquals("ease_out", motion.startupSweep!!.easing)
+    }
+
+    @Test
+    fun `debounced ticks marker and inset ring field edits merge onto latest siblings`() {
+        val start = gauge(
+            """{"schema_version":2,"id":"g","name":"G","data":{"channel":"RPM","range":{"min":0,"max":100},"units":"rpm"},"renderer":{"id":"analog-dial"},"style":{"face":{"inset":0.1,"inset_rings":[{"inset":0.1,"width":0.02}]},"ticks":{"radius":0.5,"major":10},"markers":[{"value":1.0,"label":"old","width":0.1}]}}""",
+        )
+
+        val ticksSnapshot = AnalogEdits.facts(start).ticks
+        val ticksRequests = listOf(
+            AnalogEditorActions.ticks(ticksSnapshot, ticksSnapshot.copy(radius = 0.8)),
+            AnalogEditorActions.ticks(ticksSnapshot, ticksSnapshot.copy(major = 12)),
+            AnalogEditorActions.ticks(ticksSnapshot, ticksSnapshot.copy(shape = "dot")),
+        )
+        var doc = start
+        for (request in ticksRequests) doc = written(doc, request)
+        val ticks = AnalogEdits.facts(doc).ticks
+        assertEquals(0.8, ticks.radius!!, 0.0)
+        assertEquals(12, ticks.major)
+        assertEquals("dot", ticks.shape)
+
+        val markerSnapshot = AnalogEdits.facts(doc).markers.single()
+        val markerRequests = listOf(
+            AnalogEditorActions.updateMarker(0, markerSnapshot, markerSnapshot.copy(value = 2.0)),
+            AnalogEditorActions.updateMarker(0, markerSnapshot, markerSnapshot.copy(label = "new")),
+            AnalogEditorActions.updateMarker(0, markerSnapshot, markerSnapshot.copy(width = 0.2)),
+        )
+        for (request in markerRequests) doc = written(doc, request)
+        val marker = AnalogEdits.facts(doc).markers.single()
+        assertEquals(2.0, marker.value!!, 0.0)
+        assertEquals("new", marker.label)
+        assertEquals(0.2, marker.width!!, 0.0)
+
+        val faceSnapshot = AnalogEdits.facts(doc).face
+        val ring = faceSnapshot.insetRings.single()
+        val ringRequests = listOf(
+            AnalogEditorActions.updateInsetRing(0, faceSnapshot, ring.copy(inset = 0.2)),
+            AnalogEditorActions.updateInsetRing(0, faceSnapshot, ring.copy(width = 0.04)),
+        )
+        for (request in ringRequests) doc = written(doc, request)
+        val face = AnalogEdits.facts(doc).face
+        assertEquals("face inset stays", "0.1", at(doc, "style.face.inset"))
+        assertEquals(0.2, face.insetRings.single().inset, 0.0)
+        assertEquals(0.04, face.insetRings.single().width, 0.0)
+    }
+
+    @Test
+    fun `empty telltale style added through merge remains present`() {
+        val start = gauge()
+        val snapshot = AnalogEdits.facts(start).telltales
+        val after = written(
+            start,
+            AnalogEditorActions.telltales(snapshot, snapshot.copy(peak = AnalogEdits.Telltale())),
+        )
+        assertEquals(AnalogEdits.Telltale(), AnalogEdits.facts(after).telltales.peak)
+    }
+
+    @Test
     fun `collapsible subgroup state is visit scoped and keys are unique`() {
         val visitA = AnalogCollapsibleState()
         val visitB = AnalogCollapsibleState()
@@ -964,5 +1093,31 @@ class AnalogEditorModelTest {
         val fresh = AnalogCollapsibleState()
         fresh.bindVisit("another-gauge", factoryReadOnly = false)
         assertFalse("a fresh editor visit starts from the initial expansion", fresh.expanded(key, false))
+    }
+
+    @Test
+    fun `transient factory first-edit fork keeps expansion while real gauge switches clear it`() {
+        val visit = AnalogCollapsibleState()
+        val key = analogGroupStateKey("FaceAndBezel", "Palette")
+        val factoryId = GaugeLibrary.FACTORY_ID_PREFIX + "tach"
+        val forkedId = "01JUSER0000000000000000001"
+
+        // Transient palette editor is always editable (readOnly=false), yet
+        // PaletteDraft mints an ordinary id on the first edit of a factory
+        // copy. That id change is still a fork in the same visit.
+        visit.bindVisit(factoryId, factoryReadOnly = false)
+        visit.save(key, true)
+        visit.bindVisit(forkedId, factoryReadOnly = false)
+        assertTrue("transient factory first edit keeps expansion", visit.expanded(key, false))
+
+        // Editing a genuinely different user gauge still clears expansion.
+        visit.bindVisit("01JUSER0000000000000000002", factoryReadOnly = false)
+        assertFalse("real gauge switch still clears expansion", visit.expanded(key, false))
+
+        // Switching from one factory gauge to a different factory gauge clears.
+        visit.bindVisit(factoryId, factoryReadOnly = false)
+        visit.save(key, true)
+        visit.bindVisit(GaugeLibrary.FACTORY_ID_PREFIX + "needle", factoryReadOnly = false)
+        assertFalse("factory-to-factory gauge switch clears expansion", visit.expanded(key, false))
     }
 }
