@@ -1,0 +1,514 @@
+# Handoff — analog gauge editor Basic/Advanced QA
+
+> **Status (2026-12-23): IN PROGRESS — 7 of 13 element agents complete, all PASS
+> functionally, with several bugs filed below; 6 elements remain.**
+> Paused deliberately for a machine switch. Branch
+> `feature/analog-customization` at 0.23.3 (versionCode 83, tested commit
+> `9fc7fdc`; this handoff + QA tooling are committed on top and pushed). No
+> production code was changed by the QA run; no new APK was built (0.23.3 debug
+> was already installed on the emulator).
+
+## What this QA run is
+
+One fresh subagent per customizable analog gauge editor element, each run
+serially on the shared Android emulator (`emulator-5554`) and each verifying its
+element in **Basic mode and Advanced mode** (ADR 0012). Every agent works on the
+bundled `default` dashboard's **RX-8 Tachometer** (`01J8DASHRX8TACH00000000000`,
+renderer `tach` — one of the five curated circular renderers, rich analog
+style), opens the editor from Attributes, and verifies writes in the live
+edit-session recovery buffer
+(`/data/data/dev.gyattodash.app/files/dashboards/default/session-draft.json`
+via `adb shell run-as dev.gyattodash.app ...`) without saving to the document.
+Between agents the parent resets app data (`pm clear` + relaunch; bundled
+`default` and `Z31_NB` re-seed). No agent edits the repo or runs Gradle.
+
+Artifacts for resuming:
+
+- `docs/handoff/analog-editor-qa-protocol.md` — the shared agent brief
+  (navigation recipe, UI coordinates, mode/visibility rules, draft verification,
+  reporting format).
+- `tools/qa/emulator-ui.ps1` — PowerShell helper (`dump`, `tap`, `longpress`,
+  `swipe`, `back`, `text`, `launch`, `clear`, `draft [entry]`), adb path
+  overridable with `$env:ADB`.
+
+## Element status matrix
+
+The 13 elements cover every section/control surface an analog gauge editor visit
+can touch. **Do not re-run completed elements unless verifying a bug fix.**
+
+| # | Element | Modes | Status |
+|---|---|---|---|
+| 1 | Binding + Advanced `Value transform` | Basic + Advanced | **PASS** |
+| 2 | Gauge response (presets + Advanced motion primitives / refresh / startup sweep) | Basic + Advanced | **PASS** |
+| 3 | Thresholds (standalone + group inline) | Basic + Advanced | **PASS** (bug B1 on group leave) |
+| 4 | Group membership (create / join / leave / cancel) | Basic + Advanced | **PASS** (bugs B1, B7, B8) |
+| 5 | State colours (`Colours`) | Advanced only (must hide in Basic) | **PASS** (bug B2) |
+| 6 | Geometry (dial shape/angles/centre/margin + Radii subgroup) | Advanced only | **PASS** |
+| 7 | Face & bezel (face/image/rings, bezel/inner ring, palette, effects & stale) | Advanced only | **PASS** (bugs B3–B6, B8) |
+| 8 | Scale & ticks | Advanced only | **PENDING** |
+| 9 | Labels & text | Advanced only | **PENDING** |
+| 10 | Zones & markers (+ Reset telltales) | Advanced only | **PENDING** |
+| 11 | Needle & indicator | Advanced only | **PENDING** |
+| 12 | Palette actions (`Save to palette` / `Reset this placement to the Baseline`) | Basic + Advanced | **PENDING** |
+| 13 | Basic/Advanced mode shell & gating (toggle, overflow, visibility matrix, Basic empty state, curated gate, Edit-with-AI pending pause if relevant) | Both | **PENDING** |
+
+### Completed-element evidence summaries
+
+1. **Binding** — Basic section shows Channel + `Choose`, Display range Min/Max
+   with ± toggle, Units + `Apply range and units`; no Value transform in Basic.
+   Valid range/units apply wrote `data.range.min/max` + `data.units` in one
+   action; blank units removed the key; comma/dot and ± work; `min >= max` and
+   non-numeric refused without draft changes. Advanced `Value transform` wrote
+   `data.value_scale` / `data.value_offset` (one action each), blank removed the
+   key, `Reset value transform` cleared both in one action preserving
+   channel/range/units/thresholds/multiplier/digits. Mode round-trip and
+   Undo/Redo verified. Notes: `value_scale = 0` is accepted (spec) despite the
+   hint saying `non-zero`; generic non-numeric range error; channel picker empty
+   on fresh state because no active definition is selected.
+2. **Gauge response** — Basic shows only the six preset chips; selecting a
+   preset writes placement `dash.pages[0].items[0].motion_overrides` (e.g.
+   `{"preset":"smooth","model":"ema","tau_ms":160.0}`), re-tapping the same
+   preset is a no-op; gauge doc's own `motion.preset`/zone jitter preserved.
+   Advanced shows `Motion primitives`: model, tau, stiffness, damping ratio,
+   rise/fall scale, max slew, deadband, refresh rate, startup sweep
+   Off/On + duration/easing, reset. Each wrote its gauge `motion.*` path
+   (`tau_ms`, `stiffness`, `damping_ratio`, `rise_scale`, `fall_scale`,
+   `max_slew`, `deadband`, `refresh_hz`, `startup_sweep.{duration_ms,easing}`),
+   with bounds refusals shown (tau/stiffness/damping/rise/fall/max_slew > 0,
+   deadband 0..<0.5, refresh 1..120, sweep duration 100..10000). `Reset response
+   primitives` restored the exact baseline `motion` (preset + zone jitter kept).
+   Preview Pause/Restart/Step worked; no FATAL EXCEPTION. Observations: rejected
+   numeric text lingers in the field; `Motion primitives` expansion collapses
+   after mode round-trip.
+3. **Thresholds** — Basic standalone fields `Low critical`, `Low warning`,
+   `Warning`, `Critical`, `Jitter` (zone-wide), `Fade (ms)`, `Apply thresholds`.
+   Non-numeric, non-ascending (`warn >= crit`, low above high), negative jitter
+   and negative fade refused with exact messages and no write. Valid apply wrote
+   `data.low_crit/low_warn/warn/crit` + `motion.elements.zone.jitter` /
+   `fade_ms` in one action; blank fields removed optional keys and pruned
+   `motion.elements.zone`; siblings preserved. Advanced applies worked and
+   persisted across mode switch. Group member view: caption `The group's
+   thresholds are shared by its 1 member.` / `All N members share these
+   thresholds.`, four boundaries + per-boundary jitter + `Fade (ms)`; applying
+   updates `dash.groups[0]` thresholds/jitter and per-member
+   `motion_overrides.elements.zone.fade_ms` in one action. **Bug B1 found** on
+   Leave group. Undo/Redo of standalone/group actions verified.
+4. **Group** — Non-member state shows `Create a group around RX-8 Tachometer`,
+   `Or join an existing group`, `This dashboard has no groups yet.`; create form
+   defaults mirror gauge facts (`rpm`, warn 8500, crit 9000) and validates empty
+   name, punctuation-only, non-numeric/non-ascending thresholds, negative
+   jitter/fade, duplicate slug. Valid create wrote `dash.groups[0] = {id,
+   channel, thresholds, jitter, members:[{page_id,gauge_ref}]}` +
+   `items[0].group` + placement fade in one action; member card shows
+   `Member of "<id>".`, Channel, Members, `Leave group`. Duplicate placement then
+   `Join` added both members and set second `group` in one action; inline
+   thresholds caption became `All 2 members share these thresholds.`; leaving one
+   kept the group with 1 member, leaving the last pruned `dash.groups`. Undo/Redo
+   walked create → apply → join → leave exactly. Transient palette copy hides
+   Group and Palette in both modes. **Bugs:** B1 confirmed; B7 refusal text
+   persists after Cancel; editor jumps to Binding after create/cancel; join has
+   no channel-compatibility guard (unverified end-to-end because picker
+   catalogue was empty).
+5. **State colours** — Hidden in Basic (no `Colours` chip/rows). Advanced:
+   `Gauge base palette — shared by every placement.` + four rows (`Low critical`,
+   `Low warning`, `Warning`, `Critical`) with dialog swatches, hex field,
+   `Reset to default`, `Apply`, `Cancel`. Invalid `bad`/`#12`/empty refused in
+   dialog with exact text; valid forms `#rgb`, `#rrggbb`, `rgb(...)`,
+   `rgba(...)` accepted and wrote `style.palette.<token>` one action each;
+   siblings untouched; `Reset to default` removed the key. Group member view:
+   caption `Per-placement colours.`; edits wrote
+   `dash.pages[0].items[0].state_style.<state>.style.palette.<token>` (gauge
+   base unchanged); Reset pruned `state_style`; Leave kept stale `state_style`.
+   **Bug B2 found.** Basic↔Advanced persisted edits without writes; Undo/Redo
+   verified.
+6. **Geometry** — Hidden in Basic. Advanced caption `Dial shape, angles and
+   centre.`; controls Dial shape (Default/Round/Square/Partial), Face degrees
+   (baseline 360, range 30–360), Start angle (180, 0–360), Sweep angle (270,
+   30–360), Counter-clockwise (Default/On/Off), Centre X/Y (−0.5..0.5, ±),
+   Margin (0.01, 0..0.5); `Radii` subgroup: Face radius (0..0.5), Label radius
+   (0.73, 0..1.5), Title radius (0.42), Readout radius (0.55). All wrote
+   `style.dial.shape/face_deg/start_deg/sweep_deg/counter_clockwise/center_x/
+   center_y/margin`, `style.face.radius`, `style.labels.radius`,
+   `style.title.radius`, `style.readout.radius` one action each; Defaults/blanks
+   removed keys; out-of-range/non-numeric refused with exact messages; comma and
+   ± work. `Reset section` cleared dial + all four radii in one action while
+   preserving palette/bezel/effects/ticks/track/zones/needle/indicator/data/
+   motion/assets. Notes: integer JSON tokens re-render as floats inside an
+   edited block (`180`→`180.0`); the `start_deg + sweep_deg > 720` validation
+   exists but is unreachable given the individual bounds (max 359+360=719);
+   radius hints omit the 0..1.5 bound; reset clears preset-authored dial/radii
+   values too (baseline via Undo/baseline), which matches pinned tests.
+7. **Face & bezel** — Hidden in Basic. Advanced caption `Face, bezel, palette
+   and effects.` Tested:
+   - Face image Choose/Replace/Remove with real PNGs: writes
+     `style.face.image="bg-..."` + `assets.images` entry, replace prunes old
+     asset, Remove clears image and prunes asset.
+   - Face material (Default/Flat/Gradient/Brushed/Carbon/Matte/Image), Image
+     fit (Default/Contain/Cover/Fill), Image alignment (Default/Center/Top/
+     Bottom/Left/Right/Top left/Top right/Bottom left/Bottom right), Face inset
+     — wrote `style.face.material/image_fit/image_align/inset`.
+   - Inset rings: Add ring default `{inset:0.05,width:0.02}`; Inset, Width,
+     Opacity, Ring colour (`style.face.inset_rings[i].*`), Remove; max 16 rings
+     shows `Maximum 16 rings.` and disables Add; required blank shows `Width is
+     required.`; Width 0.6 refused (`must be within 0..0.5`)
+   - Bezel: style (Default/Flat/Metallic/Double/None), profile
+     (Default/Flat/Chamfered/Beveled/Stepped/Rounded), finish
+     (Default/Flat/Metallic/Brushed/Gloss), width, highlight, inner trim ring
+     Add/width/inset/colour/Remove — wrote `style.bezel.{style,profile,finish,
+     width,highlight,inner_ring.*}`; colour dialog refuses `zzz`.
+   - Palette subgroup: Face, Face accent, Bezel, Bezel accent rows wrote
+     `style.palette.{face,face_accent,bezel,bezel_accent}` and Reset to default
+     removed keys.
+   - Effects & overlay: Outer shadow (0..1), Inner shadow (0..1), Reflection,
+     Vignette, Text shadow, Text outline → `style.effects.*`; Stale opacity
+     (0.15..1), Stale label toggle/text/colour → `style.stale.*`; invalid values
+     refused (`style.stale.opacity must be within 0.15..1.`, face inset
+     `0..0.45`, effects `0..1`).
+   - `Reset section` cleared face/bezel/effects/stale + face/face_accent/bezel/
+     bezel_accent tokens in one action while preserving other sections/tokens/
+     data/motion/assets.fonts — **but** bugs B3, B4, B5, B6, B8 found.
+   - Mode round-trip (no write), Undo/Redo of Reset and image edit, preview
+     controls/crash-free verified.
+
+## Bugs and observations (for follow-up; no fixes applied yet)
+
+Functional/contract bugs worth fixing:
+
+- **B1 — `Leave group` keeps the group's shared fade override on the member
+  placement.** Repro: create group with fade 120, apply group fade 200 in
+  Thresholds, `Leave group`. Expected the placement
+  `motion_overrides.elements.zone.fade_ms` to clear (falling back to gauge fade
+  80 / absent); actual stays 200 so the standalone preview still uses the old
+  group fade. Likely `GroupEdits.leave()` in `decoder/.../GroupEdits.kt`
+  (~196-208) only calls `withMembership(..., null)` and never
+  `withInstanceFade(..., null)`; `join()` also only writes fade when non-null so
+  a no-fade group cannot clear a pre-existing placement fade. Covered tests use
+  `fade=null` so unpinned.
+- **B2 — After leaving a group, leftover placement `state_style` corrupts the
+  standalone State colours view.** Repro: create group → State colours → Low
+  critical `#abc` (placement `state_style.low_crit...`) → Leave group → open
+  `Colours`. Caption says `Gauge base palette — shared by every placement.`,
+  yet Low critical row shows `#abc`; `Reset to default` closes but writes
+  nothing, stale colour remains. Cause: `GaugeEditor.kt:1137,1151` reads
+  `group?.stateColours?.get(token) ?: palette[token]`; `GroupEdits.kt:124`
+  populates `stateColours` from the instance even when not a member;
+  `GroupEdits.leave` (also ~824 region) keeps `state_style`;
+  `DashboardScreen.kt:3252-3268` chooses standalone gauge write when
+  `groupSection?.group == null`. Decide whether Leave clears `state_style` or
+  standalone view ignores it.
+- **B3 — Face & bezel `Reset section` deletes Geometry-owned
+  `style.face.radius`.** Geometry owns per-ring radii including `face.radius`
+  (`AnalogGeometrySection.kt:124-137`, `resetGeometry` preserves
+  material/inset); `resetFaceAndBezel` (`AnalogEdits.kt:1052-1057`) removes the
+  whole `style.face`, deleting `radius`. Existing JVM test pins the whole face
+  cleared (`AnalogEditorModelTest.kt:279,295`) — resolve ownership and update
+  helper/test.
+- **B4 — Face & bezel `Reset section` leaks the face image asset.** Choose a
+  face image → `style.face.image` + `assets.images[0]`; Reset removes
+  `style.face` but leaves the now-unreferenced `assets.images` entry.
+  `withFaceImage` prunes replaced assets (`AnalogEdits.kt:889-890,1875-1881`),
+  but `resetFaceAndBezel` never calls the prune path.
+- **B5 — Inset-ring / inner-trim-ring width accepts `0.0` despite "Greater than
+  0" / required copy, and clearing can commit `width:0.0`.** Ring Width
+   validator allows `0.0..0.5` (`AnalogEdits.kt:911`; inner ring
+  `:948`), UI says `Greater than 0`; clearing a field char-by-char passes
+  through `0` which commits after the 500 ms settle even though a blank is
+  intended to refuse as `Width is required.`. Inner ring inset hint says `0 or
+  greater` but bound is 0..1.0.
+- **B6 — Face inset hint says `0 to 0.5`, validator refuses > 0.45.**
+  `AnalogFaceBezelSection.kt:91` vs `AnalogEdits.kt:896`
+  (`style.face.inset must be within 0..0.45.`), authoring skill also 0..0.45.
+- **B7 — Group create refusal message persists after Cancel.** Empty-name
+  refusal `A group needs a name.` stays visible in the non-member Group view
+  after `Cancel` (`GaugeEditor.kt` ~888 message state / `DashboardScreen.kt`
+  message not cleared on cancel).
+- **B8 — smaller UX/copy/accessibility findings:**
+  - Scale support text `Default 1; non-zero` but `value_scale = 0` is valid
+    and pinned (`AnalogBehaviorSections.kt:44`).
+  - Rejected numeric text lingers in `AnalogNumberField` (e.g. Tau `0`/`abc`)
+    while footer shows the error and draft keeps old value
+    (`AnalogEditorControls.kt:82-95,170-200`).
+  - `Motion primitives` expansion resets to collapsed after Advanced → Basic →
+    Advanced (`CollapsibleSubGroup rememberSaveable` removed in Basic).
+  - Group section jumps to Binding after Create/Cancel.
+  - Non-numeric range apply reports generic `A range needs both a minimum and a
+    maximum.` (`GaugeEditorSurface.kt:438-442`).
+  - Inset ring/immediate Reset keeps stale local error `Width is required.`
+    after Reset removed the row (`AnalogFaceBezelSection.kt:47,151`).
+  - Duplicate "colour colour" accessibility descriptions (`About Inner ring
+    colour colour`, `About Ring colour colour`, `About Stale label colour
+    colour`, `About Trim colour colour`) from `AnalogEditorControls.kt:531-534`
+    appending `colour` to labels already ending in `colour`.
+  - Geometry edited blocks re-serialize unchanged integer JSON numbers as
+    floats (`180`→`180.0`) because helpers emit `JsonPrimitive(Double)`.
+  - `start_deg + sweep_deg > 720` guard is unreachable given the individual
+    bounds (`AnalogEdits.kt:798-807`; max 359+360 = 719).
+  - Radius captions for Label/Title/Readout say `Share of face radius` without
+    noting validator accepts `0..1.5`.
+  - Group join has no channel-compatibility guard (`GroupEdits.join` ~174-190;
+    UI lists every group). Could not construct mismatch in UI because the
+    Channel picker catalogue is empty on fresh state with no active definition.
+  - Fresh reset has no active ECU definition selected (home row shows
+    Speeduino), so channel picker/Group channel Choose shows `No channels in
+    this catalogue.` and channel rebinding is not exercisable until a definition
+    is activated. Verify expected behaviour or document.
+
+## Remaining elements — exact QA scope for the next agents
+
+Spawn a **fresh** `general` subagent per row (one at a time; reset app data
+between them with `tools/qa/emulator-ui.ps1 clear`; tell each agent to read
+`docs/handoff/analog-editor-qa-protocol.md` first and not edit repo files). Use
+the same reporting format as completed runs.
+
+8. **Scale & ticks** (Advanced only; hidden in Basic). Source:
+   `AnalogScaleTicksSection.kt`, `AnalogTicksTrackControls.kt`,
+   `AnalogGaugeEditorModel.kt` (scale/breakpoint/rangeStyle/ticks/track/reset),
+   `AnalogEdits.kt`. Verify:
+   - `Scale type` (Default/Linear/Log/Custom): Linear/Log write `data.scale.type`
+     (Log requires positive data range; invalid refused); Custom seeds two
+     monotonic breakpoints from range; adding via `Add breakpoint` splits last
+     segment; `Remove` only inner points; updating Value/Percent writes
+     `data.scale.breakpoints[i].{value,pct}`; non-monotonic/out-of-range refusals
+     and blank required fields; switching away from Custom clears breakpoints.
+   - `Range handling` subgroup: Readout mode (`raw`/`clamp`),
+     Off-range indicator (`none`/`marker`/`label`), Over-range colour,
+     Under-range colour — `data.range_style.*` (confirm exact paths).
+   - `Track` subgroup: visible toggle, width, opacity, radius, colour, caps
+     (`style.track.*`), validation/bounds, blank removals.
+   - `Trim colour` row (`style.palette.trim`), Reset to default, invalid dialog.
+   - `Ticks`: shape (enum), placement (`inside`/`outside`), radius, zone colours
+     toggle, skip small toggle; `Tick counts & steps` subgroup (major count,
+     minor per major, mid per major, major/mid/minor steps; counts fallback vs
+     positive steps); `Tick sizes & colours` subgroup (major/mid/minor
+     length/width + colours) → `style.ticks.*` paths; range/positive refusals;
+     Default/blank removal.
+   - `Reset section` clears only Scale & ticks-owned optional keys
+     (`data.scale`, `data.range_style`, `style.track`, `style.ticks`,
+     `style.palette.trim`) preserving range/thresholds/binding/other style.
+   - Mode round-trip, Undo/Redo, preview/crash-free.
+
+9. **Labels & text** (Advanced only; hidden in Basic). Source:
+   `AnalogLabelsTextSection.kt`, `AnalogTextControls.kt`,
+   `AnalogGaugeEditorModel.kt`, `AnalogEdits.kt`. Verify:
+   - Labels: `Label every Nth major tick` (`style.labels.every`), `Label
+     orientation` (`style.labels.orientation`), `Label rotation offset`
+     (`style.labels.rotation`), `Label colour` (`style.labels.colour`), `Label
+     decimals` (`style.labels.digits`), `Zone colours on labels` toggle,
+     `Label font & size` subgroup (font family/weight/italic/tracking + label
+     size → `style.labels.font.*`, `size`).
+   - Numbers & units: `Display multiplier` (`data.multiplier`, display-only,
+     non-zero), `Readout decimals` (`data.digits` 0..6), units caption read-only
+     from `data.units`.
+   - `Dial readout` subgroup (font controls + size, tabular figures, readout
+     plate, plate radius, Units inline, alignment → `style.readout.*`
+     excluding radius owned by Geometry).
+   - `Title` subgroup: Title text (blank uses gauge name; does not rename id),
+     position, casing, size, font controls → `style.title.*` excluding radius.
+   - `Branding` subgroup: Branding image picker (real PNG push test adds asset
+     and seeds `style.branding={image,x,y,width,...}`), X/Y/width/opacity fields
+     (required/range refusals), remove/prune asset.
+   - `Palette` subgroup: Label, Value, Plate tokens (`style.palette.label`,
+     `value`, `plate`) with colour dialog / Reset to default.
+   - `Reset section` clears only Labels & text-owned keys (labels, title,
+     readout typography, branding, label/value/plate tokens, `data.multiplier`,
+     `data.digits`) preserving binding/range/thresholds/group/state colours/
+     geometry radii/other style blocks/assets; validation refusals; mode
+     round-trip; Undo/Redo; preview/crash-free.
+
+10. **Zones & markers** (Advanced only; hidden in Basic; plus Reset telltales in
+    dashboard More sheet). Source: `AnalogZonesMarkersSection.kt`,
+    `AnalogMarkersControls.kt`, `AnalogTelltalesControls.kt`,
+    `AnalogGaugeEditorModel.kt`, `AnalogEdits.kt`, `ChromeBar.kt` /
+    `DashboardScreen.kt` (`resetTelltales`). Verify:
+    - Zones: `Zone width`, `Zone inset`, `Zone opacity`, `Rounded zone caps`,
+      `Normal band`, `Redline band`, `Redline width` → `style.zones.*` (confirm
+      paths); range refusals; Default/blank. `Zone palette` subgroup `Normal`
+      colour (`style.palette.normal`).
+    - `Markers` subgroup: `Add marker` seeds range midpoint; row fields source
+      (Fixed value / Input when `data.inputs` non-empty; no inputs shows
+      `Source: fixed value` and note), Value required/channel units, optional
+      Label, Marker colour, ring/shape, Radius/Width/Opacity, `Remove`; markers
+      list `style.markers[i].*` validation (exactly one of value/input, bounds,
+      max markers text/disable). Test input-source switching if feasible with a
+      gauge carrying `data.inputs` (none on default baseline — report if not
+      reachable).
+    - `Peak & min telltales` subgroup: `Peak telltale` / `Min telltale` toggles
+      (`data.peak_hold`, `data.min_hold`), `Add peak style`/`Add min style`
+      (shape/colour/size/radius/width/opacity → `style.telltales.peak/min.*`),
+      Remove style, validation.
+    - `Reset section` clears zones/markers/telltales/`palette.normal`/peak/min
+      toggles only; mode round-trip; Undo/Redo; preview/crash-free.
+    - `Reset telltales` in dashboard More sheet (view mode): visible/enabled
+      when not editing/previewing; invoke and check host call returns / no
+      error; confirm peak/min runtime markers reset (may script host through
+      bridge or check UI label presence + no crash; note limitations).
+
+11. **Needle & indicator** (Advanced only; hidden in Basic). Source:
+    `AnalogNeedleIndicatorSection.kt`, `AnalogIndicatorControls.kt`,
+    `AnalogEditorActions.kt` (`needle`, `needleImage`, `indicator`,
+    `resetNeedleAndIndicator`), `AnalogEdits.kt`. Verify:
+    - Needle: shape (Default/Blade/Tapered/Sword/Dot/Image), length, width,
+      taper (0..1), `Needle image` picker (real PNG adds asset + sets
+      `style.needle.image` / seed shape; resolve asset), shadow toggle, glow
+      (0..1), hub radius, hub finish (enum) → `style.needle.*`; bounds/required
+      refusals; Default/blank.
+    - `Tail` subgroup: `Add tail` seeds `{length:0.15}`; Tail length required
+      (>=0), width (>0), taper (0..1), `Remove tail` clears `style.needle.tail`.
+    - `Palette` subgroup: Needle, Hub, Glow tokens (`style.palette.needle`,
+      `hub`, `glow`) dialog/reset.
+    - `Indicator`: type (Default/Needle/Arc fill/Orbit/Segments → `style.indicator.type`);
+      expand `Arc fill` (width, inset 0..1, caps, colour), `Orbit` (radius,
+      shape, size >0, colour), `Segments` (count 1..MAX_SEGMENTS, gap 0..360,
+      start angle 0..360, symmetric toggle, width, ring radius, lit/unlit
+      colour) → exact `style.indicator.arc_fill/orbit/segments.*` paths; auto
+      initial-expanded behavior; validation/blank removals.
+    - `Reset section` clears needle/indicator + needle/hub/glow palette tokens
+      in one action preserving other style/data/assets (including image asset
+      pruning if applicable); mode round-trip; Undo/Redo; preview/crash-free.
+
+12. **Palette actions** (Basic + Advanced). Source:
+    `GaugeEditorSurface.kt` (`PaletteActions`, `openPaletteSave`,
+    `BasicEmptyBody`), `GaugeEditorSections.kt` (Palette addition rules:
+    hidden for read-only/factory and transient), `PaletteWindow.kt` /
+    `PaletteTransientEditor.kt`, `DashboardScreen.kt`/`Documents.kt` save-to-
+    palette/reset-placement handlers, tests `GaugeEditorSectionsTest`,
+    `PendingGaugeDraftTest`. Verify on `default` RX-8 gauge in Basic and
+    Advanced:
+    - `Palette` chip reachable (chip scroll); `Save to palette` dialog opens
+      with name prefilled (app source name), saving copies current gauge edits
+      to Your gauges (or expected new palette entry) and reports it; cancel
+      writes nothing; name validation/collision behavior if present.
+    - `Reset this placement to the Baseline` / reset behavior (dialog confirm)
+      restores the placement/gauge baseline as designed; verify draft changes
+      and Undo restores; check factory read-only copy hides Palette actions and
+      transient palette editor hides Palette (per `GaugeEditorSections`).
+    - Basic mode still shows Palette actions after core sections; for a
+      label/pictogram gauge with no core sections Basic empty state includes note
+      + Palette actions where available (coordinate with element 13 or use
+      palette transient factory label if accessible).
+    - Mode round-trip, Undo/Redo, preview/no crash.
+
+13. **Basic/Advanced mode shell & gating** (both modes). Source:
+    `GaugeEditorSections.kt`, `GaugeEditorSurface.kt` (mode state, overflow,
+    layout, section retention, BasicEmptyBody, title chips, Edit with AI
+    pending), `docs/adr/0012...`, `GaugeEditorSectionsTest.kt`. Verify:
+    - Every editor opening starts in Basic; mode toggle label names destination
+      (`Advanced` when Basic, `Basic` when Advanced); on narrow portrait it sits
+      in `Gauge editor actions` overflow with `Edit with AI`, on wider layout /
+      landscape check inline placement if feasible (`wm size`/rotate emulator not
+      required if pure layout tests cover, but verify current device).
+    - Basic section list for curated `tach` = only Binding (no Value transform),
+      Response (presets only), Thresholds, Group, Palette; all look-and-feel
+      sections absent from chips and body; scrolling to bottom confirms no
+      leakage. Advanced = all sections in ADR order (Binding, Response,
+      Thresholds, Group, State colours, Geometry, Face & bezel, Scale & ticks,
+      Labels & text, Zones & markers, Needle & indicator, Palette for editable
+      non-transient).
+    - Mode switching: keeps current section when still visible, otherwise
+      returns list to top; writes nothing; preserves all applied edits; never
+      remembers across openings (re-open editor starts Basic).
+    - Curated renderer gate: non-circular/unknown/custom renderer never shows
+      the six analog sections in Advanced (use `Z31_NB` custom gauge e.g.
+      `MX-5 Cluster Shell` via edit-mode flow; or factory gauge/palette; verify
+      `GaugeFamilies`/explicit id gate). Check `digital-readout` Typography and
+      `label` LabelTypography / pictogram art still appear appropriately.
+    - Basic empty state: a label renderer (or another gauge type with no core
+      sections) in Basic shows one note (`No basic settings for this gauge. Look
+      and feel is in Advanced.` or exact current wording) and Palette actions
+      when allowed, with no section chips/title bar; Advanced shows its
+      Typography etc. Find a reachable label gauge via factory palette/Add gauge
+      /existing dashboard/palette transient if feasible; otherwise report gate
+      via tests + note.
+    - Factory/transient flags: factory gauge shows `showFactoryNotice` banner
+      in Basic/Advanced and hides Palette; transient palette editor hides Group
+      and Palette, has no factory banner; first factory edit forks (optional if
+      time; coordinate scope).
+    - Edit with AI entry remains in both modes (menu label `Edit with AI`);
+      launching it from overflow is enough to verify entry/route, not an AI call.
+    - Also verify Basic has no `Motion primitives` or `Value transform`, and
+      device font scale/rotation responsiveness if quick (optional).
+
+## Resume on another machine
+
+1. **Get the repo/branch** (pushed to GitHub `Scotty-Pierce117/Gyatt-O-Dash`):
+
+   ```powershell
+   git fetch origin
+   git checkout feature/analog-customization
+   git pull --ff-only
+   ```
+
+   The branch tip includes this handoff, `docs/handoff/analog-editor-qa-protocol.md`,
+   `tools/qa/emulator-ui.ps1`, and the analog customization commits through
+   0.23.3 (`9fc7fdc`). The main checkout's `docs/research/analog-customization-*.md`
+   are untracked research notes (not required to continue; design decisions are
+   in GitHub issues #190/#193/#194/#201/#202 and the ADRs/GLOSSARY/authoring
+   skill in the branch).
+
+2. **Install/verify tools** (paths on the original machine were under
+   `%USERPROFILE%\.gydash-tools\` — adapt on the new machine):
+
+   | Tool | Version / purpose |
+   |---|---|
+   | JDK 21 | Gradle build/test (`JAVA_HOME=%USERPROFILE%\.gydash-tools\jdk-21`) |
+   | Android SDK command-line tools + platform-tools | `adb`, `sdkmanager`, `avdmanager` (`%USERPROFILE%\.gydash-tools\android-sdk`) |
+   | Android SDK platform `android-35`, build-tools `35.0.0` | compile/targetSdk 35 |
+   | Android Emulator 37.x (`emulator` package) | AVD host |
+   | System image `system-images;android-35;google_apis;x86_64` | AVD runtime |
+   | AVD `gydash_api35` | Pixel 6 profile, 1080x2400, 420 dpi, 1536 MB RAM, 6 GB data, API 35 `google_apis` x86_64 |
+   | Gradle wrapper (`./gradlew.bat`) | project build; wrapper fetches Gradle (network on first run) |
+   | Node.js (v26 installed) | `node tools/verify-host.mjs` host pins (not needed for QA-only, needed for gates) |
+   | Git + GitHub CLI (`gh`) authenticated to `Scotty-Pierce117/Gyatt-O-Dash` | fetch/push/issues |
+   | PowerShell 5.1+ (Windows) | `tools/qa/emulator-ui.ps1` and QA automation helpers |
+   | AI coding harness with background subagents | spawn the per-element QA agents |
+   | Optional: .NET `System.Drawing` | generate test PNGs for image-picker tests |
+
+   Recreate missing pieces:
+
+   ```powershell
+   sdkmanager --install "platform-tools" "emulator" "platforms;android-35" "build-tools;35.0.0" "system-images;android-35;google_apis;x86_64"
+   avdmanager create avd -n gydash_api35 -k "system-images;android-35;google_apis;x86_64" -d pixel_6
+   # launch (or use Android Studio Device Manager):
+   emulator -avd gydash_api35
+   ```
+
+   `local.properties` (untracked) must contain `sdk.dir=<Android SDK path>` for
+   Gradle; on the original machine it pointed at
+   `C:\Users\SPTuner\.gydash-tools\android-sdk`.
+
+3. **Build/install if the installed debug APK is missing or stale** (only needed
+   to re-create the QA device; `0.23.3` was already installed on the original
+   emulator):
+
+   ```powershell
+   $env:JAVA_HOME = "$env:USERPROFILE\.gydash-tools\jdk-21"
+   ./gradlew.bat :app:assembleDebug
+   $adb = "$env:USERPROFILE\.gydash-tools\android-sdk\platform-tools\adb.exe"
+   & $adb install -r app\build\outputs\apk\debug\app-debug.apk
+   ```
+
+   For project gates: `./gradlew.bat :decoder:test :app:testDebugUnitTest
+   :app:assembleDebug` and `node tools/verify-host.mjs`. Remember AGENTS.md's
+   APK delivery rule only applies when delivering a build (copy to the Google
+   Drive folder + SHA256SUMS/INSTALL.md); do not push/tag a release without
+   instruction. This QA task is read-only except docs/tooling.
+
+4. **Resume QA**:
+   - Reset the app for a clean start:
+     `powershell -NoProfile -ExecutionPolicy Bypass -File tools/qa/emulator-ui.ps1 clear`
+     (wait for `default` + `Z31_NB` rows; seed is fill-missing on launch).
+   - Read the shared protocol (`docs/handoff/analog-editor-qa-protocol.md`) and
+     spawn one fresh `general` subagent for the next pending element above.
+     Run agents **one at a time** (shared emulator), reset between runs, tell
+     each agent to read the protocol and not edit repo files/runs Gradle.
+   - Record each agent's PASS/FAIL evidence and any new bugs in this handoff (or
+     the GitHub tracking issue) and keep the emulator state disposable.
+   - Bugs B1–B8 are unfixed; once the remaining elements are tested, triage/fix
+     them on the feature branch and re-run the affected agent/checks + gates.
+
+## Related GitHub documentation
+
+- Map: issue #176 (closed) with links to specs #190/#193/#194/#201/#202.
+- QA progress is also recorded in the GitHub tracking issue created alongside
+  this push (search issues for `analog gauge editor` Basic/Advanced QA), plus a
+  comment on #176 pointing to the pushed branch/handoff.

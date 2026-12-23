@@ -145,6 +145,15 @@ delivering it there.
   ADRs 0005/0006), the historical interface audit and the Ticket D review/audit record
   live in `docs/handoff/orientation-layouts.md`. Read that handoff before touching
   rotation, the page frame, the palette window or any interface layout.
+- **Analog gauge editor customization — branch `feature/analog-customization`,
+  version 0.23.3** (Specs #190/#191/#193/#194/#195/#200–#202; Basic/Advanced
+  editor modes in ADR 0012). Emulator QA is **in progress**: 7 of 13 elements
+  verified in Basic and Advanced modes, with open findings B1–B8. Progress,
+  per-element evidence, remaining scopes, bugs, resume steps and required
+  tools live in `docs/handoff/analog-editor-qa.md`; the shared agent brief is
+  `docs/handoff/analog-editor-qa-protocol.md` and the UI helper is
+  `tools/qa/emulator-ui.ps1`. Read the handoff before continuing QA or touching
+  the analog editor.
 - LibreTune is the sibling repo (`C:\Users\SPTuner\Documents\Projects\LibreTune`):
   the shared Rust model, the engine we vendor, and the desktop's own repo.
   Format-level changes build there first (`source_code/AGENTS.md` has its
