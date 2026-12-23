@@ -1,7 +1,7 @@
 # Handoff — analog gauge editor Basic/Advanced QA
 
-> **Status (2026-12-23): IN PROGRESS — 8 of 13 element agents complete, all PASS
-> functionally, with several bugs filed below; 5 elements remain.**
+> **Status (2026-12-23): IN PROGRESS — 9 of 13 element agents complete, all PASS
+> functionally, with several bugs filed below; 4 elements remain.**
 > Paused deliberately for a machine switch. Branch
 > `feature/analog-customization` at 0.23.3 (versionCode 83, tested commit
 > `9fc7fdc`; this handoff + QA tooling are committed on top and pushed). No
@@ -46,7 +46,7 @@ can touch. **Do not re-run completed elements unless verifying a bug fix.**
 | 6 | Geometry (dial shape/angles/centre/margin + Radii subgroup) | Advanced only | **PASS** |
 | 7 | Face & bezel (face/image/rings, bezel/inner ring, palette, effects & stale) | Advanced only | **PASS** (bugs B3–B6, B8) |
 | 8 | Scale & ticks | Advanced only | **PENDING** |
-| 9 | Labels & text | Advanced only | **PENDING** |
+| 9 | Labels & text | Advanced only | **PASS** (bugs B8, B10, B11; Reset radii/asset preservation FAIL) |
 | 10 | Zones & markers (+ Reset telltales) | Advanced only | **PASS** (bugs B8, B9) |
 | 11 | Needle & indicator | Advanced only | **PENDING** |
 | 12 | Palette actions (`Save to palette` / `Reset this placement to the Baseline`) | Basic + Advanced | **PENDING** |
@@ -169,6 +169,42 @@ can touch. **Do not re-run completed elements unless verifying a bug fix.**
      data/motion/assets.fonts — **but** bugs B3, B4, B5, B6, B8 found.
    - Mode round-trip (no write), Undo/Redo of Reset and image edit, preview
      controls/crash-free verified.
+9. **Labels & text** — Hidden in Basic (chips `Binding/Response/Thresholds/
+    Group/Palette`; no controls across body). Advanced chip `Text`, caption `Tick
+    labels, numbers, units, readout, title and branding.` Controls verified:
+    Labels (`style.labels.every` 2, invalid 0 refused `must be a whole number of
+    at least 1.`; orientation tangential/Default removed; rotation -10/blanks;
+    colour dialog invalid `bad` refused, `#3b82f6` wrote colour; digits 2,
+    invalid 7 refused 0..6; zone_colours On/Default; `Label font & size` family
+    serif/weight 500/italic Off→Default removed/tracking 0.04/size 0.22);
+    Numbers & units (`data.multiplier=5.0`, invalid 0 refused `must be a non-zero
+    finite number.`; `data.digits=3`; `Units suffix: rpm` read-only info);
+    `Dial readout` (font family/weight/italic/tracking, size 0.3, Tabular on→off,
+    plate true, plate radius 0.25, invalid 0.75 refused 0..0.5, unit_inline true,
+    align left — all `style.readout.*`, radius untouched); `Title` (text changed
+    without renaming gauge id/name then blank removed key, position bottom/Default
+    removed, casing upper, size 0.09, invalid 2.5 refused 0..2, font family/weight
+    800/invalid 1000 refused/italic false/tracking 0.01); `Branding` (real 64×64
+    PNG pick added `style.branding={image:bg-…,x:0,y:0,width:0.2}` +
+    `assets.images[0]`; X required refusal `Branding X is required.`, X 0.25;
+    Y invalid 1.5 refused 0..1, 0.8; width invalid 1.2 refused 0..1, 0.35;
+    opacity 0.5/blank removed; `Replace…` pruned old image asset; `Remove` cleared
+    `style.branding` and pruned image asset); Palette tokens label `#22c55e`,
+    value Reset to default removed, plate `#eab308`. `Reset section` cleared
+    labels/title/readout/branding/palette label/value/plate/`data.multiplier`/
+    `data.digits` in one action preserving binding/range/thresholds/data
+    channel/units/motion/other palette tokens/geometry radii? **No — radii
+    deleted: B10**; with branding image present reset left unreferenced
+    `assets.images[0]`: **B11 FAIL**. Undo/Redo restored exact pre-reset state
+    and reset again; redo cleared by new edit. Mode round-trip wrote nothing and
+    re-opened in Basic; preview Pause/Play/Restart/Step stayed functional; no app
+    FATAL EXCEPTION during editor session (initial WebView chromium tile-memory
+    crashes under 4-emulator host load before any edit; one clean data reset then
+    stable — environmental, not filed as app bug). Copy mismatches: Plate radius
+    hint says `0 to 1` but validator 0..0.5; Branding width hint omits max 1
+    (B8). Duplicate a11y `About Label colour colour` (B8). Integer tracking `0`
+    re-serialized as `0.0` inside edited blocks (B8 family). Max/negative
+    boundaries not separately exercised (source-pinned).
 10. **Zones & markers (+ Reset telltales)** — Hidden in Basic (no chip/title/control
     across all Basic bodies). Advanced caption `Zone bands, markers and peak/min
     telltales.`; baseline has preset `style.zones` (`width:0.06, inset:0, opacity:1,
@@ -261,6 +297,22 @@ Functional/contract bugs worth fixing:
   refusal `A group needs a name.` stays visible in the non-member Group view
   after `Cancel` (`GaugeEditor.kt` ~888 message state / `DashboardScreen.kt`
   message not cleared on cancel).
+- **B10 — Labels & text `Reset section` deletes Geometry-owned radii.** Repro:
+  baseline RX-8 → Advanced → `Text` → `Reset section`. Expected preserve
+  `style.labels.radius` (0.73), `style.title.radius` (0.42),
+  `style.readout.radius` (0.55) as Geometry owns per-ring radii; actual
+  `resetLabelsAndText` removes whole `labels`/`title`/`readout` blocks so all
+  three vanish. Likely `decoder/.../AnalogEdits.kt:1526-1530`
+  (`withoutStyleBlocks(gauge, "labels","title","readout","branding")`) vs
+  `resetGeometry` `AnalogEdits.kt:820-826` using `withoutStyleKey(..., "radius")`;
+  existing test `AnalogEditsTest.kt:1426-1487` pins whole-block clearing without
+  radius fixtures. Same ownership class as B3.
+- **B11 — Labels & text `Reset section` leaks the branding image asset.** Repro:
+  `Branding` → `Choose…` real PNG adds `style.branding.image` + `assets.images[0]`;
+  `Reset section` removes `style.branding` but leaves the unreferenced asset.
+  Same class as B4; `resetLabelsAndText` (`AnalogEdits.kt:1526-1530`) never calls
+  the `Backgrounds.withoutImageAsset` prune path used by `withBrandingImage`
+  (`AnalogEdits.kt:1499-1500,1866-1883`).
 - **B9 — Marker `Width` and telltale `Size`/`Width` validators accept `0.0`
   despite "Greater than 0" copy (same class as B5).** Repro: Zones & markers →
   Markers → `Add marker` → Width `0` commits `style.markers[0].width:0.0`;
@@ -285,8 +337,14 @@ Functional/contract bugs worth fixing:
     after Reset removed the row (`AnalogFaceBezelSection.kt:47,151`).
   - Duplicate "colour colour" accessibility descriptions (`About Inner ring
     colour colour`, `About Ring colour colour`, `About Stale label colour
-    colour`, `About Trim colour colour`) from `AnalogEditorControls.kt:531-534`
-    appending `colour` to labels already ending in `colour`.
+    colour`, `About Trim colour colour`, `About Label colour colour`,
+    `About Marker colour colour`, `About Peak/Min colour colour`) from
+    `AnalogEditorControls.kt:531-534` appending `colour` to labels already ending
+    in `colour`.
+  - Labels & text copy mismatches: `Plate radius` hint says `0 to 1; blank
+    default` while validator enforces 0..0.5 (`AnalogTextControls.kt:155` vs
+    `AnalogEdits.kt:1475`); `Branding width` hint omits max 1 (refused
+    `style.branding.width must be within 0..1 (fraction of the short edge).`).
   - Geometry edited blocks re-serialize unchanged integer JSON numbers as
     floats (`180`→`180.0`) because helpers emit `JsonPrimitive(Double)`.
   - `start_deg + sweep_deg > 720` guard is unreachable given the individual
