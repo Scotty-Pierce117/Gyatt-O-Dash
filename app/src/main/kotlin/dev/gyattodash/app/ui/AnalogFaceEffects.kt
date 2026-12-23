@@ -22,7 +22,7 @@ internal fun FacePaletteAndEffectsControls(
 ) {
     CollapsibleSubGroup(
         title = "Palette",
-        stateKey = analogGroupStateKey(gaugeId, "FaceAndBezel", "Palette"),
+        stateKey = analogGroupStateKey("FaceAndBezel", "Palette"),
         detail = "Face, bezel and accent colours. Blank resets a token to the " +
             "renderer's derived default; state colours stay in State colours.",
     ) {
@@ -41,7 +41,7 @@ internal fun FacePaletteAndEffectsControls(
 
     CollapsibleSubGroup(
         title = "Effects & overlay",
-        stateKey = analogGroupStateKey(gaugeId, "FaceAndBezel", "Effects & overlay"),
+        stateKey = analogGroupStateKey("FaceAndBezel", "Effects & overlay"),
         detail = "Whole-gauge effects and the stale-data look. Unset effects stay " +
             "neutral so the renderer output is unchanged; stale opacity is 0.15–1 " +
             "(default 0.4), label defaults to STALE.",

@@ -123,7 +123,7 @@ internal fun GeometrySection(
 
     CollapsibleSubGroup(
         title = "Radii",
-        stateKey = analogGroupStateKey(gaugeId, "Geometry", "Radii"),
+        stateKey = analogGroupStateKey("Geometry", "Radii"),
         detail = "Per-ring radius tokens. Blank keeps the renderer's current formula; " +
             "values are fractions of the face radius. Track and tick radii live in Scale & ticks.",
     ) {

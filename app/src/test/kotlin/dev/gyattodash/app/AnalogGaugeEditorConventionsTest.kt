@@ -156,7 +156,7 @@ class AnalogGaugeEditorConventionsTest {
         assertTrue(behavior.contains("supportingText = \"Default 1; 0 allowed\""))
         assertTrue(
             behavior.contains(
-                "stateKey = analogGroupStateKey(gaugeId, \"GaugeResponse\", \"Motion primitives\")",
+                "stateKey = analogGroupStateKey(\"GaugeResponse\", \"Motion primitives\")",
             ),
         )
         assertTrue(
@@ -215,17 +215,50 @@ class AnalogGaugeEditorConventionsTest {
         assertTrue(controls.contains("contentDescription = \"About \$hintTitle\""))
         assertTrue(controls.contains("LocalAnalogCollapsibleState.current"))
         val surface = source("GaugeEditorSurface.kt")
-        assertTrue(surface.contains("remember(workingGauge.id) { AnalogCollapsibleState() }"))
+        assertTrue(surface.contains("remember { AnalogCollapsibleState() }"))
+        assertTrue(surface.contains("analogCollapsibleState.bindVisit(workingGauge.id, readOnly)"))
         assertTrue(
             surface.contains(
                 "CompositionLocalProvider(LocalAnalogCollapsibleState provides analogCollapsibleState)",
             ),
         )
         val faceEffects = source("AnalogFaceEffects.kt")
-        assertTrue(faceEffects.contains("analogGroupStateKey(gaugeId, \"FaceAndBezel\", \"Palette\")"))
+        assertTrue(faceEffects.contains("analogGroupStateKey(\"FaceAndBezel\", \"Palette\")"))
         val labelsText = source("AnalogLabelsTextSection.kt")
-        assertTrue(labelsText.contains("analogGroupStateKey(gaugeId, \"LabelsAndText\", \"Palette\")"))
-        assertTrue(needle.contains("analogGroupStateKey(gaugeId, \"NeedleAndIndicator\", \"Palette\")"))
+        assertTrue(labelsText.contains("analogGroupStateKey(\"LabelsAndText\", \"Palette\")"))
+        assertTrue(needle.contains("analogGroupStateKey(\"NeedleAndIndicator\", \"Palette\")"))
+    }
+
+    @Test
+    fun `every collapsible subgroup call site passes an explicit section-scoped state key`() {
+        val callFiles = listOf(
+            "AnalogBehaviorSections.kt",
+            "AnalogFaceBezelSection.kt",
+            "AnalogFaceEffects.kt",
+            "AnalogGeometrySection.kt",
+            "AnalogIndicatorControls.kt",
+            "AnalogLabelsTextSection.kt",
+            "AnalogMarkersControls.kt",
+            "AnalogNeedleIndicatorSection.kt",
+            "AnalogTelltalesControls.kt",
+            "AnalogTextControls.kt",
+            "AnalogTicksTrackControls.kt",
+            "AnalogZonesMarkersSection.kt",
+        )
+        val callPattern = Regex("""CollapsibleSubGroup\([\s\S]*?\) \{""")
+        var calls = 0
+        for (name in callFiles) {
+            val text = source(name)
+            for (site in callPattern.findAll(text)) {
+                calls += 1
+                assertTrue(
+                    "$name call site must pass stateKey = analogGroupStateKey(...):\n" +
+                        site.value.take(200),
+                    site.value.contains("stateKey = analogGroupStateKey("),
+                )
+            }
+        }
+        assertTrue("expected all 23 analog subgroup call sites pinned, found $calls", calls >= 23)
     }
 
     @Test

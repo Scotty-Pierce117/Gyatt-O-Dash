@@ -97,7 +97,7 @@ internal fun GaugeResponsePrimitivesControls(
         detail = "Optional motion model overrides on top of the selected preset; " +
             "blank removes an override. Per-element, spike, blink and per-state motion " +
             "stay document/AI-authored.",
-        stateKey = analogGroupStateKey(gaugeId, "GaugeResponse", "Motion primitives"),
+        stateKey = analogGroupStateKey("GaugeResponse", "Motion primitives"),
     ) {
         AnalogChoiceField(
             label = "Motion model",

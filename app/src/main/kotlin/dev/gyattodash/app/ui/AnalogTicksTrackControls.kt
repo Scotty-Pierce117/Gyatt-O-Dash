@@ -13,7 +13,7 @@ internal fun RangeHandlingControls(
 ) {
     CollapsibleSubGroup(
         title = "Range handling",
-        stateKey = analogGroupStateKey(gaugeId, "ScaleAndTicks", "Range handling"),
+        stateKey = analogGroupStateKey("ScaleAndTicks", "Range handling"),
         detail = "Over/under-range readout and pegged-end indicator. Raw shows the " +
             "unclamped value; clamp stops at the range; optional colours default to " +
             "palette crit / low_crit.",
@@ -61,7 +61,7 @@ internal fun TrackControls(
 ) {
     CollapsibleSubGroup(
         title = "Track",
-        stateKey = analogGroupStateKey(gaugeId, "ScaleAndTicks", "Track"),
+        stateKey = analogGroupStateKey("ScaleAndTicks", "Track"),
         detail = "The scale track ring behind ticks and zones. Unset tokens keep the " +
             "renderer's current track (arc meters show one; needle dials do not).",
     ) {
@@ -129,7 +129,7 @@ internal fun TicksCountAndStepControls(
 ) {
     CollapsibleSubGroup(
         title = "Tick counts & steps",
-        stateKey = analogGroupStateKey(gaugeId, "ScaleAndTicks", "Tick counts & steps"),
+        stateKey = analogGroupStateKey("ScaleAndTicks", "Tick counts & steps"),
         detail = "Counts are fallbacks; value steps override them when set. Step " +
             "values are in channel units and must be greater than 0.",
     ) {
@@ -206,7 +206,7 @@ internal fun TicksSizeAndColourControls(
 ) {
     CollapsibleSubGroup(
         title = "Tick sizes & colours",
-        stateKey = analogGroupStateKey(gaugeId, "ScaleAndTicks", "Tick sizes & colours"),
+        stateKey = analogGroupStateKey("ScaleAndTicks", "Tick sizes & colours"),
         detail = "Per-class lengths (0 to 1) and widths (0 to 0.5), plus colours. " +
             "Major colour defaults to palette trim; colours accept CSS #hex, rgb() or rgba().",
     ) {

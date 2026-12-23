@@ -259,8 +259,10 @@ internal fun GaugeEditorSurface(
         }
     }
     // Analog subgroup expansion lives for this gauge-editor visit only; mode
-    // and section switches keep it, closing the editor discards it.
-    val analogCollapsibleState = remember(workingGauge.id) { AnalogCollapsibleState() }
+    // and section switches keep it, closing the editor discards it. No gauge id
+    // key: a factory-gauge fork changes the working id mid-visit.
+    val analogCollapsibleState = remember { AnalogCollapsibleState() }
+    analogCollapsibleState.bindVisit(workingGauge.id, readOnly)
     val workingBinding = remember(pending?.documentJson, binding, channelOverride, workingGauge.channel) {
         if (pending == null) {
             binding

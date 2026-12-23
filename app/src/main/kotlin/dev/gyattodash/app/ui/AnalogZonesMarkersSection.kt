@@ -108,7 +108,7 @@ internal fun ZonesAndMarkersSection(
 
     CollapsibleSubGroup(
         title = "Zone palette",
-        stateKey = analogGroupStateKey(gaugeId, "ZonesAndMarkers", "Zone palette"),
+        stateKey = analogGroupStateKey("ZonesAndMarkers", "Zone palette"),
         detail = "Normal-band colour. Blank resets the token to the renderer's " +
             "default; state colours stay in State colours.",
     ) {

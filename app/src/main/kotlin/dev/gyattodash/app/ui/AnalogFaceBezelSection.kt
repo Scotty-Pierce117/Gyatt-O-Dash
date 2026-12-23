@@ -244,7 +244,7 @@ private fun InsetRingsControls(
     val rings = face.insetRings
     CollapsibleSubGroup(
         title = "Inset rings",
-        stateKey = analogGroupStateKey(gaugeId, "FaceAndBezel", "Inset rings"),
+        stateKey = analogGroupStateKey("FaceAndBezel", "Inset rings"),
         detail = "Decorative rings drawn inside the face. Each ring has an inset " +
             "and width (share of the face), with optional colour and opacity.",
     ) {
@@ -362,7 +362,7 @@ private fun InnerRingControls(
     }
     CollapsibleSubGroup(
         title = "Inner trim ring",
-        stateKey = analogGroupStateKey(gaugeId, "FaceAndBezel", "Inner trim ring"),
+        stateKey = analogGroupStateKey("FaceAndBezel", "Inner trim ring"),
         detail = "A thin ring inside the bezel. Width is required; colour and inset " +
             "fall back to the renderer defaults when blank.",
         initialExpanded = true,

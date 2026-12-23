@@ -756,25 +756,35 @@ class AnalogEditorModelTest {
     fun `collapsible subgroup state is visit scoped and keys are unique`() {
         val visitA = AnalogCollapsibleState()
         val visitB = AnalogCollapsibleState()
-        val facePalette = analogGroupStateKey("g", "FaceAndBezel", "Palette")
-        val labelsPalette = analogGroupStateKey("g", "LabelsAndText", "Palette")
-        val needlePalette = analogGroupStateKey("g", "NeedleAndIndicator", "Palette")
-        val otherGauge = analogGroupStateKey("g2", "FaceAndBezel", "Palette")
-        val motion = analogGroupStateKey("g", "GaugeResponse", "Motion primitives")
+        val facePalette = analogGroupStateKey("FaceAndBezel", "Palette")
+        val labelsPalette = analogGroupStateKey("LabelsAndText", "Palette")
+        val needlePalette = analogGroupStateKey("NeedleAndIndicator", "Palette")
+        val motion = analogGroupStateKey("GaugeResponse", "Motion primitives")
         assertEquals(
-            "section, gauge and group must all scope the key",
-            5,
-            setOf(facePalette, labelsPalette, needlePalette, otherGauge, motion).size,
+            "section and group must scope the key",
+            4,
+            setOf(facePalette, labelsPalette, needlePalette, motion).size,
         )
+        assertFalse("keys carry no gauge id", facePalette.contains("g"))
 
+        visitA.bindVisit("g", factoryReadOnly = false)
         assertFalse(visitA.expanded(facePalette, false))
         visitA.save(facePalette, true)
         assertTrue(visitA.expanded(facePalette, false))
         assertTrue("unsaved keys use their initial value", visitA.expanded(motion, true))
         assertFalse("sibling Palette stays collapsed", visitA.expanded(labelsPalette, false))
         assertFalse(visitA.expanded(needlePalette, false))
-        assertFalse("another gauge stays isolated", visitA.expanded(otherGauge, false))
         assertFalse("a fresh visit has no saved expansion", visitB.expanded(facePalette, false))
+
+        // Factory first edit forks to a new gauge id in the same visit: keep expansion.
+        visitA.bindVisit("factory-id", factoryReadOnly = true)
+        visitA.save(facePalette, true)
+        visitA.bindVisit("forked-id", factoryReadOnly = false)
+        assertTrue("fork keeps the expanded subgroup", visitA.expanded(facePalette, false))
+
+        // Switching to a different gauge within the composition starts fresh.
+        visitA.bindVisit("another-gauge", factoryReadOnly = false)
+        assertFalse("gauge switch clears expansion", visitA.expanded(facePalette, false))
 
         visitA.save(facePalette, false)
         assertFalse(visitA.expanded(facePalette, true))

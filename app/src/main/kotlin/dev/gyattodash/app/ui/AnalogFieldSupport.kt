@@ -55,9 +55,12 @@ internal fun colourHintTitle(label: String): String {
     return if (trimmed.endsWith("colour", ignoreCase = true)) trimmed else "$trimmed colour"
 }
 
-/** Unique collapsible-group key: gauge + owning section + subgroup title. */
-internal fun analogGroupStateKey(gaugeId: String, section: String, group: String): String =
-    "$gaugeId/$section/$group"
+/**
+ * Unique collapsible-group key within one editor visit: owning section +
+ * subgroup title. No gauge id is embedded, so a factory-gauge fork on first
+ * edit (which changes the working gauge id mid-visit) keeps expansion state.
+ */
+internal fun analogGroupStateKey(section: String, group: String): String = "$section/$group"
 
 /**
  * Collapsible subgroup expansion for one gauge-editor visit. The holder is
@@ -68,6 +71,23 @@ internal fun analogGroupStateKey(gaugeId: String, section: String, group: String
  */
 internal class AnalogCollapsibleState {
     private val saved = mutableMapOf<String, Boolean>()
+    private var visitGaugeId: String? = null
+    private var factoryVisit: Boolean = false
+
+    /**
+     * Tracks the visit's gauge identity. A factory gauge's first edit forks it
+     * to a new gauge id in the same visit (read-only factory -> editable copy)
+     * and must keep expansion state; any other gauge switch clears it.
+     */
+    fun bindVisit(gaugeId: String, factoryReadOnly: Boolean) {
+        val previous = visitGaugeId
+        if (previous != null && previous != gaugeId) {
+            val forkedFromFactory = factoryVisit && !factoryReadOnly
+            if (!forkedFromFactory) saved.clear()
+        }
+        visitGaugeId = gaugeId
+        factoryVisit = factoryReadOnly
+    }
 
     fun expanded(key: String, initial: Boolean): Boolean = saved[key] ?: initial
 

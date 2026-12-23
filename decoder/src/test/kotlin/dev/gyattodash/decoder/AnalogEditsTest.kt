@@ -2051,6 +2051,18 @@ class AnalogEditsTest {
         assertEquals("5000", addedArray[0].jsonObject["value"]?.jsonPrimitive?.content)
         assertEquals("7000", addedArray[1].jsonObject["value"]?.jsonPrimitive?.content)
         assertEquals("8000.0", addedArray[2].jsonObject["value"]?.jsonPrimitive?.content)
+
+        val removed = AnalogEdits.removeMarker(added, 2)
+        val removedArray = atRaw(removed, "style")!!["markers"] as kotlinx.serialization.json.JsonArray
+        assertEquals(2, removedArray.size)
+        assertEquals("5000", removedArray[0].jsonObject["value"]?.jsonPrimitive?.content)
+        assertEquals("7000", removedArray[1].jsonObject["value"]?.jsonPrimitive?.content)
+
+        val removedMiddle = AnalogEdits.removeMarker(added, 1)
+        val removedMiddleArray =
+            atRaw(removedMiddle, "style")!!["markers"] as kotlinx.serialization.json.JsonArray
+        assertEquals("5000", removedMiddleArray[0].jsonObject["value"]?.jsonPrimitive?.content)
+        assertEquals("8000.0", removedMiddleArray[1].jsonObject["value"]?.jsonPrimitive?.content)
     }
 
     @Test
