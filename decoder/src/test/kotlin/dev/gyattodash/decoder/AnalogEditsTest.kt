@@ -128,6 +128,49 @@ class AnalogEditsTest {
     }
 
     @Test
+    fun `editing geometry and radii keeps unchanged integer number tokens`() {
+        val start = gauge(
+            """
+            {
+              "schema_version": 2, "id": "g", "name": "G",
+              "data": { "channel": "RPM", "range": { "min": 0, "max": 100 } },
+              "renderer": { "id": "analog-dial" },
+              "style": {
+                "dial": { "shape": "round", "face_deg": 180, "start_deg": 90, "sweep_deg": 270, "margin": 0 },
+                "face": { "material": "brushed", "radius": 0 },
+                "labels": { "every": 2, "radius": 1 },
+                "title": { "radius": 1, "transform": "as_is" },
+                "readout": { "radius": 1, "plate": true }
+              }
+            }
+            """.trimIndent(),
+        )
+        val dial = AnalogEdits.facts(start).dial
+        val nextDial = AnalogEdits.withDial(start, dial.copy(shape = "partial"))
+        assertEquals("partial", at(nextDial, "style.dial.shape")?.content)
+        assertEquals("180", at(nextDial, "style.dial.face_deg")?.content)
+        assertEquals("90", at(nextDial, "style.dial.start_deg")?.content)
+        assertEquals("270", at(nextDial, "style.dial.sweep_deg")?.content)
+
+        val nextFace = AnalogEdits.withFace(nextDial, AnalogEdits.facts(nextDial).face.copy(material = "gradient"))
+        assertEquals("0", at(nextFace, "style.face.radius")?.content)
+
+        val labelsDoc = AnalogEdits.facts(nextFace).labels
+        val nextLabels = AnalogEdits.withLabels(nextFace, labelsDoc.copy(size = 0.12))
+        assertEquals("1", at(nextLabels, "style.labels.radius")?.content)
+        assertEquals("2", at(nextLabels, "style.labels.every")?.content)
+
+        val titleDoc = AnalogEdits.facts(nextLabels).title
+        val nextTitle = AnalogEdits.withTitle(nextLabels, titleDoc.copy(size = 0.2))
+        assertEquals("1", at(nextTitle, "style.title.radius")?.content)
+
+        val readoutDoc = AnalogEdits.facts(nextTitle).readout
+        val nextReadout = AnalogEdits.withReadout(nextTitle, readoutDoc.copy(size = 0.3))
+        assertEquals("1", at(nextReadout, "style.readout.radius")?.content)
+        assertTrue(nextReadout.toString().contains("\"face_deg\":180"), "raw token keeps the integer form")
+    }
+
+    @Test
     fun `dial validation mirrors the locked enums and bounds`() {
         val cases = listOf(
             AnalogEdits.Dial(shape = "hexagon") to "style.dial.shape",
@@ -156,7 +199,7 @@ class AnalogEditsTest {
                 AnalogEdits.Dial(
                     shape = "round",
                     faceDeg = 360.0,
-                    startDeg = 359.0,
+                    startDeg = 359.9,
                     sweepDeg = 360.0,
                     counterClockwise = false,
                     centerX = -0.5,
@@ -164,6 +207,7 @@ class AnalogEditsTest {
                     margin = 0.5,
                 ),
             ),
+            "start_deg < 360 plus sweep_deg <= 360 is always below the sum <= 720 cap",
         )
     }
 
@@ -412,6 +456,38 @@ class AnalogEditsTest {
         )
     }
 
+    @Test
+    fun `zero widths and segment gap boundaries follow the shared schema bounds`() {
+        val withArt = gauge(
+            """{"schema_version":2,"id":"g","name":"G","data":{"channel":"RPM","range":{"min":0,"max":100}},"renderer":{"id":"analog-dial"},"assets":{"images":[{"id":"art","kind":"svg","data":"PHN2Zy8+"}]}}""",
+        )
+        assertNull(
+            AnalogEdits.faceProblem(
+                withArt,
+                AnalogEdits.Face(insetRings = listOf(AnalogEdits.InsetRing(0.1, 0.0))),
+            ),
+        )
+        assertNull(AnalogEdits.bezelProblem(AnalogEdits.Bezel(width = 0.0, innerRing = AnalogEdits.InnerRing(0.0))))
+        assertNull(AnalogEdits.markerProblem(withArt, AnalogEdits.Marker(value = 5.0, width = 0.0)))
+        assertNull(AnalogEdits.telltalesProblem(AnalogEdits.Telltales(peak = AnalogEdits.Telltale(size = 0.0, width = 0.0))))
+        assertNull(
+            AnalogEdits.indicatorProblem(
+                AnalogEdits.Indicator(
+                    orbit = AnalogEdits.Orbit(size = 0.0),
+                    segments = AnalogEdits.Segments(gap = 1.0, width = 0.0),
+                ),
+            ),
+        )
+        assertTrue(AnalogEdits.faceProblem(withArt, AnalogEdits.Face(insetRings = listOf(AnalogEdits.InsetRing(0.1, 0.51)))) != null)
+        assertTrue(AnalogEdits.bezelProblem(AnalogEdits.Bezel(innerRing = AnalogEdits.InnerRing(0.51))) != null)
+        assertTrue(AnalogEdits.markerProblem(withArt, AnalogEdits.Marker(value = 5.0, width = 0.51)) != null)
+        assertTrue(AnalogEdits.telltalesProblem(AnalogEdits.Telltales(peak = AnalogEdits.Telltale(size = 1.1))) != null)
+        assertTrue(AnalogEdits.telltalesProblem(AnalogEdits.Telltales(peak = AnalogEdits.Telltale(width = 0.51))) != null)
+        assertTrue(AnalogEdits.indicatorProblem(AnalogEdits.Indicator(orbit = AnalogEdits.Orbit(size = 0.51))) != null)
+        assertTrue(AnalogEdits.indicatorProblem(AnalogEdits.Indicator(segments = AnalogEdits.Segments(width = 0.51))) != null)
+        assertTrue(AnalogEdits.indicatorProblem(AnalogEdits.Indicator(segments = AnalogEdits.Segments(gap = 1.01))) != null)
+    }
+
     // -- bezel + palette (style.bezel / style.palette) --------------------------
 
     @Test
@@ -588,7 +664,7 @@ class AnalogEditsTest {
     }
 
     @Test
-    fun `resetFaceAndBezel clears only its own style blocks and palette tokens`() {
+    fun `resetFaceAndBezel clears owned style fields and tokens while preserving geometry face radius`() {
         val start = gauge(
             """
             {
@@ -597,7 +673,7 @@ class AnalogEditsTest {
               "renderer": { "id": "analog-dial" },
               "style": {
                 "dial": { "shape": "round" },
-                "face": { "material": "brushed" },
+                "face": { "material": "brushed", "radius": 0.4, "inset": 0.1 },
                 "bezel": { "style": "metallic" },
                 "effects": { "vignette": true },
                 "stale": { "opacity": 0.5 },
@@ -615,10 +691,13 @@ class AnalogEditsTest {
         )
         val next = AnalogEdits.resetFaceAndBezel(start)
         val style = next["style"]!!.jsonObject
-        assertNull(style["face"])
         assertNull(style["bezel"])
         assertNull(style["effects"])
         assertNull(style["stale"])
+        val face = AnalogEdits.facts(next).face
+        assertEquals(AnalogEdits.Face(radius = 0.4), face, "Geometry-owned face radius stays")
+        assertNull(at(next, "style.face.material"))
+        assertNull(at(next, "style.face.inset"))
         assertEquals("round", at(next, "style.dial.shape")?.content)
         assertEquals("10", at(next, "style.ticks.major")?.content)
         val palette = AnalogEdits.facts(next).palette
@@ -637,6 +716,47 @@ class AnalogEditsTest {
         val cleared = AnalogEdits.resetFaceAndBezel(minimal)
         assertNull(cleared["style"])
         assertEquals("RPM", at(cleared, "data.channel")?.content)
+    }
+
+    @Test
+    fun `resetFaceAndBezel prunes the face image asset only when unreferenced`() {
+        val start = gauge(
+            """
+            {
+              "schema_version": 2, "id": "g", "name": "G",
+              "data": { "channel": "RPM", "range": { "min": 0, "max": 100 } },
+              "renderer": { "id": "analog-dial" },
+              "assets": { "images": [
+                { "id": "face-art", "kind": "svg", "data": "PHN2Zy8+" },
+                { "id": "logo", "kind": "svg", "data": "PHN2Zy8+" }
+              ] },
+              "style": {
+                "face": { "material": "image", "radius": 0.2, "image": "face-art" },
+                "branding": { "image": "logo", "x": 0.1, "y": 0.2, "width": 0.3 }
+              }
+            }
+            """.trimIndent(),
+        )
+        val next = AnalogEdits.resetFaceAndBezel(start)
+        assertTrue("face-art" !in AnalogEdits.imageIds(next), "unreferenced face image is pruned")
+        assertTrue("logo" in AnalogEdits.imageIds(next), "another referenced asset is preserved")
+        assertEquals("0.2", at(next, "style.face.radius")?.content)
+
+        val shared = gauge(
+            """
+            {
+              "schema_version": 2, "id": "g", "name": "G",
+              "data": { "channel": "RPM", "range": { "min": 0, "max": 100 } },
+              "renderer": { "id": "analog-dial" },
+              "assets": { "images": [ { "id": "shared-art", "kind": "svg", "data": "PHN2Zy8+" } ] },
+              "style": {
+                "face": { "image": "shared-art" },
+                "needle": { "shape": "image", "image": "shared-art" }
+              }
+            }
+            """.trimIndent(),
+        )
+        assertTrue("shared-art" in AnalogEdits.imageIds(AnalogEdits.resetFaceAndBezel(shared)))
     }
 
     // -- behavior data (Spec #190) ---------------------------------------------
@@ -1436,9 +1556,9 @@ class AnalogEditsTest {
               "renderer": { "id": "analog-dial" },
               "style": {
                 "dial": { "shape": "round" },
-                "labels": { "every": 2 },
-                "title": { "text": "My Tach" },
-                "readout": { "plate": true },
+                "labels": { "every": 2, "radius": 0.7 },
+                "title": { "text": "My Tach", "radius": 0.8 },
+                "readout": { "plate": true, "radius": 0.5 },
                 "branding": { "image": "logo", "x": 0.1, "y": 0.8, "width": 0.2 },
                 "label": { "text": "keep me" },
                 "lamp": { "text_only": true },
@@ -1451,15 +1571,19 @@ class AnalogEditsTest {
             """.trimIndent(),
         )
         val next = AnalogEdits.resetLabelsAndText(start)
-        val style = next["style"]!!.jsonObject
-        assertNull(style["labels"])
-        assertNull(style["title"])
-        assertNull(style["readout"])
-        assertNull(style["branding"])
+        val facts = AnalogEdits.facts(next)
+        assertEquals(AnalogEdits.Labels(radius = 0.7), facts.labels, "Geometry-owned label radius stays")
+        assertEquals(AnalogEdits.Title(radius = 0.8), facts.title, "Geometry-owned title radius stays")
+        assertEquals(AnalogEdits.Readout(radius = 0.5), facts.readout, "Geometry-owned readout radius stays")
+        assertNull(facts.branding.image)
+        assertNull(facts.branding.width)
+        assertNull(at(next, "style.labels.every"))
+        assertNull(at(next, "style.title.text"))
+        assertNull(at(next, "style.readout.plate"))
         assertEquals("round", at(next, "style.dial.shape")?.content)
         assertEquals("keep me", at(next, "style.label.text")?.content)
         assertEquals("true", at(next, "style.lamp.text_only")?.content)
-        val palette = AnalogEdits.facts(next).palette
+        val palette = facts.palette
         assertTrue("label" !in palette)
         assertTrue("value" !in palette)
         assertTrue("plate" !in palette)
@@ -1484,6 +1608,46 @@ class AnalogEditsTest {
         assertNull(at(cleared, "data.digits"))
         assertNull(at(cleared, "data.multiplier"))
         assertEquals("RPM", at(cleared, "data.channel")?.content)
+    }
+
+    @Test
+    fun `resetLabelsAndText prunes the branding image asset only when unreferenced`() {
+        val start = gauge(
+            """
+            {
+              "schema_version": 2, "id": "g", "name": "G",
+              "data": { "channel": "RPM", "range": { "min": 0, "max": 100 } },
+              "renderer": { "id": "analog-dial" },
+              "assets": { "images": [
+                { "id": "logo", "kind": "svg", "data": "PHN2Zy8+" },
+                { "id": "needle-art", "kind": "svg", "data": "PHN2Zy8+" }
+              ] },
+              "style": {
+                "branding": { "image": "logo", "x": 0.1, "y": 0.2, "width": 0.3 },
+                "needle": { "image": "needle-art", "shape": "image" }
+              }
+            }
+            """.trimIndent(),
+        )
+        val next = AnalogEdits.resetLabelsAndText(start)
+        assertTrue("logo" !in AnalogEdits.imageIds(next), "unreferenced branding asset is pruned")
+        assertTrue("needle-art" in AnalogEdits.imageIds(next), "another referenced asset is preserved")
+
+        val shared = gauge(
+            """
+            {
+              "schema_version": 2, "id": "g", "name": "G",
+              "data": { "channel": "RPM", "range": { "min": 0, "max": 100 } },
+              "renderer": { "id": "analog-dial" },
+              "assets": { "images": [ { "id": "shared", "kind": "svg", "data": "PHN2Zy8+" } ] },
+              "style": {
+                "branding": { "image": "shared", "x": 0.1, "y": 0.2, "width": 0.3 },
+                "face": { "image": "shared" }
+              }
+            }
+            """.trimIndent(),
+        )
+        assertTrue("shared" in AnalogEdits.imageIds(AnalogEdits.resetLabelsAndText(shared)))
     }
 
     // -- zones + markers + telltales (style.zones / style.markers / style.telltales) --
@@ -1832,18 +1996,73 @@ class AnalogEditsTest {
                 "data" to JsonPrimitive("PHN2Zy8+"),
             ),
         )
-        val start = AnalogEdits.withNeedle(gauge(), AnalogEdits.Needle(shape = "image", length = 0.9))
+        val start = AnalogEdits.withNeedle(gauge(), AnalogEdits.Needle(length = 0.9))
         val set = AnalogEdits.withNeedleImage(start, first)
         assertEquals("needle-1", at(set, "style.needle.image")?.content)
-        assertEquals("image", at(set, "style.needle.shape")?.content)
+        assertEquals("image", at(set, "style.needle.shape")?.content, "picking an image seeds the image shape")
+        assertEquals("0.9", at(set, "style.needle.length")?.content)
         assertTrue("needle-1" in imageIds(set))
         val replaced = AnalogEdits.withNeedleImage(set, second)
+        assertEquals("image", at(replaced, "style.needle.shape")?.content)
         assertTrue("needle-2" in imageIds(replaced))
         assertTrue("needle-1" !in imageIds(replaced))
         val removed = AnalogEdits.withNeedleImage(replaced, null)
         assertNull(at(removed, "style.needle.image"))
+        assertNull(at(removed, "style.needle.shape"), "removing the image clears the auto-seeded Image shape")
         assertTrue("needle-2" !in imageIds(removed))
         assertEquals("0.9", at(removed, "style.needle.length")?.content)
+
+        val blade = AnalogEdits.withNeedle(set, AnalogEdits.facts(set).needle.copy(shape = "blade"))
+        val removedBlade = AnalogEdits.withNeedleImage(blade, null)
+        assertNull(at(removedBlade, "style.needle.image"))
+        assertEquals("blade", at(removedBlade, "style.needle.shape")?.content)
+    }
+
+    @Test
+    fun `marker edits keep unchanged integer number tokens`() {
+        val start = gauge(
+            """
+            {
+              "schema_version": 2, "id": "g", "name": "G",
+              "data": { "channel": "RPM", "range": { "min": 0, "max": 10000 } },
+              "renderer": { "id": "analog-dial" },
+              "style": {
+                "markers": [
+                  { "value": 5000, "label": "Shift", "radius": 1, "width": 0, "opacity": 1 },
+                  { "value": 7000, "radius": 1 }
+                ]
+              }
+            }
+            """.trimIndent(),
+        )
+        val marker = AnalogEdits.facts(start).markers.first()
+        val updated = AnalogEdits.updateMarker(start, 0, marker.copy(label = "Move"))
+        val updatedArray = atRaw(updated, "style")!!["markers"] as kotlinx.serialization.json.JsonArray
+        assertEquals("5000", updatedArray[0].jsonObject["value"]?.jsonPrimitive?.content)
+        assertEquals("1", updatedArray[0].jsonObject["radius"]?.jsonPrimitive?.content)
+        assertEquals("0", updatedArray[0].jsonObject["width"]?.jsonPrimitive?.content)
+        assertEquals("1", updatedArray[0].jsonObject["opacity"]?.jsonPrimitive?.content)
+        assertEquals("Move", updatedArray[0].jsonObject["label"]?.jsonPrimitive?.content)
+        assertEquals("7000", updatedArray[1].jsonObject["value"]?.jsonPrimitive?.content)
+
+        val added = AnalogEdits.addMarker(updated, AnalogEdits.Marker(value = 8000.0))
+        val addedArray = atRaw(added, "style")!!["markers"] as kotlinx.serialization.json.JsonArray
+        assertEquals(3, addedArray.size)
+        assertEquals("5000", addedArray[0].jsonObject["value"]?.jsonPrimitive?.content)
+        assertEquals("7000", addedArray[1].jsonObject["value"]?.jsonPrimitive?.content)
+        assertEquals("8000.0", addedArray[2].jsonObject["value"]?.jsonPrimitive?.content)
+
+        val removed = AnalogEdits.removeMarker(added, 2)
+        val removedArray = atRaw(removed, "style")!!["markers"] as kotlinx.serialization.json.JsonArray
+        assertEquals(2, removedArray.size)
+        assertEquals("5000", removedArray[0].jsonObject["value"]?.jsonPrimitive?.content)
+        assertEquals("7000", removedArray[1].jsonObject["value"]?.jsonPrimitive?.content)
+
+        val removedMiddle = AnalogEdits.removeMarker(added, 1)
+        val removedMiddleArray =
+            atRaw(removedMiddle, "style")!!["markers"] as kotlinx.serialization.json.JsonArray
+        assertEquals("5000", removedMiddleArray[0].jsonObject["value"]?.jsonPrimitive?.content)
+        assertEquals("8000.0", removedMiddleArray[1].jsonObject["value"]?.jsonPrimitive?.content)
     }
 
     @Test
@@ -1958,7 +2177,44 @@ class AnalogEditsTest {
         assertTrue("glow" !in facts.palette)
         assertEquals("#333333", facts.palette["trim"])
         assertEquals("#ff8800", facts.palette["warn"])
-        assertTrue("needle-art" in imageIds(next), "an unreferenced asset is left for the asset tools, not silently deleted here")
+        assertTrue("needle-art" !in imageIds(next), "unreferenced needle image asset is pruned")
+
+        val sharedStart = gauge(
+            """
+            {
+              "schema_version": 2, "id": "g", "name": "G",
+              "data": { "channel": "RPM", "range": { "min": 0, "max": 100 } },
+              "renderer": { "id": "analog-dial" },
+              "assets": { "images": [
+                { "id": "needle-art", "kind": "svg", "data": "PHN2Zy8+" },
+                { "id": "logo", "kind": "svg", "data": "PHN2Zy8+" }
+              ] },
+              "style": {
+                "needle": { "shape": "image", "image": "needle-art" },
+                "branding": { "image": "logo", "x": 0.1, "y": 0.2, "width": 0.3 }
+              }
+            }
+            """.trimIndent(),
+        )
+        val shared = AnalogEdits.resetNeedleAndIndicator(sharedStart)
+        assertTrue("needle-art" !in imageIds(shared))
+        assertTrue("logo" in imageIds(shared), "another referenced asset is preserved")
+
+        val sharedRef = gauge(
+            """
+            {
+              "schema_version": 2, "id": "g", "name": "G",
+              "data": { "channel": "RPM", "range": { "min": 0, "max": 100 } },
+              "renderer": { "id": "analog-dial" },
+              "assets": { "images": [ { "id": "shared", "kind": "svg", "data": "PHN2Zy8+" } ] },
+              "style": {
+                "needle": { "shape": "image", "image": "shared" },
+                "face": { "image": "shared" }
+              }
+            }
+            """.trimIndent(),
+        )
+        assertTrue("shared" in AnalogEdits.imageIds(AnalogEdits.resetNeedleAndIndicator(sharedRef)))
 
         val minimal = gauge(
             """{"schema_version":2,"id":"g","name":"G","data":{"channel":"RPM","range":{"min":0,"max":100}},"renderer":{"id":"analog-dial"},"style":{"needle":{"length":0.8},"palette":{"needle":"#ffffff"}}}""",

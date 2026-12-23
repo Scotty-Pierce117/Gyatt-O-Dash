@@ -538,16 +538,46 @@ class GaugeEditorLivePreviewTest {
     }
 
     @Test
-    fun `a placement state colour override folds into the working document without a group`() {
-        val effective = GaugeEditorPreview.derive(
+    fun `a placement state colour applies only to a group member and is ignored standalone`() {
+        // Standalone placements use the gauge's base palette; a leftover
+        // placement state colour must not change the preview/prefill.
+        val standalone = GaugeEditorPreview.derive(
             workingDocumentJson = baseDoc,
             stateColours = mapOf("warn" to "#f59e0b"),
         )!!
-        val facts = GaugeEdits.facts(docObject(effective.documentJson))
+        assertEquals(baseDoc, standalone.documentJson)
+        assertNull(standalone.previewGroupJson)
+
+        // For a group member the per-placement colour folds in.
+        val member = GaugeEditorPreview.derive(
+            workingDocumentJson = baseDoc,
+            group = group(),
+            stateColours = mapOf("warn" to "#f59e0b"),
+        )!!
+        val facts = GaugeEdits.facts(docObject(member.documentJson))
         assertEquals("#f59e0b", facts.palette["warn"])
-        assertNull(effective.previewGroupJson)
-        assertNotEquals(baseDoc, effective.documentJson)
+        assertNotNull(member.previewGroupJson)
+        assertNotEquals(baseDoc, member.documentJson)
         assertNull(GaugeEdits.facts(docObject(baseDoc)).palette["warn"])
+    }
+
+    @Test
+    fun `a group member with no placement fade previews the gauge's own fade`() {
+        val fadedDoc =
+            """{"schema_version":2,"id":"g1","name":"G","data":{"channel":"rpm","range":{"min":0,"max":100},"warn":50},"renderer":{"id":"analog-dial"},"motion":{"preset":"smooth","elements":{"zone":{"fade_ms":80.0}}}}"""
+        val faded = GaugeEditorPreview.derive(
+            workingDocumentJson = fadedDoc,
+            group = group(fadeMs = null),
+        )!!
+        val facts = GaugeEdits.facts(docObject(faded.documentJson))
+        assertEquals(80.0, facts.zoneFadeMs!!, 0.0)
+        assertEquals("smooth", docObject(faded.documentJson)["motion"]!!.jsonObject["preset"]!!.jsonPrimitive.contentOrNull)
+
+        val overridden = GaugeEditorPreview.derive(
+            workingDocumentJson = fadedDoc,
+            group = group(fadeMs = 200.0),
+        )!!
+        assertEquals(200.0, GaugeEdits.facts(docObject(overridden.documentJson)).zoneFadeMs!!, 0.0)
     }
 
     @Test

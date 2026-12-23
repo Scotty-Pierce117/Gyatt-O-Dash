@@ -1,6 +1,7 @@
 package dev.gyattodash.app
 
 import java.io.File
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -138,6 +139,126 @@ class AnalogGaugeEditorConventionsTest {
         )) {
             assertTrue("$name should gate writes on writesPaused", source(name).contains("writesPaused"))
         }
+    }
+
+    @Test
+    fun `analog field hints state the locked validator bounds and copy`() {
+        val face = source("AnalogFaceBezelSection.kt")
+        assertTrue(face.contains("supportingText = \"0 to 0.45\""))
+        assertEquals(
+            2,
+            Regex("""supportingText = "0 to 0\.5; required"""").findAll(face).count(),
+        )
+        assertTrue(face.contains("supportingText = \"0 to 1; blank default\""))
+        assertTrue(face.contains("localError = null"))
+
+        val behavior = source("AnalogBehaviorSections.kt")
+        assertTrue(behavior.contains("supportingText = \"Default 1; 0 allowed\""))
+        assertTrue(
+            behavior.contains(
+                "stateKey = analogGroupStateKey(\"GaugeResponse\", \"Motion primitives\")",
+            ),
+        )
+        assertTrue(
+            "Reset value transform clears the Binding local error",
+            Regex("""onClick = \{\s*onInvalid\(null\)\s*onEdit\(AnalogEditorActions\.resetValueTransform\(\)\)""")
+                .containsMatchIn(behavior),
+        )
+        assertTrue(
+            "Reset response primitives clears the Gauge response local error",
+            Regex(
+                """onClick = \{\s*onInvalid\(null\)\s*onEdit\(AnalogEditorActions\.resetMotionPrimitives\(\)\)""",
+            ).containsMatchIn(behavior),
+        )
+
+        val markers = source("AnalogMarkersControls.kt")
+        assertTrue(markers.contains("supportingText = \"0 to 0.5; blank default\""))
+        assertTrue(markers.contains("supportingText = \"0 to 1.5; share of face radius; blank default\""))
+
+        val telltales = source("AnalogTelltalesControls.kt")
+        assertTrue(telltales.contains("supportingText = \"0 to 1; blank default\""))
+        assertTrue(telltales.contains("supportingText = \"0 to 0.5; blank default\""))
+        assertTrue(telltales.contains("supportingText = \"0 to 1.5; share of face radius; blank default\""))
+
+        val geometry = source("AnalogGeometrySection.kt")
+        assertEquals(
+            3,
+            Regex("""supportingText = "0 to 1\.5; share of face radius"""").findAll(geometry).count(),
+        )
+
+        val text = source("AnalogTextControls.kt")
+        assertTrue(text.contains("supportingText = \"0 to 0.5; blank default\""))
+        assertTrue(text.contains("supportingText = \"Greater than 0, up to 1; share of short edge\""))
+
+        val ticks = source("AnalogTicksTrackControls.kt")
+        assertTrue(ticks.contains("supportingText = \"0 to 0.5\""))
+        assertTrue(ticks.contains("supportingText = \"0 to 1.5; share of face radius\""))
+        assertTrue(ticks.contains("(0 to 1) and widths (0 to 0.5)"))
+
+        val needle = source("AnalogNeedleIndicatorSection.kt")
+        assertTrue(needle.contains("0.05 to 1.4; share of face radius; blank default"))
+        assertTrue(needle.contains("0.002 to 0.3; share of face radius; blank default"))
+        assertTrue(needle.contains("0 to 0.3; share of face radius; blank default"))
+        assertTrue(needle.contains("0 to 1.4; share of face radius"))
+        assertTrue(needle.contains("0.002 to 0.3; blank default"))
+
+        val indicator = source("AnalogIndicatorControls.kt")
+        assertTrue(indicator.contains("supportingText = \"0 to 1; blank default\""))
+        assertTrue(indicator.contains("supportingText = \"0 to 0.5; blank default\""))
+        assertTrue(indicator.contains("supportingText = \"0 to 1.5; share of face radius; blank default\""))
+        for (type in listOf("arc_fill", "orbit", "segments")) {
+            assertTrue(indicator.contains("expandWhen = indicator.type == \"$type\""))
+        }
+
+        val controls = source("AnalogEditorControls.kt")
+        assertTrue(controls.contains("colourHintTitle(label)"))
+        assertTrue(controls.contains("contentDescription = \"About \$hintTitle\""))
+        assertTrue(controls.contains("LocalAnalogCollapsibleState.current"))
+        val surface = source("GaugeEditorSurface.kt")
+        assertTrue(surface.contains("remember { AnalogCollapsibleState() }"))
+        assertTrue(surface.contains("analogCollapsibleState.bindVisit(workingGauge.id, readOnly)"))
+        assertTrue(
+            surface.contains(
+                "CompositionLocalProvider(LocalAnalogCollapsibleState provides analogCollapsibleState)",
+            ),
+        )
+        val faceEffects = source("AnalogFaceEffects.kt")
+        assertTrue(faceEffects.contains("analogGroupStateKey(\"FaceAndBezel\", \"Palette\")"))
+        val labelsText = source("AnalogLabelsTextSection.kt")
+        assertTrue(labelsText.contains("analogGroupStateKey(\"LabelsAndText\", \"Palette\")"))
+        assertTrue(needle.contains("analogGroupStateKey(\"NeedleAndIndicator\", \"Palette\")"))
+    }
+
+    @Test
+    fun `every collapsible subgroup call site passes an explicit section-scoped state key`() {
+        val callFiles = listOf(
+            "AnalogBehaviorSections.kt",
+            "AnalogFaceBezelSection.kt",
+            "AnalogFaceEffects.kt",
+            "AnalogGeometrySection.kt",
+            "AnalogIndicatorControls.kt",
+            "AnalogLabelsTextSection.kt",
+            "AnalogMarkersControls.kt",
+            "AnalogNeedleIndicatorSection.kt",
+            "AnalogTelltalesControls.kt",
+            "AnalogTextControls.kt",
+            "AnalogTicksTrackControls.kt",
+            "AnalogZonesMarkersSection.kt",
+        )
+        val callPattern = Regex("""CollapsibleSubGroup\([\s\S]*?\) \{""")
+        var calls = 0
+        for (name in callFiles) {
+            val text = source(name)
+            for (site in callPattern.findAll(text)) {
+                calls += 1
+                assertTrue(
+                    "$name call site must pass stateKey = analogGroupStateKey(...):\n" +
+                        site.value.take(200),
+                    site.value.contains("stateKey = analogGroupStateKey("),
+                )
+            }
+        }
+        assertTrue("expected all 23 analog subgroup call sites pinned, found $calls", calls >= 23)
     }
 
     @Test

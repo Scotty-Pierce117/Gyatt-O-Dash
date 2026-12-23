@@ -103,6 +103,58 @@ class ThresholdEditorTest {
         store.gaugeDocument(id, gauge)!!["motion"]!!.jsonObject["elements"]!!
             .jsonObject["zone"]!!.jsonObject
 
+    /** Rewrites a gauge document's data.channel (and optional fallbacks) in place. */
+    private fun setChannel(
+        store: DocumentStore,
+        ref: String,
+        channel: String,
+        fallbacks: List<String>? = null,
+    ) {
+        val file = store.gaugeFile(id, ref)
+        val doc = Json.parseToJsonElement(file.readText()).jsonObject
+        val data = doc["data"]!!.jsonObject
+        val nextData = buildMap {
+            putAll(data)
+            put("channel", JsonPrimitive(channel))
+            if (fallbacks == null) remove("fallbacks")
+            else put("fallbacks", JsonArray(fallbacks.map(::JsonPrimitive)))
+        }
+        file.writeText(JsonObject(doc + ("data" to JsonObject(nextData))).toString())
+    }
+
+    private fun instanceFade(inst: JsonObject): Double? =
+        inst["motion_overrides"]?.jsonObject
+            ?.get("elements")?.jsonObject?.get("zone")?.jsonObject
+            ?.get("fade_ms")?.jsonPrimitive?.doubleOrNull
+
+    /** Seeds a placement's shared fade override directly in the committed dash. */
+    private fun seedInstanceFade(
+        store: DocumentStore,
+        ref: String,
+        fadeMs: Double,
+        pageId: String = "page-main",
+    ) {
+        val file = store.dashFile(id)
+        val dash = Json.parseToJsonElement(file.readText()).jsonObject
+        val pages = (dash["pages"] as JsonArray).map { element ->
+            val page = element.jsonObject
+            if (page["id"]?.jsonPrimitive?.content != pageId) return@map element
+            val items = (page["items"] as JsonArray).map { itemElement ->
+                val item = itemElement.jsonObject
+                if (item["gauge_ref"]?.jsonPrimitive?.content != ref) return@map itemElement
+                val motion = (item["motion_overrides"] as? JsonObject) ?: JsonObject(emptyMap())
+                val elements = (motion["elements"] as? JsonObject) ?: JsonObject(emptyMap())
+                val zone = (elements["zone"] as? JsonObject) ?: JsonObject(emptyMap())
+                val nextZone = JsonObject(zone + ("fade_ms" to JsonPrimitive(fadeMs)))
+                val nextElements = JsonObject(elements + ("zone" to nextZone))
+                val nextMotion = JsonObject(motion + ("elements" to nextElements))
+                JsonObject(item + ("motion_overrides" to nextMotion))
+            }
+            JsonObject(page + ("items" to JsonArray(items)))
+        }
+        file.writeText(JsonObject(dash + ("pages" to JsonArray(pages))).toString())
+    }
+
     // -- per-gauge thresholds ---------------------------------------------------
 
     @Test
@@ -306,6 +358,7 @@ class ThresholdEditorTest {
     @Test
     fun `joining an existing group adds the member and adopts its fade`() {
         val store = newStore()
+        setChannel(store, boost, "RPMValue")
         dashWritten(
             store.createGroup(
                 id, "page-main", tach, "Alarm", "RPMValue",
@@ -328,6 +381,61 @@ class ThresholdEditorTest {
     }
 
     @Test
+    fun `joining a group whose channel differs is refused and keeps the dash unchanged`() {
+        val store = newStore()
+        dashWritten(
+            store.createGroup(
+                id, "page-main", tach, "Alarm", "RPMValue",
+                Thresholds.Values(warn = 6000.0), emptyMap(), 200.0,
+            ),
+        )
+        val before = store.dashDocument(id).toString()
+        val message = dashRefused(store.joinGroup(id, "page-main", boost, "alarm"))
+        assertTrue(message.contains("channel", ignoreCase = true), message)
+        assertTrue(message.contains("MAPValue") && message.contains("RPMValue"), message)
+        assertEquals(before, store.dashDocument(id).toString())
+    }
+
+    @Test
+    fun `joining accepts a fallback compatible channel`() {
+        val store = newStore()
+        setChannel(store, boost, "MAPValue", fallbacks = listOf("RPMValue"))
+        dashWritten(
+            store.createGroup(
+                id, "page-main", tach, "Alarm", "RPMValue",
+                Thresholds.Values(warn = 6000.0), emptyMap(), 200.0,
+            ),
+        )
+        dashWritten(store.joinGroup(id, "page-main", boost, "alarm"))
+        assertEquals(2, groups(store).single()["members"]!!.jsonArray.size)
+    }
+
+    @Test
+    fun `joining a group with no fade clears a pre-existing placement fade and keeps other motion`() {
+        val store = newStore()
+        setChannel(store, boost, "RPMValue")
+        dashWritten(
+            store.createGroup(
+                id, "page-main", tach, "Alarm", "RPMValue",
+                Thresholds.Values(warn = 6000.0), emptyMap(), null,
+            ),
+        )
+        seedInstanceFade(store, boost, 250.0)
+        store.patchDash(
+            id,
+            """{"pages":{"page-main":{"fixture-boost":{"motion":{"preset":"smooth"}}}}}""",
+        )
+        assertEquals(250.0, instanceFade(instance(store, "page-main", boost)))
+
+        dashWritten(store.joinGroup(id, "page-main", boost, "alarm"))
+
+        val motion = instance(store, "page-main", boost)["motion_overrides"]!!.jsonObject
+        assertNull(instanceFade(instance(store, "page-main", boost)), "the stale fade must clear")
+        assertNull(motion["elements"], "an emptied zone shell is pruned")
+        assertEquals("smooth", motion["preset"]!!.jsonPrimitive.content)
+    }
+
+    @Test
     fun `joining a group this dashboard does not carry is refused`() {
         val store = newStore()
         val before = store.dashDocument(id).toString()
@@ -336,6 +444,46 @@ class ThresholdEditorTest {
             dashRefused(store.joinGroup(id, "page-main", tach, "nope")).contains("no longer"),
         )
         assertEquals(before, store.dashDocument(id).toString())
+    }
+
+    @Test
+    fun `leaving clears the shared fade and member state_style while preserving other motion`() {
+        val store = newStore()
+        dashWritten(
+            store.createGroup(
+                id, "page-main", tach, "Alarm", "RPMValue",
+                Thresholds.Values(warn = 6000.0), emptyMap(), 120.0,
+            ),
+        )
+        dashWritten(
+            store.setGroupThresholds(
+                id, "alarm", Thresholds.Values(warn = 6000.0), emptyMap(), 200.0,
+            ),
+        )
+        dashWritten(store.setMemberStateColour(id, "page-main", tach, "low_crit", "#abc"))
+        store.patchDash(
+            id,
+            """{"pages":{"page-main":{"fixture-tach":{"motion":{"preset":"racing"}}}}}""",
+        )
+        assertEquals(200.0, instanceFade(instance(store, "page-main", tach)))
+        assertEquals(
+            "#abc",
+            store.groupSection(id, "page-main", tach)!!.stateColours["low_crit"],
+        )
+
+        dashWritten(store.leaveGroup(id, "page-main", tach))
+
+        val member = instance(store, "page-main", tach)
+        assertNull(member["group"])
+        assertNull(member["state_style"], "member-only state colours clear on leave")
+        assertNull(instanceFade(member), "the group's shared fade clears on leave")
+        val motion = member["motion_overrides"]!!.jsonObject
+        assertEquals("racing", motion["preset"]!!.jsonPrimitive.content, "other motion survives")
+        assertNull(motion["elements"], "the emptied fade shell is pruned")
+        val section = store.groupSection(id, "page-main", tach)!!
+        assertNull(section.group)
+        assertTrue(section.stateColours.isEmpty())
+        assertEquals(6500.0, dataOf(store)["warn"]!!.jsonPrimitive.doubleOrNull)
     }
 
     @Test
@@ -361,6 +509,7 @@ class ThresholdEditorTest {
     @Test
     fun `a group survives until its last member leaves`() {
         val store = newStore()
+        setChannel(store, boost, "RPMValue")
         dashWritten(
             store.createGroup(
                 id, "page-main", tach, "Alarm", "RPMValue",
@@ -388,7 +537,7 @@ class ThresholdEditorTest {
         )
         dashWritten(
             store.createGroup(
-                id, "page-main", boost, "Alarm B", "MAPValue",
+                id, "page-main", boost, "Alarm B", "RPMValue",
                 Thresholds.Values(warn = 200.0), emptyMap(), null,
             ),
         )
@@ -404,6 +553,7 @@ class ThresholdEditorTest {
     @Test
     fun `the group's threshold and fade edit lands on the group and every member`() {
         val store = newStore()
+        setChannel(store, boost, "RPMValue")
         dashWritten(
             store.createGroup(
                 id, "page-main", tach, "Alarm", "RPMValue",
@@ -533,6 +683,59 @@ class ThresholdEditorTest {
         dashWritten(store.leaveGroup(groupFixtureId, "main", oilStandalone))
         assertNull(instance(store, "main", oilStandalone, groupFixtureId)["group"])
         assertEquals(3, groups(store, groupFixtureId).single()["members"]!!.jsonArray.size)
+    }
+
+    @Test
+    fun `group section reports each member's own placement fade`() {
+        val store = newStore()
+        setChannel(store, boost, "RPMValue")
+        dashWritten(
+            store.createGroup(
+                id, "page-main", tach, "Alarm", "RPMValue",
+                Thresholds.Values(warn = 6000.0), emptyMap(), 120.0,
+            ),
+        )
+        dashWritten(store.joinGroup(id, "page-main", boost, "alarm"))
+        seedInstanceFade(store, boost, 350.0)
+        assertEquals(120.0, store.groupSection(id, "page-main", tach)!!.group?.fadeMs)
+        assertEquals(350.0, store.groupSection(id, "page-main", boost)!!.group?.fadeMs)
+    }
+
+    @Test
+    fun `a standalone placement's stale state_style is ignored by the section`() {
+        val store = newStore()
+        val dash = store.dashDocument(id)!!
+        val pages = (dash["pages"] as JsonArray).map { element ->
+            val page = element.jsonObject
+            if (page["id"]?.jsonPrimitive?.content != "page-main") return@map element
+            val items = (page["items"] as JsonArray).map { itemElement ->
+                val item = itemElement.jsonObject
+                if (item["gauge_ref"]?.jsonPrimitive?.content != tach) return@map itemElement
+                val stale = JsonObject(
+                    mapOf(
+                        "low_crit" to JsonObject(
+                            mapOf(
+                                "style" to JsonObject(
+                                    mapOf(
+                                        "palette" to JsonObject(
+                                            mapOf("low_crit" to JsonPrimitive("#abc")),
+                                        ),
+                                    ),
+                                ),
+                            ),
+                        ),
+                    ),
+                )
+                JsonObject(item + ("state_style" to stale))
+            }
+            JsonObject(page + ("items" to JsonArray(items)))
+        }
+        store.dashFile(id).writeText(JsonObject(dash + ("pages" to JsonArray(pages))).toString())
+
+        val section = store.groupSection(id, "page-main", tach)!!
+        assertNull(section.group)
+        assertNull(section.dangling)
+        assertTrue(section.stateColours.isEmpty(), "standalone placements ignore stale state_style")
     }
 
     // -- state colours ----------------------------------------------------------

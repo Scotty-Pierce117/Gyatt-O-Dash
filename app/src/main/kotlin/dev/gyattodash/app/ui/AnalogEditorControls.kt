@@ -39,6 +39,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.currentCompositeKeyHash
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -71,12 +72,6 @@ internal const val ANALOG_TOUCH_TARGET_DP = 48
  * per edit instead of one per character.
  */
 internal const val ANALOG_EDIT_SETTLE_MS = 500L
-
-/** A local field draft that preserves in-progress text while valid writes refresh facts. */
-internal class AnalogDraft(
-    val text: String,
-    val onChange: (String) -> Unit,
-)
 
 @Composable
 internal fun rememberAnalogNumberDraft(stateKey: String, external: Double?): AnalogDraft {
@@ -182,7 +177,24 @@ internal fun AnalogNumberField(
     keyboardType: KeyboardType = KeyboardType.Decimal,
 ) {
     val draft = rememberAnalogNumberDraft(stateKey, external)
-    val settler = rememberAnalogEditSettler(onEdit)
+    val externalText = numberText(external)
+    val latestExternalText = rememberUpdatedState(externalText)
+    val latestDraftText = rememberUpdatedState(draft.text)
+    var invalidTick by remember { mutableStateOf(0) }
+    val settler = rememberAnalogEditSettler { request ->
+        settleAnalogRequest(
+            request = request,
+            externalText = latestExternalText.value,
+            onInvalid = onInvalid,
+            onDraft = { text -> draft.onChange(text) },
+            onEdit = onEdit,
+        )
+    }
+    LaunchedEffect(invalidTick) {
+        if (invalidTick == 0) return@LaunchedEffect
+        delay(ANALOG_EDIT_SETTLE_MS)
+        revertedInvalidNumberText(latestDraftText.value, latestExternalText.value)?.let { draft.onChange(it) }
+    }
     NumericField(
         value = draft.text,
         onValueChange = { newText ->
@@ -191,6 +203,7 @@ internal fun AnalogNumberField(
                 when (val parsed = parseOptionalNumberDraft(newText)) {
                     is AnalogDraftParse.Invalid -> {
                         settler.cancel()
+                        invalidTick += 1
                         onInvalid("$label must be a number (comma or dot), or blank for default.")
                     }
                     is AnalogDraftParse.Ok -> {
@@ -229,7 +242,25 @@ internal fun AnalogIntField(
     placeholder: String? = null,
 ) {
     val draft = rememberAnalogIntDraft(stateKey, external)
-    val settler = rememberAnalogEditSettler(onEdit)
+    val externalText = external?.toString().orEmpty()
+    val latestExternalText = rememberUpdatedState(externalText)
+    val latestDraftText = rememberUpdatedState(draft.text)
+    var invalidTick by remember { mutableStateOf(0) }
+    val settler = rememberAnalogEditSettler { request ->
+        settleAnalogRequest(
+            request = request,
+            externalText = latestExternalText.value,
+            onInvalid = onInvalid,
+            onDraft = { text -> draft.onChange(text) },
+            onEdit = onEdit,
+        )
+    }
+    LaunchedEffect(invalidTick) {
+        if (invalidTick == 0) return@LaunchedEffect
+        delay(ANALOG_EDIT_SETTLE_MS)
+        revertedInvalidNumberText(latestDraftText.value, latestExternalText.value, integer = true)
+            ?.let { draft.onChange(it) }
+    }
     NumericField(
         value = draft.text,
         onValueChange = { newText ->
@@ -238,6 +269,7 @@ internal fun AnalogIntField(
                 when (val parsed = parseOptionalIntDraft(newText)) {
                     is AnalogDraftParse.Invalid -> {
                         settler.cancel()
+                        invalidTick += 1
                         onInvalid("$label must be a whole number, or blank for default.")
                     }
                     is AnalogDraftParse.Ok -> {
@@ -274,7 +306,28 @@ internal fun AnalogRequiredNumberField(
     supportingText: String? = null,
 ) {
     val draft = rememberAnalogNumberDraft(stateKey, external)
-    val settler = rememberAnalogEditSettler(onEdit)
+    val externalText = numberText(external)
+    val latestExternalText = rememberUpdatedState(externalText)
+    val latestDraftText = rememberUpdatedState(draft.text)
+    var invalidTick by remember { mutableStateOf(0) }
+    val settler = rememberAnalogEditSettler { request ->
+        settleAnalogRequest(
+            request = request,
+            externalText = latestExternalText.value,
+            onInvalid = onInvalid,
+            onDraft = { text -> draft.onChange(text) },
+            onEdit = onEdit,
+        )
+    }
+    LaunchedEffect(invalidTick) {
+        if (invalidTick == 0) return@LaunchedEffect
+        delay(ANALOG_EDIT_SETTLE_MS)
+        revertedInvalidNumberText(
+            latestDraftText.value,
+            latestExternalText.value,
+            required = true,
+        )?.let { draft.onChange(it) }
+    }
     NumericField(
         value = draft.text,
         onValueChange = { newText ->
@@ -283,11 +336,13 @@ internal fun AnalogRequiredNumberField(
                 when (val parsed = parseOptionalNumberDraft(newText)) {
                     is AnalogDraftParse.Invalid -> {
                         settler.cancel()
+                        invalidTick += 1
                         onInvalid("$label must be a number (comma or dot).")
                     }
                     is AnalogDraftParse.Ok -> {
                         if (parsed.value == null) {
                             settler.cancel()
+                            invalidTick += 1
                             onInvalid("$label is required.")
                         } else {
                             onInvalid(null)
@@ -437,15 +492,33 @@ internal fun CollapsibleSubGroup(
     detail: String,
     initialExpanded: Boolean = false,
     modifier: Modifier = Modifier,
+    stateKey: String? = null,
+    expandWhen: Boolean = false,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    var expanded by rememberSaveable(title) { mutableStateOf(initialExpanded) }
+    val visitState = LocalAnalogCollapsibleState.current
+    val key = stateKey ?: "${currentCompositeKeyHash}/$title"
+    var expanded by rememberSaveable(key) {
+        mutableStateOf(visitState?.expanded(key, initialExpanded) ?: initialExpanded)
+    }
+    var lastExpandWhen by remember(key) { mutableStateOf(expandWhen) }
+    LaunchedEffect(expandWhen) {
+        if (expandWhen && !lastExpandWhen) {
+            expanded = true
+            visitState?.save(key, true)
+        }
+        lastExpandWhen = expandWhen
+    }
     Column(modifier = modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = ANALOG_TOUCH_TARGET_DP.dp)
-                .clickable { expanded = !expanded }
+                .clickable {
+                    val next = !expanded
+                    expanded = next
+                    visitState?.save(key, next)
+                }
                 .semantics { contentDescription = "$title, ${if (expanded) "expanded" else "collapsed"}" },
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -499,6 +572,7 @@ internal fun AnalogColourControl(
         label = "analogColourSwatch",
     )
     val valueLabel = colour?.takeIf { it.isNotBlank() } ?: "Default"
+    val hintTitle = colourHintTitle(label)
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -529,9 +603,9 @@ internal fun AnalogColourControl(
             )
         }
         InfoHint(
-            title = "$label colour",
+            title = hintTitle,
             detail = (detail?.plus("\n") ?: "") + "Current: $valueLabel",
-            contentDescription = "About $label colour",
+            contentDescription = "About $hintTitle",
         )
         Spacer(Modifier.width(4.dp))
         Text(

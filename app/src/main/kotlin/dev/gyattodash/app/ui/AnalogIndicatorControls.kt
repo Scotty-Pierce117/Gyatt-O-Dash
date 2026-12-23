@@ -24,13 +24,15 @@ internal fun IndicatorArcFillControls(
         title = "Arc fill",
         detail = "Filled progress arc used when indicator type is arc_fill; blank " +
             "or Default removes an override so the preset default applies.",
+        stateKey = analogGroupStateKey("NeedleAndIndicator", "Arc fill"),
         initialExpanded = indicator.type == "arc_fill",
+        expandWhen = indicator.type == "arc_fill",
     ) {
         AnalogNumberField(
             stateKey = "$gaugeId/indicator/arc_fill/width",
             label = "Arc fill width",
             external = fill.width,
-            supportingText = "Share of face radius; blank default",
+            supportingText = "0 to 0.5; blank default",
             enabled = enabled,
             onInvalid = onInvalid,
             onEdit = onEdit,
@@ -80,13 +82,15 @@ internal fun IndicatorOrbitControls(
         title = "Orbit",
         detail = "Marker orbiting the scale when indicator type is orbit; blank or " +
             "Default removes an override so the preset default applies.",
+        stateKey = analogGroupStateKey("NeedleAndIndicator", "Orbit"),
         initialExpanded = indicator.type == "orbit",
+        expandWhen = indicator.type == "orbit",
     ) {
         AnalogNumberField(
             stateKey = "$gaugeId/indicator/orbit/radius",
             label = "Orbit radius",
             external = orbit.radius,
-            supportingText = "Share of face radius; blank default",
+            supportingText = "0 to 1.5; share of face radius; blank default",
             enabled = enabled,
             onInvalid = onInvalid,
             onEdit = onEdit,
@@ -103,7 +107,7 @@ internal fun IndicatorOrbitControls(
             stateKey = "$gaugeId/indicator/orbit/size",
             label = "Orbit size",
             external = orbit.size,
-            supportingText = "Greater than 0; blank default",
+            supportingText = "0 to 0.5; blank default",
             enabled = enabled,
             onInvalid = onInvalid,
             onEdit = onEdit,
@@ -136,7 +140,9 @@ internal fun IndicatorSegmentsControls(
         title = "Segments",
         detail = "Discrete lit/unlit segments when indicator type is segments; blank " +
             "or Default removes an override so the preset default applies.",
+        stateKey = analogGroupStateKey("NeedleAndIndicator", "Segments"),
         initialExpanded = indicator.type == "segments",
+        expandWhen = indicator.type == "segments",
     ) {
         AnalogIntField(
             stateKey = "$gaugeId/indicator/segments/count",
@@ -152,7 +158,7 @@ internal fun IndicatorSegmentsControls(
             stateKey = "$gaugeId/indicator/segments/gap",
             label = "Segment gap",
             external = segments.gap,
-            supportingText = "0 to 360; blank default",
+            supportingText = "0 to 1; blank default",
             enabled = enabled,
             onInvalid = onInvalid,
             onEdit = onEdit,
@@ -178,7 +184,7 @@ internal fun IndicatorSegmentsControls(
             stateKey = "$gaugeId/indicator/segments/width",
             label = "Segment width",
             external = segments.width,
-            supportingText = "Greater than 0; blank default",
+            supportingText = "0 to 0.5; blank default",
             enabled = enabled,
             onInvalid = onInvalid,
             onEdit = onEdit,
@@ -188,7 +194,7 @@ internal fun IndicatorSegmentsControls(
             stateKey = "$gaugeId/indicator/segments/radius",
             label = "Segment ring radius",
             external = segments.radius,
-            supportingText = "Share of face radius; blank default",
+            supportingText = "0 to 1.5; share of face radius; blank default",
             enabled = enabled,
             onInvalid = onInvalid,
             onEdit = onEdit,

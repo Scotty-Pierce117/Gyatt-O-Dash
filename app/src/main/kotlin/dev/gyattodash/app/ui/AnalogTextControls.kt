@@ -78,6 +78,7 @@ internal fun AnalogLabelTypographyControls(
 ) {
     CollapsibleSubGroup(
         title = "Label font & size",
+        stateKey = analogGroupStateKey("LabelsAndText", "Label font & size"),
         detail = "Tick-label typography overrides. The label ring radius remains in " +
             "Geometry's Radii subgroup; blank removes an override.",
     ) {
@@ -94,7 +95,7 @@ internal fun AnalogLabelTypographyControls(
             stateKey = "$gaugeId/labels/size",
             label = "Label size",
             external = labels.size,
-            supportingText = "Share of face radius; blank default",
+            supportingText = "0 to 2; blank default",
             enabled = enabled,
             onInvalid = onInvalid,
             onEdit = onEdit,
@@ -114,6 +115,7 @@ internal fun AnalogReadoutControls(
 ) {
     CollapsibleSubGroup(
         title = "Dial readout",
+        stateKey = analogGroupStateKey("LabelsAndText", "Dial readout"),
         detail = "Circular-dial readout typography, plate rounding and alignment. " +
             "Units stay the data.units suffix; blank or Default removes an override.",
     ) {
@@ -130,7 +132,7 @@ internal fun AnalogReadoutControls(
             stateKey = "$gaugeId/readout/size",
             label = "Readout size",
             external = readout.size,
-            supportingText = "Share of face radius; blank default",
+            supportingText = "0 to 2; blank default",
             enabled = enabled,
             onInvalid = onInvalid,
             onEdit = onEdit,
@@ -152,7 +154,7 @@ internal fun AnalogReadoutControls(
             stateKey = "$gaugeId/readout/plate_radius",
             label = "Plate radius",
             external = readout.plateRadius,
-            supportingText = "0 to 1; blank default",
+            supportingText = "0 to 0.5; blank default",
             enabled = enabled,
             onInvalid = onInvalid,
             onEdit = onEdit,
@@ -186,6 +188,7 @@ internal fun AnalogTitleControls(
 ) {
     CollapsibleSubGroup(
         title = "Title",
+        stateKey = analogGroupStateKey("LabelsAndText", "Title"),
         detail = "Optional on-gauge title override, placement, casing, size and font. " +
             "Blank text falls back to the gauge name; the gauge name still identifies the gauge.",
     ) {
@@ -218,7 +221,7 @@ internal fun AnalogTitleControls(
             stateKey = "$gaugeId/title/size",
             label = "Title size",
             external = title.size,
-            supportingText = "Share of face radius; blank default",
+            supportingText = "0 to 2; blank default",
             enabled = enabled,
             onInvalid = onInvalid,
             onEdit = onEdit,
@@ -247,6 +250,7 @@ internal fun AnalogBrandingControls(
 ) {
     CollapsibleSubGroup(
         title = "Branding",
+        stateKey = analogGroupStateKey("LabelsAndText", "Branding"),
         detail = "Optional embedded logo or mark on the static layer. The asset must " +
             "exist in this gauge; never reproduce OEM logos or wordmarks. Placement is a " +
             "normalized top-left and width fraction of the short edge; blank/Default clears overrides.",
@@ -287,7 +291,7 @@ internal fun AnalogBrandingControls(
                 stateKey = "$gaugeId/branding/width",
                 label = "Branding width",
                 external = base.width!!,
-                supportingText = "Greater than 0; share of short edge",
+                supportingText = "Greater than 0, up to 1; share of short edge",
                 enabled = enabled,
                 onInvalid = onInvalid,
                 onEdit = onEdit,

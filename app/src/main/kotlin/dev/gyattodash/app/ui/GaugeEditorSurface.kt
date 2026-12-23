@@ -55,6 +55,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -201,6 +202,8 @@ internal fun GaugeEditorSurface(
     onApplyPendingDocument: (documentJson: String, chosenName: String?) -> String?,
     /** False while a dialog (the channel picker) above the editor owns Back itself. */
     backHandlerEnabled: Boolean = true,
+    /** Clears the caller-owned refusal message (e.g. after a Group form Cancel). */
+    onClearMessage: () -> Unit = {},
 ) {
     var pendingJson by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingName by rememberSaveable { mutableStateOf<String?>(null) }
@@ -222,19 +225,20 @@ internal fun GaugeEditorSurface(
         pendingError = null
     }
     val baseWorkingDocument = pending?.documentJson ?: previewDocument
+    val effectiveStateColours = previewStateColours(group)
     val effectiveWorking = remember(
         baseWorkingDocument,
         channelOverride,
         presetOverride,
         group?.group,
-        group?.stateColours,
+        effectiveStateColours,
     ) {
         GaugeEditorPreview.derive(
             workingDocumentJson = baseWorkingDocument,
             channelOverride = channelOverride,
             motionPresetOverride = presetOverride,
             group = group?.group,
-            stateColours = group?.stateColours.orEmpty(),
+            stateColours = effectiveStateColours,
         )
     }
     val effectiveDocument = effectiveWorking?.documentJson
@@ -254,6 +258,11 @@ internal fun GaugeEditorSurface(
             parsed?.let(GaugeEdits::facts) ?: facts
         }
     }
+    // Analog subgroup expansion lives for this gauge-editor visit only; mode
+    // and section switches keep it, closing the editor discards it. No gauge id
+    // key: a factory-gauge fork changes the working id mid-visit.
+    val analogCollapsibleState = remember { AnalogCollapsibleState() }
+    analogCollapsibleState.bindVisit(workingGauge.id, readOnly)
     val workingBinding = remember(pending?.documentJson, binding, channelOverride, workingGauge.channel) {
         if (pending == null) {
             binding
@@ -372,6 +381,23 @@ internal fun GaugeEditorSurface(
     // Mode switches keep the current section when the new mode still shows
     // it, otherwise the list lands on the top item (ADR 0012).
     var landOnTop by remember { mutableStateOf(false) }
+    // Group create/cancel changes the Group item's height and removes its
+    // focused field; keep the list anchored on the Group section instead of
+    // letting the LazyColumn/scroll correction jump to the top (Binding).
+    var pendingGroupAnchor by remember { mutableStateOf(false) }
+    fun requestGroupAnchor() {
+        pendingGroupAnchor = true
+    }
+    LaunchedEffect(pendingGroupAnchor, group) {
+        if (!pendingGroupAnchor) return@LaunchedEffect
+        val target = groupSectionAnchorIndex(layout, hasMissingDocument)
+        if (target == null) {
+            pendingGroupAnchor = false
+            return@LaunchedEffect
+        }
+        listState.scrollToItem(target)
+        pendingGroupAnchor = false
+    }
     fun toggleMode() {
         focusManager.clearFocus()
         val next = if (mode == GaugeEditorMode.Basic) {
@@ -435,12 +461,12 @@ internal fun GaugeEditorSurface(
     }
 
     fun apply() {
-        val min = EditTransform.parse(minText)
-        val max = EditTransform.parse(maxText)
-        if (min == null || max == null) {
-            localError = "A range needs both a minimum and a maximum."
+        rangeInputProblem(minText, maxText)?.let {
+            localError = it
             return
         }
+        val min = EditTransform.parse(minText)!!
+        val max = EditTransform.parse(maxText)!!
         localError = null
         onApply(min, max, unitsText.trim().ifBlank { null })
     }
@@ -449,6 +475,7 @@ internal fun GaugeEditorSurface(
     // TalkBack and keyboard focus traversal while keeping it in this composition
     // (state sharing). Back is routed through onDismissRequest so it discards a
     // pending AI draft and exits exactly like the top-bar Back handler.
+    CompositionLocalProvider(LocalAnalogCollapsibleState provides analogCollapsibleState) {
     Dialog(
         onDismissRequest = {
             if (backHandlerEnabled) discardAndExit()
@@ -925,16 +952,24 @@ internal fun GaugeEditorSurface(
                                                     writesPaused = writesPaused,
                                                     onCreateGroup = { name, channel, thresholds, jitter, fade ->
                                                         markMessageSection(GaugeEditorSection.Group)
+                                                        requestGroupAnchor()
                                                         onCreateGroup(name, channel, thresholds, jitter, fade)
                                                     },
                                                     onJoinGroup = { groupId ->
                                                         markMessageSection(GaugeEditorSection.Group)
+                                                        requestGroupAnchor()
                                                         onJoinGroup(groupId)
                                                     },
                                                     onLeaveGroup = {
                                                         markMessageSection(GaugeEditorSection.Group)
+                                                        requestGroupAnchor()
                                                         onLeaveGroup()
                                                     },
+                                                    onClearMessage = {
+                                                        onClearMessage()
+                                                        markMessageSection(GaugeEditorSection.Group)
+                                                    },
+                                                    onGroupLayoutChange = ::requestGroupAnchor,
                                                 )
 
                                                 GaugeEditorSection.StateColours -> StateColoursSection(
@@ -1188,7 +1223,37 @@ internal fun GaugeEditorSurface(
     }
         }
     }
+    }
 }
+
+internal const val RANGE_NEEDS_BOTH = "A range needs both a minimum and a maximum."
+internal const val RANGE_MIN_NOT_NUMBER = "The minimum must be a number."
+internal const val RANGE_MAX_NOT_NUMBER = "The maximum must be a number."
+internal const val RANGE_BOTH_NOT_NUMBERS = "The minimum and maximum must be numbers."
+
+/** Blank inputs need both fields; non-blank unparsable inputs get a numeric error. */
+internal fun rangeInputProblem(minText: String, maxText: String): String? {
+    if (minText.isBlank() || maxText.isBlank()) return RANGE_NEEDS_BOTH
+    val min = EditTransform.parse(minText)
+    val max = EditTransform.parse(maxText)
+    return when {
+        min == null && max == null -> RANGE_BOTH_NOT_NUMBERS
+        min == null -> RANGE_MIN_NOT_NUMBER
+        max == null -> RANGE_MAX_NOT_NUMBER
+        else -> null
+    }
+}
+
+/** The LazyColumn index of the Group section, the anchor for group form/write changes. */
+internal fun groupSectionAnchorIndex(
+    layout: GaugeEditorLayout,
+    hasMissingDocument: Boolean,
+): Int? = GaugeEditorSections.itemIndexForSection(
+    sections = layout.sections,
+    hasMissingDocument = hasMissingDocument,
+    showFactoryNotice = layout.showFactoryNotice,
+    section = GaugeEditorSection.Group,
+)
 
 /**
  * Lets a vertical drag that starts on a pinned strip (chips row, section

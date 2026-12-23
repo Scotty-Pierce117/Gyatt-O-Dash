@@ -459,6 +459,7 @@ class AnalogSectionsModelTest {
     fun `needle actions write locked fields validate and seed remove tail and image`() {
         val withAsset = written(gauge(), AnalogEditorActions.needleImage(asset("needle-art")))
         assertEquals("needle-art", AnalogEdits.facts(withAsset).needle.image)
+        assertEquals("image", AnalogEdits.facts(withAsset).needle.shape)
         assertTrue("needle-art" in AnalogEdits.imageIds(withAsset))
 
         val tail = AnalogEditorActions.DEFAULT_NEEDLE_TAIL
@@ -502,6 +503,7 @@ class AnalogSectionsModelTest {
 
         val clearedImage = written(withNeedle, AnalogEditorActions.needleImage(null))
         assertNull(AnalogEdits.facts(clearedImage).needle.image)
+        assertNull(AnalogEdits.facts(clearedImage).needle.shape)
         assertEquals(0.5, AnalogEdits.facts(clearedImage).needle.glow!!, 0.0)
         assertFalse("needle-art" in AnalogEdits.imageIds(clearedImage))
 
@@ -605,10 +607,11 @@ class AnalogSectionsModelTest {
 
         val labelsReset = written(doc, AnalogEditorActions.resetLabelsAndText())
         val labelsFacts = AnalogEdits.facts(labelsReset)
-        assertEquals(AnalogEdits.Labels(), labelsFacts.labels)
-        assertEquals(AnalogEdits.Title(), labelsFacts.title)
-        assertEquals(AnalogEdits.Readout(), labelsFacts.readout)
+        assertEquals(AnalogEdits.Labels(radius = 0.7), labelsFacts.labels)
+        assertEquals(AnalogEdits.Title(radius = 0.8), labelsFacts.title)
+        assertEquals(AnalogEdits.Readout(radius = 0.5), labelsFacts.readout)
         assertEquals(AnalogEdits.Branding(), labelsFacts.branding)
+        assertFalse("logo" in AnalogEdits.imageIds(labelsReset))
         assertNull(labelsFacts.palette["label"])
         assertNull(labelsFacts.palette["value"])
         assertNull(labelsFacts.palette["plate"])

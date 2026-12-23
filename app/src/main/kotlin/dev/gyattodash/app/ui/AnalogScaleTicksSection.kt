@@ -121,7 +121,7 @@ internal fun ScaleAndTicksSection(
         stateKey = "$gaugeId/ticks/radius",
         label = "Tick radius",
         external = ticks.radius,
-        supportingText = "Share of face radius; blank default",
+        supportingText = "0 to 1.5; share of face radius; blank default",
         enabled = enabled,
         onInvalid = onInvalid,
         onEdit = onEdit,
@@ -160,7 +160,10 @@ internal fun ScaleAndTicksSection(
     Spacer(Modifier.height(8.dp))
     AnalogResetFooter(
         enabled = enabled,
-        onReset = { onEdit(AnalogEditorActions.resetScaleAndTicks()) },
+        onReset = {
+            localError = null
+            onEdit(AnalogEditorActions.resetScaleAndTicks())
+        },
     )
 }
 

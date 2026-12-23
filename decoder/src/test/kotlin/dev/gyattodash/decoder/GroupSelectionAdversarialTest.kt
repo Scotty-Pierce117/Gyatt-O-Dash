@@ -176,7 +176,7 @@ class GroupSelectionAdversarialTest {
         // Occupied source group: Other owns trim and boost.
         assertTrue(
             store.createGroup(
-                id, page, trim, "Other", "egoCorrectionForVeAnalyze",
+                id, page, trim, "Other", "RPMValue",
                 Thresholds.Values(warn = 100.0), emptyMap(), null,
             ) is GroupEdits.Outcome.Written,
         )
@@ -184,7 +184,7 @@ class GroupSelectionAdversarialTest {
         // Emptied source group: Danger owns coolant then boost.
         assertTrue(
             store.createGroup(
-                id, page, coolant, "Danger", "rpm",
+                id, page, coolant, "Danger", "RPMValue",
                 Thresholds.Values(warn = 5000.0), emptyMap(), null,
             ) is GroupEdits.Outcome.Written,
         )

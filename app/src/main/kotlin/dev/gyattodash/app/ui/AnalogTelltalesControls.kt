@@ -25,6 +25,7 @@ internal fun TelltalesControls(
 ) {
     CollapsibleSubGroup(
         title = "Peak & min telltales",
+        stateKey = analogGroupStateKey("ZonesAndMarkers", "Peak & min telltales"),
         detail = "Runtime max/min tick markers. peak_hold/min_hold enable tracking " +
             "per gauge (volatile; Reset telltales clears live hosts). Style tokens are " +
             "optional overrides; blank or Default removes them.",
@@ -108,7 +109,7 @@ private fun TelltaleStyleBlock(
             stateKey = "$gaugeId/telltales/$side/size",
             label = "Size",
             external = spec.size,
-            supportingText = "Greater than 0; blank default",
+            supportingText = "0 to 1; blank default",
             enabled = enabled,
             onInvalid = onInvalid,
             onEdit = onEdit,
@@ -118,7 +119,7 @@ private fun TelltaleStyleBlock(
             stateKey = "$gaugeId/telltales/$side/radius",
             label = "Radius",
             external = spec.radius,
-            supportingText = "Share of face radius; blank default",
+            supportingText = "0 to 1.5; share of face radius; blank default",
             enabled = enabled,
             onInvalid = onInvalid,
             onEdit = onEdit,
@@ -128,7 +129,7 @@ private fun TelltaleStyleBlock(
             stateKey = "$gaugeId/telltales/$side/width",
             label = "Width",
             external = spec.width,
-            supportingText = "Greater than 0; blank default",
+            supportingText = "0 to 0.5; blank default",
             enabled = enabled,
             onInvalid = onInvalid,
             onEdit = onEdit,

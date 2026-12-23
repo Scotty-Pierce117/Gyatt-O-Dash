@@ -58,7 +58,7 @@ internal fun NeedleAndIndicatorSection(
         stateKey = "$gaugeId/needle/length",
         label = "Needle length",
         external = needle.length,
-        supportingText = "Share of face radius; blank default",
+        supportingText = "0.05 to 1.4; share of face radius; blank default",
         enabled = enabled,
         onInvalid = onInvalid,
         onEdit = onEdit,
@@ -68,7 +68,7 @@ internal fun NeedleAndIndicatorSection(
         stateKey = "$gaugeId/needle/width",
         label = "Needle width",
         external = needle.width,
-        supportingText = "Share of face radius; blank default",
+        supportingText = "0.002 to 0.3; share of face radius; blank default",
         enabled = enabled,
         onInvalid = onInvalid,
         onEdit = onEdit,
@@ -115,7 +115,7 @@ internal fun NeedleAndIndicatorSection(
         stateKey = "$gaugeId/needle/hub_radius",
         label = "Hub radius",
         external = needle.hubRadius,
-        supportingText = "Share of face radius; 0 or greater",
+        supportingText = "0 to 0.3; share of face radius; blank default",
         enabled = enabled,
         onInvalid = onInvalid,
         onEdit = onEdit,
@@ -131,8 +131,9 @@ internal fun NeedleAndIndicatorSection(
 
     CollapsibleSubGroup(
         title = "Tail",
+        stateKey = analogGroupStateKey("NeedleAndIndicator", "Tail"),
         detail = "Counterweight behind the pivot. Length is required when a tail is " +
-            "present (0 or greater); width and taper are optional. Removing clears the tail.",
+            "present (0 to 1.4); width and taper are optional. Removing clears the tail.",
     ) {
         val tail = needle.tail
         if (tail == null) {
@@ -152,7 +153,7 @@ internal fun NeedleAndIndicatorSection(
                 stateKey = "$gaugeId/needle/tail/length",
                 label = "Tail length",
                 external = tail.length,
-                supportingText = "0 or greater; share of face radius",
+                supportingText = "0 to 1.4; share of face radius",
                 enabled = enabled,
                 onInvalid = onInvalid,
                 onEdit = onEdit,
@@ -164,7 +165,7 @@ internal fun NeedleAndIndicatorSection(
                 stateKey = "$gaugeId/needle/tail/width",
                 label = "Tail width",
                 external = tail.width,
-                supportingText = "Greater than 0; blank default",
+                supportingText = "0.002 to 0.3; blank default",
                 enabled = enabled,
                 onInvalid = onInvalid,
                 onEdit = onEdit,
@@ -194,6 +195,7 @@ internal fun NeedleAndIndicatorSection(
 
     CollapsibleSubGroup(
         title = "Palette",
+        stateKey = analogGroupStateKey("NeedleAndIndicator", "Palette"),
         detail = "Needle, hub and glow colours. Blank resets a token to the " +
             "renderer's derived default.",
     ) {
@@ -246,6 +248,9 @@ internal fun NeedleAndIndicatorSection(
     Spacer(Modifier.height(8.dp))
     AnalogResetFooter(
         enabled = enabled,
-        onReset = { onEdit(AnalogEditorActions.resetNeedleAndIndicator()) },
+        onReset = {
+            localError = null
+            onEdit(AnalogEditorActions.resetNeedleAndIndicator())
+        },
     )
 }

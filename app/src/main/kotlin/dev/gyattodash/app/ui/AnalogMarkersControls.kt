@@ -29,6 +29,7 @@ internal fun MarkersControls(
 ) {
     CollapsibleSubGroup(
         title = "Markers",
+        stateKey = analogGroupStateKey("ZonesAndMarkers", "Markers"),
         detail = "Pointer bugs on the dial. Each marker is either a fixed value in " +
             "channel units or a named data.inputs channel (exactly one), optionally " +
             "labelled and styled. Markers are not screen-draggable.",
@@ -195,7 +196,7 @@ private fun MarkerRow(
             stateKey = "$gaugeId/markers/$index/radius",
             label = "Radius",
             external = marker.radius,
-            supportingText = "Share of face radius; blank default",
+            supportingText = "0 to 1.5; share of face radius; blank default",
             enabled = enabled,
             onInvalid = onInvalid,
             onEdit = onEdit,
@@ -205,7 +206,7 @@ private fun MarkerRow(
             stateKey = "$gaugeId/markers/$index/width",
             label = "Width",
             external = marker.width,
-            supportingText = "Greater than 0; blank default",
+            supportingText = "0 to 0.5; blank default",
             enabled = enabled,
             onInvalid = onInvalid,
             onEdit = onEdit,

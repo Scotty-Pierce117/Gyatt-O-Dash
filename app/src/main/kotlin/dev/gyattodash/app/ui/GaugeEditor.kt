@@ -785,6 +785,8 @@ internal fun GroupSection(
     ) -> Unit,
     onJoinGroup: (String) -> Unit,
     onLeaveGroup: () -> Unit,
+    onClearMessage: () -> Unit,
+    onGroupLayoutChange: () -> Unit,
 ) {
     if (group == null) {
         Text(
@@ -795,7 +797,15 @@ internal fun GroupSection(
         return
     }
 
+    fun clearRefusal() {
+        if (message != null) onClearMessage()
+    }
+
+    var creating by rememberSaveable { mutableStateOf(false) }
     val member = group.group
+    LaunchedEffect(member != null) {
+        if (member != null) creating = false
+    }
     if (member != null) {
         CaptionWithInfo(
             text = "Member of \"${member.id}\".",
@@ -836,12 +846,15 @@ internal fun GroupSection(
         ) { Text("Clear the stale group reference") }
     }
 
-    var creating by rememberSaveable { mutableStateOf(false) }
     val nameFocus = remember { FocusRequester() }
     val focusManager = LocalFocusManager.current
     if (!creating) {
         Button(
-            onClick = { creating = true },
+            onClick = {
+                clearRefusal()
+                creating = true
+                onGroupLayoutChange()
+            },
             enabled = !writesPaused,
             modifier = Modifier
                 .fillMaxWidth()
@@ -906,11 +919,24 @@ internal fun GroupSection(
     var fade by rememberSaveable(facts) { mutableStateOf(numberText(facts?.zoneFadeMs)) }
     var localError by rememberSaveable(facts) { mutableStateOf<String?>(null) }
 
+    fun clearCreateError() {
+        localError = null
+        clearRefusal()
+    }
+
+    fun dismissCreate() {
+        creating = false
+        clearCreateError()
+        focusManager.clearFocus()
+        onGroupLayoutChange()
+    }
+
     LaunchedEffect(creating) {
         if (creating) runCatching { nameFocus.requestFocus() }
     }
 
     fun create() {
+        focusManager.clearFocus()
         when (
             val outcome = GaugeEditorThresholds.parseGroup(
                 GroupThresholdInputs(
@@ -932,7 +958,8 @@ internal fun GroupSection(
         ) {
             is GroupThresholdsOutcome.Invalid -> localError = outcome.message
             is GroupThresholdsOutcome.Ok -> {
-                localError = null
+                clearCreateError()
+                onGroupLayoutChange()
                 onCreateGroup(
                     name,
                     channel,
@@ -954,10 +981,7 @@ internal fun GroupSection(
             style = MaterialTheme.typography.bodyLarge,
         )
         TextButton(
-            onClick = {
-                creating = false
-                focusManager.clearFocus()
-            },
+            onClick = { dismissCreate() },
         ) { Text("Cancel") }
     }
     Spacer(Modifier.height(4.dp))
@@ -965,7 +989,7 @@ internal fun GroupSection(
         value = name,
         onValueChange = {
             name = it
-            localError = null
+            clearCreateError()
         },
         modifier = Modifier
             .fillMaxWidth()
@@ -1012,6 +1036,7 @@ internal fun GroupSection(
             onPick = {
                 channel = it.name
                 picking = false
+                clearCreateError()
             },
         )
     }
@@ -1028,9 +1053,9 @@ internal fun GroupSection(
                 "warn" -> warn = text
                 "crit" -> crit = text
             }
-            localError = null
+            clearCreateError()
         },
-        onError = { localError = null },
+        onError = { clearCreateError() },
     )
     Spacer(Modifier.height(8.dp))
     LabelWithInfo(
@@ -1055,7 +1080,7 @@ internal fun GroupSection(
                     "warn" -> jitterWarn = text
                     "crit" -> jitterCrit = text
                 }
-                localError = null
+                clearCreateError()
             },
         ),
     )
@@ -1064,7 +1089,7 @@ internal fun GroupSection(
         value = fade,
         onValueChange = {
             fade = it
-            localError = null
+            clearCreateError()
         },
         label = "Fade (ms)",
         modifier = Modifier.fillMaxWidth(),
@@ -1079,10 +1104,7 @@ internal fun GroupSection(
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         TextButton(
-            onClick = {
-                creating = false
-                focusManager.clearFocus()
-            },
+            onClick = { dismissCreate() },
             modifier = Modifier.heightIn(min = 48.dp),
         ) { Text("Cancel") }
         Button(
@@ -1094,6 +1116,25 @@ internal fun GroupSection(
 }
 
 // -- state colours -------------------------------------------------------------
+
+/**
+ * The placement's member-only state colours: a group member's `state_style`
+ * palette overrides, or empty when the gauge is standalone (a stale
+ * `state_style` left on a non-member must never feed the view or preview).
+ */
+internal fun previewStateColours(group: GroupEdits.Section?): Map<String, String> =
+    if (group?.group != null) group.stateColours else emptyMap()
+
+/**
+ * The colour shown for [token] in State colours: a group member's own
+ * per-placement colour first, otherwise the gauge's base palette. Standalone
+ * gauges always read the base palette even if a stale `state_style` exists.
+ */
+internal fun stateColourFor(
+    group: GroupEdits.Section?,
+    palette: Map<String, String>,
+    token: String,
+): String? = previewStateColours(group)[token] ?: palette[token]
 
 @Composable
 internal fun StateColoursSection(
@@ -1134,7 +1175,7 @@ internal fun StateColoursSection(
     var picking by rememberSaveable { mutableStateOf<String?>(null) }
     val focusManager = LocalFocusManager.current
     for (token in StateColours.TOKENS) {
-        val current = group?.stateColours?.get(token) ?: palette[token]
+        val current = stateColourFor(group, palette, token)
         StateColourRow(
             token = token,
             colour = current,
@@ -1148,7 +1189,7 @@ internal fun StateColoursSection(
     EditorMessage(text = message)
     val token = picking
     if (token != null) {
-        val current = group?.stateColours?.get(token) ?: palette[token]
+        val current = stateColourFor(group, palette, token)
             ?: DEFAULT_STATE_COLOURS[token] ?: "#ffffff"
         ColourPickerDialog(
             title = "${stateLabel(token)} colour",

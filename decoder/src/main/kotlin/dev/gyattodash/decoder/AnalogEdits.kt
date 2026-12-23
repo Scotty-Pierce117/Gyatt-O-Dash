@@ -800,11 +800,8 @@ object AnalogEdits {
             }
         }
         rangeProblem(dial.sweepDeg, "style.dial.sweep_deg", 30.0, 360.0)?.let { return it }
-        val start = dial.startDeg
-        val sweep = dial.sweepDeg
-        if (start != null && sweep != null && start.isFinite() && sweep.isFinite() && start + sweep > 720.0) {
-            return "style.dial start_deg + sweep_deg must not exceed 720 (two full turns)."
-        }
+        // start_deg < 360 and sweep_deg <= 360 make start + sweep < 720, so the
+        // model's sum <= 720 rule is implied by the individual bounds.
         rangeProblem(dial.centerX, "style.dial.center_x", -0.5, 0.5)?.let { return it }
         rangeProblem(dial.centerY, "style.dial.center_y", -0.5, 0.5)?.let { return it }
         rangeProblem(dial.margin, "style.dial.margin", 0.0, 0.5)?.let { return it }
@@ -890,15 +887,25 @@ object AnalogEdits {
         withImageSlot(gauge, asset, "face", { it.face.image })
 
     /** Why [face] cannot be written against [gauge], or null when it can. */
-    fun faceProblem(gauge: JsonObject, face: Face): String? {
+    fun faceProblem(gauge: JsonObject, face: Face): String? =
+        faceValidationProblem(face) { id ->
+            if (id.trim() !in imageIds(gauge)) {
+                "style.face.image \"$id\" is not an image in this gauge's assets."
+            } else {
+                null
+            }
+        }
+
+    /** Document-independent face validation (used for local draft refusal). */
+    fun faceFieldsProblem(face: Face): String? = faceValidationProblem(face) { null }
+
+    private fun faceValidationProblem(face: Face, imageProblem: (String) -> String?): String? {
         enumProblem(face.material, "style.face.material", FACE_MATERIALS)?.let { return it }
         rangeProblem(face.radius, "style.face.radius", 0.0, 0.5)?.let { return it }
         rangeProblem(face.inset, "style.face.inset", 0.0, 0.45)?.let { return it }
         face.image?.let { id ->
             if (id.isBlank()) return "style.face.image must not be empty (omit it instead)."
-            if (id.trim() !in imageIds(gauge)) {
-                return "style.face.image \"$id\" is not an image in this gauge's assets."
-            }
+            imageProblem(id)?.let { return it }
         }
         enumProblem(face.imageFit, "style.face.image_fit", IMAGE_FITS)?.let { return it }
         enumProblem(face.imageAlign, "style.face.image_align", FACE_IMAGE_ALIGNS)?.let { return it }
@@ -906,12 +913,18 @@ object AnalogEdits {
             return "style.face.inset_rings supports at most $MAX_INSET_RINGS rings."
         }
         face.insetRings.forEachIndexed { index, ring ->
-            val base = "style.face.inset_rings[$index]"
-            rangeProblem(ring.inset, "$base.inset", 0.0, 1.0)?.let { return it }
-            rangeProblem(ring.width, "$base.width", 0.0, 0.5)?.let { return it }
-            colourProblem(ring.colour, "$base.colour")?.let { return it }
-            rangeProblem(ring.opacity, "$base.opacity", 0.0, 1.0)?.let { return it }
+            insetRingProblem(index, ring)?.let { return it }
         }
+        return null
+    }
+
+    /** Why one inset ring at [index] cannot be written, or null when it can. */
+    fun insetRingProblem(index: Int, ring: InsetRing): String? {
+        val base = "style.face.inset_rings[$index]"
+        rangeProblem(ring.inset, "$base.inset", 0.0, 1.0)?.let { return it }
+        rangeProblem(ring.width, "$base.width", 0.0, 0.5)?.let { return it }
+        colourProblem(ring.colour, "$base.colour")?.let { return it }
+        rangeProblem(ring.opacity, "$base.opacity", 0.0, 1.0)?.let { return it }
         return null
     }
 
@@ -1043,18 +1056,23 @@ object AnalogEdits {
     // -- section resets ---------------------------------------------------------
 
     /**
-     * Section reset for Face & bezel: clears `style.face`, `style.bezel`,
-     * `style.effects`, `style.stale` and the palette tokens that section owns
-     * (`face`, `face_accent`, `bezel`, `bezel_accent`). `trim` belongs to
-     * Scale & ticks and `plate` to Labels & text; state colours, other palette
-     * tokens, other style blocks and all data stay.
+     * Section reset for Face & bezel: clears `style.face` except the
+     * Geometry-owned `radius`, plus `style.bezel`, `style.effects`,
+     * `style.stale` and the palette tokens that section owns (`face`,
+     * `face_accent`, `bezel`, `bezel_accent`). The face image asset is pruned
+     * only when no other slot references it. `trim` belongs to Scale & ticks
+     * and `plate` to Labels & text; state colours, other palette tokens, other
+     * style blocks and all data stay.
      */
     fun resetFaceAndBezel(gauge: JsonObject): JsonObject {
-        val cleared = withoutStyleBlocks(gauge, "face", "bezel", "effects", "stale")
-        return withoutPaletteTokens(
-            cleared,
+        val faceImage = facts(gauge).face.image
+        val cleared = withoutStyleBlockExcept(gauge, "face", setOf("radius"))
+        val blocksCleared = withoutStyleBlocks(cleared, "bezel", "effects", "stale")
+        val tokensCleared = withoutPaletteTokens(
+            blocksCleared,
             setOf("face", "face_accent", "bezel", "bezel_accent"),
         )
+        return pruneAssetIfUnreferenced(tokensCleared, faceImage)
     }
 
     // -- behavior data (Spec #190) ---------------------------------------------
@@ -1180,7 +1198,24 @@ object AnalogEdits {
     )
 
     /** Why [scale] cannot be written against [gauge], or null when it can. */
-    fun scaleProblem(gauge: JsonObject, scale: Scale): String? {
+    fun scaleProblem(gauge: JsonObject, scale: Scale): String? =
+        scaleValidationProblem(scale) {
+            val range = gauge.obj("data")?.obj("range")
+            val min = range?.dbl("min")
+            val max = range?.dbl("max")
+            if (min == null || max == null || !min.isFinite() || !max.isFinite() ||
+                min <= 0.0 || max <= 0.0
+            ) {
+                "data.scale.type \"log\" requires a positive data.range (min and max greater than 0)."
+            } else {
+                null
+            }
+        }
+
+    /** Document-independent scale validation (log range is checked by [scaleProblem]). */
+    fun scaleFieldsProblem(scale: Scale): String? = scaleValidationProblem(scale) { null }
+
+    private fun scaleValidationProblem(scale: Scale, logRangeProblem: () -> String?): String? {
         enumProblem(scale.type, "data.scale.type", SCALE_TYPES)?.let { return it }
         val type = scale.type ?: "linear"
         if (scale.breakpoints.size > MAX_BREAKPOINTS) {
@@ -1190,14 +1225,7 @@ object AnalogEdits {
             return "data.scale.breakpoints are only used by a custom scale."
         }
         if (type == "log") {
-            val range = gauge.obj("data")?.obj("range")
-            val min = range?.dbl("min")
-            val max = range?.dbl("max")
-            if (min == null || max == null || !min.isFinite() || !max.isFinite() ||
-                min <= 0.0 || max <= 0.0
-            ) {
-                return "data.scale.type \"log\" requires a positive data.range (min and max greater than 0)."
-            }
+            logRangeProblem()?.let { return it }
         }
         if (type == "custom") {
             if (scale.breakpoints.size < 2) {
@@ -1500,15 +1528,29 @@ object AnalogEdits {
         withImageSlot(gauge, asset, "branding", { it.branding.image })
 
     /** Why [branding] cannot be written against [gauge], or null when it can. */
-    fun brandingProblem(gauge: JsonObject, branding: Branding): String? {
+    fun brandingProblem(gauge: JsonObject, branding: Branding): String? =
+        brandingValidationProblem(branding) { image ->
+            if (image.trim() !in imageIds(gauge)) {
+                "style.branding.image \"$image\" is not an image in this gauge's assets."
+            } else {
+                null
+            }
+        }
+
+    /** Document-independent branding validation (used for local draft refusal). */
+    fun brandingFieldsProblem(branding: Branding): String? =
+        brandingValidationProblem(branding) { null }
+
+    private fun brandingValidationProblem(
+        branding: Branding,
+        imageProblem: (String) -> String?,
+    ): String? {
         if (branding == Branding()) return null
         val image = branding.image
         if (image == null || image.trim().isEmpty()) {
             return "style.branding.image is required."
         }
-        if (image.trim() !in imageIds(gauge)) {
-            return "style.branding.image \"$image\" is not an image in this gauge's assets."
-        }
+        imageProblem(image)?.let { return it }
         if (branding.x == null) return "style.branding.x is required."
         rangeProblem(branding.x, "style.branding.x", 0.0, 1.0)?.let { return it }
         if (branding.y == null) return "style.branding.y is required."
@@ -1524,9 +1566,14 @@ object AnalogEdits {
 
     /** Section reset for Labels & text (owns `palette.label`, `value` and `plate`). */
     fun resetLabelsAndText(gauge: JsonObject): JsonObject {
-        val cleared = withoutStyleBlocks(gauge, "labels", "title", "readout", "branding")
+        val brandingImage = facts(gauge).branding.image
+        val labelsCleared = withoutStyleBlockExcept(gauge, "labels", setOf("radius"))
+        val titleCleared = withoutStyleBlockExcept(labelsCleared, "title", setOf("radius"))
+        val readoutCleared = withoutStyleBlockExcept(titleCleared, "readout", setOf("radius"))
+        val cleared = withoutStyleBlocks(readoutCleared, "branding")
         val withoutPalette = withoutPaletteTokens(cleared, setOf("label", "value", "plate"))
-        return withoutDataKeys(withoutPalette, "multiplier", "digits")
+        val withoutNumbers = withoutDataKeys(withoutPalette, "multiplier", "digits")
+        return pruneAssetIfUnreferenced(withoutNumbers, brandingImage)
     }
 
     // -- zones + markers + telltales (Spec #193 #185) ---------------------------
@@ -1579,8 +1626,9 @@ object AnalogEdits {
     private fun writeMarkers(gauge: JsonObject, markers: List<Marker>): JsonObject {
         val style = gauge.obj("style") ?: JsonObject(emptyMap())
         if (markers.isEmpty()) return styleDocument(gauge, JsonObject(style - "markers"))
-        val nextStyle = JsonObject(style + ("markers" to JsonArray(markers.map(::markerJson))))
-        return JsonObject(gauge + ("style" to nextStyle))
+        val incoming = JsonArray(markers.map(::markerJson))
+        val preserved = preserveNumericTokens(style["markers"], incoming)
+        return styleDocument(gauge, JsonObject(style + ("markers" to preserved)))
     }
 
     private fun markerJson(marker: Marker): JsonObject = JsonObject(
@@ -1597,7 +1645,24 @@ object AnalogEdits {
     )
 
     /** Why [marker] at [index] cannot be written against [gauge], or null. */
-    fun markerProblem(gauge: JsonObject, marker: Marker, index: Int = 0): String? {
+    fun markerProblem(gauge: JsonObject, marker: Marker, index: Int = 0): String? =
+        markerValidationProblem(marker, index) { name ->
+            if (name !in inputNames(gauge)) {
+                "style.markers[$index].input \"$name\" is not one of data.inputs."
+            } else {
+                null
+            }
+        }
+
+    /** Document-independent marker validation (used for local draft refusal). */
+    fun markerFieldsProblem(marker: Marker, index: Int = 0): String? =
+        markerValidationProblem(marker, index) { null }
+
+    private fun markerValidationProblem(
+        marker: Marker,
+        index: Int,
+        inputProblem: (String) -> String?,
+    ): String? {
         val base = "style.markers[$index]"
         val hasValue = marker.value != null
         val hasInput = marker.input != null
@@ -1610,9 +1675,7 @@ object AnalogEdits {
         marker.input?.let { input ->
             val name = input.trim()
             if (name.isEmpty()) return "$base.input must not be blank."
-            if (name !in inputNames(gauge)) {
-                return "$base.input \"$name\" is not one of data.inputs."
-            }
+            inputProblem(name)?.let { return it }
         }
         colourProblem(marker.colour, "$base.colour")?.let { return it }
         enumProblem(marker.shape, "$base.shape", MARKER_SHAPES)?.let { return it }
@@ -1707,21 +1770,46 @@ object AnalogEdits {
     /**
      * The gauge document with `style.needle.image` replaced or removed, upserting
      * a picked asset and pruning only the replaced asset when unreferenced.
+     * Picking an asset also seeds `style.needle.shape = "image"` so the picked
+     * artwork is what renders.
      */
-    fun withNeedleImage(gauge: JsonObject, asset: JsonObject?): JsonObject =
-        withImageSlot(gauge, asset, "needle", { it.needle.image })
+    fun withNeedleImage(gauge: JsonObject, asset: JsonObject?): JsonObject {
+        val assetId = asset?.str("id")
+        if (asset != null && assetId == null) return gauge
+        val next = withImageSlot(gauge, asset, "needle", { it.needle.image })
+        if (asset != null) {
+            return writeStyleBlock(next, "needle", mapOf("shape" to JsonPrimitive("image")))
+        }
+        // Removing the picked image must not leave the renderer on the image
+        // shape with no artwork; clear the override so the family default applies.
+        return if (facts(next).needle.shape == "image") {
+            writeStyleBlock(next, "needle", mapOf("shape" to null))
+        } else {
+            next
+        }
+    }
 
     /** Why [needle] cannot be written against [gauge], or null when it can. */
-    fun needleProblem(gauge: JsonObject, needle: Needle): String? {
+    fun needleProblem(gauge: JsonObject, needle: Needle): String? =
+        needleValidationProblem(needle) { id ->
+            if (id.trim() !in imageIds(gauge)) {
+                "style.needle.image \"$id\" is not an image in this gauge's assets."
+            } else {
+                null
+            }
+        }
+
+    /** Document-independent needle validation (used for local draft refusal). */
+    fun needleFieldsProblem(needle: Needle): String? = needleValidationProblem(needle) { null }
+
+    private fun needleValidationProblem(needle: Needle, imageProblem: (String) -> String?): String? {
         enumProblem(needle.shape, "style.needle.shape", NEEDLE_SHAPES)?.let { return it }
         rangeProblem(needle.length, "style.needle.length", 0.05, 1.4)?.let { return it }
         rangeProblem(needle.width, "style.needle.width", 0.002, 0.3)?.let { return it }
         rangeProblem(needle.taper, "style.needle.taper", 0.0, 1.0)?.let { return it }
         needle.image?.let { id ->
             if (id.isBlank()) return "style.needle.image must not be empty (omit it instead)."
-            if (id.trim() !in imageIds(gauge)) {
-                return "style.needle.image \"$id\" is not an image in this gauge's assets."
-            }
+            imageProblem(id)?.let { return it }
         }
         rangeProblem(needle.glow, "style.needle.glow", 0.0, 1.0)?.let { return it }
         rangeProblem(needle.hubRadius, "style.needle.hub_radius", 0.0, 0.3)?.let { return it }
@@ -1814,8 +1902,10 @@ object AnalogEdits {
 
     /** Section reset for Needle & indicator. */
     fun resetNeedleAndIndicator(gauge: JsonObject): JsonObject {
+        val needleImage = facts(gauge).needle.image
         val cleared = withoutStyleBlocks(gauge, "needle", "indicator")
-        return withoutPaletteTokens(cleared, setOf("needle", "hub", "glow"))
+        val withoutPalette = withoutPaletteTokens(cleared, setOf("needle", "hub", "glow"))
+        return pruneAssetIfUnreferenced(withoutPalette, needleImage)
     }
 
     // -- aggregate validation ---------------------------------------------------
@@ -1886,10 +1976,38 @@ object AnalogEdits {
     private fun JsonObject.withFields(fields: Map<String, JsonElement?>): JsonObject {
         var next = this
         for ((key, value) in fields) {
-            next = if (value == null) JsonObject(next - key)
-            else JsonObject(next + (key to value))
+            next = if (value == null) {
+                JsonObject(next - key)
+            } else {
+                JsonObject(next + (key to preserveNumericTokens(next[key], value)))
+            }
         }
         return next
+    }
+
+    /**
+     * Keeps an existing JSON number token when an incoming write carries the
+     * same numeric value (so editing one geometry field does not turn a
+     * sibling `180` into `180.0`). Nested objects/arrays recurse by key/index.
+     */
+    private fun preserveNumericTokens(existing: JsonElement?, incoming: JsonElement): JsonElement = when {
+        existing is JsonObject && incoming is JsonObject -> JsonObject(
+            incoming.mapValues { (key, value) ->
+                preserveNumericTokens(existing[key], value)
+            },
+        )
+        existing is JsonArray && incoming is JsonArray -> JsonArray(
+            incoming.mapIndexed { index, value ->
+                preserveNumericTokens(existing.getOrNull(index), value)
+            },
+        )
+        existing is JsonPrimitive && incoming is JsonPrimitive &&
+            !existing.isString && !incoming.isString -> {
+            val old = existing.doubleOrNull
+            val new = incoming.doubleOrNull
+            if (old != null && new != null && old == new) existing else incoming
+        }
+        else -> incoming
     }
 
     private fun writeStyleBlock(
@@ -1955,6 +2073,28 @@ object AnalogEdits {
         var next = style
         for (block in blocks) next = JsonObject(next - block)
         return styleDocument(gauge, next)
+    }
+
+    /** Clears every key of one style block except the [keep] names. */
+    private fun withoutStyleBlockExcept(
+        gauge: JsonObject,
+        block: String,
+        keep: Set<String>,
+    ): JsonObject {
+        val style = gauge.obj("style") ?: return gauge
+        val existing = style.obj(block) ?: return gauge
+        if (existing.keys.all { it in keep }) return gauge
+        val next = JsonObject(existing.filterKeys { it in keep })
+        val nextStyle = if (next.isEmpty()) JsonObject(style - block)
+        else JsonObject(style + (block to next))
+        return styleDocument(gauge, nextStyle)
+    }
+
+    /** Drops [assetId] from `assets.images` when nothing else references it. */
+    private fun pruneAssetIfUnreferenced(gauge: JsonObject, assetId: String?): JsonObject {
+        val id = assetId?.trim()?.takeIf { it.isNotEmpty() } ?: return gauge
+        if (referencesAsset(gauge, id)) return gauge
+        return Backgrounds.withoutImageAsset(gauge, id)
     }
 
     private fun withoutStyleKey(gauge: JsonObject, block: String, key: String): JsonObject {
