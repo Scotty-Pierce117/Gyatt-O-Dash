@@ -54,7 +54,16 @@ internal fun runGaugeEditorWriteToDashboard(
             }
             if (target != null && refusal == null) {
                 editRan = true
-                applied = edit(target)
+                val beforeEdit = store.editSessionState(entryId)
+                val reported = edit(target)
+                val afterEdit = store.editSessionState(entryId)
+                // A callback may report success on a no-op write; only a
+                // buffer change counts as an applied edit (a factory gauge
+                // must not fork/toast for an unchanged value).
+                applied = reported &&
+                    beforeEdit != null &&
+                    afterEdit != null &&
+                    afterEdit != beforeEdit
             }
             success = refusal == null && editRan && applied
             success
