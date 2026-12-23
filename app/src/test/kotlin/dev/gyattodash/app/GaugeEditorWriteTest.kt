@@ -186,4 +186,93 @@ class GaugeEditorWriteTest {
             store.paletteEntries().count { !it.readOnly },
         )
     }
+
+    private data class FactoryOpen(
+        val store: LibraryStore,
+        val entryId: String,
+        val factoryId: String,
+        val copiesBefore: Int,
+        val serialBefore: Long,
+        val dashBefore: String,
+    )
+
+    private fun openFactory(folder: String): FactoryOpen {
+        val store = LibraryStore(tmp.newFolder(folder))
+        assertTrue(store.importText(fixtureText()) is ImportResult.Ok)
+        val report = store.seedFactoryGauges(factorySources())
+        assertTrue("refused: ${report.refused}", report.refused.isEmpty())
+        val entry = store.entries().single()
+        val factory = store.factoryPaletteEntries().first { it.name == "AFR Label" }
+        assertNotNull(store.openEditSession(entry.id))
+        val added = store.addGaugeToSession(entry.id, "page-main", factory.document)
+            as DocumentStore.AddGaugeOutcome.Added
+        return FactoryOpen(
+            store = store,
+            entryId = entry.id,
+            factoryId = added.gaugeId,
+            copiesBefore = store.paletteEntries().count { !it.readOnly },
+            serialBefore = store.editSessionState(entry.id)!!.serial,
+            dashBefore = store.editSessionState(entry.id)!!.dashJson,
+        )
+    }
+
+    private fun assertNoFork(fixture: FactoryOpen, result: GaugeEditorWriteResult, target: String) {
+        assertNotEquals(fixture.factoryId, target)
+        assertFalse(result.applied)
+        assertFalse(result.forked)
+        assertEquals(fixture.factoryId, result.gaugeId)
+        val state = fixture.store.editSessionState(fixture.entryId)!!
+        assertEquals("no undo step is recorded", fixture.serialBefore, state.serial)
+        assertEquals("the placement still names the factory gauge", fixture.dashBefore, state.dashJson)
+        assertNotNull(fixture.store.gaugeDocument(fixture.entryId, fixture.factoryId))
+        assertNull(
+            "the fork's gauge document is gone",
+            fixture.store.gaugeDocument(fixture.entryId, target),
+        )
+        assertEquals(
+            "the fork's palette copy is removed again",
+            fixture.copiesBefore,
+            fixture.store.paletteEntries().count { !it.readOnly },
+        )
+    }
+
+    @Test
+    fun `no-op first interactive edit on a factory placement does not fork or toast`() {
+        val fixture = openFactory("factory-noop")
+        var attemptedTarget: String? = null
+
+        val result = runGaugeEditorWriteToDashboard(
+            fixture.store,
+            fixture.entryId,
+            fixture.factoryId,
+        ) { target ->
+            attemptedTarget = target
+            true
+        }
+
+        assertNoFork(fixture, result, attemptedTarget!!)
+    }
+
+    @Test
+    fun `store write reporting Written without a document change does not fork a factory gauge`() {
+        val fixture = openFactory("factory-written-noop")
+        var attemptedTarget: String? = null
+
+        val result = runGaugeEditorWriteToDashboard(
+            fixture.store,
+            fixture.entryId,
+            fixture.factoryId,
+        ) { target ->
+            attemptedTarget = target
+            val outcome = fixture.store.setGaugeAnalog(
+                fixture.entryId,
+                target,
+                problem = { null },
+                edit = { it },
+            )
+            outcome is GaugeEdits.Outcome.Written
+        }
+
+        assertNoFork(fixture, result, attemptedTarget!!)
+    }
 }

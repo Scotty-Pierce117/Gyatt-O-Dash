@@ -1908,7 +1908,10 @@ internal class DashboardState(
                 paletteVersion += 1
                 toast(FACTORY_FORK_TOAST)
             } else {
-                applySession(store.editSessionState(entry.id), pushGauges = false)
+                applySession(
+                    store.editSessionState(entry.id),
+                    pushGauges = !result.applied,
+                )
             }
             result.applied
         }
@@ -1950,17 +1953,17 @@ internal class DashboardState(
         val existing = pending.patch(pageId, gaugeRef) ?: InstanceOverride()
         pending = pending.with(pageId, gaugeRef, transform(existing))
         if (!persist) return true
-        var applied = false
+        val before = store.editSessionState(entry.id)
+        var changed = false
         recordEditAction {
             val written = store.patchDash(entry.id, pending.normalized(mode, snap).toJson())
             pending = Overrides.EMPTY
-            if (written != null) {
-                applied = true
-                dashJson = written
-            }
+            val after = store.editSessionState(entry.id)
+            changed = before != null && after != null && after != before
+            if (written != null) dashJson = written
             refreshSession()
         }
-        return applied
+        return changed
     }
 
     fun enterEdit() {
@@ -2408,6 +2411,7 @@ internal class DashboardState(
      */
     fun applyGauge(gaugeId: String, min: Double, max: Double, units: String?): Boolean {
         return recordEditAction {
+            val before = store.editSessionState(entry.id)
             var written: String? = null
             var refused: String? = null
             store.batchEditSession(entry.id) {
@@ -2424,10 +2428,13 @@ internal class DashboardState(
                     }
                 }
             }
+            val after = store.editSessionState(entry.id)
             editorMessage = refused
             refreshSession()
             if (refused != null) return@recordEditAction false
-            val text = written ?: return@recordEditAction true
+            val changed = before != null && after != null && after != before
+            if (!changed) return@recordEditAction false
+            val text = written ?: return@recordEditAction false
             gaugeVersion += 1
             pushGaugeDocument(text)
             true
