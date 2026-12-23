@@ -2008,8 +2008,49 @@ class AnalogEditsTest {
         assertTrue("needle-1" !in imageIds(replaced))
         val removed = AnalogEdits.withNeedleImage(replaced, null)
         assertNull(at(removed, "style.needle.image"))
+        assertNull(at(removed, "style.needle.shape"), "removing the image clears the auto-seeded Image shape")
         assertTrue("needle-2" !in imageIds(removed))
         assertEquals("0.9", at(removed, "style.needle.length")?.content)
+
+        val blade = AnalogEdits.withNeedle(set, AnalogEdits.facts(set).needle.copy(shape = "blade"))
+        val removedBlade = AnalogEdits.withNeedleImage(blade, null)
+        assertNull(at(removedBlade, "style.needle.image"))
+        assertEquals("blade", at(removedBlade, "style.needle.shape")?.content)
+    }
+
+    @Test
+    fun `marker edits keep unchanged integer number tokens`() {
+        val start = gauge(
+            """
+            {
+              "schema_version": 2, "id": "g", "name": "G",
+              "data": { "channel": "RPM", "range": { "min": 0, "max": 10000 } },
+              "renderer": { "id": "analog-dial" },
+              "style": {
+                "markers": [
+                  { "value": 5000, "label": "Shift", "radius": 1, "width": 0, "opacity": 1 },
+                  { "value": 7000, "radius": 1 }
+                ]
+              }
+            }
+            """.trimIndent(),
+        )
+        val marker = AnalogEdits.facts(start).markers.first()
+        val updated = AnalogEdits.updateMarker(start, 0, marker.copy(label = "Move"))
+        val updatedArray = atRaw(updated, "style")!!["markers"] as kotlinx.serialization.json.JsonArray
+        assertEquals("5000", updatedArray[0].jsonObject["value"]?.jsonPrimitive?.content)
+        assertEquals("1", updatedArray[0].jsonObject["radius"]?.jsonPrimitive?.content)
+        assertEquals("0", updatedArray[0].jsonObject["width"]?.jsonPrimitive?.content)
+        assertEquals("1", updatedArray[0].jsonObject["opacity"]?.jsonPrimitive?.content)
+        assertEquals("Move", updatedArray[0].jsonObject["label"]?.jsonPrimitive?.content)
+        assertEquals("7000", updatedArray[1].jsonObject["value"]?.jsonPrimitive?.content)
+
+        val added = AnalogEdits.addMarker(updated, AnalogEdits.Marker(value = 8000.0))
+        val addedArray = atRaw(added, "style")!!["markers"] as kotlinx.serialization.json.JsonArray
+        assertEquals(3, addedArray.size)
+        assertEquals("5000", addedArray[0].jsonObject["value"]?.jsonPrimitive?.content)
+        assertEquals("7000", addedArray[1].jsonObject["value"]?.jsonPrimitive?.content)
+        assertEquals("8000.0", addedArray[2].jsonObject["value"]?.jsonPrimitive?.content)
     }
 
     @Test

@@ -39,6 +39,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.currentCompositeKeyHash
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -495,15 +496,16 @@ internal fun CollapsibleSubGroup(
     expandWhen: Boolean = false,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    val key = stateKey ?: title
+    val visitState = LocalAnalogCollapsibleState.current
+    val key = stateKey ?: "${currentCompositeKeyHash}/$title"
     var expanded by rememberSaveable(key) {
-        mutableStateOf(CollapsibleGroupState.expanded(key, initialExpanded))
+        mutableStateOf(visitState?.expanded(key, initialExpanded) ?: initialExpanded)
     }
     var lastExpandWhen by remember(key) { mutableStateOf(expandWhen) }
     LaunchedEffect(expandWhen) {
         if (expandWhen && !lastExpandWhen) {
             expanded = true
-            CollapsibleGroupState.save(key, true)
+            visitState?.save(key, true)
         }
         lastExpandWhen = expandWhen
     }
@@ -515,7 +517,7 @@ internal fun CollapsibleSubGroup(
                 .clickable {
                     val next = !expanded
                     expanded = next
-                    CollapsibleGroupState.save(key, next)
+                    visitState?.save(key, next)
                 }
                 .semantics { contentDescription = "$title, ${if (expanded) "expanded" else "collapsed"}" },
             verticalAlignment = Alignment.CenterVertically,

@@ -753,17 +753,32 @@ class AnalogEditorModelTest {
     }
 
     @Test
-    fun `collapsible subgroup state remembers expansion across disposal`() {
-        CollapsibleGroupState.clear()
-        try {
-            assertFalse(CollapsibleGroupState.expanded("motion", false))
-            CollapsibleGroupState.save("motion", true)
-            assertTrue(CollapsibleGroupState.expanded("motion", false))
-            assertFalse(CollapsibleGroupState.expanded("other", false))
-            CollapsibleGroupState.save("motion", false)
-            assertFalse(CollapsibleGroupState.expanded("motion", true))
-        } finally {
-            CollapsibleGroupState.clear()
-        }
+    fun `collapsible subgroup state is visit scoped and keys are unique`() {
+        val visitA = AnalogCollapsibleState()
+        val visitB = AnalogCollapsibleState()
+        val facePalette = analogGroupStateKey("g", "FaceAndBezel", "Palette")
+        val labelsPalette = analogGroupStateKey("g", "LabelsAndText", "Palette")
+        val needlePalette = analogGroupStateKey("g", "NeedleAndIndicator", "Palette")
+        val otherGauge = analogGroupStateKey("g2", "FaceAndBezel", "Palette")
+        val motion = analogGroupStateKey("g", "GaugeResponse", "Motion primitives")
+        assertEquals(
+            "section, gauge and group must all scope the key",
+            5,
+            setOf(facePalette, labelsPalette, needlePalette, otherGauge, motion).size,
+        )
+
+        assertFalse(visitA.expanded(facePalette, false))
+        visitA.save(facePalette, true)
+        assertTrue(visitA.expanded(facePalette, false))
+        assertTrue("unsaved keys use their initial value", visitA.expanded(motion, true))
+        assertFalse("sibling Palette stays collapsed", visitA.expanded(labelsPalette, false))
+        assertFalse(visitA.expanded(needlePalette, false))
+        assertFalse("another gauge stays isolated", visitA.expanded(otherGauge, false))
+        assertFalse("a fresh visit has no saved expansion", visitB.expanded(facePalette, false))
+
+        visitA.save(facePalette, false)
+        assertFalse(visitA.expanded(facePalette, true))
+        visitA.clear()
+        assertTrue("clear drops saved state so the initial value applies", visitA.expanded(facePalette, true))
     }
 }

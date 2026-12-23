@@ -24,6 +24,7 @@ internal fun IndicatorArcFillControls(
         title = "Arc fill",
         detail = "Filled progress arc used when indicator type is arc_fill; blank " +
             "or Default removes an override so the preset default applies.",
+        stateKey = analogGroupStateKey(gaugeId, "NeedleAndIndicator", "Arc fill"),
         initialExpanded = indicator.type == "arc_fill",
         expandWhen = indicator.type == "arc_fill",
     ) {
@@ -81,6 +82,7 @@ internal fun IndicatorOrbitControls(
         title = "Orbit",
         detail = "Marker orbiting the scale when indicator type is orbit; blank or " +
             "Default removes an override so the preset default applies.",
+        stateKey = analogGroupStateKey(gaugeId, "NeedleAndIndicator", "Orbit"),
         initialExpanded = indicator.type == "orbit",
         expandWhen = indicator.type == "orbit",
     ) {
@@ -138,6 +140,7 @@ internal fun IndicatorSegmentsControls(
         title = "Segments",
         detail = "Discrete lit/unlit segments when indicator type is segments; blank " +
             "or Default removes an override so the preset default applies.",
+        stateKey = analogGroupStateKey(gaugeId, "NeedleAndIndicator", "Segments"),
         initialExpanded = indicator.type == "segments",
         expandWhen = indicator.type == "segments",
     ) {

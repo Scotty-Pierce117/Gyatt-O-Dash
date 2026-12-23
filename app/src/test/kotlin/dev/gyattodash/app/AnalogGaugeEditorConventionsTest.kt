@@ -154,7 +154,22 @@ class AnalogGaugeEditorConventionsTest {
 
         val behavior = source("AnalogBehaviorSections.kt")
         assertTrue(behavior.contains("supportingText = \"Default 1; 0 allowed\""))
-        assertTrue(behavior.contains("stateKey = \"\$gaugeId/response/motion_primitives\""))
+        assertTrue(
+            behavior.contains(
+                "stateKey = analogGroupStateKey(gaugeId, \"GaugeResponse\", \"Motion primitives\")",
+            ),
+        )
+        assertTrue(
+            "Reset value transform clears the Binding local error",
+            Regex("""onClick = \{\s*onInvalid\(null\)\s*onEdit\(AnalogEditorActions\.resetValueTransform\(\)\)""")
+                .containsMatchIn(behavior),
+        )
+        assertTrue(
+            "Reset response primitives clears the Gauge response local error",
+            Regex(
+                """onClick = \{\s*onInvalid\(null\)\s*onEdit\(AnalogEditorActions\.resetMotionPrimitives\(\)\)""",
+            ).containsMatchIn(behavior),
+        )
 
         val markers = source("AnalogMarkersControls.kt")
         assertTrue(markers.contains("supportingText = \"0 to 0.5; blank default\""))
@@ -198,6 +213,19 @@ class AnalogGaugeEditorConventionsTest {
         val controls = source("AnalogEditorControls.kt")
         assertTrue(controls.contains("colourHintTitle(label)"))
         assertTrue(controls.contains("contentDescription = \"About \$hintTitle\""))
+        assertTrue(controls.contains("LocalAnalogCollapsibleState.current"))
+        val surface = source("GaugeEditorSurface.kt")
+        assertTrue(surface.contains("remember(workingGauge.id) { AnalogCollapsibleState() }"))
+        assertTrue(
+            surface.contains(
+                "CompositionLocalProvider(LocalAnalogCollapsibleState provides analogCollapsibleState)",
+            ),
+        )
+        val faceEffects = source("AnalogFaceEffects.kt")
+        assertTrue(faceEffects.contains("analogGroupStateKey(gaugeId, \"FaceAndBezel\", \"Palette\")"))
+        val labelsText = source("AnalogLabelsTextSection.kt")
+        assertTrue(labelsText.contains("analogGroupStateKey(gaugeId, \"LabelsAndText\", \"Palette\")"))
+        assertTrue(needle.contains("analogGroupStateKey(gaugeId, \"NeedleAndIndicator\", \"Palette\")"))
     }
 
     @Test

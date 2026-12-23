@@ -1626,8 +1626,9 @@ object AnalogEdits {
     private fun writeMarkers(gauge: JsonObject, markers: List<Marker>): JsonObject {
         val style = gauge.obj("style") ?: JsonObject(emptyMap())
         if (markers.isEmpty()) return styleDocument(gauge, JsonObject(style - "markers"))
-        val nextStyle = JsonObject(style + ("markers" to JsonArray(markers.map(::markerJson))))
-        return JsonObject(gauge + ("style" to nextStyle))
+        val incoming = JsonArray(markers.map(::markerJson))
+        val preserved = preserveNumericTokens(style["markers"], incoming)
+        return styleDocument(gauge, JsonObject(style + ("markers" to preserved)))
     }
 
     private fun markerJson(marker: Marker): JsonObject = JsonObject(
@@ -1776,8 +1777,16 @@ object AnalogEdits {
         val assetId = asset?.str("id")
         if (asset != null && assetId == null) return gauge
         val next = withImageSlot(gauge, asset, "needle", { it.needle.image })
-        if (assetId == null) return next
-        return writeStyleBlock(next, "needle", mapOf("shape" to JsonPrimitive("image")))
+        if (asset != null) {
+            return writeStyleBlock(next, "needle", mapOf("shape" to JsonPrimitive("image")))
+        }
+        // Removing the picked image must not leave the renderer on the image
+        // shape with no artwork; clear the override so the family default applies.
+        return if (facts(next).needle.shape == "image") {
+            writeStyleBlock(next, "needle", mapOf("shape" to null))
+        } else {
+            next
+        }
     }
 
     /** Why [needle] cannot be written against [gauge], or null when it can. */

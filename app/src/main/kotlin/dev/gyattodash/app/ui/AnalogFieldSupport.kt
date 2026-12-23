@@ -1,5 +1,7 @@
 package dev.gyattodash.app
 
+import androidx.compose.runtime.staticCompositionLocalOf
+
 /** A local field draft that preserves in-progress text while valid writes refresh facts. */
 internal class AnalogDraft(
     val text: String,
@@ -53,12 +55,18 @@ internal fun colourHintTitle(label: String): String {
     return if (trimmed.endsWith("colour", ignoreCase = true)) trimmed else "$trimmed colour"
 }
 
+/** Unique collapsible-group key: gauge + owning section + subgroup title. */
+internal fun analogGroupStateKey(gaugeId: String, section: String, group: String): String =
+    "$gaugeId/$section/$group"
+
 /**
- * Remembers collapsible subgroup expansion across composition disposal (mode
- * or section switches) for the process lifetime; `rememberSaveable` still
- * carries it across configuration changes and process death.
+ * Collapsible subgroup expansion for one gauge-editor visit. The holder is
+ * remembered by the editor surface, so it survives mode/section switches but is
+ * discarded when the editor closes (no cross-gauge or cross-visit leak).
+ * `rememberSaveable` still carries the current composition's state across
+ * configuration changes.
  */
-internal object CollapsibleGroupState {
+internal class AnalogCollapsibleState {
     private val saved = mutableMapOf<String, Boolean>()
 
     fun expanded(key: String, initial: Boolean): Boolean = saved[key] ?: initial
@@ -71,3 +79,6 @@ internal object CollapsibleGroupState {
         saved.clear()
     }
 }
+
+/** The current gauge-editor visit's collapsible state; null outside the editor. */
+internal val LocalAnalogCollapsibleState = staticCompositionLocalOf<AnalogCollapsibleState?> { null }

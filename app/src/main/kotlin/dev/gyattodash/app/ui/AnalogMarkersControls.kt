@@ -29,6 +29,7 @@ internal fun MarkersControls(
 ) {
     CollapsibleSubGroup(
         title = "Markers",
+        stateKey = analogGroupStateKey(gaugeId, "ZonesAndMarkers", "Markers"),
         detail = "Pointer bugs on the dial. Each marker is either a fixed value in " +
             "channel units or a named data.inputs channel (exactly one), optionally " +
             "labelled and styled. Markers are not screen-draggable.",

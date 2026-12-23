@@ -25,6 +25,7 @@ internal fun TelltalesControls(
 ) {
     CollapsibleSubGroup(
         title = "Peak & min telltales",
+        stateKey = analogGroupStateKey(gaugeId, "ZonesAndMarkers", "Peak & min telltales"),
         detail = "Runtime max/min tick markers. peak_hold/min_hold enable tracking " +
             "per gauge (volatile; Reset telltales clears live hosts). Style tokens are " +
             "optional overrides; blank or Default removes them.",

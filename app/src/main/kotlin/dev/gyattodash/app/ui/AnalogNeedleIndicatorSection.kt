@@ -131,6 +131,7 @@ internal fun NeedleAndIndicatorSection(
 
     CollapsibleSubGroup(
         title = "Tail",
+        stateKey = analogGroupStateKey(gaugeId, "NeedleAndIndicator", "Tail"),
         detail = "Counterweight behind the pivot. Length is required when a tail is " +
             "present (0 to 1.4); width and taper are optional. Removing clears the tail.",
     ) {
@@ -194,6 +195,7 @@ internal fun NeedleAndIndicatorSection(
 
     CollapsibleSubGroup(
         title = "Palette",
+        stateKey = analogGroupStateKey(gaugeId, "NeedleAndIndicator", "Palette"),
         detail = "Needle, hub and glow colours. Blank resets a token to the " +
             "renderer's derived default.",
     ) {

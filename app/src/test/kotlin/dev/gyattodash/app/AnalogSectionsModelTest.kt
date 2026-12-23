@@ -503,6 +503,7 @@ class AnalogSectionsModelTest {
 
         val clearedImage = written(withNeedle, AnalogEditorActions.needleImage(null))
         assertNull(AnalogEdits.facts(clearedImage).needle.image)
+        assertNull(AnalogEdits.facts(clearedImage).needle.shape)
         assertEquals(0.5, AnalogEdits.facts(clearedImage).needle.glow!!, 0.0)
         assertFalse("needle-art" in AnalogEdits.imageIds(clearedImage))
 

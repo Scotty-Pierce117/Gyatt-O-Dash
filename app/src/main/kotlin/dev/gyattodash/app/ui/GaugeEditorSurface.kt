@@ -55,6 +55,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -257,6 +258,9 @@ internal fun GaugeEditorSurface(
             parsed?.let(GaugeEdits::facts) ?: facts
         }
     }
+    // Analog subgroup expansion lives for this gauge-editor visit only; mode
+    // and section switches keep it, closing the editor discards it.
+    val analogCollapsibleState = remember(workingGauge.id) { AnalogCollapsibleState() }
     val workingBinding = remember(pending?.documentJson, binding, channelOverride, workingGauge.channel) {
         if (pending == null) {
             binding
@@ -469,6 +473,7 @@ internal fun GaugeEditorSurface(
     // TalkBack and keyboard focus traversal while keeping it in this composition
     // (state sharing). Back is routed through onDismissRequest so it discards a
     // pending AI draft and exits exactly like the top-bar Back handler.
+    CompositionLocalProvider(LocalAnalogCollapsibleState provides analogCollapsibleState) {
     Dialog(
         onDismissRequest = {
             if (backHandlerEnabled) discardAndExit()
@@ -1215,6 +1220,7 @@ internal fun GaugeEditorSurface(
         )
     }
         }
+    }
     }
 }
 

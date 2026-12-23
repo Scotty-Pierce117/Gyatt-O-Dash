@@ -162,6 +162,7 @@ internal fun LabelsAndTextSection(
 
     CollapsibleSubGroup(
         title = "Palette",
+        stateKey = analogGroupStateKey(gaugeId, "LabelsAndText", "Palette"),
         detail = "Tick-label, readout value and readout plate colours. Blank resets a token to the " +
             "renderer default; state colours stay in State colours.",
     ) {
