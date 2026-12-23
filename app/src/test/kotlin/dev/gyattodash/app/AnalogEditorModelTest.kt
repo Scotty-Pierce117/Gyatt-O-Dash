@@ -990,6 +990,187 @@ class AnalogEditorModelTest {
     }
 
     @Test
+    fun `inset ring add remove and face list edits compose with pending field edit in either order`() {
+        val start = gauge(
+            """{"schema_version":2,"id":"g","name":"G","data":{"channel":"RPM","range":{"min":0,"max":100},"units":"rpm"},"renderer":{"id":"analog-dial"},"style":{"face":{"inset":0.1,"inset_rings":[{"inset":0.1,"width":0.02}]}}}""",
+        )
+        val face = AnalogEdits.facts(start).face
+        val ring = face.insetRings.single()
+        val pending = AnalogEditorActions.updateInsetRing(0, face, ring.copy(inset = 0.2))
+        val added = AnalogEdits.InsetRing(inset = 0.3, width = 0.04)
+        val addRing = AnalogEditorActions.addInsetRing(added)
+        val expectedBoth = listOf(ring.copy(inset = 0.2), added)
+
+        assertEquals(
+            expectedBoth,
+            AnalogEdits.facts(written(written(start, addRing), pending)).face.insetRings,
+        )
+        assertEquals(
+            expectedBoth,
+            AnalogEdits.facts(written(written(start, pending), addRing)).face.insetRings,
+        )
+
+        val snapshotAddRing = AnalogEditorActions.face(
+            face,
+            face.copy(insetRings = listOf(ring, added)),
+        )
+        assertEquals(
+            expectedBoth,
+            AnalogEdits.facts(written(written(start, snapshotAddRing), pending)).face.insetRings,
+        )
+        assertEquals(
+            expectedBoth,
+            AnalogEdits.facts(written(written(start, pending), snapshotAddRing)).face.insetRings,
+        )
+
+        val twoRings = written(start, snapshotAddRing)
+        val twoSnapshot = AnalogEdits.facts(twoRings).face
+        val second = twoSnapshot.insetRings[1]
+        val pendingSecond = AnalogEditorActions.updateInsetRing(1, twoSnapshot, second.copy(inset = 0.35))
+        val removeFirst = AnalogEditorActions.removeInsetRing(0)
+        val expectedSecond = listOf(second.copy(inset = 0.35))
+        assertEquals(
+            expectedSecond,
+            AnalogEdits.facts(written(written(twoRings, removeFirst), pendingSecond)).face.insetRings,
+        )
+        assertEquals(
+            expectedSecond,
+            AnalogEdits.facts(written(written(twoRings, pendingSecond), removeFirst)).face.insetRings,
+        )
+
+        val snapshotRemoveFirst = AnalogEditorActions.face(
+            twoSnapshot,
+            twoSnapshot.copy(insetRings = listOf(second)),
+        )
+        assertEquals(
+            expectedSecond,
+            AnalogEdits.facts(written(written(twoRings, snapshotRemoveFirst), pendingSecond)).face.insetRings,
+        )
+        assertEquals(
+            expectedSecond,
+            AnalogEdits.facts(written(written(twoRings, pendingSecond), snapshotRemoveFirst)).face.insetRings,
+        )
+    }
+
+    @Test
+    fun `breakpoint add remove and scale list edits compose with pending field edit in either order`() {
+        val start = gauge(
+            """{"schema_version":2,"id":"g","name":"G","data":{"channel":"RPM","range":{"min":0,"max":100},"units":"rpm","scale":{"type":"custom","breakpoints":[{"value":0,"pct":0},{"value":50,"pct":0.5},{"value":100,"pct":1}]}},"renderer":{"id":"analog-dial"}}""",
+        )
+        val scale = AnalogEdits.facts(start).scale
+        val middle = scale.breakpoints[1]
+        val pending = AnalogEditorActions.updateBreakpoint(1, scale, middle.copy(value = 60.0))
+        val inserted = AnalogEditorActions.insertBreakpoint(scale.breakpoints)!!
+        val addRequest = AnalogEditorActions.scale(scale, scale.copy(breakpoints = inserted))
+        val expectedAdded = listOf(
+            AnalogEdits.ScaleBreakpoint(0.0, 0.0),
+            AnalogEdits.ScaleBreakpoint(60.0, 0.5),
+            AnalogEdits.ScaleBreakpoint(75.0, 0.75),
+            AnalogEdits.ScaleBreakpoint(100.0, 1.0),
+        )
+
+        assertEquals(
+            expectedAdded,
+            AnalogEdits.facts(written(written(start, addRequest), pending)).scale.breakpoints,
+        )
+        assertEquals(
+            expectedAdded,
+            AnalogEdits.facts(written(written(start, pending), addRequest)).scale.breakpoints,
+        )
+
+        val last = scale.breakpoints[2]
+        val pendingLast = AnalogEditorActions.updateBreakpoint(2, scale, last.copy(value = 120.0))
+        val removeMiddle = AnalogEditorActions.removeBreakpoint(1)
+        val expectedRemoved = listOf(
+            AnalogEdits.ScaleBreakpoint(0.0, 0.0),
+            AnalogEdits.ScaleBreakpoint(120.0, 1.0),
+        )
+        assertEquals(
+            expectedRemoved,
+            AnalogEdits.facts(written(written(start, removeMiddle), pendingLast)).scale.breakpoints,
+        )
+        assertEquals(
+            expectedRemoved,
+            AnalogEdits.facts(written(written(start, pendingLast), removeMiddle)).scale.breakpoints,
+        )
+
+        val snapshotRemoveMiddle = AnalogEditorActions.scale(
+            scale,
+            scale.copy(
+                breakpoints = listOf(scale.breakpoints[0], scale.breakpoints[2]),
+            ),
+        )
+        assertEquals(
+            expectedRemoved,
+            AnalogEdits.facts(written(written(start, snapshotRemoveMiddle), pendingLast)).scale.breakpoints,
+        )
+        assertEquals(
+            expectedRemoved,
+            AnalogEdits.facts(written(written(start, pendingLast), snapshotRemoveMiddle)).scale.breakpoints,
+        )
+
+        val expectedWithoutMiddle = listOf(scale.breakpoints[0], scale.breakpoints[2])
+        assertEquals(
+            expectedWithoutMiddle,
+            AnalogEdits.facts(written(written(start, removeMiddle), pending)).scale.breakpoints,
+        )
+        assertEquals(
+            expectedWithoutMiddle,
+            AnalogEdits.facts(written(written(start, pending), removeMiddle)).scale.breakpoints,
+        )
+    }
+
+    @Test
+    fun `marker field edit follows marker identity after structural removals`() {
+        val start = gauge(
+            """{"schema_version":2,"id":"g","name":"G","data":{"channel":"RPM","range":{"min":0,"max":100},"units":"rpm"},"renderer":{"id":"analog-dial"},"style":{"markers":[{"value":1,"label":"A","width":0.1},{"value":2,"label":"B","width":0.1},{"value":3,"label":"C","width":0.1}]}}""",
+        )
+        val markers = AnalogEdits.facts(start).markers
+        val b = markers[1]
+        val pending = AnalogEditorActions.updateMarker(1, b, b.copy(label = "B2", width = 0.2))
+        val removeA = AnalogEditorActions.removeMarker(0)
+        val expectedAfterRemoveA = listOf(b.copy(label = "B2", width = 0.2), markers[2])
+
+        assertEquals(
+            expectedAfterRemoveA,
+            AnalogEdits.facts(written(written(start, removeA), pending)).markers,
+        )
+        assertEquals(
+            expectedAfterRemoveA,
+            AnalogEdits.facts(written(written(start, pending), removeA)).markers,
+        )
+
+        val c = markers[2]
+        val pendingC = AnalogEditorActions.updateMarker(2, c, c.copy(label = "C2"))
+        assertEquals(
+            listOf(markers[1], c.copy(label = "C2")),
+            AnalogEdits.facts(written(written(start, removeA), pendingC)).markers,
+        )
+        assertEquals(
+            listOf(markers[1], c.copy(label = "C2")),
+            AnalogEdits.facts(written(written(start, pendingC), removeA)).markers,
+        )
+
+        // The section passes the full marker snapshot so removing the edited
+        // marker itself drops the pending edit instead of patching a sibling.
+        val pendingBWithSnapshot = AnalogEditorActions.updateMarker(
+            1,
+            b,
+            b.copy(label = "B2", width = 0.2),
+            markers,
+        )
+        val removeB = AnalogEditorActions.removeMarker(1)
+        assertEquals(
+            listOf(markers[0], markers[2]),
+            AnalogEdits.facts(written(written(start, removeB), pendingBWithSnapshot)).markers,
+        )
+        assertEquals(
+            listOf(markers[0], markers[2]),
+            AnalogEdits.facts(written(written(start, pendingBWithSnapshot), removeB)).markers,
+        )
+    }
+
+    @Test
     fun `empty telltale style added through merge remains present`() {
         val start = gauge()
         val snapshot = AnalogEdits.facts(start).telltales

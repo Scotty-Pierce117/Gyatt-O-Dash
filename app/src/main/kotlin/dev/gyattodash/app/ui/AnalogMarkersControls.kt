@@ -46,6 +46,7 @@ internal fun MarkersControls(
                 gaugeId = gaugeId,
                 index = index,
                 marker = marker,
+                markers = markers,
                 inputs = inputs,
                 min = min,
                 max = max,
@@ -88,6 +89,7 @@ private fun MarkerRow(
     gaugeId: String,
     index: Int,
     marker: AnalogEdits.Marker,
+    markers: List<AnalogEdits.Marker>,
     inputs: Set<String>,
     min: Double?,
     max: Double?,
@@ -97,7 +99,7 @@ private fun MarkerRow(
 ) {
     val source = AnalogEditorActions.markerSource(marker)
     val update: (AnalogEdits.Marker) -> AnalogEditRequest = { next ->
-        AnalogEditorActions.updateMarker(index, marker, next)
+        AnalogEditorActions.updateMarker(index, marker, next, markers)
     }
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(
