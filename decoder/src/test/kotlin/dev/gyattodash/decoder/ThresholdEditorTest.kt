@@ -368,6 +368,68 @@ class ThresholdEditorTest {
     }
 
     @Test
+    fun `creating a group copies the gauge fallbacks and finite display range`() {
+        val store = newStore()
+        setChannel(store, tach, "coolant", fallbacks = listOf("clt", "CLT"))
+        dashWritten(
+            store.createGroup(
+                id, "page-main", tach, "Coolant Alarm", "coolant",
+                Thresholds.Values(warn = 100.0), emptyMap(), 120.0,
+            ),
+        )
+
+        val group = groups(store).single()
+        assertEquals("coolant", group["channel"]!!.jsonPrimitive.content)
+        assertEquals(
+            listOf("clt", "CLT"),
+            group["fallbacks"]!!.jsonArray.map { it.jsonPrimitive.content },
+        )
+        assertEquals(0.0, group["range"]!!.jsonObject["min"]!!.jsonPrimitive.doubleOrNull)
+        assertEquals(8000.0, group["range"]!!.jsonObject["max"]!!.jsonPrimitive.doubleOrNull)
+        val section = store.groupSection(id, "page-main", tach)!!
+        assertEquals(listOf("clt", "CLT"), section.fallbacks)
+        assertEquals(listOf("clt", "CLT"), section.group!!.fallbacks)
+        assertEquals(GroupEdits.Range(0.0, 8000.0), section.group!!.range)
+    }
+
+    @Test
+    fun `creating a group accepts a channel compatible through gauge fallbacks`() {
+        val store = newStore()
+        setChannel(store, tach, "rpm", fallbacks = listOf("RPMValue"))
+        dashWritten(
+            store.createGroup(
+                id, "page-main", tach, "Alarm", "rpmvalue",
+                Thresholds.Values(warn = 6000.0), emptyMap(), null,
+            ),
+        )
+
+        val group = groups(store).single()
+        assertEquals("rpmvalue", group["channel"]!!.jsonPrimitive.content)
+        assertEquals(
+            listOf("RPMValue"),
+            group["fallbacks"]!!.jsonArray.map { it.jsonPrimitive.content },
+        )
+    }
+
+    @Test
+    fun `creating a group refuses a channel incompatible with the gauge binding`() {
+        val store = newStore()
+        val before = store.dashDocument(id).toString()
+
+        val message = dashRefused(
+            store.createGroup(
+                id, "page-main", tach, "Alarm", "MAPValue",
+                Thresholds.Values(warn = 6000.0), emptyMap(), null,
+            ),
+        )
+
+        assertTrue(message.contains("channel", ignoreCase = true), message)
+        assertTrue(message.contains("MAPValue") && message.contains("RPMValue"), message)
+        assertEquals(before, store.dashDocument(id).toString())
+        assertTrue(groups(store).isEmpty())
+    }
+
+    @Test
     fun `joining an existing group adds the member and adopts its fade`() {
         val store = newStore()
         setChannel(store, boost, "RPMValue")
@@ -614,6 +676,7 @@ class ThresholdEditorTest {
     @Test
     fun `changing groups prunes the group the placement left`() {
         val store = newStore()
+        setChannel(store, boost, "RPMValue")
         dashWritten(
             store.createGroup(
                 id, "page-main", tach, "Alarm A", "RPMValue",

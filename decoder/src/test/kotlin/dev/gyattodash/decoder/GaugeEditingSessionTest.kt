@@ -137,7 +137,7 @@ class GaugeEditingSessionTest {
             ).toString(),
         )
         val group = store.createGroup(
-            id, page, tach, "Alarm", "RPMValue",
+            id, page, tach, "Alarm", "fuelTankLevel",
             Thresholds.Values(warn = 6000.0), emptyMap(), 120.0,
         )
         assertTrue(group is GroupEdits.Outcome.Written)
@@ -410,8 +410,9 @@ class GaugeEditingSessionTest {
         store.openSession(id)
         assertTrue(
             store.createGroup(
-                id, page, tach, "Alarm", "MAPValue",
+                id, page, tach, "Alarm", "RPMValue",
                 Thresholds.Values(warn = 6000.0), emptyMap(), 120.0,
+                fallbacks = listOf("MAPValue"),
             ) is GroupEdits.Outcome.Written,
         )
         assertTrue(store.joinGroup(id, page, boost, "alarm") is GroupEdits.Outcome.Written)

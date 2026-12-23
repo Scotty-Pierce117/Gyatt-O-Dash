@@ -172,6 +172,15 @@ class GroupSelectionAdversarialTest {
     fun `groupSelected joins anchor group for three gauges moving them out of other groups and keeping occupied groups`() {
         val store = thawed()
         configureCompatibleGauges(store)
+        // Make trim's channel compatible with the source group's RPMValue.
+        editGaugeFile(store, trim) { gauge ->
+            val data = JsonObject(
+                gauge["data"]!!.jsonObject + mapOf<String, JsonElement>(
+                    "channel" to JsonPrimitive("RPMValue"),
+                ),
+            )
+            JsonObject(gauge + ("data" to data))
+        }
         store.openSession(id)
         // Occupied source group: Other owns trim and boost.
         assertTrue(
@@ -184,8 +193,9 @@ class GroupSelectionAdversarialTest {
         // Emptied source group: Danger owns coolant then boost.
         assertTrue(
             store.createGroup(
-                id, page, coolant, "Danger", "RPMValue",
+                id, page, coolant, "Danger", "rpm",
                 Thresholds.Values(warn = 5000.0), emptyMap(), null,
+                fallbacks = listOf("RPMValue"),
             ) is GroupEdits.Outcome.Written,
         )
         assertTrue(store.joinGroup(id, page, boost, "danger") is GroupEdits.Outcome.Written)
@@ -227,13 +237,46 @@ class GroupSelectionAdversarialTest {
     fun `groupSelected creates a new group when the anchor's existing group channel mismatches`() {
         val store = thawed()
         configureCompatibleGauges(store)
-        store.openSession(id)
-        assertTrue(
-            store.createGroup(
-                id, page, tach, "Legacy", "map",
-                Thresholds.Values(warn = 10.0), emptyMap(), null,
-            ) is GroupEdits.Outcome.Written,
+        // Seed a legacy imported group with a mismatched channel and membership
+        // hint (the create path now refuses this).
+        val dashFile = store.dashFile(id)
+        val committed = Json.parseToJsonElement(dashFile.readText()).jsonObject
+        val seededPages = (committed["pages"] as JsonArray).map { element ->
+            val pageObj = element.jsonObject
+            if (pageObj["id"]?.jsonPrimitive?.content != page) return@map element
+            val items = (pageObj["items"] as JsonArray).map { itemElement ->
+                val item = itemElement.jsonObject
+                if (item["gauge_ref"]?.jsonPrimitive?.content != tach) return@map itemElement
+                JsonObject(item + ("group" to JsonPrimitive("legacy")))
+            }
+            JsonObject(pageObj + ("items" to JsonArray(items)))
+        }
+        val legacy = JsonObject(
+            mapOf(
+                "id" to JsonPrimitive("legacy"),
+                "channel" to JsonPrimitive("map"),
+                "warn" to JsonPrimitive(10),
+                "members" to JsonArray(
+                    listOf(
+                        JsonObject(
+                            mapOf(
+                                "page_id" to JsonPrimitive(page),
+                                "gauge_ref" to JsonPrimitive(tach),
+                            ),
+                        ),
+                    ),
+                ),
+            ),
         )
+        dashFile.writeText(
+            JsonObject(
+                committed + mapOf(
+                    "pages" to JsonArray(seededPages),
+                    "groups" to JsonArray(listOf(legacy)),
+                ),
+            ).toString(),
+        )
+        store.openSession(id)
         val beforeDash = dash(store)
         val outcome = store.groupSelected(id, page, listOf(tach, boost), tach)
         assertTrue(outcome is DocumentStore.GroupSelectedOutcome.Grouped, "got $outcome")

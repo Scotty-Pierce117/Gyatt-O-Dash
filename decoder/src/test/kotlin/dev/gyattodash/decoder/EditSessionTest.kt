@@ -567,10 +567,11 @@ class EditSessionTest {
             "page-main",
             "fixture-tach",
             "Coolant Loop",
-            "coolant",
+            "RPMValue",
             Thresholds.Values(warn = 90.0, crit = 110.0),
             emptyMap(),
             200.0,
+            fallbacks = listOf("coolant"),
         )
 
     /**
@@ -724,6 +725,73 @@ class EditSessionTest {
         )
         store.undoSession(id)
         assertEquals(beforeReset, bufferState(store))
+    }
+
+    @Test
+    fun `reset this placement keeps its group hint and membership`() {
+        val store = thawed()
+        store.openSession(id)
+        assertTrue(
+            store.createGroup(
+                id,
+                "page-main",
+                "fixture-tach",
+                "Tach Alarm",
+                "RPMValue",
+                Thresholds.Values(warn = 6500.0),
+                emptyMap(),
+                120.0,
+            ) is GroupEdits.Outcome.Written,
+        )
+        store.patchDash(id, patch(0.42))
+        assertNotNull(
+            DocumentStore.instanceOf(dashObject(store), "page-main", "fixture-tach")!!["group"],
+        )
+
+        store.resetInstance(id, "page-main", "fixture-tach")
+
+        val item = DocumentStore.instanceOf(dashObject(store), "page-main", "fixture-tach")!!
+        assertEquals("tach-alarm", item["group"]!!.jsonPrimitive.contentOrNull)
+        assertEquals(0.02, item["layout"]!!.jsonObject["x"]!!.jsonPrimitive.doubleOrNull!!, 1e-9)
+        val group = (dashObject(store)["groups"] as JsonArray).single().jsonObject
+        assertEquals(
+            listOf("fixture-tach"),
+            group["members"]!!.jsonArray.map { it.jsonObject["gauge_ref"]!!.jsonPrimitive.content },
+        )
+        val section = store.groupSection(id, "page-main", "fixture-tach")!!
+        assertEquals("tach-alarm", section.group?.id)
+        assertNull(section.dangling)
+        // Undo restores the pre-reset placement override.
+        assertNotNull(store.undoSession(id))
+        assertEquals("tach-alarm", DocumentStore.instanceOf(
+            dashObject(store), "page-main", "fixture-tach",
+        )!!["group"]!!.jsonPrimitive.contentOrNull)
+    }
+
+    @Test
+    fun `no-session reset this placement also keeps its group hint and membership`() {
+        val store = thawed()
+        assertTrue(
+            store.createGroup(
+                id,
+                "page-main",
+                "fixture-tach",
+                "Tach Alarm",
+                "RPMValue",
+                Thresholds.Values(warn = 6500.0),
+                emptyMap(),
+                120.0,
+            ) is GroupEdits.Outcome.Written,
+        )
+        store.patchDash(id, patch(0.42))
+
+        store.resetInstance(id, "page-main", "fixture-tach")
+
+        val item = DocumentStore.instanceOf(dashObject(store), "page-main", "fixture-tach")!!
+        assertEquals("tach-alarm", item["group"]!!.jsonPrimitive.contentOrNull)
+        assertEquals(0.02, item["layout"]!!.jsonObject["x"]!!.jsonPrimitive.doubleOrNull!!, 1e-9)
+        val section = store.groupSection(id, "page-main", "fixture-tach")!!
+        assertEquals("tach-alarm", section.group?.id)
     }
 
     @Test

@@ -99,6 +99,8 @@ object GroupEdits {
         val groups: List<Facts>,
         /** The placement's member-only per-state colours (`state_style`), by token; empty when not a member. */
         val stateColours: Map<String, String>,
+        /** The placement gauge's fallback channel names, for filtering join candidates. */
+        val fallbacks: List<String> = emptyList(),
     )
 
     /**
@@ -118,7 +120,12 @@ object GroupEdits {
     }
 
     /** The editor's view of one placement's group membership. */
-    fun section(dash: JsonObject, pageId: String, gaugeRef: String): Section {
+    fun section(
+        dash: JsonObject,
+        pageId: String,
+        gaugeRef: String,
+        gauge: JsonObject? = null,
+    ): Section {
         val groups = groupsOf(dash).map { facts(dash, it) }
         val instance = instance(dash, pageId, gaugeRef)
         val field = instance?.text("group")
@@ -133,13 +140,32 @@ object GroupEdits {
         // standalone State colours view or the live preview. The member's
         // effective fade is its own placement override, not a sibling's.
         val memberGroup = agreed?.copy(fadeMs = instance?.let(::instanceFadeMs))
+        val gaugeFallbacks = gauge
+            ?.let { it["data"] as? JsonObject }
+            ?.let(::fallbacksOf)
+            .orEmpty()
         return Section(
             group = memberGroup,
             dangling = field?.takeIf { agreed == null },
             groups = groups,
             stateColours = if (agreed == null) emptyMap() else instance?.let(::stateColours) ?: emptyMap(),
+            fallbacks = gaugeFallbacks,
         )
     }
+
+    /**
+     * The groups this placement's effective channel and fallbacks can join.
+     * Mirrors [join]'s channel-compatibility guard so the UI never offers a
+     * candidate the write would refuse.
+     */
+    fun compatibleGroups(
+        groups: List<Facts>,
+        channel: String?,
+        fallbacks: List<String>,
+    ): List<Facts> =
+        groups.filter { group ->
+            channelCompatible(channel, fallbacks, group.channel, group.fallbacks)
+        }
 
     /**
      * A new group around this placement: one atomic dash write that adds the
@@ -155,6 +181,7 @@ object GroupEdits {
         thresholds: Thresholds.Values,
         jitter: Map<String, Double?>,
         fadeMs: Double?,
+        gauge: JsonObject,
         fallbacks: List<String> = emptyList(),
         range: Range? = null,
     ): Outcome {
@@ -166,17 +193,25 @@ object GroupEdits {
         if (groupsOf(dash).any { it.text("id") == id }) {
             return Outcome.Refused("A group named \"$id\" is already here — join it instead.")
         }
-        if (instance(dash, pageId, gaugeRef) == null) {
-            return Outcome.Refused("This gauge is not placed on that page any more.")
+        val instance = instance(dash, pageId, gaugeRef)
+            ?: return Outcome.Refused("This gauge is not placed on that page any more.")
+        val gaugeBinding = gaugeChannel(gauge, instance)
+        val groupFallbacks = cleanFallbacks(
+            fallbacks.ifEmpty { gaugeBinding.fallbacks },
+        )
+        channelJoinProblem(gaugeBinding, ChannelRef(channelName, groupFallbacks))?.let {
+            return Outcome.Refused(it)
         }
+        val data = gauge["data"] as? JsonObject
+        val groupRange = range ?: data?.let(::rangeOf)
 
         val group = newGroupJson(
             id = id,
             channel = channelName,
             thresholds = thresholds,
             jitter = jitter,
-            fallbacks = fallbacks,
-            range = range,
+            fallbacks = groupFallbacks,
+            range = groupRange,
             members = listOf(Member(pageId, gaugeRef)),
         )
         var next = withGroups(dash, groupsOf(dash) + group)
