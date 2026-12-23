@@ -47,6 +47,10 @@ internal fun FaceAndBezelSection(
     var localError by rememberSaveable(gaugeId) { mutableStateOf<String?>(null) }
     val enabled = !writesPaused
     val onInvalid: (String?) -> Unit = { localError = it }
+    val submit: (AnalogEditRequest) -> Unit = { request ->
+        localError = null
+        onEdit(request)
+    }
 
     CaptionWithInfo(
         text = "Face, bezel, palette and effects.",
@@ -61,20 +65,20 @@ internal fun FaceAndBezelSection(
         "Face",
         style = MaterialTheme.typography.titleSmall,
     )
-    FaceImageControl(gaugeId, face.image, enabled, onEdit)
+    FaceImageControl(gaugeId, face.image, enabled, submit)
     AnalogChoiceField(
         label = "Face material",
         options = enumOptions(AnalogEdits.FACE_MATERIALS),
         selected = face.material,
         enabled = enabled,
-        onSelect = { onEdit(AnalogEditorActions.face(face.copy(material = it))) },
+        onSelect = { submit(AnalogEditorActions.face(face.copy(material = it))) },
     )
     AnalogChoiceField(
         label = "Image fit",
         options = enumOptions(AnalogEdits.IMAGE_FITS),
         selected = face.imageFit,
         enabled = enabled,
-        onSelect = { onEdit(AnalogEditorActions.face(face.copy(imageFit = it))) },
+        onSelect = { submit(AnalogEditorActions.face(face.copy(imageFit = it))) },
         detail = "How the face image fills the face. Default is contain.",
     )
     AnalogChoiceField(
@@ -82,19 +86,19 @@ internal fun FaceAndBezelSection(
         options = enumOptions(AnalogEdits.FACE_IMAGE_ALIGNS),
         selected = face.imageAlign,
         enabled = enabled,
-        onSelect = { onEdit(AnalogEditorActions.face(face.copy(imageAlign = it))) },
+        onSelect = { submit(AnalogEditorActions.face(face.copy(imageAlign = it))) },
     )
     AnalogNumberField(
         stateKey = "$gaugeId/face/inset",
         label = "Face inset",
         external = face.inset,
-        supportingText = "0 to 0.5",
+        supportingText = "0 to 0.45",
         enabled = enabled,
         onInvalid = onInvalid,
-        onEdit = onEdit,
+        onEdit = submit,
         request = { AnalogEditorActions.face(face.copy(inset = it)) },
     )
-    InsetRingsControls(gaugeId, face, enabled, onInvalid, onEdit)
+    InsetRingsControls(gaugeId, face, enabled, onInvalid, submit)
 
     Spacer(Modifier.height(4.dp))
     Text(
@@ -106,53 +110,53 @@ internal fun FaceAndBezelSection(
         options = enumOptions(AnalogEdits.BEZEL_STYLES),
         selected = bezel.style,
         enabled = enabled,
-        onSelect = { onEdit(AnalogEditorActions.bezel(bezel.copy(style = it))) },
+        onSelect = { submit(AnalogEditorActions.bezel(bezel.copy(style = it))) },
     )
     AnalogChoiceField(
         label = "Bezel profile",
         options = enumOptions(AnalogEdits.BEZEL_PROFILES),
         selected = bezel.profile,
         enabled = enabled,
-        onSelect = { onEdit(AnalogEditorActions.bezel(bezel.copy(profile = it))) },
+        onSelect = { submit(AnalogEditorActions.bezel(bezel.copy(profile = it))) },
     )
     AnalogChoiceField(
         label = "Bezel finish",
         options = enumOptions(AnalogEdits.BEZEL_FINISHES),
         selected = bezel.finish,
         enabled = enabled,
-        onSelect = { onEdit(AnalogEditorActions.bezel(bezel.copy(finish = it))) },
+        onSelect = { submit(AnalogEditorActions.bezel(bezel.copy(finish = it))) },
     )
     AnalogNumberField(
         stateKey = "$gaugeId/bezel/width",
         label = "Bezel width",
         external = bezel.width,
-        supportingText = "Share of face radius",
+        supportingText = "0 to 0.5; share of face radius",
         enabled = enabled,
         onInvalid = onInvalid,
-        onEdit = onEdit,
+        onEdit = submit,
         request = { AnalogEditorActions.bezel(bezel.copy(width = it)) },
     )
     AnalogToggleField(
         label = "Bezel highlight",
         selected = bezel.highlight,
         enabled = enabled,
-        onSelect = { onEdit(AnalogEditorActions.bezel(bezel.copy(highlight = it))) },
+        onSelect = { submit(AnalogEditorActions.bezel(bezel.copy(highlight = it))) },
     )
-    InnerRingControls(gaugeId, bezel, enabled, onInvalid, onEdit)
+    InnerRingControls(gaugeId, bezel, enabled, onInvalid, submit)
 
     FacePaletteAndEffectsControls(
         gaugeId = gaugeId,
         analog = analog,
         enabled = enabled,
         onInvalid = onInvalid,
-        onEdit = onEdit,
+        onEdit = submit,
     )
 
     EditorMessage(text = localError ?: message)
     Spacer(Modifier.height(8.dp))
     AnalogResetFooter(
         enabled = enabled,
-        onReset = { onEdit(AnalogEditorActions.resetFaceAndBezel()) },
+        onReset = { submit(AnalogEditorActions.resetFaceAndBezel()) },
     )
 }
 
@@ -271,7 +275,7 @@ private fun InsetRingsControls(
                     stateKey = "$gaugeId/face/ring/$index/inset",
                     label = "Inset",
                     external = ring.inset,
-                    supportingText = "0 to 1",
+                    supportingText = "0 to 1; required",
                     enabled = enabled,
                     onInvalid = onInvalid,
                     onEdit = onEdit,
@@ -283,7 +287,7 @@ private fun InsetRingsControls(
                     stateKey = "$gaugeId/face/ring/$index/width",
                     label = "Width",
                     external = ring.width,
-                    supportingText = "Greater than 0",
+                    supportingText = "0 to 0.5; required",
                     enabled = enabled,
                     onInvalid = onInvalid,
                     onEdit = onEdit,
@@ -365,7 +369,7 @@ private fun InnerRingControls(
             stateKey = "$gaugeId/bezel/inner_ring/width",
             label = "Inner ring width",
             external = ring.width,
-            supportingText = "Greater than 0",
+            supportingText = "0 to 0.5; required",
             enabled = enabled,
             onInvalid = onInvalid,
             onEdit = onEdit,
@@ -377,7 +381,7 @@ private fun InnerRingControls(
             stateKey = "$gaugeId/bezel/inner_ring/inset",
             label = "Inner ring inset",
             external = ring.inset,
-            supportingText = "0 or greater; blank default",
+            supportingText = "0 to 1; blank default",
             enabled = enabled,
             onInvalid = onInvalid,
             onEdit = onEdit,

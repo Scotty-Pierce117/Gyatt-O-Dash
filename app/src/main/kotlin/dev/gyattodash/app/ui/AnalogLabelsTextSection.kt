@@ -66,7 +66,7 @@ internal fun LabelsAndTextSection(
         stateKey = "$gaugeId/labels/rotation",
         label = "Label rotation offset",
         external = labels.rotation,
-        supportingText = "Degrees; blank default 0",
+        supportingText = "-360 to 360; blank default 0",
         allowNegative = true,
         enabled = enabled,
         onInvalid = onInvalid,
@@ -181,6 +181,9 @@ internal fun LabelsAndTextSection(
     Spacer(Modifier.height(8.dp))
     AnalogResetFooter(
         enabled = enabled,
-        onReset = { onEdit(AnalogEditorActions.resetLabelsAndText()) },
+        onReset = {
+            localError = null
+            onEdit(AnalogEditorActions.resetLabelsAndText())
+        },
     )
 }

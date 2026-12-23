@@ -274,9 +274,10 @@ class AnalogEditorModelTest {
               "schema_version": 2, "id": "g", "name": "G",
               "data": { "channel": "RPM", "range": { "min": 0, "max": 100 }, "warn": 80, "units": "rpm" },
               "renderer": { "id": "analog-dial" },
+              "assets": { "images": [ { "id": "face-art", "kind": "svg", "data": "PHN2Zy8+" } ] },
               "style": {
                 "dial": { "shape": "round" },
-                "face": { "material": "brushed", "radius": 0.4 },
+                "face": { "material": "brushed", "radius": 0.4, "image": "face-art" },
                 "bezel": { "style": "metallic" },
                 "effects": { "vignette": true },
                 "stale": { "opacity": 0.5 },
@@ -292,7 +293,7 @@ class AnalogEditorModelTest {
         )
         val reset = written(doc, AnalogEditorActions.resetFaceAndBezel())
         val facts = AnalogEdits.facts(reset)
-        assertEquals(AnalogEdits.Face(), facts.face)
+        assertEquals(AnalogEdits.Face(radius = 0.4), facts.face)
         assertEquals(AnalogEdits.Bezel(), facts.bezel)
         assertEquals(AnalogEdits.Effects(), facts.effects)
         assertEquals(AnalogEdits.Stale(), facts.stale)
@@ -308,6 +309,7 @@ class AnalogEditorModelTest {
         assertEquals("#ffffff", facts.palette["needle"])
         assertEquals("#cccccc", facts.palette["label"])
         assertEquals("#00ff00", facts.palette["normal"])
+        assertFalse("face-art" in AnalogEdits.imageIds(reset))
         assertEquals("80", at(reset, "data.warn"))
         assertEquals("rpm", at(reset, "data.units"))
     }
@@ -662,5 +664,106 @@ class AnalogEditorModelTest {
         assertEquals("Default", enumOptions(listOf("linear")).first().first)
         assertEquals(null, enumOptions(listOf("linear")).first().second)
         assertTrue(enumOptions(AnalogEdits.BEZEL_PROFILES).map { it.first }.contains("Chamfered"))
+    }
+
+    @Test
+    fun `colour hint titles never double the word colour`() {
+        assertEquals("Ring colour", colourHintTitle("Ring colour"))
+        assertEquals("Inner ring colour", colourHintTitle("Inner ring colour"))
+        assertEquals("Trim colour", colourHintTitle("Trim colour"))
+        assertEquals("Marker colour", colourHintTitle("Marker colour"))
+        assertEquals("Stale label colour", colourHintTitle("Stale label colour"))
+        assertEquals("Peak colour", colourHintTitle("Peak colour"))
+        assertEquals("Min colour", colourHintTitle("Min colour"))
+        assertEquals("Face colour", colourHintTitle("Face"))
+        assertEquals("Lit segment colour", colourHintTitle("Lit segment colour"))
+    }
+
+    @Test
+    fun `rejected numeric drafts settle locally and revert to the canonical value`() {
+        val invalidMotion = AnalogEditorActions.motion(AnalogEdits.Motion(tauMs = 0.0))
+        assertEquals(
+            "motion.tau_ms must be greater than 0.",
+            invalidMotion.localProblem,
+        )
+        var error: String? = null
+        var draft = "0"
+        var edited = false
+        settleAnalogRequest(
+            request = invalidMotion,
+            externalText = "",
+            onInvalid = { error = it },
+            onDraft = { draft = it },
+            onEdit = { edited = true },
+        )
+        assertEquals("motion.tau_ms must be greater than 0.", error)
+        assertEquals("the refused draft reverts to the canonical external text", "", draft)
+        assertFalse("a locally refused edit must not reach the store", edited)
+
+        val validMotion = AnalogEditorActions.motion(AnalogEdits.Motion(tauMs = 45.0))
+        assertNull(validMotion.localProblem)
+        var submitted: AnalogEditRequest? = null
+        settleAnalogRequest(
+            request = validMotion,
+            externalText = "",
+            onInvalid = { error = it },
+            onDraft = { draft = it },
+            onEdit = { submitted = it },
+        )
+        assertEquals(validMotion, submitted)
+        assertEquals("", draft)
+
+        assertNull(revertedInvalidNumberText("12.5", "12.5"))
+        assertEquals("12.5", revertedInvalidNumberText("abc", "12.5"))
+        assertEquals("12.5", revertedInvalidNumberText("", "12.5", required = true))
+        assertNull(revertedInvalidNumberText("", "12.5"))
+        assertEquals("3", revertedInvalidNumberText("1.5", "3", integer = true))
+    }
+
+    @Test
+    fun `indicator and face requests carry local validation while asset checks stay with the store`() {
+        assertEquals(
+            "style.face.inset must be within 0..0.45.",
+            AnalogEditorActions.face(AnalogEdits.Face(inset = 0.5)).localProblem,
+        )
+        assertNull(
+            "an unknown asset id is checked against the document by the store",
+            AnalogEditorActions.face(AnalogEdits.Face(inset = 0.4, image = "missing")).localProblem,
+        )
+        assertEquals(
+            "style.indicator.segments.gap must be within 0..1.",
+            AnalogEditorActions.indicator(AnalogEdits.Indicator(segments = AnalogEdits.Segments(gap = 1.5)))
+                .localProblem,
+        )
+        assertEquals(
+            "style.needle.length must be within 0.05..1.4.",
+            AnalogEditorActions.needle(AnalogEdits.Needle(length = 0.0)).localProblem,
+        )
+        assertNull(
+            "the needle image asset reference is checked by the store",
+            AnalogEditorActions.needle(AnalogEdits.Needle(image = "missing")).localProblem,
+        )
+        assertEquals(
+            "style.markers[1].width must be within 0..0.5.",
+            AnalogEditorActions.updateMarker(1, AnalogEdits.Marker(value = 1.0, width = 0.6)).localProblem,
+        )
+        assertNull(
+            AnalogEditorActions.updateMarker(1, AnalogEdits.Marker(value = 0.0, width = 0.0)).localProblem,
+        )
+    }
+
+    @Test
+    fun `collapsible subgroup state remembers expansion across disposal`() {
+        CollapsibleGroupState.clear()
+        try {
+            assertFalse(CollapsibleGroupState.expanded("motion", false))
+            CollapsibleGroupState.save("motion", true)
+            assertTrue(CollapsibleGroupState.expanded("motion", false))
+            assertFalse(CollapsibleGroupState.expanded("other", false))
+            CollapsibleGroupState.save("motion", false)
+            assertFalse(CollapsibleGroupState.expanded("motion", true))
+        } finally {
+            CollapsibleGroupState.clear()
+        }
     }
 }

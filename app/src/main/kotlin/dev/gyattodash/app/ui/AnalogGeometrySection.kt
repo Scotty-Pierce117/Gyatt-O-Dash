@@ -140,7 +140,7 @@ internal fun GeometrySection(
             stateKey = "$gaugeId/geometry/labels_radius",
             label = "Label radius",
             external = analog.labels.radius,
-            supportingText = "Share of face radius",
+            supportingText = "0 to 1.5; share of face radius",
             enabled = enabled,
             onInvalid = { localError = it },
             onEdit = onEdit,
@@ -150,7 +150,7 @@ internal fun GeometrySection(
             stateKey = "$gaugeId/geometry/title_radius",
             label = "Title radius",
             external = analog.title.radius,
-            supportingText = "Share of face radius",
+            supportingText = "0 to 1.5; share of face radius",
             enabled = enabled,
             onInvalid = { localError = it },
             onEdit = onEdit,
@@ -160,7 +160,7 @@ internal fun GeometrySection(
             stateKey = "$gaugeId/geometry/readout_radius",
             label = "Readout radius",
             external = analog.readout.radius,
-            supportingText = "Share of face radius",
+            supportingText = "0 to 1.5; share of face radius",
             enabled = enabled,
             onInvalid = { localError = it },
             onEdit = onEdit,
@@ -172,7 +172,10 @@ internal fun GeometrySection(
     Spacer(Modifier.height(8.dp))
     AnalogResetFooter(
         enabled = enabled,
-        onReset = { onEdit(AnalogEditorActions.resetGeometry()) },
+        onReset = {
+            localError = null
+            onEdit(AnalogEditorActions.resetGeometry())
+        },
     )
 }
 

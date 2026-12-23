@@ -48,7 +48,7 @@ internal fun ZonesAndMarkersSection(
         stateKey = "$gaugeId/zones/width",
         label = "Zone width",
         external = zones.width,
-        supportingText = "Share of face radius; blank default",
+        supportingText = "0 to 0.5; share of face radius; blank default",
         enabled = enabled,
         onInvalid = onInvalid,
         onEdit = onEdit,
@@ -99,7 +99,7 @@ internal fun ZonesAndMarkersSection(
         stateKey = "$gaugeId/zones/redline_width",
         label = "Redline width",
         external = zones.redlineWidth,
-        supportingText = "Share of face radius; blank preset",
+        supportingText = "0 to 0.5; share of face radius; blank preset",
         enabled = enabled,
         onInvalid = onInvalid,
         onEdit = onEdit,
@@ -145,6 +145,9 @@ internal fun ZonesAndMarkersSection(
     Spacer(Modifier.height(8.dp))
     AnalogResetFooter(
         enabled = enabled,
-        onReset = { onEdit(AnalogEditorActions.resetZonesAndMarkers()) },
+        onReset = {
+            localError = null
+            onEdit(AnalogEditorActions.resetZonesAndMarkers())
+        },
     )
 }

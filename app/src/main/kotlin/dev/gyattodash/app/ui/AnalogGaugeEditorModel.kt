@@ -10,10 +10,15 @@ import kotlinx.serialization.json.contentOrNull
  * `problem`/`edit` pair the store and transient palette draft run against the
  * current document. Building these in pure code keeps every Compose control's
  * write path pinned to a #197 helper/validator off-device.
+ *
+ * [localProblem] carries a refusal that does not depend on the document, so a
+ * field can reject a typed value at settle time and revert its draft instead
+ * of leaving refused text on screen while the store refuses the write.
  */
 internal class AnalogEditRequest(
     val problem: (JsonObject) -> String?,
     val edit: (JsonObject) -> JsonObject,
+    val localProblem: String? = null,
 )
 
 /** A parsed optional numeric draft: blank is a real "remove override" value. */
@@ -42,6 +47,19 @@ internal fun parseOptionalIntDraft(text: String): AnalogDraftParse<Int?> {
  */
 internal object AnalogEditorActions {
 
+    /** A request whose validator depends only on the candidate value, not the document. */
+    private fun localRequest(
+        problem: () -> String?,
+        edit: (JsonObject) -> JsonObject,
+    ): AnalogEditRequest {
+        val message = problem()
+        return AnalogEditRequest(
+            problem = { message },
+            edit = edit,
+            localProblem = message,
+        )
+    }
+
     /** The four palette tokens Face & bezel owns (also cleared by its reset). */
     val FACE_BEZEL_PALETTE_TOKENS = listOf(
         "face", "face_accent", "bezel", "bezel_accent",
@@ -62,7 +80,7 @@ internal object AnalogEditorActions {
 
     // -- geometry -------------------------------------------------------------
 
-    fun dial(dial: AnalogEdits.Dial) = AnalogEditRequest(
+    fun dial(dial: AnalogEdits.Dial) = localRequest(
         problem = { AnalogEdits.dialProblem(dial) },
         edit = { AnalogEdits.withDial(it, dial) },
     )
@@ -70,19 +88,20 @@ internal object AnalogEditorActions {
     fun face(face: AnalogEdits.Face) = AnalogEditRequest(
         problem = { AnalogEdits.faceProblem(it, face) },
         edit = { AnalogEdits.withFace(it, face) },
+        localProblem = AnalogEdits.faceFieldsProblem(face),
     )
 
-    fun labels(labels: AnalogEdits.Labels) = AnalogEditRequest(
+    fun labels(labels: AnalogEdits.Labels) = localRequest(
         problem = { AnalogEdits.labelsProblem(labels) },
         edit = { AnalogEdits.withLabels(it, labels) },
     )
 
-    fun title(title: AnalogEdits.Title) = AnalogEditRequest(
+    fun title(title: AnalogEdits.Title) = localRequest(
         problem = { AnalogEdits.titleProblem(title) },
         edit = { AnalogEdits.withTitle(it, title) },
     )
 
-    fun readout(readout: AnalogEdits.Readout) = AnalogEditRequest(
+    fun readout(readout: AnalogEdits.Readout) = localRequest(
         problem = { AnalogEdits.readoutProblem(readout) },
         edit = { AnalogEdits.withReadout(it, readout) },
     )
@@ -119,6 +138,7 @@ internal object AnalogEditorActions {
             }
         },
         edit = { AnalogEdits.updateInsetRing(it, index, ring) },
+        localProblem = AnalogEdits.insetRingProblem(index, ring),
     )
 
     fun removeInsetRing(index: Int) = AnalogEditRequest(
@@ -135,22 +155,22 @@ internal object AnalogEditorActions {
         edit = { AnalogEdits.removeInsetRing(it, index) },
     )
 
-    fun bezel(bezel: AnalogEdits.Bezel) = AnalogEditRequest(
+    fun bezel(bezel: AnalogEdits.Bezel) = localRequest(
         problem = { AnalogEdits.bezelProblem(bezel) },
         edit = { AnalogEdits.withBezel(it, bezel) },
     )
 
-    fun palette(token: String, colour: String?) = AnalogEditRequest(
+    fun palette(token: String, colour: String?) = localRequest(
         problem = { AnalogEdits.paletteColourProblem(token, colour) },
         edit = { AnalogEdits.withPaletteToken(it, token, colour) },
     )
 
-    fun effects(effects: AnalogEdits.Effects) = AnalogEditRequest(
+    fun effects(effects: AnalogEdits.Effects) = localRequest(
         problem = { AnalogEdits.effectsProblem(effects) },
         edit = { AnalogEdits.withEffects(it, effects) },
     )
 
-    fun stale(stale: AnalogEdits.Stale) = AnalogEditRequest(
+    fun stale(stale: AnalogEdits.Stale) = localRequest(
         problem = { AnalogEdits.staleProblem(stale) },
         edit = { AnalogEdits.withStale(it, stale) },
     )
@@ -165,6 +185,7 @@ internal object AnalogEditorActions {
     fun scale(scale: AnalogEdits.Scale) = AnalogEditRequest(
         problem = { gauge -> AnalogEdits.scaleProblem(gauge, scale) },
         edit = { AnalogEdits.withScale(it, scale) },
+        localProblem = AnalogEdits.scaleFieldsProblem(scale),
     )
 
     fun addBreakpoint(point: AnalogEdits.ScaleBreakpoint) = AnalogEditRequest(
@@ -203,17 +224,17 @@ internal object AnalogEditorActions {
         edit = { AnalogEdits.removeBreakpoint(it, index) },
     )
 
-    fun rangeStyle(range: AnalogEdits.RangeStyle) = AnalogEditRequest(
+    fun rangeStyle(range: AnalogEdits.RangeStyle) = localRequest(
         problem = { AnalogEdits.rangeStyleProblem(range) },
         edit = { AnalogEdits.withRangeStyle(it, range) },
     )
 
-    fun ticks(ticks: AnalogEdits.Ticks) = AnalogEditRequest(
+    fun ticks(ticks: AnalogEdits.Ticks) = localRequest(
         problem = { AnalogEdits.ticksProblem(ticks) },
         edit = { AnalogEdits.withTicks(it, ticks) },
     )
 
-    fun track(track: AnalogEdits.Track) = AnalogEditRequest(
+    fun track(track: AnalogEdits.Track) = localRequest(
         problem = { AnalogEdits.trackProblem(track) },
         edit = { AnalogEdits.withTrack(it, track) },
     )
@@ -225,10 +246,10 @@ internal object AnalogEditorActions {
 
     // -- behavior controls (Binding + Gauge response) -------------------------
 
-    fun valueTransform(scale: Double?, offset: Double?) = AnalogEditRequest(
-        problem = { gauge ->
+    fun valueTransform(scale: Double?, offset: Double?) = localRequest(
+        problem = {
             AnalogEdits.behaviorProblem(
-                gauge,
+                JsonObject(emptyMap()),
                 AnalogEdits.Behavior(valueScale = scale, valueOffset = offset),
             )
         },
@@ -240,17 +261,17 @@ internal object AnalogEditorActions {
         edit = { AnalogEdits.resetValueTransform(it) },
     )
 
-    fun motion(motion: AnalogEdits.Motion) = AnalogEditRequest(
+    fun motion(motion: AnalogEdits.Motion) = localRequest(
         problem = { AnalogEdits.motionProblem(motion) },
         edit = { AnalogEdits.withMotion(it, motion) },
     )
 
-    fun startupSweep(sweep: AnalogEdits.StartupSweep?) = AnalogEditRequest(
+    fun startupSweep(sweep: AnalogEdits.StartupSweep?) = localRequest(
         problem = { AnalogEdits.motionProblem(AnalogEdits.Motion(startupSweep = sweep)) },
         edit = { AnalogEdits.withStartupSweep(it, sweep) },
     )
 
-    fun refreshHz(refreshHz: Double?) = AnalogEditRequest(
+    fun refreshHz(refreshHz: Double?) = localRequest(
         problem = { AnalogEdits.motionProblem(AnalogEdits.Motion(refreshHz = refreshHz)) },
         edit = { AnalogEdits.withRefreshHz(it, refreshHz) },
     )
@@ -262,14 +283,17 @@ internal object AnalogEditorActions {
 
     // -- labels, text, numbers, branding (Labels & text) ----------------------
 
-    fun multiplier(value: Double?) = AnalogEditRequest(
-        problem = { gauge ->
-            AnalogEdits.behaviorProblem(gauge, AnalogEdits.Behavior(multiplier = value))
+    fun multiplier(value: Double?) = localRequest(
+        problem = {
+            AnalogEdits.behaviorProblem(
+                JsonObject(emptyMap()),
+                AnalogEdits.Behavior(multiplier = value),
+            )
         },
         edit = { AnalogEdits.withMultiplier(it, value) },
     )
 
-    fun dataDigits(digits: Int?) = AnalogEditRequest(
+    fun dataDigits(digits: Int?) = localRequest(
         problem = { AnalogEdits.digitsProblem(digits) },
         edit = { AnalogEdits.withDataDigits(it, digits) },
     )
@@ -277,6 +301,7 @@ internal object AnalogEditorActions {
     fun branding(branding: AnalogEdits.Branding) = AnalogEditRequest(
         problem = { gauge -> AnalogEdits.brandingProblem(gauge, branding) },
         edit = { AnalogEdits.withBranding(it, branding) },
+        localProblem = AnalogEdits.brandingFieldsProblem(branding),
     )
 
     /**
@@ -322,7 +347,7 @@ internal object AnalogEditorActions {
 
     // -- zones, markers, telltales (Zones & markers) ---------------------------
 
-    fun zones(zones: AnalogEdits.Zones) = AnalogEditRequest(
+    fun zones(zones: AnalogEdits.Zones) = localRequest(
         problem = { AnalogEdits.zonesProblem(zones) },
         edit = { AnalogEdits.withZones(it, zones) },
     )
@@ -345,6 +370,7 @@ internal object AnalogEditorActions {
             }
         },
         edit = { AnalogEdits.updateMarker(it, index, marker) },
+        localProblem = AnalogEdits.markerFieldsProblem(marker, index),
     )
 
     fun removeMarker(index: Int) = AnalogEditRequest(
@@ -405,7 +431,7 @@ internal object AnalogEditorActions {
         edit = { AnalogEdits.withTelltaleToggles(it, peakHold, minHold) },
     )
 
-    fun telltales(telltales: AnalogEdits.Telltales) = AnalogEditRequest(
+    fun telltales(telltales: AnalogEdits.Telltales) = localRequest(
         problem = { AnalogEdits.telltalesProblem(telltales) },
         edit = { AnalogEdits.withTelltales(it, telltales) },
     )
@@ -415,6 +441,7 @@ internal object AnalogEditorActions {
     fun needle(needle: AnalogEdits.Needle) = AnalogEditRequest(
         problem = { gauge -> AnalogEdits.needleProblem(gauge, needle) },
         edit = { AnalogEdits.withNeedle(it, needle) },
+        localProblem = AnalogEdits.needleFieldsProblem(needle),
     )
 
     fun needleImage(asset: JsonObject?) = AnalogEditRequest(
@@ -422,7 +449,7 @@ internal object AnalogEditorActions {
         edit = { AnalogEdits.withNeedleImage(it, asset) },
     )
 
-    fun indicator(indicator: AnalogEdits.Indicator) = AnalogEditRequest(
+    fun indicator(indicator: AnalogEdits.Indicator) = localRequest(
         problem = { AnalogEdits.indicatorProblem(indicator) },
         edit = { AnalogEdits.withIndicator(it, indicator) },
     )

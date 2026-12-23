@@ -73,7 +73,7 @@ internal fun TrackControls(
             stateKey = "$gaugeId/track/width",
             label = "Track width",
             external = track.width,
-            supportingText = "Greater than 0",
+            supportingText = "0 to 0.5",
             enabled = enabled,
             onInvalid = onInvalid,
             onEdit = onEdit,
@@ -93,7 +93,7 @@ internal fun TrackControls(
             stateKey = "$gaugeId/track/radius",
             label = "Track radius",
             external = track.radius,
-            supportingText = "Greater than 0; share of face radius",
+            supportingText = "0 to 1.5; share of face radius",
             enabled = enabled,
             onInvalid = onInvalid,
             onEdit = onEdit,
@@ -203,8 +203,8 @@ internal fun TicksSizeAndColourControls(
 ) {
     CollapsibleSubGroup(
         title = "Tick sizes & colours",
-        detail = "Per-class lengths and widths (positive) and colours. Major colour " +
-            "defaults to palette trim; colours accept CSS #hex, rgb() or rgba().",
+        detail = "Per-class lengths (0 to 1) and widths (0 to 0.5), plus colours. " +
+            "Major colour defaults to palette trim; colours accept CSS #hex, rgb() or rgba().",
     ) {
         AnalogNumberField(
             stateKey = "$gaugeId/ticks/length",

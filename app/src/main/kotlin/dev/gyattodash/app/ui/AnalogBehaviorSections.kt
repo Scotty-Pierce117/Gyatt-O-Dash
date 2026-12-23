@@ -41,7 +41,7 @@ internal fun BindingValueTransformControls(
                 label = "Scale",
                 external = behavior.valueScale,
                 modifier = fieldModifier,
-                supportingText = "Default 1; non-zero",
+                supportingText = "Default 1; 0 allowed",
                 allowNegative = true,
                 enabled = enabled,
                 onInvalid = onInvalid,
@@ -94,6 +94,7 @@ internal fun GaugeResponsePrimitivesControls(
         detail = "Optional motion model overrides on top of the selected preset; " +
             "blank removes an override. Per-element, spike, blink and per-state motion " +
             "stay document/AI-authored.",
+        stateKey = "$gaugeId/response/motion_primitives",
     ) {
         AnalogChoiceField(
             label = "Motion model",
