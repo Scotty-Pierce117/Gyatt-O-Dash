@@ -735,23 +735,58 @@
   }
 
   /**
+   * Placements indexed by their normalized `(page_id, gauge_ref)` key, each
+   * list carrying the placement's normalized `group` hint(s). The decoder's
+   * `Thresholds.text` trims both the member ids and the hint/group id, so the
+   * engine's group binding must only see members whose placement actually
+   * names that group.
+   */
+  function placementHintsForHost(dash) {
+    var placements = Object.create(null);
+    var pages = dash && Array.isArray(dash.pages) ? dash.pages : [];
+    pages.forEach(function (page) {
+      if (!isRecord(page)) return;
+      var pageId = trimmedText(page.id);
+      if (pageId == null) return;
+      var items = Array.isArray(page.items) ? page.items : [];
+      items.forEach(function (item) {
+        if (!isRecord(item)) return;
+        var gaugeRef = trimmedText(item.gauge_ref);
+        var hint = trimmedText(item.group);
+        if (gaugeRef == null || hint == null) return;
+        var key = pageId + '\u0000' + gaugeRef;
+        if (!placements[key]) placements[key] = [];
+        placements[key].push(hint);
+      });
+    });
+    return placements;
+  }
+
+  /**
    * One dash-level group rewritten into the shape the engine can consume
-   * without throwing or reading malformed values: a member list of objects
-   * whose `page_id`/`gauge_ref` are primitives trimmed the way the decoder's
-   * `Thresholds.text` reads them (so the engine's exact `===` lookup agrees
-   * with `agreedGroupMember`), plus numeric thresholds/jitter/range, a text
-   * channel and trimmed non-blank fallbacks. Malformed member entries (and a
-   * group without an array of members) are dropped; valid groups pass through
+   * without throwing or reading malformed values: a required normalized `id`
+   * and `channel`, a member list of objects whose `page_id`/`gauge_ref` are
+   * primitives trimmed the way the decoder's `Thresholds.text` reads them
+   * (so the engine's exact `===` lookup agrees with `agreedGroupMember`), and
+   * only members whose placement's `group` hint names this group id (the
+   * engine's lookup has no hint check of its own). Numeric
+   * thresholds/jitter/range, text channel and trimmed non-blank fallbacks are
+   * normalized; malformed member entries (and a group without an array of
+   * members, id or channel) are dropped; valid agreed groups pass through
    * unchanged in key order and values, without touching the document.
    */
-  function groupForHost(group) {
+  function groupForHost(group, placements) {
     if (!isRecord(group) || !Array.isArray(group.members)) return null;
+    var groupId = trimmedText(group.id);
+    var channel = trimmedText(group.channel);
+    if (groupId == null || channel == null) return null;
     var next = {};
     Object.keys(group).forEach(function (key) {
       var value = group[key];
-      if (key === 'id' || key === 'channel') {
-        var text = trimmedText(value);
-        if (text != null) next[key] = text;
+      if (key === 'id') {
+        next[key] = groupId;
+      } else if (key === 'channel') {
+        next[key] = channel;
       } else if (key === 'fallbacks') {
         if (Array.isArray(value)) {
           var fallbacks = [];
@@ -800,6 +835,9 @@
           var pageId = trimmedText(entry.page_id);
           var gaugeRef = trimmedText(entry.gauge_ref);
           if (pageId == null || gaugeRef == null) return;
+          var placementKey = pageId + '\u0000' + gaugeRef;
+          var hints = placements[placementKey];
+          if (!hints || hints.indexOf(groupId) < 0) return;
           var member = {};
           Object.keys(entry).forEach(function (memberKey) {
             if (memberKey === 'page_id') member.page_id = pageId;
@@ -818,16 +856,18 @@
 
   /**
    * The dash-level groups safe to hand the engine: only a real array of group
-   * objects carrying a `members` array, each sanitized by `groupForHost`.
-   * Malformed values become no groups rather than throwing in `GaugeHost`'s
-   * membership lookup, and the same normalized list decides both `state_style`
-   * membership and the engine's group binding.
+   * objects carrying a `members` array and an id/channel, each sanitized by
+   * `groupForHost` against the dash's own placement hints. Malformed values
+   * become no groups rather than throwing in `GaugeHost`'s membership lookup,
+   * and the same normalized list decides both `state_style` membership and
+   * the engine's group binding.
    */
   function groupsForHost(dash) {
     if (!dash || !Array.isArray(dash.groups)) return null;
+    var placements = placementHintsForHost(dash);
     var groups = [];
     dash.groups.forEach(function (group) {
-      var clean = groupForHost(group);
+      var clean = groupForHost(group, placements);
       if (clean) groups.push(clean);
     });
     return groups;

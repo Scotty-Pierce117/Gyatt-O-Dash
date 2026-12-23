@@ -2766,6 +2766,141 @@ async function verifyGroupSanitization(bundle) {
     }
   }
 
+  // 5. A placement that does not name the group (missing, blank or different
+  // `group` hint) keeps its state_style stripped and must not bind the group's
+  // thresholds/zones through the engine's members-only lookup.
+  for (const [label, hint] of [
+    ['missing hint', undefined],
+    ['blank hint', '   '],
+    ['mismatched hint', 'another-group'],
+  ]) {
+    const doc = JSON.parse(JSON.stringify(base));
+    const mismatchItem = doc.dash.pages[0].items.find((entry) => entry.gauge_ref === GROUP_MEMBER);
+    if (hint === undefined) delete mismatchItem.group;
+    else mismatchItem.group = hint;
+    doc.dash.groups = [makeGroup()];
+    const harness = await loadHost(doc);
+    hostFor(harness.hosts, GROUP_NON_MEMBER);
+    const options = hostFor(harness.hosts, GROUP_MEMBER).options;
+    if (options.groups?.[0]?.members?.length !== 0) {
+      throw new Error(`${label}: unagreed placement stayed in engine members: ` +
+        `${JSON.stringify(options.groups?.[0]?.members)}`);
+    }
+    if (options.instance && Object.prototype.hasOwnProperty.call(options.instance, 'state_style')) {
+      throw new Error(`${label}: unagreed placement kept state_style`);
+    }
+    const result = realAt(options, 10);
+    if (result.group !== null || result.zone !== 'normal') {
+      throw new Error(`${label}: engine bound the group despite the hint mismatch ` +
+        `(group ${result.group}, zone ${result.zone})`);
+    }
+  }
+
+  // 6. Groups without a valid normalized id or channel are dropped entirely.
+  for (const [label, mutate] of [
+    ['missing id', (group) => { delete group.id; }],
+    ['blank id', (group) => { group.id = '   '; }],
+    ['object id', (group) => { group.id = {}; }],
+    ['invalid id', (group) => { group.id = null; }],
+    ['missing channel', (group) => { delete group.channel; }],
+    ['blank channel', (group) => { group.channel = '   '; }],
+    ['null channel', (group) => { group.channel = null; }],
+  ]) {
+    const doc = JSON.parse(JSON.stringify(base));
+    const group = makeGroup();
+    mutate(group);
+    doc.dash.groups = [group];
+    const harness = await loadHost(doc);
+    hostFor(harness.hosts, GROUP_NON_MEMBER);
+    const options = hostFor(harness.hosts, GROUP_MEMBER).options;
+    if (JSON.stringify(options.groups) !== JSON.stringify([])) {
+      throw new Error(`${label}: invalid group was not dropped: ${JSON.stringify(options.groups)}`);
+    }
+    if (options.instance && Object.prototype.hasOwnProperty.call(options.instance, 'state_style')) {
+      throw new Error(`${label}: dropped group still kept state_style`);
+    }
+    const result = realAt(options, 10);
+    if (result.group !== null || result.zone !== 'normal') {
+      throw new Error(`${label}: dropped group still bound the engine ` +
+        `(group ${result.group}, zone ${result.zone})`);
+    }
+  }
+
+  // 7. Padded/numeric normalized ids must agree on the hint too: a mismatch
+  // stays unbound, while padded matching hints both sides still bind zones.
+  {
+    const mismatched = JSON.parse(JSON.stringify(base));
+    const mPage = mismatched.dash.pages[0];
+    const mItem = mPage.items.find((entry) => entry.gauge_ref === GROUP_MEMBER);
+    const mGauge = (mismatched.gauges ?? []).find((entry) => entry.id === GROUP_MEMBER);
+    mPage.id = 123;
+    mItem.gauge_ref = 456;
+    mGauge.id = 456;
+    mItem.group = ' 43 ';
+    mItem.state_style = { warn: { style: { palette: { warn: '#00ff00' } } } };
+    mismatched.dash.groups = [{
+      id: ' 42 ',
+      channel: ` ${GROUP_CHANNEL} `,
+      low_crit: 10,
+      low_warn: 40,
+      warn: 230,
+      crit: 250,
+      members: [{ page_id: ' 123 ', gauge_ref: ' 456 ' }],
+    }];
+    const mismatchHarness = await loadHost(mismatched);
+    hostFor(mismatchHarness.hosts, GROUP_NON_MEMBER);
+    const mismatchOptions = hostFor(mismatchHarness.hosts, 456).options;
+    if (mismatchOptions.groups?.[0]?.members?.length !== 0) {
+      throw new Error('padded/numeric hint mismatch kept an engine member: ' +
+        JSON.stringify(mismatchOptions.groups?.[0]?.members));
+    }
+    if (mismatchOptions.instance &&
+        Object.prototype.hasOwnProperty.call(mismatchOptions.instance, 'state_style')) {
+      throw new Error('padded/numeric hint mismatch kept state_style');
+    }
+    const mismatchResult = realAt(mismatchOptions, 25);
+    if (mismatchResult.group !== null || mismatchResult.zone !== 'normal') {
+      throw new Error('padded/numeric hint mismatch bound a group: ' +
+        `group ${mismatchResult.group}, zone ${mismatchResult.zone}`);
+    }
+
+    const agreeing = JSON.parse(JSON.stringify(base));
+    const aPage = agreeing.dash.pages[0];
+    const aItem = aPage.items.find((entry) => entry.gauge_ref === GROUP_MEMBER);
+    const aGauge = (agreeing.gauges ?? []).find((entry) => entry.id === GROUP_MEMBER);
+    aPage.id = 123;
+    aItem.gauge_ref = 456;
+    aGauge.id = 456;
+    aItem.group = ' 42 ';
+    aItem.state_style = { warn: { style: { palette: { warn: '#00ff00' } } } };
+    agreeing.dash.groups = [{
+      id: 42,
+      channel: ` ${GROUP_CHANNEL} `,
+      low_crit: ' 10 ',
+      low_warn: 40,
+      warn: 230,
+      crit: 250,
+      members: [{ page_id: ' 123 ', gauge_ref: ' 456 ' }],
+    }];
+    const agreeHarness = await loadHost(agreeing);
+    hostFor(agreeHarness.hosts, GROUP_NON_MEMBER);
+    const agreeOptions = hostFor(agreeHarness.hosts, 456).options;
+    if (!agreeOptions.instance?.state_style) {
+      throw new Error('padded/numeric matching hints ceased to agree on state_style');
+    }
+    if (agreeOptions.groups?.[0]?.id !== '42' ||
+        JSON.stringify(agreeOptions.groups?.[0]?.members) !==
+          JSON.stringify([{ page_id: '123', gauge_ref: '456' }])) {
+      throw new Error(`padded/numeric agreeing group was not normalized: ` +
+        JSON.stringify(agreeOptions.groups?.[0]));
+    }
+    const agreeResult = realAt(agreeOptions, 25);
+    if (agreeResult.group !== '42' || agreeResult.zone !== 'low_warn') {
+      throw new Error('padded/numeric matching hints did not bind group zones: ' +
+        `group ${agreeResult.group}, zone ${agreeResult.zone}`);
+    }
+  }
+
   return { gauge: GROUP_MEMBER, malformedMembersSafe: true, coercedGroup: '42' };
 }
 
