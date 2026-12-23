@@ -1,17 +1,42 @@
 package dev.gyattodash.app
 
 /**
+ * What one interactive gauge-editor write did. [UNCHANGED] is an accepted
+ * interaction (e.g. re-picking the bound channel) whose store write left the
+ * buffer byte-identical; [REFUSED] is a store/callback refusal or fork error.
+ */
+internal enum class GaugeEditorWriteOutcome {
+    APPLIED,
+    UNCHANGED,
+    REFUSED,
+}
+
+/**
  * One interactive gauge-editor write: forks a factory-placed gauge into its
  * editable Your-gauges copy and runs [edit] against the effective gauge id in
  * the **same** buffered edit-session action, so Undo reverses the fork and the
  * edit together (mirrors the Edit-with-AI pending-draft path).
+ *
+ * [edit] returns false only for a refusal; a no-op write still returns true and
+ * is recognised by comparing the session state around the callback.
  */
 internal data class GaugeEditorWriteResult(
     val applied: Boolean,
     val gaugeId: String? = null,
     val forked: Boolean = false,
     val refusal: String? = null,
+    val outcome: GaugeEditorWriteOutcome = if (applied) {
+        GaugeEditorWriteOutcome.APPLIED
+    } else if (refusal != null) {
+        GaugeEditorWriteOutcome.REFUSED
+    } else {
+        GaugeEditorWriteOutcome.UNCHANGED
+    },
 )
+
+/** A pick is dismissed unless the write was refused. */
+internal fun channelPickerClosesOn(outcome: GaugeEditorWriteOutcome): Boolean =
+    outcome != GaugeEditorWriteOutcome.REFUSED
 
 internal fun runGaugeEditorWriteToDashboard(
     store: LibraryStore,
@@ -29,6 +54,7 @@ internal fun runGaugeEditorWriteToDashboard(
     var forkedId: String? = null
     var forkedPaletteId: String? = null
     var editRan = false
+    var editRefused = false
     var applied = false
     val committed = store.batchEditSessionOrRollback(entryId) {
         var success = false
@@ -57,6 +83,7 @@ internal fun runGaugeEditorWriteToDashboard(
                 val beforeEdit = store.editSessionState(entryId)
                 val reported = edit(target)
                 val afterEdit = store.editSessionState(entryId)
+                editRefused = !reported
                 // A callback may report success on a no-op write; only a
                 // buffer change counts as an applied edit (a factory gauge
                 // must not fork/toast for an unchanged value).
@@ -77,11 +104,17 @@ internal fun runGaugeEditorWriteToDashboard(
         }
     }
     val persistedFork = committed && forkedId != null
+    val outcome = when {
+        refusal != null || editRefused -> GaugeEditorWriteOutcome.REFUSED
+        committed -> GaugeEditorWriteOutcome.APPLIED
+        else -> GaugeEditorWriteOutcome.UNCHANGED
+    }
     return GaugeEditorWriteResult(
         applied = committed,
         gaugeId = if (persistedFork) forkedId ?: originalGaugeId else originalGaugeId,
         forked = persistedFork,
         refusal = refusal,
+        outcome = outcome,
     )
 }
 
