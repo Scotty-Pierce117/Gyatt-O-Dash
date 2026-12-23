@@ -193,7 +193,10 @@ internal fun AnalogNumberField(
     LaunchedEffect(invalidTick) {
         if (invalidTick == 0) return@LaunchedEffect
         delay(ANALOG_EDIT_SETTLE_MS)
-        revertedInvalidNumberText(latestDraftText.value, latestExternalText.value)?.let { draft.onChange(it) }
+        revertedInvalidNumberText(latestDraftText.value, latestExternalText.value)?.let { reverted ->
+            draft.onChange(reverted)
+            onInvalid(null)
+        }
     }
     NumericField(
         value = draft.text,
@@ -259,7 +262,10 @@ internal fun AnalogIntField(
         if (invalidTick == 0) return@LaunchedEffect
         delay(ANALOG_EDIT_SETTLE_MS)
         revertedInvalidNumberText(latestDraftText.value, latestExternalText.value, integer = true)
-            ?.let { draft.onChange(it) }
+            ?.let { reverted ->
+                draft.onChange(reverted)
+                onInvalid(null)
+            }
     }
     NumericField(
         value = draft.text,
@@ -304,6 +310,7 @@ internal fun AnalogRequiredNumberField(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     supportingText: String? = null,
+    allowNegative: Boolean = false,
 ) {
     val draft = rememberAnalogNumberDraft(stateKey, external)
     val externalText = numberText(external)
@@ -326,7 +333,10 @@ internal fun AnalogRequiredNumberField(
             latestDraftText.value,
             latestExternalText.value,
             required = true,
-        )?.let { draft.onChange(it) }
+        )?.let { reverted ->
+            draft.onChange(reverted)
+            onInvalid(null)
+        }
     }
     NumericField(
         value = draft.text,
@@ -359,6 +369,7 @@ internal fun AnalogRequiredNumberField(
         label = label,
         modifier = modifier.onFocusChanged { if (!it.isFocused) settler.flush() },
         supportingText = supportingText,
+        allowNegative = allowNegative,
         enabled = enabled,
     )
 }

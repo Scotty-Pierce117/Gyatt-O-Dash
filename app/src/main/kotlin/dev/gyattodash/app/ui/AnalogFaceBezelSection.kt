@@ -269,7 +269,10 @@ private fun InsetRingsControls(
                     AnalogButton(
                         label = "Remove",
                         enabled = enabled,
-                        onClick = { onEdit(AnalogEditorActions.removeInsetRing(index)) },
+                        onClick = {
+                            onInvalid(null)
+                            onEdit(AnalogEditorActions.removeInsetRing(index))
+                        },
                     )
                 }
                 AnalogRequiredNumberField(
@@ -325,7 +328,10 @@ private fun InsetRingsControls(
             label = "Add ring",
             filled = true,
             enabled = enabled && rings.size < AnalogEdits.MAX_INSET_RINGS,
-            onClick = { onEdit(AnalogEditorActions.addInsetRing(AnalogEditorActions.DEFAULT_INSET_RING)) },
+            onClick = {
+                onInvalid(null)
+                onEdit(AnalogEditorActions.addInsetRing(AnalogEditorActions.DEFAULT_INSET_RING))
+            },
         )
         if (rings.size >= AnalogEdits.MAX_INSET_RINGS) {
             Text(
@@ -351,6 +357,7 @@ private fun InnerRingControls(
             label = "Add inner trim ring",
             enabled = enabled,
             onClick = {
+                onInvalid(null)
                 onEdit(
                     AnalogEditorActions.bezel(
                         bezel.copy(innerRing = AnalogEditorActions.DEFAULT_INNER_RING),
@@ -404,7 +411,10 @@ private fun InnerRingControls(
         AnalogButton(
             label = "Remove inner ring",
             enabled = enabled,
-            onClick = { onEdit(AnalogEditorActions.bezel(bezel.copy(innerRing = null))) },
+            onClick = {
+                onInvalid(null)
+                onEdit(AnalogEditorActions.bezel(bezel.copy(innerRing = null)))
+            },
         )
     }
 }

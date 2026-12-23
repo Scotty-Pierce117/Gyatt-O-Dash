@@ -29,8 +29,9 @@ import kotlinx.serialization.json.jsonObject
  * single zone-wide `motion.elements.zone.jitter`, so a group's per-boundary
  * jitter map cannot be represented in [documentJson] or in the Edit with AI
  * `currentDesignJson` prefill. It travels only through [previewGroupJson] for
- * the live preview; the folded document keeps group thresholds, fade and
- * placement state colours and never invents a zone-wide jitter value.
+ * the live preview; the folded document keeps the gauge's own zone-wide jitter
+ * (if any), group thresholds, fade and placement state colours and never
+ * invents a zone-wide jitter value.
  */
 internal data class GaugeEditorEffectiveDocument(
     val documentJson: String,
@@ -75,14 +76,16 @@ internal object GaugeEditorPreview {
             )
         }
         if (group != null) {
-            val gaugeFadeMs = GaugeEdits.facts(display).zoneFadeMs
+            val gaugeFacts = GaugeEdits.facts(display)
             display = GaugeEdits.withThresholds(
                 display,
                 thresholds = group.thresholds,
-                jitter = null,
+                // The group's per-boundary jitter travels in previewGroupJson;
+                // keep the gauge's own zone-wide jitter instead of deleting it.
+                jitter = gaugeFacts.zoneJitter,
                 // The group's fade is authored per member placement; when it
                 // is unset the member falls back to the gauge's own fade.
-                fadeMs = group.fadeMs ?: gaugeFadeMs,
+                fadeMs = group.fadeMs ?: gaugeFacts.zoneFadeMs,
             )
         }
         for ((token, colour) in memberColours) {

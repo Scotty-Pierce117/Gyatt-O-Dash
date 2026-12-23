@@ -209,6 +209,18 @@ class AnalogEditsTest {
             ),
             "start_deg < 360 plus sweep_deg <= 360 is always below the sum <= 720 cap",
         )
+        assertEquals(
+            "style.dial.start_deg must be within 0..<360.",
+            AnalogEdits.dialProblem(AnalogEdits.Dial(startDeg = 360.0)),
+        )
+        assertEquals(
+            "style.dial.start_deg must be within 0..<360.",
+            AnalogEdits.dialProblem(AnalogEdits.Dial(startDeg = -0.1)),
+        )
+        assertNull(
+            AnalogEdits.dialProblem(AnalogEdits.Dial(startDeg = 359.999)),
+            "start_deg is exclusive of 360",
+        )
     }
 
     @Test

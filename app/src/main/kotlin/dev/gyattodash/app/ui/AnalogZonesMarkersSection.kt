@@ -33,6 +33,10 @@ internal fun ZonesAndMarkersSection(
     var localError by rememberSaveable(gaugeId) { mutableStateOf<String?>(null) }
     val enabled = !writesPaused
     val onInvalid: (String?) -> Unit = { localError = it }
+    val submit: (AnalogEditRequest) -> Unit = { request ->
+        localError = null
+        onEdit(request)
+    }
 
     CaptionWithInfo(
         text = "Zone bands, markers and peak/min telltales.",
@@ -51,7 +55,7 @@ internal fun ZonesAndMarkersSection(
         supportingText = "0 to 0.5; share of face radius; blank default",
         enabled = enabled,
         onInvalid = onInvalid,
-        onEdit = onEdit,
+        onEdit = submit,
         request = { AnalogEditorActions.zones(zones.copy(width = it)) },
     )
     AnalogNumberField(
@@ -61,7 +65,7 @@ internal fun ZonesAndMarkersSection(
         supportingText = "0 to 1; blank default",
         enabled = enabled,
         onInvalid = onInvalid,
-        onEdit = onEdit,
+        onEdit = submit,
         request = { AnalogEditorActions.zones(zones.copy(inset = it)) },
     )
     AnalogNumberField(
@@ -71,14 +75,14 @@ internal fun ZonesAndMarkersSection(
         supportingText = "0 to 1; blank default",
         enabled = enabled,
         onInvalid = onInvalid,
-        onEdit = onEdit,
+        onEdit = submit,
         request = { AnalogEditorActions.zones(zones.copy(opacity = it)) },
     )
     AnalogToggleField(
         label = "Rounded zone caps",
         selected = zones.roundedCaps,
         enabled = enabled,
-        onSelect = { onEdit(AnalogEditorActions.zones(zones.copy(roundedCaps = it))) },
+        onSelect = { submit(AnalogEditorActions.zones(zones.copy(roundedCaps = it))) },
     )
     AnalogToggleField(
         label = "Normal band",
@@ -86,14 +90,14 @@ internal fun ZonesAndMarkersSection(
         enabled = enabled,
         detail = "Draws the normal state band automatically when thresholds exist; " +
             "uses palette normal (with the normal fallback).",
-        onSelect = { onEdit(AnalogEditorActions.zones(zones.copy(normal = it))) },
+        onSelect = { submit(AnalogEditorActions.zones(zones.copy(normal = it))) },
     )
     AnalogToggleField(
         label = "Redline band",
         selected = zones.redline,
         enabled = enabled,
         detail = "Redline configuration; unset keeps the renderer preset (on for tach).",
-        onSelect = { onEdit(AnalogEditorActions.zones(zones.copy(redline = it))) },
+        onSelect = { submit(AnalogEditorActions.zones(zones.copy(redline = it))) },
     )
     AnalogNumberField(
         stateKey = "$gaugeId/zones/redline_width",
@@ -102,7 +106,7 @@ internal fun ZonesAndMarkersSection(
         supportingText = "0 to 0.5; share of face radius; blank preset",
         enabled = enabled,
         onInvalid = onInvalid,
-        onEdit = onEdit,
+        onEdit = submit,
         request = { AnalogEditorActions.zones(zones.copy(redlineWidth = it)) },
     )
 
@@ -118,7 +122,7 @@ internal fun ZonesAndMarkersSection(
             enabled = enabled,
             dialogTitle = "${paletteTokenLabel("normal")} colour",
             validate = { value -> AnalogEdits.paletteColourProblem("normal", value) },
-            onColour = { onEdit(AnalogEditorActions.palette("normal", it)) },
+            onColour = { submit(AnalogEditorActions.palette("normal", it)) },
             detail = "Colour of the opt-in normal band; defaults to the normal fallback.",
         )
     }
@@ -131,7 +135,7 @@ internal fun ZonesAndMarkersSection(
         max = facts.max,
         enabled = enabled,
         onInvalid = onInvalid,
-        onEdit = onEdit,
+        onEdit = submit,
     )
     TelltalesControls(
         gaugeId = gaugeId,
@@ -139,7 +143,7 @@ internal fun ZonesAndMarkersSection(
         telltales = analog.telltales,
         enabled = enabled,
         onInvalid = onInvalid,
-        onEdit = onEdit,
+        onEdit = submit,
     )
 
     EditorMessage(text = localError ?: message)

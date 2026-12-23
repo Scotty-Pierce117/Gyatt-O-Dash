@@ -392,6 +392,19 @@ class AnalogSectionsModelTest {
         )
         assertEquals(AnalogEdits.Marker(value = 10.0), noInputs)
 
+        // A stale marker.input with no data.inputs can still be repaired to a fixed value.
+        val repaired = AnalogEditorActions.markerWithSource(
+            marker = AnalogEdits.Marker(input = "stale", label = "Keep label"),
+            source = "value",
+            inputs = emptySet(),
+            min = 0.0,
+            max = 100.0,
+        )
+        assertEquals(
+            AnalogEdits.Marker(value = 50.0, label = "Keep label"),
+            repaired,
+        )
+
         assertEquals(
             50.0,
             AnalogEditorActions.markerFixedValue(AnalogEdits.Marker(), 0.0, 100.0),

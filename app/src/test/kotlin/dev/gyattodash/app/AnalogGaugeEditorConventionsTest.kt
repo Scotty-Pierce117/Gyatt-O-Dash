@@ -230,6 +230,81 @@ class AnalogGaugeEditorConventionsTest {
     }
 
     @Test
+    fun `audit fixes pin required sign toggles hints local validation and stale-error clears`() {
+        val controls = source("AnalogEditorControls.kt")
+        val requiredStart = controls.indexOf("internal fun AnalogRequiredNumberField(")
+        assertTrue(requiredStart >= 0)
+        val requiredBody = controls.substring(requiredStart)
+        assertTrue(requiredBody.contains("allowNegative: Boolean = false"))
+        assertTrue(requiredBody.contains("allowNegative = allowNegative"))
+        val revertClear = Regex("""\?\.let \{ reverted ->\s*draft\.onChange\(reverted\)\s*onInvalid\(null\)\s*\}""")
+        assertEquals(
+            "all three numeric drafts clear the local error when auto-reverting",
+            3,
+            revertClear.findAll(controls).count(),
+        )
+
+        val markers = source("AnalogMarkersControls.kt")
+        assertTrue(markers.contains("inputs.isNotEmpty() || marker.input != null"))
+        assertTrue(
+            Regex("""allowNegative = true[\s\S]{0,300}request = \{ update\(marker\.copy\(value = it\)\) \}""")
+                .containsMatchIn(markers),
+        )
+        assertTrue(
+            Regex("""onInvalid\(null\)\s*onEdit\(AnalogEditorActions\.removeMarker\(index\)\)""")
+                .containsMatchIn(markers),
+        )
+        assertTrue(
+            Regex("""onInvalid\(null\)\s*onEdit\(\s*AnalogEditorActions\.addMarker\(""")
+                .containsMatchIn(markers),
+        )
+
+        val scale = source("AnalogScaleTicksSection.kt")
+        assertTrue(scale.contains("AnalogEditorActions.updateBreakpoint(index, point.copy(value = it), scale)"))
+        assertTrue(scale.contains("AnalogEditorActions.updateBreakpoint(index, point.copy(pct = it), scale)"))
+        assertTrue(
+            Regex("""allowNegative = true[\s\S]{0,400}updateBreakpoint\(index, point\.copy\(value = it\), scale\)""")
+                .containsMatchIn(scale),
+        )
+        assertTrue(
+            Regex("""onInvalid\(null\)\s*onEdit\(AnalogEditorActions\.removeBreakpoint\(index\)\)""")
+                .containsMatchIn(scale),
+        )
+        assertTrue(
+            Regex("""onInvalid\(null\)\s*onEdit\(AnalogEditorActions\.scale\(scale\.copy\(breakpoints = next\)\)\)""")
+                .containsMatchIn(scale),
+        )
+
+        val face = source("AnalogFaceBezelSection.kt")
+        assertTrue(
+            Regex("""onInvalid\(null\)\s*onEdit\(AnalogEditorActions\.removeInsetRing\(index\)\)""")
+                .containsMatchIn(face),
+        )
+        assertTrue(
+            Regex("""onInvalid\(null\)\s*onEdit\(AnalogEditorActions\.addInsetRing\(AnalogEditorActions\.DEFAULT_INSET_RING\)\)""")
+                .containsMatchIn(face),
+        )
+
+        val telltales = source("AnalogTelltalesControls.kt")
+        assertTrue(
+            Regex("""onInvalid\(null\)\s*onEdit\(onSpec\(AnalogEdits\.Telltale\(\)\)\)""")
+                .containsMatchIn(telltales),
+        )
+        assertTrue(
+            Regex("""onInvalid\(null\)\s*onEdit\(onSpec\(null\)\)""")
+                .containsMatchIn(telltales),
+        )
+
+        val geometry = source("AnalogGeometrySection.kt")
+        assertTrue(geometry.contains("supportingText = \"0 to less than 360°\""))
+        assertFalse(geometry.contains("supportingText = \"0–360°\""))
+
+        val ticks = source("AnalogTicksTrackControls.kt")
+        assertTrue(ticks.contains("supportingText = \"0–120; fallback count\""))
+        assertEquals(2, ticks.split("supportingText = \"0–24; fallback count\"").size - 1)
+    }
+
+    @Test
     fun `every collapsible subgroup call site passes an explicit section-scoped state key`() {
         val callFiles = listOf(
             "AnalogBehaviorSections.kt",

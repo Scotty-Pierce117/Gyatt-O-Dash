@@ -692,6 +692,25 @@ class GaugeEditorLivePreviewTest {
     }
 
     @Test
+    fun `a group member keeps the gauge's own zone-wide jitter in the folded document`() {
+        val jitteredDoc =
+            """{"schema_version":2,"id":"g1","name":"G","data":{"channel":"rpm","range":{"min":0,"max":100},"warn":50},"renderer":{"id":"analog-dial"},"motion":{"elements":{"zone":{"jitter":12.5,"fade_ms":80.0}}}}"""
+        val effective = GaugeEditorPreview.derive(
+            workingDocumentJson = jitteredDoc,
+            group = group(),
+        )!!
+        val facts = GaugeEdits.facts(docObject(effective.documentJson))
+        assertEquals("gauge zone jitter must not be deleted by a group fold", 12.5, facts.zoneJitter!!, 0.0)
+        assertEquals(85.0, facts.thresholds.crit!!, 0.0)
+        assertEquals(200.0, facts.zoneFadeMs!!, 0.0)
+        val payload = docObject(effective.previewGroupJson!!)
+        val jitter = payload["jitter"]!!.jsonObject
+        assertEquals(1.5, jitter["low_crit"]!!.jsonPrimitive.doubleOrNull)
+        assertEquals(0.25, jitter["warn"]!!.jsonPrimitive.doubleOrNull)
+        assertEquals(2.0, jitter["crit"]!!.jsonPrimitive.doubleOrNull)
+    }
+
+    @Test
     fun `a jitter-only change changes the derived preview contract even with the same document`() {
         val first = GaugeEditorPreview.derive(baseDoc, group = group())!!
         val second = GaugeEditorPreview.derive(
