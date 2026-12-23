@@ -511,16 +511,16 @@ class EditSessionTest {
             "group join",
             prepare = { store, id -> createdGroup(store, id) },
         ) { store, id ->
-            store.joinGroup(id, "page-main", "fixture-boost", "coolant-loop")
+            store.joinGroup(id, "page-main", "fixture-coolant", "coolant-loop")
         }
         assertUndoable(
             "group leave",
             prepare = { store, id ->
                 createdGroup(store, id)
-                store.joinGroup(id, "page-main", "fixture-boost", "coolant-loop")
+                store.joinGroup(id, "page-main", "fixture-coolant", "coolant-loop")
             },
         ) { store, id ->
-            store.leaveGroup(id, "page-main", "fixture-boost")
+            store.leaveGroup(id, "page-main", "fixture-coolant")
         }
         assertUndoable(
             "group thresholds",

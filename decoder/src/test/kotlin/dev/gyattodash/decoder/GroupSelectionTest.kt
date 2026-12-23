@@ -9,6 +9,7 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
@@ -237,6 +238,55 @@ class GroupSelectionTest {
     }
 
     @Test
+    fun `groupSelected joining a no-fade group clears a pre-existing placement fade`() {
+        val store = thawed()
+        configureCompatibleGauges(store)
+        // Seed a pre-existing fade override on boost in the committed dash
+        // before opening the session (the session snapshots the dash).
+        val dashFile = store.dashFile(id)
+        val committed = Json.parseToJsonElement(dashFile.readText()).jsonObject
+        val seededPages = (committed["pages"] as JsonArray).map { element ->
+            val pageObj = element.jsonObject
+            if (pageObj["id"]?.jsonPrimitive?.content != page) return@map element
+            val items = (pageObj["items"] as JsonArray).map { itemElement ->
+                val item = itemElement.jsonObject
+                if (item["gauge_ref"]?.jsonPrimitive?.content != boost) return@map itemElement
+                val motion = JsonObject(
+                    mapOf(
+                        "preset" to JsonPrimitive("smooth"),
+                        "elements" to JsonObject(
+                            mapOf("zone" to JsonObject(mapOf("fade_ms" to JsonPrimitive(250.0)))),
+                        ),
+                    ),
+                )
+                JsonObject(item + ("motion_overrides" to motion))
+            }
+            JsonObject(pageObj + ("items" to JsonArray(items)))
+        }
+        dashFile.writeText(JsonObject(committed + ("pages" to JsonArray(seededPages))).toString())
+        store.openSession(id)
+        assertTrue(
+            store.createGroup(
+                id, page, tach, "Alarm", "rpm",
+                Thresholds.Values(warn = 6000.0), emptyMap(), null,
+                fallbacks = listOf("RPMValue"),
+            ) is GroupEdits.Outcome.Written,
+        )
+        assertEquals(250.0, fadeOf(store, boost))
+
+        val outcome = store.groupSelected(id, page, listOf(tach, boost), tach)
+        assertTrue(outcome is DocumentStore.GroupSelectedOutcome.Grouped, "got $outcome")
+        outcome as DocumentStore.GroupSelectedOutcome.Grouped
+        assertEquals("alarm", outcome.groupId)
+        assertNull(fadeOf(store, boost), "joining a no-fade group clears the stale fade")
+        assertNull(fadeOf(store, tach))
+        assertEquals(
+            "smooth",
+            item(store, boost)["motion_overrides"]!!.jsonObject["preset"]!!.jsonPrimitive.content,
+        )
+    }
+
+    @Test
     fun `groupSelected moves members from prior groups and prunes the emptied group`() {
         val store = thawed()
         configureCompatibleGauges(store)
@@ -313,6 +363,10 @@ class GroupSelectionTest {
             ) is GroupEdits.Outcome.Written,
         )
         assertTrue(store.joinGroup(id, page, boost, "alarm") is GroupEdits.Outcome.Written)
+        assertTrue(
+            store.setMemberStateColour(id, page, tach, "low_crit", "#abc") is GroupEdits.Outcome.Written,
+        )
+        assertNotNull(fadeOf(store, tach))
         val before = dash(store)
 
         val state = store.ungroupSelected(id, page, listOf(tach, boost))
@@ -320,8 +374,66 @@ class GroupSelectionTest {
         assertNull(dash(store)["groups"])
         assertNull(item(store, tach)["group"])
         assertNull(item(store, boost)["group"])
+        assertNull(fadeOf(store, tach), "the group fade clears when a placement is ungrouped")
+        assertNull(fadeOf(store, boost), "the group fade clears when a placement is ungrouped")
+        assertNull(item(store, tach)["state_style"], "member state colours clear when ungrouped")
         assertNull(store.ungroupSelected(id, page, listOf(tach, boost)), "second ungroup is a no-op")
         assertTrue(store.undoSession(id) != null)
+        assertEquals(before, dash(store))
+    }
+
+    @Test
+    fun `ungroupSelected leaves a non-grouped placement's own overrides alone`() {
+        val store = thawed()
+        val dashFile = store.dashFile(id)
+        val committed = Json.parseToJsonElement(dashFile.readText()).jsonObject
+        val seededPages = (committed["pages"] as JsonArray).map { element ->
+            val pageObj = element.jsonObject
+            if (pageObj["id"]?.jsonPrimitive?.content != page) return@map element
+            val items = (pageObj["items"] as JsonArray).map { itemElement ->
+                val item = itemElement.jsonObject
+                if (item["gauge_ref"]?.jsonPrimitive?.content != tach) return@map itemElement
+                JsonObject(
+                    item + mapOf<String, JsonElement>(
+                        "state_style" to JsonObject(
+                            mapOf(
+                                "low_crit" to JsonObject(
+                                    mapOf(
+                                        "style" to JsonObject(
+                                            mapOf(
+                                                "palette" to JsonObject(
+                                                    mapOf("low_crit" to JsonPrimitive("#abc")),
+                                                ),
+                                            ),
+                                        ),
+                                    ),
+                                ),
+                            ),
+                        ),
+                        "motion_overrides" to JsonObject(
+                            mapOf(
+                                "elements" to JsonObject(
+                                    mapOf(
+                                        "zone" to JsonObject(
+                                            mapOf("fade_ms" to JsonPrimitive(250.0)),
+                                        ),
+                                    ),
+                                ),
+                            ),
+                        ),
+                    ),
+                )
+            }
+            JsonObject(pageObj + ("items" to JsonArray(items)))
+        }
+        dashFile.writeText(JsonObject(committed + ("pages" to JsonArray(seededPages))).toString())
+        store.openSession(id)
+        val before = dash(store)
+
+        assertNull(
+            store.ungroupSelected(id, page, listOf(tach)),
+            "ungrouping a placement that is not in a group is a no-op",
+        )
         assertEquals(before, dash(store))
     }
 
@@ -329,6 +441,16 @@ class GroupSelectionTest {
     fun `ungroupSelected handles members in different groups and keeps non-selected members`() {
         val store = thawed()
         configureCompatibleGauges(store)
+        // Make trim compatible with the alarm-a group's rpm channel before
+        // opening the session (the session snapshots the gauge documents).
+        editGaugeFile(store, trim) { gauge ->
+            val data = JsonObject(
+                gauge["data"]!!.jsonObject + mapOf<String, JsonElement>(
+                    "channel" to JsonPrimitive("rpm"),
+                ),
+            )
+            JsonObject(gauge + ("data" to data))
+        }
         store.openSession(id)
         assertTrue(
             store.createGroup(

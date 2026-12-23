@@ -25,7 +25,10 @@ import kotlinx.serialization.json.doubleOrNull
  * slugs it into a unique id, and shows that id. The group also has no fade
  * slot — the zone fade is per-member motion (`motion_overrides.elements.zone.fade_ms`)
  * — so "the group's fade" is written to every member's instance motion in the
- * same atomic dash write.
+ * same atomic dash write. The member-only look (`state_style`) and the shared
+ * fade are cleared when a placement leaves or is ungrouped; joining adopts the
+ * target group's fade, clearing any pre-existing member fade when that group
+ * has none.
  */
 object GroupEdits {
 
@@ -86,7 +89,7 @@ object GroupEdits {
         val dangling: String?,
         /** Every group in the dashboard, for the join list. */
         val groups: List<Facts>,
-        /** The placement's own per-state colours (`state_style`), by token. */
+        /** The placement's member-only per-state colours (`state_style`), by token; empty when not a member. */
         val stateColours: Map<String, String>,
     )
 
@@ -117,11 +120,16 @@ object GroupEdits {
                     group.members.any { it.pageId == pageId && it.gaugeRef == gaugeRef }
             }
         }
+        // The placement's own member-style colours are member-only: a stale
+        // `state_style` left on a standalone placement must not leak into the
+        // standalone State colours view or the live preview. The member's
+        // effective fade is its own placement override, not a sibling's.
+        val memberGroup = agreed?.copy(fadeMs = instance?.let(::instanceFadeMs))
         return Section(
-            group = agreed,
+            group = memberGroup,
             dangling = field?.takeIf { agreed == null },
             groups = groups,
-            stateColours = instance?.let(::stateColours) ?: emptyMap(),
+            stateColours = if (agreed == null) emptyMap() else instance?.let(::stateColours) ?: emptyMap(),
         )
     }
 
@@ -170,28 +178,39 @@ object GroupEdits {
         return Outcome.Written(next)
     }
 
-    /** Joins [groupId], leaving any previous group; its last member's group is pruned. */
+    /**
+     * Joins [groupId], leaving any previous group; its last member's group is
+     * pruned. The placement's effective channel must be compatible with the
+     * group's channel (case/fallback aware), and the newcomer adopts the
+     * group's fade — clearing any pre-existing placement fade when the group
+     * has none.
+     */
     fun join(
         dash: JsonObject,
         pageId: String,
         gaugeRef: String,
         groupId: String,
+        gauge: JsonObject,
     ): Outcome {
         val target = groupsOf(dash).firstOrNull { it.text("id") == groupId }
             ?: return Outcome.Refused("That group is no longer in this dashboard.")
+        val instance = instance(dash, pageId, gaugeRef)
+            ?: return Outcome.Refused("This gauge is not placed on that page any more.")
+        channelJoinProblem(gaugeChannel(gauge, instance), groupChannel(target))?.let {
+            return Outcome.Refused(it)
+        }
         val next = withMembership(dash, pageId, gaugeRef, groupId)
             ?: return Outcome.Refused("This gauge is not placed on that page any more.")
-        // The group's fade is authored on its members; a newcomer adopts it.
+        // The group's fade is authored on its members; a newcomer adopts it, and
+        // a group with no fade clears any stale placement fade.
         val fade = fadeOf(dash, facts(dash, target))
-        return Outcome.Written(
-            if (fade == null) next
-            else withInstanceFade(next, pageId, gaugeRef, fade),
-        )
+        return Outcome.Written(withInstanceFade(next, pageId, gaugeRef, fade))
     }
 
     /**
      * Leaves this placement's group. The member ref and the instance hint are
-     * both removed; a group whose last member left is deleted, not left empty.
+     * both removed; the member-only state style and the shared fade override
+     * are cleared, and a group whose last member left is deleted, not left empty.
      */
     fun leave(dash: JsonObject, pageId: String, gaugeRef: String): Outcome {
         if (instance(dash, pageId, gaugeRef) == null) {
@@ -204,7 +223,10 @@ object GroupEdits {
         if (!claimed && !hinted) return Outcome.Refused("This gauge is not in a group.")
         val next = withMembership(dash, pageId, gaugeRef, null)
             ?: return Outcome.Refused("This gauge is not placed on that page any more.")
-        return Outcome.Written(next)
+        val (cleared, _) = mapInstance(next, pageId, gaugeRef) { item ->
+            clearMemberOverrides(item)
+        }
+        return Outcome.Written(cleared)
     }
 
     /**
@@ -447,9 +469,7 @@ object GroupEdits {
                 }
                 val fade = groupsOf(next).firstOrNull { it.text("id") == groupId }
                     ?.let { group -> facts(next, group).fadeMs }
-                if (fade != null) {
-                    for (ref in ordered) next = withInstanceFade(next, pageId, ref, fade)
-                }
+                for (ref in ordered) next = withInstanceFade(next, pageId, ref, fade)
                 return SelectionOutcome.Written(next, groupId)
             }
         }
@@ -528,6 +548,11 @@ object GroupEdits {
     ): JsonObject {
         val removed = refs.toSet()
         if (removed.isEmpty()) return dash
+        val grouped = groupsOf(dash).asSequence()
+            .flatMap { membersOf(it).asSequence() }
+            .filter { it.pageId == pageId && it.gaugeRef in removed }
+            .map { it.gaugeRef }
+            .toMutableSet()
         var groupsChanged = false
         val keptGroups = ArrayList<JsonObject>()
         for (group in groupsOf(dash)) {
@@ -543,7 +568,7 @@ object GroupEdits {
         var next = if (groupsChanged) withGroups(dash, keptGroups) else dash
         val pages = next["pages"] as? JsonArray
         if (pages != null) {
-            var hintsChanged = false
+            var placementsChanged = false
             val nextPages = pages.map { element ->
                 val page = element as? JsonObject ?: return@map element
                 if (page.text("id") != pageId) return@map page
@@ -551,24 +576,68 @@ object GroupEdits {
                 var pageChanged = false
                 val nextItems = items.map { itemElement ->
                     val item = itemElement as? JsonObject ?: return@map itemElement
-                    if (item.text("gauge_ref") in removed && item["group"] != null) {
-                        pageChanged = true
-                        hintsChanged = true
-                        JsonObject(item - "group")
+                    val ref = item.text("gauge_ref")
+                    if (ref != null && ref in removed) {
+                        val hinted = item["group"] != null
+                        if (hinted) grouped += ref
+                        val cleared = if (ref in grouped) clearMemberOverrides(item) else item
+                        if (cleared != item) {
+                            pageChanged = true
+                            placementsChanged = true
+                        }
+                        cleared
                     } else {
                         item
                     }
                 }
                 if (pageChanged) JsonObject(page + ("items" to JsonArray(nextItems))) else page
             }
-            if (hintsChanged) next = JsonObject(next + ("pages" to JsonArray(nextPages)))
+            if (placementsChanged) next = JsonObject(next + ("pages" to JsonArray(nextPages)))
         }
         return next
+    }
+
+    /**
+     * Drops a placement's group-member-only overrides: the `group` hint, the
+     * placement `state_style` look, and the shared zone fade override (leaving
+     * any other motion_overrides such as a preset intact). Returns [item]
+     * unchanged by reference/equality when it carries none of them.
+     */
+    private fun clearMemberOverrides(item: JsonObject): JsonObject {
+        var next = item
+        if (next.containsKey("state_style")) next = JsonObject(next - "state_style")
+        if (next.containsKey("group")) next = JsonObject(next - "group")
+        val motion = (next["motion_overrides"] as? JsonObject) ?: return next
+        val elements = (motion["elements"] as? JsonObject) ?: return next
+        val zone = (elements["zone"] as? JsonObject) ?: return next
+        if (!zone.containsKey("fade_ms")) return next
+        val nextZone = JsonObject(zone - "fade_ms")
+        val nextElements = if (nextZone.isEmpty()) JsonObject(elements - "zone")
+        else JsonObject(elements + ("zone" to nextZone))
+        val nextMotion = if (nextElements.isEmpty()) JsonObject(motion - "elements")
+        else JsonObject(motion + ("elements" to nextElements))
+        return if (nextMotion.isEmpty()) JsonObject(next - "motion_overrides")
+        else JsonObject(next + ("motion_overrides" to nextMotion))
     }
 
     // -- shared rules -----------------------------------------------------------
 
     private data class ChannelRef(val channel: String?, val fallbacks: List<String>)
+
+    private fun channelJoinProblem(gauge: ChannelRef, group: ChannelRef): String? {
+        if (normalizeChannel(group.channel) == null) {
+            return "This group has no channel binding."
+        }
+        if (normalizeChannel(gauge.channel) == null) {
+            return "This gauge has no channel to join the group with."
+        }
+        if (channelCompatible(gauge.channel, gauge.fallbacks, group.channel, group.fallbacks)) {
+            return null
+        }
+        val gaugeName = gauge.channel?.trim().orEmpty()
+        val groupName = group.channel?.trim().orEmpty()
+        return "This gauge's channel \"$gaugeName\" does not match the group's channel \"$groupName\"."
+    }
 
     private fun normalizeChannel(value: String?): String? =
         value?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
@@ -674,12 +743,16 @@ object GroupEdits {
 
     private fun fadeOf(dash: JsonObject, group: Facts): Double? {
         val first = group.members.firstOrNull() ?: return null
-        val instance = instance(dash, first.pageId, first.gaugeRef) ?: return null
-        return (instance["motion_overrides"] as? JsonObject)
+        return instanceFadeMs(instance(dash, first.pageId, first.gaugeRef))
+    }
+
+    /** The placement's `motion_overrides.elements.zone.fade_ms`, if authored. */
+    private fun instanceFadeMs(instance: JsonObject?): Double? =
+        instance
+            ?.let { it["motion_overrides"] as? JsonObject }
             ?.let { it["elements"] as? JsonObject }
             ?.let { it["zone"] as? JsonObject }
             ?.let { (it["fade_ms"] as? JsonPrimitive)?.doubleOrNull }
-    }
 
     private fun stateColours(instance: JsonObject): Map<String, String> {
         val states = instance["state_style"] as? JsonObject ?: return emptyMap()
