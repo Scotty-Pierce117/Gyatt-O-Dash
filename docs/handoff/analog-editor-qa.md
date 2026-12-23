@@ -1,7 +1,7 @@
 # Handoff — analog gauge editor Basic/Advanced QA
 
-> **Status (2026-12-23): IN PROGRESS — 9 of 13 element agents complete, all PASS
-> functionally, with several bugs filed below; 4 elements remain.**
+> **Status (2026-12-23): IN PROGRESS — 10 of 13 element agents complete, all PASS
+> functionally, with several bugs filed below; 3 elements remain.**
 > Paused deliberately for a machine switch. Branch
 > `feature/analog-customization` at 0.23.3 (versionCode 83, tested commit
 > `9fc7fdc`; this handoff + QA tooling are committed on top and pushed). No
@@ -48,7 +48,7 @@ can touch. **Do not re-run completed elements unless verifying a bug fix.**
 | 8 | Scale & ticks | Advanced only | **PENDING** |
 | 9 | Labels & text | Advanced only | **PASS** (bugs B8, B10, B11; Reset radii/asset preservation FAIL) |
 | 10 | Zones & markers (+ Reset telltales) | Advanced only | **PASS** (bugs B8, B9) |
-| 11 | Needle & indicator | Advanced only | **PENDING** |
+| 11 | Needle & indicator | Advanced only | **PASS** (bugs B8, B9, B12–B14; Segments gap FAIL) |
 | 12 | Palette actions (`Save to palette` / `Reset this placement to the Baseline`) | Basic + Advanced | **PENDING** |
 | 13 | Basic/Advanced mode shell & gating (toggle, overflow, visibility matrix, Basic empty state, curated gate, Edit-with-AI pending pause if relevant) | Both | **PENDING** |
 
@@ -244,6 +244,40 @@ can touch. **Do not re-run completed elements unless verifying a bug fix.**
     colour` a11y descs (B8 family), B8 rejected-text linger + slow-clear extra
     action. Max 16 markers / input-source switching not live-exercised (no
     `data.inputs` in any seeded gauge; pinned by tests).
+11. **Needle & indicator** — Hidden in Basic (no chip/title/controls/needle-hub-glow
+    palette rows). Advanced caption `Needle, hub, palette colours and indicator
+    mechanism.` Needle: shape chips wrote/removed `style.needle.shape`
+    (sword/blade/image/Default); length 0.7 (invalid 0 refused `style.needle.length
+    must be within 0.05..1.4.`), width 0.05, taper 0.3 (1.5 refused 0..1), real
+    PNG pick wrote `style.needle.image` + `assets.images` (Replace pruned old
+    asset; Remove cleared `.image` + pruned asset; pick did **not** seed shape
+    `image` → **B14**), shadow On/Off/Default, glow 0.6 (1.5 refused), hub_radius
+    0.08 (0.5 refused; blank removed), hub_finish gradient/metallic/Default.
+    Tail subgroup showed baseline length 0.06/width 0.015/taper 0.8; length 0.2
+    (blank `Tail length is required.`, 2.0 refused 0..1.4), width 0 refused,
+    0.02 wrote, taper 0.4, Remove cleared `style.needle.tail`, `Add tail` seeded
+    `{length:0.15}` only. Palette dialog invalid `zzz`/`zzzi` refused with desktop
+    colour message; `style.palette.needle` `#00ff88`, `hub` Reset to default
+    removed, `glow` `#22c55e` via swatch. Indicator type chips Arc fill/Orbit/
+    Needle/Segments/Default wrote/removed `style.indicator.type` preserving
+    existing config blocks. Arc fill width 0.12 (0.6 refused), inset 0.04, caps
+    round/butt/Default, colour dialog invalid `green` refused + `#ff8800` wrote.
+    Orbit radius 0.8 (1.6 refused), shape dot/triangle/Default, size 0.05 (0.6
+    refused, **0 accepted → B9**), colour swatch `#14b8a6`. Segments count 24
+    (0 refused 1..360), symmetric On/Off/Default, start_deg 90 (400 refused
+    0..360), **gap 15 refused `segments.gap must be within 0..1.` despite `0 to
+    360` hint → B12 FAIL**, 0.2 accepted, width 0.05 (**0 accepted → B9**), ring
+    radius 0.9, lit `#ff0000`, unlit `#334155`. Auto-expanded matching subgroup
+    on fresh composition, not on mid-session type select (B8). `Reset section`
+    cleared `style.needle`, `style.indicator`, palette needle/hub/glow in one
+    action preserving all siblings/data/motion/assets.fonts, **but orphaned the
+    needle image asset → B13**. Undo restored exact pre-reset state incl image;
+    Redo re-applied reset. Mode round-trip wrote nothing; preview controls/crash
+    checks clean (0 app FATAL EXCEPTION, no chromium:E). Copy/hints omit bounds
+    (Needle/Tail/Hub radius/Arc fill width/Orbit/Segment ring; Tail width says
+    Greater than 0 but validator 0.002..0.3) and duplicate a11y colour descs
+    (B8). Emulator-5560 qemu exited once mid-run; agent relaunched same AVD/port
+    and draft serial recovered with no clear (environmental, not app bug).
 
 ## Bugs and observations (for follow-up; no fixes applied yet)
 
@@ -313,15 +347,42 @@ Functional/contract bugs worth fixing:
   Same class as B4; `resetLabelsAndText` (`AnalogEdits.kt:1526-1530`) never calls
   the `Backgrounds.withoutImageAsset` prune path used by `withBrandingImage`
   (`AnalogEdits.kt:1499-1500,1866-1883`).
-- **B9 — Marker `Width` and telltale `Size`/`Width` validators accept `0.0`
-  despite "Greater than 0" copy (same class as B5).** Repro: Zones & markers →
-  Markers → `Add marker` → Width `0` commits `style.markers[0].width:0.0`;
-  Peak & min telltales → `Add peak style` → Size `0` commits
-  `style.telltales.peak.size:0.0`. Expected refuse 0 (copy says `Greater than
-  0; blank default`) or fix copy. Likely `AnalogEdits.kt:1620` (`markerProblem`
-  width range `0.0..0.5`), `:1666`/`:1668` (`telltaleProblem` size `0.0..1.0`,
-  width `0.0..0.5`); hints `AnalogMarkersControls.kt:208`,
-  `AnalogTelltalesControls.kt:111,130`.
+- **B9 — Marker `Width`, telltale `Size`/`Width`, Orbit `Size` and Segment
+  `Width` validators accept `0.0` despite "Greater than 0" copy (same class as
+  B5).** Repro: Zones & markers → Markers → `Add marker` → Width `0` commits
+  `style.markers[0].width:0.0`; Peak & min telltales → `Add peak style` → Size
+  `0` commits `style.telltales.peak.size:0.0`; Needle & indicator → Orbit size
+  `0` commits `style.indicator.orbit.size:0.0`, Segments width `0` commits
+  `style.indicator.segments.width:0.0`. Expected refuse 0 (copy says `Greater
+  than 0; blank default`) or fix copy. Likely `AnalogEdits.kt:1620`
+  (`markerProblem` width range `0.0..0.5`), `:1666`/`:1668` (`telltaleProblem`
+  size `0.0..1.0`, width `0.0..0.5`), `:1796` (orbit size 0..0.5), `:1807`
+  (segments width 0..0.5); hints `AnalogMarkersControls.kt:208`,
+  `AnalogTelltalesControls.kt:111,130`, `AnalogIndicatorControls.kt:106,181`.
+- **B12 — Indicator `Segments` gap validator contradicts UI/spec (0..1 vs
+  0..360).** Repro: Advanced → Needle & indicator → Segments → Segment gap `15`.
+  Expected accepted per `0 to 360; blank default` hint and handoff scope; actual
+  draft unchanged, footer `style.indicator.segments.gap must be within 0..1.`
+  `AnalogEdits.kt:1805` `rangeProblem(segments.gap, ..., 0.0, 1.0)` vs
+  `AnalogIndicatorControls.kt:154-156`; JVM test `AnalogSectionsModelTest.kt:546`
+  pins `gap=1.5` refusal — resolve intended unit (degrees vs fraction) and update
+  validator/UI/test together.
+- **B13 — Needle & indicator `Reset section` leaks the picked needle image
+  asset.** Repro: pick image (`style.needle.image=bg-…` + `assets.images` entry)
+  → `Reset section`: `style.needle`/`style.indicator`/palette tokens removed but
+  `assets.images` keeps the now-unreferenced asset. `AnalogEdits.kt:1816-1819`
+  (`resetNeedleAndIndicator`) never calls the prune path; pinned by
+  `AnalogEditsTest.kt:1961` (`"an unreferenced asset is left for the asset tools,
+  not silently deleted here"`). Ownership decision needed with B4/B11, then
+  update test.
+- **B14 — Needle image pick does not seed `style.needle.shape="image"`.**
+  Repro: Needle shape absent → `Choose…` → pick PNG: draft gets
+  `style.needle.image` + asset but no `shape:"image"`, so preview keeps prior
+  shape until Image chip tapped manually. Handoff expected seed shape; existing
+  test `AnalogEditsTest.kt:1835-1838` starts with shape pre-set.
+  `AnalogGaugeEditorModel.kt:420-423` (`needleImage`) → `withNeedleImage`/
+  `withImageSlot` (`AnalogEdits.kt:1711-1712,1866-1882`) writes only `image`.
+  Decide/fix seed behavior + test.
 - **B8 — smaller UX/copy/accessibility findings:**
   - Scale support text `Default 1; non-zero` but `value_scale = 0` is valid
     and pinned (`AnalogBehaviorSections.kt:44`).
@@ -338,9 +399,23 @@ Functional/contract bugs worth fixing:
   - Duplicate "colour colour" accessibility descriptions (`About Inner ring
     colour colour`, `About Ring colour colour`, `About Stale label colour
     colour`, `About Trim colour colour`, `About Label colour colour`,
-    `About Marker colour colour`, `About Peak/Min colour colour`) from
-    `AnalogEditorControls.kt:531-534` appending `colour` to labels already ending
-    in `colour`.
+    `About Marker colour colour`, `About Peak/Min colour colour`,
+    `About Arc fill colour colour`, `About Orbit colour colour`,
+    `About Lit segment colour colour`, `About Unlit segment colour colour`)
+    from `AnalogEditorControls.kt:531-534` appending `colour` to labels already
+    ending in `colour`.
+  - Indicator type selection mid-session does not auto-expand the matching
+    `Arc fill`/`Orbit`/`Segments` subgroup (only fresh composition does):
+    `CollapsibleSubGroup` `rememberSaveable(title) { mutableStateOf(initialExpanded) }`
+    (`AnalogEditorControls.kt:442`) + `initialExpanded` in
+    `AnalogIndicatorControls.kt:27,83,139` ignores later type changes.
+  - Needle/indicator hint bounds incomplete: Needle length/width say only
+    `Share of face radius; blank default` (validators 0.05..1.4 / 0.002..0.3);
+    Tail length `0 or greater` (validator 0..1.4); Tail width says `Greater than
+    0` but validator 0.002..0.3 (`AnalogEdits.kt:1731`,
+    `AnalogNeedleIndicatorSection.kt:167`); Hub radius `0 or greater` (validator
+    0..0.3); Arc fill width (0..0.5); Orbit radius and Segment ring radius
+    (0..1.5).
   - Labels & text copy mismatches: `Plate radius` hint says `0 to 1; blank
     default` while validator enforces 0..0.5 (`AnalogTextControls.kt:155` vs
     `AnalogEdits.kt:1475`); `Branding width` hint omits max 1 (refused
