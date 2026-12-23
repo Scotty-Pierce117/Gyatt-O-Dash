@@ -700,6 +700,47 @@
    */
 
   /**
+   * Whether [item] is an agreed member of a dash-level group: its `group`
+   * hint names a `dash.groups` entry whose `members` list contains this
+   * placement (`page_id` + `gauge_ref`). The decoder and editor use the same
+   * agreement rule (`GroupEdits.agreedGroup`); a dangling hint or an
+   * unclaimed membership entry is not a member.
+   */
+  function agreedGroupMember(groups, pageId, item) {
+    var hint = item && item.group;
+    if (typeof hint !== 'string' || !hint || !Array.isArray(groups)) return false;
+    for (var i = 0; i < groups.length; i += 1) {
+      var group = groups[i];
+      if (!group || group.id !== hint || !Array.isArray(group.members)) continue;
+      for (var j = 0; j < group.members.length; j += 1) {
+        var member = group.members[j];
+        if (member && member.page_id === pageId && member.gauge_ref === item.gauge_ref) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  /**
+   * The instance handed to `GaugeHost`. `state_style` is a group-member-only
+   * layer: the vendored engine applies `instance.state_style` in the
+   * constructor regardless of membership, so a standalone placement carrying
+   * a leftover `state_style` from a group it left would paint stale colours
+   * on the live dashboard while the editor shows the gauge's base palette.
+   * Drop that layer for non-members without mutating the document.
+   */
+  function instanceForHost(item, groups, pageId) {
+    if (!item || !Object.prototype.hasOwnProperty.call(item, 'state_style')) return item;
+    if (agreedGroupMember(groups, pageId, item)) return item;
+    var trimmed = {};
+    Object.keys(item).forEach(function (key) {
+      if (key !== 'state_style') trimmed[key] = item[key];
+    });
+    return trimmed;
+  }
+
+  /**
    * Per-instance binding facts, so a document diff knows what must rebuild.
    *
    * `state_style` and the group membership are host-construction inputs as
@@ -1277,7 +1318,7 @@
             canvas: canvas,
             gauge: gauge,
             dashboardDefaults: dash.defaults || null,
-            instance: item,
+            instance: instanceForHost(item, dash.groups, page.id),
             // Dash-level groups own one channel binding and the threshold set
             // for their members; the page id is half of the membership key
             // (the same gauge placed on two pages is two members).

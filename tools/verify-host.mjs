@@ -2215,6 +2215,196 @@ async function verifyStoreAuthoredGroup() {
   return { member: STORE_MEMBER, states: Object.keys(seen), fadeMs: STORE_FADE };
 }
 
+// --- standalone leftover state_style (B2 residual) --------------------------
+
+/**
+ * `state_style` is the group member's own look layer. The vendored engine
+ * applies `instance.state_style` in the constructor unconditionally, so host.js
+ * must drop it from a standalone placement (one that is not an agreed group
+ * member: its `group` hint names a `dash.groups` entry whose `members` list
+ * includes this page + gauge). A leftover `state_style` on a placement that
+ * left a group must never paint the live dashboard, while a real member's
+ * overrides still apply; membership changes ride `setDash` and rebuild hosts.
+ */
+async function verifyStandaloneStateStyle(bundle) {
+  const fixture = JSON.parse(JSON.stringify(bundle));
+  const page = fixture.dash?.pages?.[0];
+  const item = page?.items?.find((entry) => entry.gauge_ref === GROUP_MEMBER);
+  const gauge = (fixture.gauges ?? []).find((entry) => entry.id === GROUP_MEMBER);
+  if (!page || !item || !gauge) {
+    throw new Error(`fixture has no placed ${GROUP_MEMBER} for the state_style pin`);
+  }
+
+  // Standalone base palette + thresholds, and a stale member look on the
+  // placement left over from a group it no longer belongs to.
+  const baseWarn = '#111111';
+  gauge.style = {
+    ...(gauge.style ?? {}),
+    palette: { ...(gauge.style?.palette ?? {}), warn: baseWarn },
+  };
+  gauge.data.warn = 50;
+  const staleStyle = {
+    warn: { style: { palette: { warn: '#ff00ff' } } },
+    crit: { style: { palette: { crit: '#00ffff' } } },
+  };
+  item.state_style = JSON.parse(JSON.stringify(staleStyle));
+
+  const groupId = 'coolant-state';
+  const group = {
+    id: groupId,
+    channel: GROUP_CHANNEL,
+    range: { min: -20, max: 120 },
+    low_crit: 0,
+    low_warn: 20,
+    warn: 50,
+    crit: 110,
+    members: [{ page_id: page.id, gauge_ref: GROUP_MEMBER }],
+  };
+
+  const realHostFor = (options, value) => {
+    const host = new GaugeCore.GaugeHost({
+      canvas: makeCanvas(),
+      gauge: options.gauge,
+      dashboardDefaults: options.dashboardDefaults,
+      instance: options.instance,
+      groups: options.groups,
+      pageId: options.pageId,
+      valueProvider: null,
+      inputValueProvider: null,
+      channelSource: { getValue: (name) => (name === GROUP_CHANNEL ? value : undefined) },
+      createSandboxRunner,
+      createStaticCanvas: (w, h) => {
+        const c = makeCanvas();
+        c.width = w;
+        c.height = h;
+        return c;
+      },
+    });
+    host.resize(240, 120, 1);
+    host.render(1000);
+    return host;
+  };
+  const noStateStyle = (nullable, label) => {
+    if (nullable && Object.prototype.hasOwnProperty.call(nullable, 'state_style')) {
+      throw new Error(`${label}: host.js passed state_style to GaugeHost`);
+    }
+  };
+  const expectPalette = (options, expectedWarn, label) => {
+    const real = realHostFor(options, 60);
+    try {
+      if (real.zoneLevel !== 'warn') {
+        throw new Error(`${label}: zone was ${real.zoneLevel}, expected warn`);
+      }
+      if (real.resolvedStyle.palette.warn !== expectedWarn) {
+        throw new Error(
+          `${label}: warn palette was ${real.resolvedStyle.palette.warn}, expected ${expectedWarn}`,
+        );
+      }
+    } finally {
+      real.dispose?.();
+    }
+  };
+
+  // 1. Standalone with a leftover state_style: stripped from the engine
+  // instance (document untouched) and the engine paints the base palette.
+  const harness = await loadHost(fixture);
+  const standalone = hostFor(harness.hosts, GROUP_MEMBER).options;
+  noStateStyle(standalone.instance, 'standalone leftover');
+  if (JSON.stringify(item.state_style) !== JSON.stringify(staleStyle)) {
+    throw new Error('host.js mutated the document item state_style');
+  }
+  expectPalette(standalone, baseWarn, 'standalone leftover');
+
+  // 2. A dangling group hint (no matching dash.groups entry) is still not a
+  // member: the hint change rebuilds, and state_style stays stripped.
+  const dangling = JSON.parse(JSON.stringify(fixture));
+  dangling.dash.pages[0].items.find((entry) => entry.gauge_ref === GROUP_MEMBER).group = groupId;
+  let before = harness.hosts.length;
+  harness.host.setDash(JSON.stringify(dangling.dash));
+  if (harness.hosts.length <= before) {
+    throw new Error('a placement group hint change did not rebuild the GaugeHost');
+  }
+  const danglingOptions = hostFor(harness.hosts, GROUP_MEMBER).options;
+  noStateStyle(danglingOptions.instance, 'dangling group hint');
+  expectPalette(danglingOptions, baseWarn, 'dangling group hint');
+
+  // 3. Add the group membership (dash.groups only changes; the hint already
+  // matches): the rebuild preserves and applies the legitimate member look.
+  const grouped = JSON.parse(JSON.stringify(dangling));
+  grouped.dash.groups = [JSON.parse(JSON.stringify(group))];
+  before = harness.hosts.length;
+  harness.host.setDash(JSON.stringify(grouped.dash));
+  if (harness.hosts.length <= before) {
+    throw new Error('a dash.groups membership change did not rebuild the GaugeHost');
+  }
+  const memberOptions = hostFor(harness.hosts, GROUP_MEMBER).options;
+  if (JSON.stringify(memberOptions.instance?.state_style) !== JSON.stringify(staleStyle)) {
+    throw new Error('host.js dropped an agreed group member state_style');
+  }
+  expectPalette(memberOptions, '#ff00ff', 'agreed group member');
+
+  // 4. Membership list still names the placement but its group hint is gone:
+  // the two halves disagree, so it is not an agreed member; hint change
+  // rebuilds and the stale look is stripped again.
+  const hintless = JSON.parse(JSON.stringify(grouped));
+  delete hintless.dash.pages[0].items.find((entry) => entry.gauge_ref === GROUP_MEMBER).group;
+  before = harness.hosts.length;
+  harness.host.setDash(JSON.stringify(hintless.dash));
+  if (harness.hosts.length <= before) {
+    throw new Error('removing a member group hint did not rebuild the GaugeHost');
+  }
+  const hintlessOptions = hostFor(harness.hosts, GROUP_MEMBER).options;
+  noStateStyle(hintlessOptions.instance, 'unagreed member without hint');
+  expectPalette(hintlessOptions, baseWarn, 'unagreed member without hint');
+
+  // 5. Restore agreement: the member look applies again.
+  before = harness.hosts.length;
+  harness.host.setDash(JSON.stringify(grouped.dash));
+  if (harness.hosts.length <= before) {
+    throw new Error('restoring a member group hint did not rebuild the GaugeHost');
+  }
+  const restoredOptions = hostFor(harness.hosts, GROUP_MEMBER).options;
+  if (JSON.stringify(restoredOptions.instance?.state_style) !== JSON.stringify(staleStyle)) {
+    throw new Error('restored member lost its state_style');
+  }
+  expectPalette(restoredOptions, '#ff00ff', 'restored member');
+
+  // 6. Geometry alone is not a binding fact: a layout push must not rebuild,
+  // and the already-built member host keeps its state_style.
+  const moved = JSON.parse(JSON.stringify(grouped));
+  moved.dash.pages[0].items.find((entry) => entry.gauge_ref === GROUP_MEMBER).layout =
+    { x: 0.12, y: 0.13, w: 0.25, h: 0.26 };
+  before = harness.hosts.length;
+  harness.host.setDash(JSON.stringify(moved.dash));
+  if (harness.hosts.length !== before) {
+    throw new Error('a geometry-only push rebuilt the GaugeHost');
+  }
+  const movedOptions = hostFor(harness.hosts, GROUP_MEMBER).options;
+  if (JSON.stringify(movedOptions.instance?.state_style) !== JSON.stringify(staleStyle)) {
+    throw new Error('a geometry-only push dropped the member state_style');
+  }
+  const movedRect = harness.host.instances().find((entry) => entry.gauge_ref === GROUP_MEMBER);
+  if (movedRect?.layout.x !== 0.12 || movedRect?.layout.y !== 0.13) {
+    throw new Error('a geometry-only push did not update the member placement rect');
+  }
+
+  // 7. Leaving the group (hint and membership gone, state_style left behind):
+  // the rebuild strips the stale look and the engine paints the base palette.
+  const left = JSON.parse(JSON.stringify(grouped));
+  delete left.dash.pages[0].items.find((entry) => entry.gauge_ref === GROUP_MEMBER).group;
+  delete left.dash.groups;
+  before = harness.hosts.length;
+  harness.host.setDash(JSON.stringify(left.dash));
+  if (harness.hosts.length <= before) {
+    throw new Error('leaving a group did not rebuild the GaugeHost');
+  }
+  const leftOptions = hostFor(harness.hosts, GROUP_MEMBER).options;
+  noStateStyle(leftOptions.instance, 'left group leftover');
+  expectPalette(leftOptions, baseWarn, 'left group leftover');
+
+  return { gauge: GROUP_MEMBER, baseWarn, memberWarn: '#ff00ff' };
+}
+
 // --- label & pictogram (issue #64 / #44) ------------------------------------
 
 /**
@@ -4255,6 +4445,7 @@ const modeStability = await verifyModeStability(bundle);
 const gestureZones = await verifyGestureZones(bundle);
 const groups = await verifyGroups();
 const authoredGroup = await verifyStoreAuthoredGroup();
+const standaloneStateStyle = await verifyStandaloneStateStyle(bundle);
 const labelPictogram = await verifyLabelPictogram();
 const analogFacts = await verifyAnalogBindingFacts(bundle);
 const refreshHz = await verifyRefreshHz(bundle);
@@ -4300,6 +4491,9 @@ console.log(`    groups: ${groups.member} five states (${groups.states.join('/')
   `${groups.fadeMs} ms fade, ${groups.nonMember} keeps its own thresholds`);
 console.log(`    authored group: ${authoredGroup.member} sweeps ` +
   `${authoredGroup.states.join('/')} with a ${authoredGroup.fadeMs} ms fade`);
+console.log(`    state_style membership: ${standaloneStateStyle.gauge} standalone leftover ` +
+  `ignored (${standaloneStateStyle.baseWarn}), agreed member applies (${standaloneStateStyle.memberWarn}), ` +
+  `group/membership pushes rebuild`);
 console.log(`    label & pictogram: ${labelPictogram.label} draws "${labelPictogram.text}" in ` +
   `${labelPictogram.font}; ${labelPictogram.pictogram} picks five state arts ` +
   `(fallbacks + group member pinned)`);
