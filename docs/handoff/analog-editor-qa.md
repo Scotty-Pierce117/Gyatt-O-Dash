@@ -1,7 +1,7 @@
 # Handoff — analog gauge editor Basic/Advanced QA
 
-> **Status (2026-12-23): IN PROGRESS — 11 of 13 element agents complete, all PASS
-> functionally, with several bugs filed below; 2 elements remain (12, 13 running).**
+> **Status (2026-12-23): IN PROGRESS — 12 of 13 element agents complete, all PASS
+> functionally, with several bugs filed below; 1 element remains (13 running).**
 > Paused deliberately for a machine switch. Branch
 > `feature/analog-customization` at 0.23.3 (versionCode 83, tested commit
 > `9fc7fdc`; this handoff + QA tooling are committed on top and pushed). No
@@ -49,7 +49,7 @@ can touch. **Do not re-run completed elements unless verifying a bug fix.**
 | 9 | Labels & text | Advanced only | **PASS** (bugs B8, B10, B11; Reset radii/asset preservation FAIL) |
 | 10 | Zones & markers (+ Reset telltales) | Advanced only | **PASS** (bugs B8, B9) |
 | 11 | Needle & indicator | Advanced only | **PASS** (bugs B8, B9, B12–B14; Segments gap FAIL) |
-| 12 | Palette actions (`Save to palette` / `Reset this placement to the Baseline`) | Basic + Advanced | **PENDING** |
+| 12 | Palette actions (`Save to palette` / `Reset this placement to the Baseline`) | Basic + Advanced | **PASS** (bugs B15–B18) |
 | 13 | Basic/Advanced mode shell & gating (toggle, overflow, visibility matrix, Basic empty state, curated gate, Edit-with-AI pending pause if relevant) | Both | **PENDING** |
 
 ### Completed-element evidence summaries
@@ -330,6 +330,49 @@ can touch. **Do not re-run completed elements unless verifying a bug fix.**
     Greater than 0 but validator 0.002..0.3) and duplicate a11y colour descs
     (B8). Emulator-5560 qemu exited once mid-run; agent relaunched same AVD/port
     and draft serial recovered with no clear (environmental, not app bug).
+12. **Palette actions** — Tested Basic + Advanced on RX-8 Tachometer plus factory
+    `AFR Label` / transient editor / forked `AFR Label copy` (label Basic empty
+    state). Basic chip row needs horizontal swipe to expose `Palette`; section
+    heading `Palette`, caption `Saves this tuned gauge to Your gauges.` + info
+    hint `Save to palette` detail `Stores thresholds, art, typography and colours
+    as a palette entry, ready to add to any dashboard.`; buttons `Save to
+    palette` and `Reset this placement to the Baseline`; identical in Advanced.
+    Save dialog prefilled `RX-8 Tachometer` with `Up to 64 characters.`; Cancel
+    wrote nothing (no palette file/draft); blank name refused `Give the gauge a
+    name.`, 70-char refused `Names are limited to 64 characters.` (no write).
+    Uncommitted Basic Binding Max 12000 (`serial 1`) saved as `QA Tach Tuned`
+    created `files/gauges/qa-tach-tuned.json` with range.max 12000 + units/rpm/
+    renderer while committed gauge file stayed 10000 and draft serial unchanged,
+    message `Saved to the palette as "QA Tach Tuned".`; Advanced uncommitted
+    face_deg 300 + range max 13000 saved as `QA Tach Adv` likewise. After one
+    entry for gauge id, Save opens origin choice dialog (`Replace the palette
+    entry "QA Tach Tuned", or save this tuning as a new entry?`): Cancel no
+    change, `Replace` updated same file (`Replaced "QA Tach Tuned" in the
+    palette.`), `Save as new` with same name created `qa-tach-tuned-2.json`;
+    with two entries sharing id, `paletteOriginFor` is null and next Save opens
+    plain name dialog prefilled gauge name. Reset placement on editable RX-8
+    (Basic and Advanced) opened `Reset to Baseline?` with `This placement
+    returns to the Baseline's layout, channel binding and appearance. Other
+    placements keep their edits.`; Cancel no write; Reset restored placement
+    item exactly to baseline and kept gauge-document edits (B17 copy), Undo
+    restored placement override and Redo reapplied reset. Mode round-trip on
+    Palette stayed on Palette with draft unchanged; reopening starts Basic.
+    Read-only factory `AFR Label` showed subtitle `Factory gauge` + banner
+    `First edit saves a copy to Your gauges.`, Basic only empty-state note
+    `No basic settings for this gauge. Look and feel is in Advanced.` with no
+    Palette actions, Advanced only `Label typography` chip (no Palette/Group);
+    transient palette editor subtitle `Copy only — applies when placed.` with
+    empty-state note/no Palette actions; forked `AFR Label copy` Basic empty
+    state showed note + Palette actions, Save opened origin choice. Preview
+    WebView/Pause/Restart/Step stayed functional; 0 app FATAL EXCEPTION / no
+    chromium errors. **Bugs found in adjacent flows:** B15 Reset placement
+    silent no-op on forked/re-referenced placement; B16 first interactive edit
+    on factory placement records two undo actions (fork+edit); B17 Reset dialog
+    copy says appearance though gauge-document edits persist; B18 IME-open Save
+    can jump editor back to previous section. Unverified: pending-AI pause
+    gating, from-scratch no-baseline Reset, whitespace-only name, collision
+    suffix > -2, visual pixel preview diff, non-label transient gauge, palette
+    rename/delete/import (source/tests pinned).
 
 ## Bugs and observations (for follow-up; no fixes applied yet)
 
@@ -425,6 +468,44 @@ Functional/contract bugs worth fixing:
   `AnalogIndicatorControls.kt:154-156`; JVM test `AnalogSectionsModelTest.kt:546`
   pins `gap=1.5` refusal — resolve intended unit (degrees vs fraction) and update
   validator/UI/test together.
+- **B15 — `Reset this placement to the Baseline` is a silent no-op on a forked
+  or re-referenced placement.** Repro: `Add gauge` → factory `AFR Label` →
+  Place; Attributes → Advanced → Tracking 0.1 → Apply typography (forks to
+  `AFR Label copy`, gauge_ref `01MAHRRNXYFFF4PJNZ1M3F3TQN`) → Basic empty state
+  → `Reset this placement to the Baseline` → `Reset`: dialog confirms, editor
+  closes, but no action is recorded (serial/actions unchanged; item/gauge
+  untouched). Expected disable/hide Reset or restore baseline; cause
+  `EditSession.resetInstance` (`EditSession.kt:546-598`, branch ~594-596) looks
+  up baseline item by current `gauge_ref` via `DocumentStore.instanceOf`
+  (`Documents.kt:2954-2969`), baseline has pre-fork factory ref so
+  `baselineItem == null`; `canReset` only checks `hasBaseline`
+  (`DashboardScreen.kt:3195`) and `GaugeEditorSurface.kt:3300-3303` closes
+  editor unconditionally on `onReset`.
+- **B16 — First interactive edit on a factory-placed gauge costs two undo
+  actions (fork + edit).** Repro: fresh factory `AFR Label` placement
+  (actions=8); Advanced → Label typography Tracking 0.1 → Apply typography:
+  serial +2/actions +2, new gauge id + forked palette entry; one Undo reverts
+  tracking but leaves placement forked (`undo` once still forked copy; Redo
+  restores 0.1). Expected first factory edit fork+revision as one action (as
+  `PendingGaugeDraftTest` pins for AI pending). Interactive callbacks call
+  `onEditableGaugeId` (fork recorded via `recordEditAction`,
+  `DashboardScreen.kt:1876-…`) then the edit callback records a second action
+  (e.g. `onApplyLabelTypography` `DashboardScreen.kt:3276-3278`).
+- **B17 — Reset-to-Baseline dialog copy implies gauge appearance resets, but
+  gauge-document edits persist.** Repro: RX-8 Basic Max 13000 + Advanced Face
+  degrees 300 + placement Smooth; Reset restores placement item only; shared
+  gauge-document edits remain in buffer/preview. Dialog says `layout, channel
+  binding and appearance. Other placements keep their edits.`; matches
+  `EditSession.resetInstance` item-only semantics but copy should clarify
+  gauge-level edits are shared/kept.
+- **B18 — Palette Save with IME open can jump editor back to the previous
+  section.** Repro: Basic RX-8 edit Binding range 12000/13000 → navigate
+  Palette → Save to palette → type name with keyboard open → Save: editor
+  returns to Binding (Advanced: Geometry before Palette); saves without IME
+  (prefilled/Replace/choice) stay on Palette; intermittent. Likely
+  `GaugeEditorSurface.kt:498` trailing filler `maxHeight * 0.75f` shrinks with
+  IME, clamping LazyColumn scroll to prior section; anchor active section or
+  make filler independent of IME.
 - **B13 — Needle & indicator `Reset section` leaks the picked needle image
   asset.** Repro: pick image (`style.needle.image=bg-…` + `assets.images` entry)
   → `Reset section`: `style.needle`/`style.indicator`/palette tokens removed but
