@@ -598,8 +598,8 @@ the same reporting format as completed runs.
       `hub`, `glow`) dialog/reset.
     - `Indicator`: type (Default/Needle/Arc fill/Orbit/Segments → `style.indicator.type`);
       expand `Arc fill` (width, inset 0..1, caps, colour), `Orbit` (radius,
-      shape, size >0, colour), `Segments` (count 1..MAX_SEGMENTS, gap 0..360,
-      start angle 0..360, symmetric toggle, width, ring radius, lit/unlit
+      shape, size >0, colour), `Segments` (count 1..MAX_SEGMENTS, gap 0..1
+      fraction, start angle 0..360, symmetric toggle, width, ring radius, lit/unlit
       colour) → exact `style.indicator.arc_fill/orbit/segments.*` paths; auto
       initial-expanded behavior; validation/blank removals.
     - `Reset section` clears needle/indicator + needle/hub/glow palette tokens
