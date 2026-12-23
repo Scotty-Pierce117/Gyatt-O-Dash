@@ -1,7 +1,7 @@
 # Handoff — analog gauge editor Basic/Advanced QA
 
-> **Status (2026-12-23): IN PROGRESS — 12 of 13 element agents complete, all PASS
-> functionally, with several bugs filed below; 1 element remains (13 running).**
+> **Status (2026-12-23): QA COMPLETE — 13 of 13 element agents done, all PASS
+> functionally, with bugs B1–B19 filed below; bug-fix worktrees in progress.**
 > Paused deliberately for a machine switch. Branch
 > `feature/analog-customization` at 0.23.3 (versionCode 83, tested commit
 > `9fc7fdc`; this handoff + QA tooling are committed on top and pushed). No
@@ -50,7 +50,7 @@ can touch. **Do not re-run completed elements unless verifying a bug fix.**
 | 10 | Zones & markers (+ Reset telltales) | Advanced only | **PASS** (bugs B8, B9) |
 | 11 | Needle & indicator | Advanced only | **PASS** (bugs B8, B9, B12–B14; Segments gap FAIL) |
 | 12 | Palette actions (`Save to palette` / `Reset this placement to the Baseline`) | Basic + Advanced | **PASS** (bugs B15–B18) |
-| 13 | Basic/Advanced mode shell & gating (toggle, overflow, visibility matrix, Basic empty state, curated gate, Edit-with-AI pending pause if relevant) | Both | **PENDING** |
+| 13 | Basic/Advanced mode shell & gating (toggle, overflow, visibility matrix, Basic empty state, curated gate, factory/transient flags, Edit-with-AI entry) | Both | **PASS** (bug B19) |
 
 ### Completed-element evidence summaries
 
@@ -373,6 +373,43 @@ can touch. **Do not re-run completed elements unless verifying a bug fix.**
     gating, from-scratch no-baseline Reset, whitespace-only name, collision
     suffix > -2, visual pixel preview diff, non-label transient gauge, palette
     rename/delete/import (source/tests pinned).
+13. **Basic/Advanced mode shell & gating** — Tested Basic + Advanced across RX-8
+    Tachometer (`tach` curated), `Z31_NB` `MX-5 Tach Graph` (`z31-tach` custom),
+    factory `AFR Label` (`label`), transient/factory `AFR` readout
+    (`digital-readout`) and `Coolant Pictogram` (`pictogram`). Every editor
+    opening starts Basic (RX-8 reopen, Z31, label factory/copy/transient).
+    Overflow `Gauge editor actions` shows `Edit with AI` + destination
+    `Advanced` in Basic / `Basic` in Advanced; narrow 411 dp portrait has no
+    inline mode button (overflow only). Basic `tach` chips = Binding, Response,
+    Thresholds, Group, Palette; body walked all sections and grep confirmed no
+    Colours/Geometry/Face/Scale/Text/Zones/Needle/Typography/Pictogram,
+    `Motion primitives` or `Value transform` (only Binding hint word "face");
+    Advanced shows Value transform/Motion primitives and all 13 sections in ADR
+    order (chips Binding, Response, Thresholds, Group, Colours, Geometry, Face,
+    Scale, Text, Zones, Needle, Palette). Mode switch keeps current section if
+    visible (Binding, Thresholds, Response verified) and returns top to Binding
+    when hidden (Advanced Geometry → Basic); writes nothing (draft absent before
+    edits; after Smooth serial 1 hash unchanged across switches/reopen) and
+    preserves edits; reopening starts Basic. Curated gate: Z31 custom Advanced
+    chips only Binding/Response/Thresholds/Group/Colours/Palette (no analog 6;
+    `CURATED_CIRCULAR_RENDERER_IDS`). Digital-readout transient Basic
+    Binding/Response/Thresholds, Advanced adds Colours/Typography (no Palette/
+    Group). Editable `AFR Label copy`: Basic only note `No basic settings for
+    this gauge. Look and feel is in Advanced.` + Palette actions (no chips/title
+    bar); Advanced chips Label/Palette with `Label typography`. Pictogram
+    transient Basic core + Advanced Colours/Pictogram. Factory `AFR Label` shows
+    subtitle `Factory gauge` + banner `First edit saves a copy to Your gauges.`,
+    Palette hidden; transient shows `Copy only — applies when placed.`, no
+    factory banner, no Group/Palette. First factory edit forked copy
+    `afr-label-copy.json` + applied `AFR2` (see B16/B19). `Edit with AI` present
+    in overflow in both modes and launches dialog `AI authoring isn't set up` /
+    `Set up an AI profile in Settings → AI authoring.` with `Not now`; route
+    verified without AI call. Preview/editor no app FATAL EXCEPTION; two
+    environmental Chromium renderer crashes loading Z31_NB under host memory
+    pressure recovered. **B19 found:** factory first edit resets editor
+    Advanced→Basic and drops transient state. Not device-tested: wide/landscape
+    inline toggle (pure layout tests cover threshold 480dp/fontScale 1.3),
+    font-scale/rotation, pending-AI pause/banner (no AI profile).
 
 ## Bugs and observations (for follow-up; no fixes applied yet)
 
@@ -468,6 +505,20 @@ Functional/contract bugs worth fixing:
   `AnalogIndicatorControls.kt:154-156`; JVM test `AnalogSectionsModelTest.kt:546`
   pins `gap=1.5` refusal — resolve intended unit (degrees vs fraction) and update
   validator/UI/test together.
+- **B19 — First edit of a factory-placed gauge resets the editor from Advanced
+  to Basic and drops transient editor state.** Repro: `default` → Edit layout →
+  Add gauge → Labels → `AFR Label` → Place → close palette → select placed AFR
+  Label → Attributes → Basic factory view → overflow → `Advanced` → change
+  Text to `AFR2` → scroll → `Apply typography`: edit forks to `AFR Label copy`
+  and applies `AFR2` (serial 2→4) but editor immediately re-renders in Basic
+  (label empty note + Palette actions), losing scroll position/unsaved field
+  drafts. Likely cause: `DashboardScreen.kt:1876-1903` (`editableGaugeId()`)
+  replaces `session.selectedKeys`/ref while old selected key resolves to no
+  `sheetInstance`/`sheetGauge`, so `DashboardEditorHost` early-returns before
+  its `SaveableStateProvider` (`DashboardScreen.kt:3163`), dropping
+  `rememberSaveable` editor state (`GaugeEditorSurface.kt:271` mode/list/field
+  state); same pattern in `applyPendingGaugeRevision()`
+  (`DashboardScreen.kt:2432-2439`).
 - **B15 — `Reset this placement to the Baseline` is a silent no-op on a forked
   or re-referenced placement.** Repro: `Add gauge` → factory `AFR Label` →
   Place; Attributes → Advanced → Tracking 0.1 → Apply typography (forks to
