@@ -8,6 +8,7 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 
 /**
  * Fork on first edit (issue #68 re-scope): the pure fork-source decision and
@@ -27,11 +28,14 @@ class FactoryForkTest {
     private val factoryId = "01J8DASHFG0000000000000001"
     private val remintedId = "01J8DASHFG0000000000000002"
 
-    private fun factoryDoc(id: String, name: String = "Factory Tach"): JsonObject =
-        GaugeFiles.withName(
+    private fun factoryDoc(id: String, name: String = "Factory Tach"): JsonObject {
+        val base = GaugeFiles.withName(
             GaugeFiles.withId(GaugeFiles.starter("tach")!!, id),
             name,
         )
+        val data = base["data"] as? JsonObject ?: JsonObject(emptyMap())
+        return JsonObject(base + ("data" to JsonObject(data + ("channel" to JsonPrimitive("rpm")))))
+    }
 
     private fun libraryWithFactory(): Pair<GaugeLibrary, GaugeLibrary.Entry> {
         val lib = GaugeLibrary(File(tmp, "gauges"))

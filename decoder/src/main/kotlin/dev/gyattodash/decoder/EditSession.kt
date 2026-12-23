@@ -560,11 +560,12 @@ class EditSession internal constructor(
         val baseline = baselineItemFor(pageId, gaugeRef)
         if (!isDocumentLayout) {
             val baselineItem = baseline ?: return dashJson()
-            val replacementBase = if (baselineItem.textOrNull("gauge_ref") != gaugeRef) {
-                JsonObject(baselineItem + ("gauge_ref" to JsonPrimitive(gaugeRef)))
-            } else {
-                baselineItem
-            }
+            val existingItem = DocumentStore.instanceOf(dash, pageId, gaugeRef)
+            val replacementBase = DocumentStore.resetInstanceReplacement(
+                existingItem,
+                baselineItem,
+                gaugeRef,
+            )
             action {
                 val wasUnedited = altPages == null
                 val targetAspect = if (wasUnedited) {
@@ -579,7 +580,6 @@ class EditSession internal constructor(
                         alternateDefaultAspect(),
                     )
                 }
-                val existingItem = DocumentStore.instanceOf(dash, pageId, gaugeRef)
                 val existingLayout = existingItem?.get("layout") as? JsonObject
                 val replacement = if (existingLayout != null) {
                     JsonObject(replacementBase + ("layout" to existingLayout))
@@ -610,12 +610,15 @@ class EditSession internal constructor(
             return dashJson()
         }
         if (baseline != null) {
-            val replacement = if (baseline.textOrNull("gauge_ref") != gaugeRef) {
-                JsonObject(baseline + ("gauge_ref" to JsonPrimitive(gaugeRef)))
-            } else {
-                baseline
+            editDash { current ->
+                val existing = DocumentStore.instanceOf(current, pageId, gaugeRef)
+                val replacement = DocumentStore.resetInstanceReplacement(
+                    existing,
+                    baseline,
+                    gaugeRef,
+                )
+                DocumentStore.withInstance(current, pageId, gaugeRef, replacement)
             }
-            editDash { DocumentStore.withInstance(it, pageId, gaugeRef, replacement) }
         }
         return dashJson()
     }

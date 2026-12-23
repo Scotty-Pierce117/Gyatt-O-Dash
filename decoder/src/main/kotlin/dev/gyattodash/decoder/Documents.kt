@@ -2065,9 +2065,11 @@ class DocumentStore(private val root: File) {
      *
      * @throws DocumentException when the dash document exists and cannot be read.
      */
-    fun groupSection(id: String, pageId: String, gaugeRef: String): GroupEdits.Section? =
-        (sessions[id]?.dashForEdit() ?: readDash(id))
-            ?.let { GroupEdits.section(it, pageId, gaugeRef) }
+    fun groupSection(id: String, pageId: String, gaugeRef: String): GroupEdits.Section? {
+        val dash = sessions[id]?.dashForEdit() ?: readDash(id) ?: return null
+        val gauge = runCatching { gaugeDocument(id, gaugeRef) }.getOrNull()
+        return GroupEdits.section(dash, pageId, gaugeRef, gauge)
+    }
 
     /** Creates a group around this placement; one atomic dash write. */
     fun createGroup(
@@ -2081,11 +2083,22 @@ class DocumentStore(private val root: File) {
         fadeMs: Double?,
         fallbacks: List<String> = emptyList(),
         range: GroupEdits.Range? = null,
-    ): GroupEdits.Outcome = writeDash(id) { dash ->
-        GroupEdits.create(
-            dash, pageId, gaugeRef, name, channel, thresholds, jitter, fadeMs,
-            fallbacks = fallbacks, range = range,
+    ): GroupEdits.Outcome {
+        val gauge = try {
+            gaugeDocument(id, gaugeRef)
+        } catch (e: DocumentException) {
+            return GroupEdits.Outcome.Refused(
+                e.message ?: "This dashboard's gauge document could not be read.",
+            )
+        } ?: return GroupEdits.Outcome.Refused(
+            "This gauge's document is missing, so it has no channel to create a group with.",
         )
+        return writeDash(id) { dash ->
+            GroupEdits.create(
+                dash, pageId, gaugeRef, name, channel, thresholds, jitter, fadeMs,
+                gauge = gauge, fallbacks = fallbacks, range = range,
+            )
+        }
     }
 
     /** Joins an existing group; the previous group is pruned when it empties. */
@@ -2240,13 +2253,15 @@ class DocumentStore(private val root: File) {
         val dash = dashDocument(id) ?: return null
         val item = DocumentStore.baselineInstanceOf(dash, baseline, pageId, gaugeRef)
             ?: return dashJson(id)
+        val current = DocumentStore.instanceOf(dash, pageId, gaugeRef)
         // A forked placement keeps its editable copy's gauge_ref: the Baseline
-        // predates the fork, so only the placement's fields reset.
-        val replacement = if (item.string("gauge_ref") != gaugeRef) {
-            JsonObject(item + ("gauge_ref" to JsonPrimitive(gaugeRef)))
-        } else {
-            item
-        }
+        // predates the fork, so only the placement's fields reset. Current group
+        // membership survives a placement reset so the hint and members agree.
+        val replacement = DocumentStore.resetInstanceReplacement(
+            current,
+            item,
+            gaugeRef,
+        )
         val next = withInstance(dash, pageId, gaugeRef, replacement)
         writeAtomically(dashFile(id), next.toString())
         discardSessionDraft(id)
@@ -3072,6 +3087,26 @@ class DocumentStore(private val root: File) {
             }
             if (!found) return null
             return JsonObject(dash + ("pages" to JsonArray(newPages)))
+        }
+
+        /**
+         * The replacement item for "Reset this placement": the Baseline's
+         * item, re-pointed at [gaugeRef] when the placement is a fork, while
+         * preserving the current placement's `group` membership hint so a
+         * grouped member does not become an orphan the group still lists.
+         */
+        fun resetInstanceReplacement(
+            current: JsonObject?,
+            baseline: JsonObject,
+            gaugeRef: String,
+        ): JsonObject {
+            val refAdjusted = if (baseline.string("gauge_ref") != gaugeRef) {
+                JsonObject(baseline + ("gauge_ref" to JsonPrimitive(gaugeRef)))
+            } else {
+                baseline
+            }
+            val group = current?.string("group") ?: return refAdjusted
+            return JsonObject(refAdjusted + ("group" to JsonPrimitive(group)))
         }
 
         /** The dash document with one instance replaced; a missing page is left alone. */

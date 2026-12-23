@@ -578,8 +578,9 @@ class GaugeEditingAdversarialTest {
         store.openSession(id, "portrait")
         assertTrue(
             store.createGroup(
-                id, page, tach, "Alarm", "MAPValue",
+                id, page, tach, "Alarm", "RPMValue",
                 Thresholds.Values(warn = 6000.0), emptyMap(), 120.0,
+                fallbacks = listOf("MAPValue"),
             ) is GroupEdits.Outcome.Written,
         )
         assertTrue(store.joinGroup(id, page, boost, "alarm") is GroupEdits.Outcome.Written)

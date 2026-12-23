@@ -154,6 +154,36 @@ class GroupSelectionTest {
     }
 
     @Test
+    fun `compatibleGroups filters candidates by effective channel and fallbacks case-insensitively`() {
+        fun facts(id: String, channel: String, fallbacks: List<String> = emptyList()) =
+            GroupEdits.Facts(
+                id = id,
+                channel = channel,
+                thresholds = Thresholds.Values(warn = 10.0),
+                jitter = emptyMap(),
+                fadeMs = null,
+                members = emptyList(),
+                fallbacks = fallbacks,
+            )
+        val groups = listOf(
+            facts("coolant", "Coolant"),
+            facts("map", "map"),
+            facts("fallback", "CLT"),
+            facts("fallback-in", "map", fallbacks = listOf("RPM")),
+        )
+
+        assertEquals(
+            listOf("coolant", "fallback"),
+            GroupEdits.compatibleGroups(groups, "coolant", listOf("clt")).map { it.id },
+        )
+        assertEquals(
+            listOf("fallback-in"),
+            GroupEdits.compatibleGroups(groups, "rpm", emptyList()).map { it.id },
+        )
+        assertTrue(GroupEdits.compatibleGroups(groups, null, emptyList()).isEmpty())
+    }
+
+    @Test
     fun `selectionState enables group only when all selected share the anchor channel`() {
         val store = thawed()
         configureCompatibleGauges(store)
@@ -201,6 +231,7 @@ class GroupSelectionTest {
             store2.createGroup(
                 id, page, tach, "Alarm", "rpm",
                 Thresholds.Values(warn = 6000.0), emptyMap(), 120.0,
+                fallbacks = listOf("unrelated"),
             ) is GroupEdits.Outcome.Written,
         )
         val createOnly = store2.selectionGroupState(id, page, listOf(tach, boost))!!

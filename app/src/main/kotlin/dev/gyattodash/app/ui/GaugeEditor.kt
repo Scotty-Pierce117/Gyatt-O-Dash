@@ -766,6 +766,18 @@ private fun ThresholdFields(
 
 // -- groups --------------------------------------------------------------------
 
+/**
+ * The groups this placement's effective channel and fallbacks can join,
+ * mirroring the store's `join` guard so the UI offers only compatible targets.
+ */
+internal fun groupJoinCandidates(
+    group: GroupEdits.Section?,
+    binding: String?,
+): List<GroupEdits.Facts> {
+    if (group == null) return emptyList()
+    return GroupEdits.compatibleGroups(group.groups, binding, group.fallbacks)
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun GroupSection(
@@ -866,6 +878,7 @@ internal fun GroupSection(
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+        val candidates = groupJoinCandidates(group, binding)
         if (group.groups.isEmpty()) {
             Spacer(Modifier.height(4.dp))
             Text(
@@ -873,8 +886,15 @@ internal fun GroupSection(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+        } else if (candidates.isEmpty()) {
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "No groups here match this gauge's channel.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         } else {
-            group.groups.forEach { candidate ->
+            candidates.forEach { candidate ->
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
