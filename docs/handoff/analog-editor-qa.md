@@ -1,7 +1,7 @@
 # Handoff — analog gauge editor Basic/Advanced QA
 
-> **Status (2026-12-23): IN PROGRESS — 7 of 13 element agents complete, all PASS
-> functionally, with several bugs filed below; 6 elements remain.**
+> **Status (2026-12-23): IN PROGRESS — 8 of 13 element agents complete, all PASS
+> functionally, with several bugs filed below; 5 elements remain.**
 > Paused deliberately for a machine switch. Branch
 > `feature/analog-customization` at 0.23.3 (versionCode 83, tested commit
 > `9fc7fdc`; this handoff + QA tooling are committed on top and pushed). No
@@ -47,7 +47,7 @@ can touch. **Do not re-run completed elements unless verifying a bug fix.**
 | 7 | Face & bezel (face/image/rings, bezel/inner ring, palette, effects & stale) | Advanced only | **PASS** (bugs B3–B6, B8) |
 | 8 | Scale & ticks | Advanced only | **PENDING** |
 | 9 | Labels & text | Advanced only | **PENDING** |
-| 10 | Zones & markers (+ Reset telltales) | Advanced only | **PENDING** |
+| 10 | Zones & markers (+ Reset telltales) | Advanced only | **PASS** (bugs B8, B9) |
 | 11 | Needle & indicator | Advanced only | **PENDING** |
 | 12 | Palette actions (`Save to palette` / `Reset this placement to the Baseline`) | Basic + Advanced | **PENDING** |
 | 13 | Basic/Advanced mode shell & gating (toggle, overflow, visibility matrix, Basic empty state, curated gate, Edit-with-AI pending pause if relevant) | Both | **PENDING** |
@@ -169,6 +169,45 @@ can touch. **Do not re-run completed elements unless verifying a bug fix.**
      data/motion/assets.fonts — **but** bugs B3, B4, B5, B6, B8 found.
    - Mode round-trip (no write), Undo/Redo of Reset and image edit, preview
      controls/crash-free verified.
+10. **Zones & markers (+ Reset telltales)** — Hidden in Basic (no chip/title/control
+    across all Basic bodies). Advanced caption `Zone bands, markers and peak/min
+    telltales.`; baseline has preset `style.zones` (`width:0.06, inset:0, opacity:1,
+    rounded_caps:false, normal:false, redline:true, redline_width:0.06`) and
+    `style.palette.normal="#f5f5f5"`. Zones wrote `style.zones.width/inset/opacity/
+    rounded_caps/normal/redline/redline_width` one action each (On/Off/Default and
+    blank removals; bounds e.g. `style.zones.width must be within 0..0.5.`,
+    inset 0..1, opacity 0..1, redline_width 0..0.5). Zone palette `Normal` colour
+    dialog (`Normal colour`): invalid `zzz` refused with desktop colour message,
+    `#00aaff` wrote `style.palette.normal`, Reset to default removed key.
+    Markers: empty `No markers.` + `No named inputs (data.inputs); markers use
+    fixed values.`; `Add marker` seeded midpoint `style.markers[0]={"value":5000.0}`
+    one action; Value required / `Value must be a number (comma or dot).`; Label
+    optional removed when blank; colour dialog refused `zzz` and wrote
+    `style.markers[0].colour`; shape Triangle/Dot/Default wrote/removed
+    `.shape`; Radius `style.markers[0].radius` (0..1.5 refusal), Width (0..0.5
+    refusal, **but 0 accepted → B9**), Opacity (0..1 refusal); second add/Remove
+    preserved marker 0. Peak & min telltales: toggles wrote
+    `data.peak_hold`/`data.min_hold` (On/Off/Default removal); `Add peak/min style`
+    seeded `style.telltales.peak/min={}`; peak shape/colour/size/radius/width/
+    opacity wrote `style.telltales.peak.*` (`Size 0` accepted → **B9**; size 0..1,
+    width 0..0.5, radius 0..1.5, opacity 0..1 refusals); min shape/colour/size
+    wrote `style.telltales.min.*`; `Remove min style` kept peak. `Reset section`
+    cleared `style.zones`, `style.markers`, `style.telltales`, `style.palette.normal`,
+    `data.peak_hold`, `data.min_hold` in one action (serial 53→54); leaf diff vs
+    baseline only those keys (preset-authored zones/palette removed too, matching
+    tests) and all other sections/assets identical. Undo restored s53 exactly,
+    Redo refreshed reset; mode round-trip wrote nothing (serial unchanged) and
+    reopened editor in Basic; preview Pause/Play/Step/Restart stayed functional
+    with no app FATAL EXCEPTION. `Reset telltales` in dashboard More sheet (view
+    mode) visible/enabled with title `Reset telltales` + caption `Clear peak and
+    min markers on every gauge.`; tapped and (via WebView CDP debug hook) invoked
+    `GyattHost.resetTelltales()` returning `{ok:true,n:1}` with no error (visual
+    marker disappearance not observable without live values/peak-enabled
+    baseline). **Bugs:** B9 (`0` accepted for marker Width and telltale Size),
+    duplicate `About Marker colour colour` / `Peak colour colour` / `Min colour
+    colour` a11y descs (B8 family), B8 rejected-text linger + slow-clear extra
+    action. Max 16 markers / input-source switching not live-exercised (no
+    `data.inputs` in any seeded gauge; pinned by tests).
 
 ## Bugs and observations (for follow-up; no fixes applied yet)
 
@@ -222,6 +261,15 @@ Functional/contract bugs worth fixing:
   refusal `A group needs a name.` stays visible in the non-member Group view
   after `Cancel` (`GaugeEditor.kt` ~888 message state / `DashboardScreen.kt`
   message not cleared on cancel).
+- **B9 — Marker `Width` and telltale `Size`/`Width` validators accept `0.0`
+  despite "Greater than 0" copy (same class as B5).** Repro: Zones & markers →
+  Markers → `Add marker` → Width `0` commits `style.markers[0].width:0.0`;
+  Peak & min telltales → `Add peak style` → Size `0` commits
+  `style.telltales.peak.size:0.0`. Expected refuse 0 (copy says `Greater than
+  0; blank default`) or fix copy. Likely `AnalogEdits.kt:1620` (`markerProblem`
+  width range `0.0..0.5`), `:1666`/`:1668` (`telltaleProblem` size `0.0..1.0`,
+  width `0.0..0.5`); hints `AnalogMarkersControls.kt:208`,
+  `AnalogTelltalesControls.kt:111,130`.
 - **B8 — smaller UX/copy/accessibility findings:**
   - Scale support text `Default 1; non-zero` but `value_scale = 0` is valid
     and pinned (`AnalogBehaviorSections.kt:44`).
