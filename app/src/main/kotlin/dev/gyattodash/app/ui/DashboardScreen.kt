@@ -1880,7 +1880,7 @@ internal class DashboardState(
      * still announces it. The editor's current visit (mode, scroll, drafts)
      * stays open across the fork's placement-ref swap.
      */
-    fun runGaugeEditorWrite(gaugeId: String, edit: (String) -> Unit): Boolean =
+    fun runGaugeEditorWrite(gaugeId: String, edit: (String) -> Boolean): Boolean =
         recordEditAction {
             editorMessage = null
             val result = runGaugeEditorWriteToDashboard(
@@ -1946,17 +1946,21 @@ internal class DashboardState(
         mode: AspectMode = AspectMode.Free,
         snap: Boolean = true,
         transform: (InstanceOverride) -> InstanceOverride,
-    ) {
+    ): Boolean {
         val existing = pending.patch(pageId, gaugeRef) ?: InstanceOverride()
         pending = pending.with(pageId, gaugeRef, transform(existing))
-        if (persist) {
-            recordEditAction {
-                val written = store.patchDash(entry.id, pending.normalized(mode, snap).toJson())
-                pending = Overrides.EMPTY
-                if (written != null) dashJson = written
-                refreshSession()
+        if (!persist) return true
+        var applied = false
+        recordEditAction {
+            val written = store.patchDash(entry.id, pending.normalized(mode, snap).toJson())
+            pending = Overrides.EMPTY
+            if (written != null) {
+                applied = true
+                dashJson = written
             }
+            refreshSession()
         }
+        return applied
     }
 
     fun enterEdit() {
@@ -2402,8 +2406,8 @@ internal class DashboardState(
      * nothing at all: the units in the same Apply are left alone too, and the
      * sheet says why.
      */
-    fun applyGauge(gaugeId: String, min: Double, max: Double, units: String?) {
-        recordEditAction {
+    fun applyGauge(gaugeId: String, min: Double, max: Double, units: String?): Boolean {
+        return recordEditAction {
             var written: String? = null
             var refused: String? = null
             store.batchEditSession(entry.id) {
@@ -2422,10 +2426,11 @@ internal class DashboardState(
             }
             editorMessage = refused
             refreshSession()
-            if (refused != null) return@recordEditAction
-            val text = written ?: return@recordEditAction
+            if (refused != null) return@recordEditAction false
+            val text = written ?: return@recordEditAction true
             gaugeVersion += 1
             pushGaugeDocument(text)
+            true
         }
     }
 
@@ -3135,10 +3140,10 @@ private fun DashboardEditorHost(
     authoredUnits: String?,
     onSessionUpdate: (DashboardSession.() -> DashboardSession) -> Unit,
     onEditorMessageChange: (String?) -> Unit,
-    onRunGaugeEditorWrite: (gaugeId: String, edit: (String) -> Unit) -> Boolean,
-    onPatchMotion: (pageId: String, gaugeId: String, presetId: String) -> Unit,
-    onPatchChannel: (pageId: String, gaugeId: String, channelName: String) -> Unit,
-    onApplyGauge: (gaugeId: String, min: Double, max: Double, units: String?) -> Unit,
+    onRunGaugeEditorWrite: (gaugeId: String, edit: (String) -> Boolean) -> Boolean,
+    onPatchMotion: (pageId: String, gaugeId: String, presetId: String) -> Boolean,
+    onPatchChannel: (pageId: String, gaugeId: String, channelName: String) -> Boolean,
+    onApplyGauge: (gaugeId: String, min: Double, max: Double, units: String?) -> Boolean,
     onApplyPendingGauge: (
         gaugeId: String,
         documentJson: String,
@@ -3149,7 +3154,7 @@ private fun DashboardEditorHost(
         thresholds: Thresholds.Values,
         jitter: Double?,
         fadeMs: Double?,
-    ) -> Unit,
+    ) -> Boolean,
     onCreateGroup: (
         pageId: String,
         gaugeId: String,
@@ -3158,24 +3163,24 @@ private fun DashboardEditorHost(
         thresholds: Thresholds.Values,
         jitter: Map<String, Double?>,
         fadeMs: Double?,
-    ) -> Unit,
-    onJoinGroup: (pageId: String, gaugeId: String, groupId: String) -> Unit,
+    ) -> Boolean,
+    onJoinGroup: (pageId: String, gaugeId: String, groupId: String) -> Boolean,
     onLeaveGroup: (pageId: String, gaugeId: String) -> Boolean,
     onSetMemberStateColour: (
         pageId: String,
         gaugeId: String,
         token: String,
         colour: String?,
-    ) -> Unit,
-    onSetGaugeStateColour: (gaugeId: String, token: String, colour: String?) -> Unit,
-    onApplyTypography: (gaugeId: String, typography: GaugeEdits.Typography) -> Unit,
-    onApplyLabelTypography: (gaugeId: String, label: GaugeEdits.LabelTypography) -> Unit,
+    ) -> Boolean,
+    onSetGaugeStateColour: (gaugeId: String, token: String, colour: String?) -> Boolean,
+    onApplyTypography: (gaugeId: String, typography: GaugeEdits.Typography) -> Boolean,
+    onApplyLabelTypography: (gaugeId: String, label: GaugeEdits.LabelTypography) -> Boolean,
     onSetPictogramImage: (
         gaugeId: String,
         state: String,
         image: Backgrounds.PreparedImage?,
-    ) -> Unit,
-    onAnalogEdit: (gaugeId: String, request: AnalogEditRequest) -> Unit,
+    ) -> Boolean,
+    onAnalogEdit: (gaugeId: String, request: AnalogEditRequest) -> Boolean,
     onSaveToPalette: (gaugeId: String, name: String, overwrite: String?) -> Unit,
     onResetGauge: (pageId: String, gaugeRef: String) -> Boolean,
     onApplyGroup: (

@@ -17,7 +17,7 @@ internal fun runGaugeEditorWriteToDashboard(
     store: LibraryStore,
     entryId: String,
     originalGaugeId: String,
-    edit: (String) -> Unit,
+    edit: (String) -> Boolean,
 ): GaugeEditorWriteResult {
     if (store.editSessionState(entryId) == null) {
         return GaugeEditorWriteResult(
@@ -27,35 +27,51 @@ internal fun runGaugeEditorWriteToDashboard(
     }
     var refusal: String? = null
     var forkedId: String? = null
+    var forkedPaletteId: String? = null
     var editRan = false
-    store.batchEditSession(entryId) {
-        val factory = runCatching { store.isFactoryGauge(originalGaugeId) }.getOrDefault(false)
-        val target = if (factory) {
-            val outcome = runCatching { store.forkFactoryGauge(entryId, originalGaugeId) }.getOrElse {
-                FactoryForkOutcome.Refused(it.message ?: "The gauge could not be copied.")
-            }
-            when (outcome) {
-                is FactoryForkOutcome.Refused -> {
-                    refusal = outcome.message
-                    null
+    var applied = false
+    val committed = store.batchEditSessionOrRollback(entryId) {
+        var success = false
+        try {
+            val factory = runCatching { store.isFactoryGauge(originalGaugeId) }.getOrDefault(false)
+            val target = if (factory) {
+                val outcome = runCatching { store.forkFactoryGauge(entryId, originalGaugeId) }.getOrElse {
+                    FactoryForkOutcome.Refused(it.message ?: "The gauge could not be copied.")
                 }
-                is FactoryForkOutcome.Forked -> {
-                    forkedId = outcome.gaugeId
-                    outcome.gaugeId
+                when (outcome) {
+                    is FactoryForkOutcome.Refused -> {
+                        refusal = outcome.message
+                        null
+                    }
+                    is FactoryForkOutcome.Forked -> {
+                        forkedId = outcome.gaugeId
+                        forkedPaletteId = outcome.entry.id
+                        outcome.gaugeId
+                    }
+                }
+            } else {
+                originalGaugeId
+            }
+            if (target != null && refusal == null) {
+                editRan = true
+                applied = edit(target)
+            }
+            success = refusal == null && editRan && applied
+            success
+        } finally {
+            // A refused edit must not leave the fork's palette copy behind.
+            if (!success) {
+                forkedPaletteId?.let { id ->
+                    runCatching { store.deletePaletteGauge(id) }
                 }
             }
-        } else {
-            originalGaugeId
-        }
-        if (target != null && refusal == null) {
-            editRan = true
-            edit(target)
         }
     }
+    val persistedFork = committed && forkedId != null
     return GaugeEditorWriteResult(
-        applied = editRan && refusal == null,
-        gaugeId = forkedId ?: originalGaugeId,
-        forked = forkedId != null,
+        applied = committed,
+        gaugeId = if (persistedFork) forkedId ?: originalGaugeId else originalGaugeId,
+        forked = persistedFork,
         refusal = refusal,
     )
 }
